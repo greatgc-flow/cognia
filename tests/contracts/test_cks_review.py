@@ -169,6 +169,23 @@ def test_c_correction_anchor_rejects_untyped_sources(cks, operation, field, valu
         source[field] = original
 
 
+@pytest.mark.parametrize(
+    "source_id",
+    ["C:source", "/abs/path", "dir/file", r"a\b", "..", "source..version"],
+    ids=["drive-prefix", "posix-absolute", "relative-slash", "backslash", "parent", "embedded-parent"],
+)
+@pytest.mark.parametrize("anchor_list", ["supporting_anchors", "refuting_anchors"])
+@pytest.mark.parametrize("operation, suffix", [("correct", "request.valid"), ("kb_propose", "request.correct")])
+def test_c_anchor_v1_1_rejects_path_like_ids(cks, operation, suffix, anchor_list, source_id):
+    request = _instance(operation, suffix)
+    arguments = request["payload"] if operation == "correct" else request["payload"]["arguments"]
+    arguments[anchor_list] = copy.deepcopy(arguments["supporting_anchors"])
+    cks.validate_request(operation, request)
+    arguments[anchor_list][0]["source"]["id"] = source_id
+    with pytest.raises(cks.ContractViolation):
+        cks.validate_request(operation, request)
+
+
 @pytest.mark.parametrize("operation", ["restore", "relocate"])
 def test_c_ok_receipt_rejects_unverified_results(cks, operation):
     result = _instance(operation, "result.valid_ok")
