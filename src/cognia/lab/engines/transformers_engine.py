@@ -2,13 +2,14 @@
 
 import json
 from collections.abc import Callable, Iterator
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from queue import Empty
 from threading import Event, Lock, Thread
 from time import monotonic
+from traceback import clear_frames
 from typing import Any
 from uuid import uuid4
 
@@ -23,6 +24,34 @@ _LOCAL = {"local_files_only": True, "trust_remote_code": False}
 _WEIGHTS = "model.safetensors"
 _INDEX = "model.safetensors.index.json"
 _RNG_LOCK = Lock()
+
+
+def _oom_types(torch: Any) -> tuple[type[Exception], ...]:
+    cuda_oom = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+    return (MemoryError, cuda_oom) if cuda_oom is not None else (MemoryError,)
+
+
+def _oom_error(torch: Any, device: str, stage: str, *, cuda_oom: bool) -> LabError:
+    if device.startswith("cuda:"):
+        with suppress(OSError, RuntimeError, MemoryError):
+            with torch.cuda.device(device):
+                torch.cuda.empty_cache()
+    if cuda_oom:
+        return error("INSUFFICIENT_VRAM", stage, "The transformers runtime exhausted CUDA memory.", retryable=True)
+    return error("INSUFFICIENT_MEMORY", stage, "The transformers runtime exhausted system memory.", retryable=True)
+
+
+@contextmanager
+def _map_oom(torch: Any, device: str, stage: str) -> Iterator[None]:
+    try:
+        yield
+    except _oom_types(torch) as exc:
+        cuda_oom = not isinstance(exc, MemoryError)
+        if exc.__traceback__ is not None:
+            clear_frames(exc.__traceback__)
+    else:
+        return
+    raise _oom_error(torch, device, stage, cuda_oom=cuda_oom)
 
 
 def _document(path: Path) -> dict:
@@ -42,6 +71,8 @@ def _cuda_gpus(torch: Any) -> tuple[GpuInfo, ...]:
     for index in range(torch.cuda.device_count()):
         try:
             free, total = torch.cuda.mem_get_info(index)
+        except _oom_types(torch):
+            raise
         except RuntimeError:
             continue
         gpus.append(GpuInfo(index=index, name=torch.cuda.get_device_name(index), backend="cuda",
@@ -208,10 +239,14 @@ class TransformersEngine:
         try:
             import torch
             import transformers
+        except MemoryError:
+            raise error("INSUFFICIENT_MEMORY", "load", "The transformers runtime exhausted system memory.",
+                        retryable=True) from None
         except (ImportError, OSError):
             raise error("ENGINE_MISSING", "load", "The local transformers and torch runtime is unavailable.") from None
 
         start = monotonic()
+        device = "cpu"
         try:
             if self._host is None:
                 host = host.model_copy(update={"gpus": _cuda_gpus(torch)})
@@ -222,14 +257,18 @@ class TransformersEngine:
             loader = transformers.AutoModel if profile.task == "embedding" else transformers.AutoModelForCausalLM
             model = loader.from_pretrained(str(directory), config=config_obj, use_safetensors=True,
                                            weights_only=True, torch_dtype="auto", **_LOCAL).to(device).eval()
+        except _oom_types(torch) as exc:
+            cuda_oom = not isinstance(exc, MemoryError)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             raise error("UNSUPPORTED", "load", "The local transformers runtime could not load this configuration.") from None
-        model_view = LoadedModel(handle=uuid4().hex, profile_id=profile.profile_id, engine=self.engine_id,
-                                 device=device, measured={"load_s": monotonic() - start})
-        with self._lock:
-            self._models[model_view.handle] = _Loaded(_Backend(model, tokenizer, torch, transformers),
-                                                      profile, device, pooling)
-        return model_view
+        else:
+            model_view = LoadedModel(handle=uuid4().hex, profile_id=profile.profile_id, engine=self.engine_id,
+                                     device=device, measured={"load_s": monotonic() - start})
+            with self._lock:
+                self._models[model_view.handle] = _Loaded(_Backend(model, tokenizer, torch, transformers),
+                                                          profile, device, pooling)
+            return model_view
+        raise _oom_error(torch, device, "load", cuda_oom=cuda_oom)
 
     def _acquire(self, model: LoadedModel, task: str) -> _Loaded:
         with self._lock:
@@ -293,6 +332,8 @@ class TransformersEngine:
         if cancel.cancelled():
             return
         state = self._acquire(model, "chat")
+        assert state.backend is not None
+        torch = state.backend.torch
         stop, completed = Event(), Event()
         failures = []
         worker = None
@@ -304,7 +345,8 @@ class TransformersEngine:
         def run() -> None:
             try:
                 if not stopped():
-                    self._run_generation(state, messages, params, stopped, streamer)
+                    with _map_oom(torch, state.device, "generate"):
+                        self._run_generation(state, messages, params, stopped, streamer)
             except LabError as exc:
                 failures.append(exc.info)
             except Exception:
@@ -335,30 +377,29 @@ class TransformersEngine:
                     yield GenerateEvent(seq=seq, type="error", error=failures[0])
                 else:
                     yield GenerateEvent(seq=seq, type="done")
+        except _oom_types(torch) as exc:
+            cuda_oom = not isinstance(exc, MemoryError)
+        else:
+            return
         finally:
             stop.set()
             if worker is not None and worker.ident is not None:
                 worker.join()
             else:
                 state.slot.release()
+        if not (cancel.cancelled() or state.revoked.is_set()):
+            yield GenerateEvent(seq=seq, type="error", error=_oom_error(
+                torch, state.device, "generate", cuda_oom=cuda_oom).info)
 
     def embed(self, model: LoadedModel, texts: list[str]) -> list[list[float]]:
         state = self._acquire(model, "embedding")
+        backend = state.backend
+        assert backend is not None
         try:
-            backend = state.backend
-            assert backend is not None
             if not texts:
                 return []
-            with backend.torch.inference_mode():
-                inputs = backend.tokenizer(texts, padding=True, truncation=True, return_tensors="pt",
-                                           max_length=state.profile.context_tokens).to(state.device)
-                hidden = backend.model(**inputs).last_hidden_state
-                if state.pooling == "cls":
-                    pooled = hidden[:, 0]
-                else:
-                    mask = inputs["attention_mask"].unsqueeze(-1)
-                    pooled = (hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
-                values = pooled.detach().cpu().tolist()
+            with _map_oom(backend.torch, state.device, "embed"):
+                values = self._embedding_vectors(backend, state, texts)
             if state.revoked.is_set():
                 raise error("CANCELLED", "embed", "The model was unloaded.")
             return values
@@ -366,6 +407,19 @@ class TransformersEngine:
             raise error("INTERNAL", "embed", "The transformers runtime could not produce embeddings.") from None
         finally:
             state.slot.release()
+
+    @staticmethod
+    def _embedding_vectors(backend: _Backend, state: _Loaded, texts: list[str]) -> list[list[float]]:
+        with backend.torch.inference_mode():
+            inputs = backend.tokenizer(texts, padding=True, truncation=True, return_tensors="pt",
+                                       max_length=state.profile.context_tokens).to(state.device)
+            hidden = backend.model(**inputs).last_hidden_state
+            if state.pooling == "cls":
+                pooled = hidden[:, 0]
+            else:
+                mask = inputs["attention_mask"].unsqueeze(-1)
+                pooled = (hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
+            return pooled.detach().cpu().tolist()
 
     def unload(self, model: LoadedModel) -> None:
         if model.engine != self.engine_id:

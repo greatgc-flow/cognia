@@ -140,7 +140,12 @@ def _extract(archive: zipfile.ZipFile, staging: Path, free_bytes: int) -> Path:
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(item) as source, path.open("xb") as target:
-                shutil.copyfileobj(source, target, _CHUNK_BYTES)
+                while chunk := source.read(_CHUNK_BYTES):
+                    free_bytes -= len(chunk)
+                    if free_bytes < 0:
+                        raise error("INSUFFICIENT_DISK", "runtime_install",
+                                    "There is insufficient disk space to unpack the runtime.", retryable=True)
+                    target.write(chunk)
     executable = executables[0]
     executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
     return executable
