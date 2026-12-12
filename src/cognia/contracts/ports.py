@@ -1,10 +1,13 @@
-"""W0 CKS port subset for W1-A capture and raw evidence access."""
+"""CKS capture, workflow and lease ports shared by the core lanes."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import BinaryIO, ContextManager, Protocol, TypedDict
 
 
 class RefV1(TypedDict):
+    """Reference shape. The CKS v1 schema validates kinds and wire values."""
+
     namespace: str
     kind: str
     id: str
@@ -87,3 +90,36 @@ class AuthorityPort(Protocol):
     def unit_of_work(self, ctx: CaptureContext) -> ContextManager[UnitOfWork]: ...
 
     def resolve_source(self, ctx: CaptureContext, ref: RefV1) -> SourceVersion: ...
+
+
+@dataclass(frozen=True)
+class TaskSpec:
+    id: str
+    handler: str
+    parents: tuple[str, ...]
+    required_batches: int
+
+
+@dataclass(frozen=True)
+class HandlerSpec:
+    input_type: str
+    output_type: str
+
+
+@dataclass(frozen=True)
+class Lease:
+    task: str
+    epoch: int
+    fence: int
+    expires_utc: datetime
+    deadline_utc: datetime
+
+    def __post_init__(self) -> None:
+        if self.expires_utc.utcoffset() is None or self.deadline_utc.utcoffset() is None:
+            raise ValueError("Lease expiry and deadline must be timezone-aware.")
+
+
+class LeaseGuardPort(Protocol):
+    """Validate the lease and serialize the caller's short guarded operation."""
+
+    def guard(self, lease: Lease) -> ContextManager[None]: ...

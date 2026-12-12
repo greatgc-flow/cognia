@@ -1,0 +1,10 @@
+{
+  "source_ids": ["source-fixture"],
+  "source_versions": [["source-fixture", 1], ["source-fixture", 2]],
+  "receipt_ids": ["receipt-1", "receipt-2", "receipt-3"],
+  "outbox_count": 2,
+  "outbox": [
+    [1, "capture-source-fixture-1", "source-fixture", 1],
+    [2, "capture-source-fixture-2", "source-fixture", 2]
+  ]
+}
