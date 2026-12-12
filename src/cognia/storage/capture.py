@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS raw_object (
     content BLOB NOT NULL,
     PRIMARY KEY (namespace, scope_ids, sha256)
 );
+CREATE TABLE IF NOT EXISTS capture_raw_stage (
+    namespace TEXT NOT NULL,
+    scope_ids TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    active_attempts INTEGER NOT NULL CHECK (active_attempts >= 0),
+    PRIMARY KEY (namespace, scope_ids, sha256),
+    FOREIGN KEY (namespace, scope_ids, sha256) REFERENCES raw_object(namespace, scope_ids, sha256)
+);
 CREATE TABLE IF NOT EXISTS source (
     source_id TEXT PRIMARY KEY NOT NULL,
     namespace TEXT NOT NULL,
@@ -75,6 +83,20 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 COMMIT;
 """
+_INSERT_RAW = (
+    "INSERT INTO raw_object VALUES (?, ?, ?, ?, ?) "
+    "ON CONFLICT(namespace, scope_ids, sha256) DO NOTHING"
+)
+_STAGE_KEY = "namespace = ? AND scope_ids = ? AND sha256 = ?"
+
+
+def _read_raw(sha256: str, stream: BinaryIO, size: int) -> bytes:
+    if size < 0:
+        raise ValueError("Invalid raw object size.")
+    raw = stream.read(size + 1)
+    if len(raw) != size or hash_bytes(raw).hexdigest() != sha256:
+        raise ValueError("Raw object size or digest mismatch.")
+    return raw
 
 
 def _scope(ctx: CaptureContext) -> tuple[str, str]:
@@ -114,19 +136,57 @@ class SQLiteCaptureStore:
                 unit.rollback()
 
     def put(self, ctx: CaptureContext, sha256: str, stream: BinaryIO, size: int) -> RefV1:
-        if size < 0:
-            raise ValueError("Invalid raw object size.")
-        raw = stream.read(size + 1)
-        if len(raw) != size or hash_bytes(raw).hexdigest() != sha256:
-            raise ValueError("Raw object size or digest mismatch.")
-        # This write autocommits before the source/version transaction starts.
-        with closing(self._connect()) as connection:
-            connection.execute(
-                "INSERT INTO raw_object VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(namespace, scope_ids, sha256) DO NOTHING",
-                (*_scope(ctx), sha256, size, raw),
-            )
+        raw = _read_raw(sha256, stream, size)
+        key = (*_scope(ctx), sha256)
+        with self._raw_transaction() as connection:
+            connection.execute(_INSERT_RAW, (*key, size, raw))
+            connection.execute(f"DELETE FROM capture_raw_stage WHERE {_STAGE_KEY}", key)
         return _ref(ctx.namespace, "raw", sha256)
+
+    @contextmanager
+    def _raw_transaction(self) -> Iterator[sqlite3.Connection]:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+
+    @contextmanager
+    def stage_capture(self, ctx: CaptureContext, sha256: str, stream: BinaryIO, size: int) -> Iterator[RefV1]:
+        raw = _read_raw(sha256, stream, size)
+        key = (*_scope(ctx), sha256)
+        # Track only objects newly inserted by capture. Durable existing objects are retained.
+        with self._raw_transaction() as connection:
+            if connection.execute(_INSERT_RAW, (*key, size, raw)).rowcount:
+                connection.execute("INSERT INTO capture_raw_stage VALUES (?, ?, ?, 1)", key)
+            else:
+                connection.execute(
+                    f"UPDATE capture_raw_stage SET active_attempts = active_attempts + 1 WHERE {_STAGE_KEY}", key,
+                )
+        try:
+            yield _ref(ctx.namespace, "raw", sha256)
+        except IdempotencyConflict:
+            self._release_unused_stage(key)
+            raise
+        except BaseException:
+            # Retain bytes for retry after an authority failure.
+            with self._raw_transaction() as connection:
+                connection.execute(f"DELETE FROM capture_raw_stage WHERE {_STAGE_KEY}", key)
+            raise
+        else:
+            self._release_unused_stage(key)
+
+    def _release_unused_stage(self, key: tuple[str, str, str]) -> None:
+        with self._raw_transaction() as connection:
+            remaining = connection.execute(
+                f"UPDATE capture_raw_stage SET active_attempts = active_attempts - 1 WHERE {_STAGE_KEY} "
+                "RETURNING active_attempts", key,
+            ).fetchone()
+            if remaining == (0,):
+                connection.execute(f"DELETE FROM capture_raw_stage WHERE {_STAGE_KEY}", key)
+                connection.execute(
+                    f"DELETE FROM raw_object WHERE {_STAGE_KEY} AND NOT EXISTS ("
+                    "SELECT 1 FROM source_version WHERE namespace = ? AND scope_ids = ? AND raw_hash = ?)",
+                    (*key, *key),
+                )
 
     def get(self, ctx: CaptureContext, ref: RefV1, byte_range: tuple[int, int] | None) -> bytes:
         if ref["namespace"] != ctx.namespace or ref["kind"] != "raw" or ref["revision"] != 1:
@@ -222,6 +282,7 @@ class SQLiteCaptureUnitOfWork:
             "INSERT INTO source_version (source_id, revision, namespace, scope_ids, raw_hash) VALUES (?, ?, ?, ?, ?)",
             (source_id, revision, *partition, raw_ref["id"]),
         )
+        self.connection.execute(f"DELETE FROM capture_raw_stage WHERE {_STAGE_KEY}", (*partition, raw_ref["id"]))
         return _ref(self.ctx.namespace, "source_version", source_id, revision), True
 
     def append_outbox(self, event: CaptureEvent) -> int:

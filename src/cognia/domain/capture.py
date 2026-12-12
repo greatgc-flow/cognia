@@ -3,7 +3,7 @@
 import json
 from hashlib import sha256
 from io import BytesIO
-from typing import Callable
+from typing import BinaryIO, Callable, ContextManager, Protocol
 from uuid import uuid4
 
 from cognia.contracts.cks import RESULT_VERSION, validate_request, validate_result
@@ -14,15 +14,22 @@ from cognia.contracts.ports import (
     IdempotencyConflict,
     NotFound,
     RawStorePort,
+    RefV1,
     SourceOrigin,
     StoredResult,
 )
 
 
+class CaptureRawStore(RawStorePort, Protocol):
+    def stage_capture(
+        self, ctx: CaptureContext, sha256: str, stream: BinaryIO, size: int,
+    ) -> ContextManager[RefV1]: ...
+
+
 class Capture:
     def __init__(
         self,
-        raw_store: RawStorePort,
+        raw_store: CaptureRawStore,
         authority: AuthorityPort,
         read_registered: Callable[[CaptureContext, str, str, int], bytes],
     ):
@@ -42,15 +49,22 @@ class Capture:
             "usage": {"wall_ms": 0, "tokens_measured": None},
             "error": None,
         }
-        if (ctx.namespace != request["namespace"] or not ctx.effective_scope_ids
-                or not set(ctx.effective_scope_ids).issubset(request["scope_ids"])):
+        scope_ids = set(request["scope_ids"])
+        if (ctx.namespace != request["namespace"] or not scope_ids
+                or not scope_ids.issubset(ctx.effective_scope_ids)):
             return self._failed(result, "DENIED", "Capture scope is unavailable.")
 
         payload = request["payload"]
         key = request["idempotency_key"]
         scope = (ctx.actor_ref, ctx.namespace, "capture")
         # Correlation IDs, deadlines and budgets can change during transport retries.
-        encoded = json.dumps([sorted(set(ctx.effective_scope_ids)), payload], sort_keys=True, ensure_ascii=True)
+        requested_scopes = sorted(scope_ids)
+        effective_scopes = sorted(set(ctx.effective_scope_ids))
+        digest_parts = [requested_scopes, payload]
+        # Preserve existing receipts when the requested and effective scope sets coincide.
+        if requested_scopes != effective_scopes:
+            digest_parts.append(effective_scopes)
+        encoded = json.dumps(digest_parts, sort_keys=True, ensure_ascii=True)
         digest = sha256(encoded.encode("ascii")).hexdigest()
 
         try:
@@ -71,8 +85,10 @@ class Capture:
             if len(raw) > max_bytes:
                 return self._failed(result, "BUDGET_EXHAUSTED", "Source exceeds the byte budget.")
 
-            raw_ref = self.raw_store.put(ctx, sha256(raw).hexdigest(), BytesIO(raw), len(raw))
-            with self.authority.unit_of_work(ctx) as unit:
+            with (
+                self.raw_store.stage_capture(ctx, sha256(raw).hexdigest(), BytesIO(raw), len(raw)) as raw_ref,
+                self.authority.unit_of_work(ctx) as unit,
+            ):
                 stored = unit.lookup_idempotency(scope, key)
                 if stored is not None:
                     return self._replay(stored, digest)

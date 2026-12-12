@@ -74,6 +74,15 @@ def test_mfx01_at01_deduplicates_bytes_and_preserves_origins_and_versions(captur
     assert _counts(database) == (2, 2, 3, 4, 3)
 
 
+def test_mfx01_rejects_scope_outside_effective_scopes(capture_files):
+    database, root, _ = capture_files
+    capture, _, ctx = _service(database, root)
+    request = {**_request(), "scope_ids": ["engineering", "other"]}
+
+    assert capture.execute(request, ctx)["error"]["code"] == "DENIED"
+    assert _counts(database) == (0, 0, 0, 0, 0)
+
+
 def test_mfx02_at26_resolves_captured_anchor_after_file_changes(capture_files):
     from cognia.contracts.ports import NotFound
     from cognia.domain.anchors import make_anchor, trace_anchor
@@ -141,6 +150,47 @@ def test_mfx15_x21_conflict_preserves_original_receipt(capture_files):
     validate_result("capture", conflict)
     with closing(sqlite3.connect(database)) as connection:
         assert json.loads(connection.execute("SELECT result_json FROM capture_receipt").fetchone()[0]) == original
+    assert _counts(database) == (1, 1, 1, 1, 1)
+
+
+def test_mfx15_same_key_different_scopes_conflicts(capture_files):
+    database, root, _ = capture_files
+    capture, _, ctx = _service(database, root)
+    ctx = replace(ctx, effective_scope_ids=("engineering", "other"))
+    request = {**_request(), "scope_ids": ["engineering", "other"]}
+
+    original = capture.execute(request, ctx)
+    assert original["status"] == "ACCEPTED"
+    equivalent = {**request, "scope_ids": ["other", "engineering", "engineering"]}
+    replay = capture.execute(equivalent, ctx)
+    assert replay["data"] == original["data"]
+    assert replay["warnings"][0]["code"] == "IDEMPOTENT_REPLAY"
+
+    conflict = capture.execute(_request(), ctx)
+    assert conflict["error"]["code"] == "CONFLICT"
+    assert capture.execute(request, ctx)["data"] == original["data"]
+    assert _counts(database) == (1, 1, 1, 1, 1)
+
+
+def test_mfx15_x21_conflicting_concurrent_retry_leaves_no_unreferenced_raw_object(capture_files):
+    from cognia.domain.capture import Capture
+
+    database, root, _ = capture_files
+    (root / "b.md").write_bytes(b"different bytes")
+    capture, store, ctx = _service(database, root)
+    both_passed_receipt_lookup = Barrier(2, timeout=10)
+
+    def read(ctx, root_id, path, limit):
+        both_passed_receipt_lookup.wait()
+        return capture.read_registered(ctx, root_id, path, limit)
+
+    concurrent_capture = Capture(store, store, read)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda request: concurrent_capture.execute(request, ctx),
+                                    [_request(), _request("b.md")]))
+    accepted, rejected = sorted(results, key=lambda result: result["status"])
+    assert accepted["status"] == "ACCEPTED"
+    assert rejected["error"]["code"] == "CONFLICT"
     assert _counts(database) == (1, 1, 1, 1, 1)
 
 
