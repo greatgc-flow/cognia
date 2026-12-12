@@ -1,0 +1,32 @@
+# Windows x64 release candidates. Fill both TODO fields from independently verified assets.
+[[release]]
+tag = "b7000"
+variant = "cpu"
+asset = "llama-b7000-bin-win-cpu-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-cpu-x64.zip"
+size = "TODO"
+sha256 = "TODO"
+
+[[release]]
+tag = "b7000"
+variant = "cuda12"
+asset = "llama-b7000-bin-win-cuda-12.4-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-cuda-12.4-x64.zip"
+size = "TODO"
+sha256 = "TODO"
+
+[[release]]
+tag = "b7000"
+variant = "cuda13"
+asset = "llama-b7000-bin-win-cuda-13.0-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-cuda-13.0-x64.zip"
+size = "TODO"
+sha256 = "TODO"
+
+[[release]]
+tag = "b7000"
+variant = "vulkan"
+asset = "llama-b7000-bin-win-vulkan-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-vulkan-x64.zip"
+size = "TODO"
+sha256 = "TODO"
