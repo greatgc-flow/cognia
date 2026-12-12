@@ -2,28 +2,34 @@
 
 ## Now
 
-W0: freeze lab contracts (Q0 families) and CKS contract candidates; then Q1/Q2a/Q3a and W1-A/W2-A lanes in parallel.
+Collect in-flight lane results, review, merge into `dev`; then QW1 live wiring (real llama.cpp + small model -> install -> chat WebUI).
 
 ## State (max 5 lines)
 
-- 2026-12-12: package verified (SHA256SUMS 13/13 OK; `verify_package.py` 12/12 PASS on Windows, CPython 3.15.2, jsonschema 4.26.0).
-- Q0 approved; G0 M-O01/M-O05 approved; bounded risks recorded in `docs/DECISIONS.md`.
-- Product code: none yet. UI01–24, MFX, G1–G4: NOT_RUN.
-- Branches: `main` (docs only). Code branches: `feat/lab` (QW1/QW2), `feat/core` (W0–W8).
+- `dev`: lab contracts lab/1 + B3 (job store, admission, host probe) merged; 64 tests pass. `main`: docs only.
+- In flight (worktrees `.worktrees/<lane>`, local branches `lane/<lane>`): B1 artifacts (cx batch `cognia-q1-w1`), B2 engines (same batch), D1 web/app/CLI (Claude sonnet), A1 CKS W0 contracts (Claude opus), C1 datasets fix (cx stream `cognia-fix-c1`; review cx: changes_required, 7 major).
+- Peer outputs: `D:/Engram2/workspace/_pkg/briefs/*.out.md`, logs `*.log`, batch receipt `batch1.receipt.json`; deferred minors `followups.md`. Recover lost asks: `peerhub diag running`, `peerhub result ID --full`.
+- Known: cx read-only sandbox could not run `.venv` python (pytest NOT_RUN in its review); check whether writable asks can. PACE rule: cc < ag, cx (cx implements and reviews Claude code; ag reviews cx code; no new Claude subagents).
+- NOT_RUN: UI01-24 (except contract/unit parts), MFX all, G1-G4, real model/download, browser smoke.
 
 ## Lanes
 
-| Lane | Current task | Branch | Status |
-|---|---|---|---|
-| A authority | W1-A after W0 freeze | feat/core | waiting on W0 |
-| B runtime | Q1 artifact/runtime foundation | feat/lab | starting |
-| C compiler/eval | Q2a dataset/oracle prep | feat/lab | starting |
-| D surfaces | Q3a install + playground WebUI (fakes first) | feat/lab | starting |
+| Lane | Task | Status |
+|---|---|---|
+| A | W0-A CKS contract candidate (A1) -> lead approval -> W1-A MFX01,02,14,15 | in flight |
+| B | Q1 B1 artifacts, B2 engines; B3 merged | in flight |
+| C | Q2a C1 datasets (fixing review findings) -> Q2b comparative smoke | in flight |
+| D | Q3a D1 facade/WebUI/CLI (fakes) -> real wiring `build_service` | in flight |
 
-## Resume
+## Next actions
 
-See the resume line at the end of the latest session entry below.
+1. Per lane result: commit in its worktree, cross-family review (`peerhub ask ag|cx --class review`, brief template in `_pkg/briefs/rev-*.md`), fix via cx, merge `lane/*` into `dev`, run full tests, push `dev`.
+2. Rebase open worktrees on `dev` so peers see updated `AGENTS.md` (discipline + onboarding).
+3. Lead approves A1 decisions in `docs/DECISIONS.md`, then dispatch W1-A/W2-A to cx.
+4. QW1 live: pin llama.cpp release (fill `runtimes.toml` size/sha256 from a verified download), install a small GGUF (e.g. Qwen3-1.7B GGUF), chat via WebUI; record evidence.
 
 ## Session log
 
-- 2026-12-12 lead: baseline docs committed to main.
+- 2026-12-12 lead: baseline docs on main; approvals recorded; venv (.venv, Python 3.12.16, torch 2.11+cu128 CUDA OK); lab contracts frozen; 6 lanes dispatched; B3 merged; AGENTS.md gained owner file/document discipline and peer onboarding (GEMINI.md, CLAUDE.md pointers).
+
+Resume: `cd D:/Engram2/workspace/cognia` (branch dev) and read docs/HANDOFF.md Now/Next; check peers with `peerhub diag running`.
