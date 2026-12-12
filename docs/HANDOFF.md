@@ -2,15 +2,15 @@
 
 ## Now
 
-Collect the 6 in-flight cx asks below (each writes `_pkg/briefs/<name>.out.md` and `EXIT=` in `<name>.log`), commit/review/merge per lane, then QW1 live run.
+Resume: read `_pkg/briefs/qw1-live3.log` (QW1 live rerun after CUDA fix) and `_pkg/briefs/plan-astra-r2.out.md` (astra plan round 2) -> fable re-score (target >= 91) -> merge A1 -> QW1 -> W1-A into dev.
 
 ## State (max 5 lines)
 
-- `dev` 033b382+merges: lab/1, B3, B1 (ag approve), C1 (ag delta approve); 135 tests pass; pushed. `main`: docs only. jsonschema dep added (3a0af85). DTO-01..08 PROVISIONAL in DECISIONS.md.
-- In flight (cx): `fix-d1` (D1 15 review findings, worktree d1-web), `fix-b2` (B2 6 findings from ag, b2-engines), `rev-a1` (cx reviews A1 bbe9269, Claude-written), `qw1` (build_service real wiring + runtimes.toml b13171 pins, worktree qw1-wiring = dev+D1+B1+B2+C1 trial merge, 232 pass), `w1a` (W1-A capture MFX01/02/14/15 on lane/w1a-capture from A1). Stream `cognia-a1` is stale (killed duplicate; Claude subagent delivered A1).
-- llama.cpp b13171 Windows zips verified (sha256 == GitHub digest) in `_pkg/downloads/llamacpp-b13171/`; model for QW1: unsloth/Qwen3-1.7B-GGUF Q4_K_M. Host RTX 3060 12 GB, driver 610.88.
-- Env issues (owner decision; audit dispatch was blocked because it granted access to user config dirs): (1) ag read_file denied under gitignored `cognia/.worktrees/` -> reviews must inline diffs (`rev-*.inline.md`) or move worktrees outside the repo; (2) cx sandbox cannot start `.venv` python (base `_sys/env/python-versions/3.12/pbs-...` read-denied) -> cx tests NOT_RUN, lead re-runs; (3) `peerhub result` cannot find batch-* replies; (4) review briefs: ag = file read tool, cx = read-only shell.
-- NOT_RUN: UI01-24 (except unit parts), MFX all, G1-G4, real model/download/chat, browser smoke, DTO-07 app invariants.
+- `dev` 2026-12-13: D1 merged (6f27e30, ag delta: 1-14 fixed; hostile-card DOM browser test deferred NOT_RUN) and B2 merged (ag delta approve); 275 tests pass; pushed.
+- QW1 `lane/qw1-wiring` (dev merged in; ag review approve, 302 pass): durable AdmissionJobStore on SQLite; lead fixes after review: HF regional CDN `*.cdn.hf.co` allowlist (live run 1 failed on redirect), nvidia-smi 610 `CUDA UMD Version` parse + cuda13 runtime for any 13.x driver (cuda-13.5 build verified listing CUDA0 on driver 610.88/UMD 13.3). Live run 2 loaded on CPU (variant mis-select); live run 3 in flight. These two lead fixes are not yet reviewed (delta review cx or ag before merge).
+- A1 `lane/a1-cks-contracts` 6bd3e2b: 10 cx-review findings fixed (554 pass); ag delta: finding 1 (manifest) and 2 (vector lookup) verified false positives by lead (MANIFEST was excluded from the inlined diff; tests pass); finding 3 (AnchorV1_1 path-like ids) -> cx `fix-a1c` in flight. W1-A `lane/w1a-capture`: 3 ag findings fixed, ag delta approve, A1 6bd3e2b merged in, 572 pass; merge after A1.
+- Plan: astra `_pkg/plan/PLAN_DETAILED.md` r1 scored 76 by fable (`SCORE_fable_r1.md`; r1 backup `PLAN_DETAILED.r1.md`); r2 written by astra (stream cognia-plan-astra), not yet re-scored. Owner wants >= 91, then execute the plan in parallel waves.
+- Env: peerhub stream names must be unique per peer (reuse -> ask_stream_peer_mismatch); ag needs no-tools inline briefs; cx venv still broken (lead re-runs tests); worktree tests must not rely on the venv editable install (subprocess child imports dev src).
 
 ## Owner approvals (2026-12-12, valid while owner away ~8h)
 
@@ -31,10 +31,10 @@ Collect the 6 in-flight cx asks below (each writes `_pkg/briefs/<name>.out.md` a
 
 ## Next actions
 
-1. Per finished ask: lead re-runs the lane tests in the venv, commits in the worktree; fixes get delta re-review (ag for cx code via inline diff; cx for Claude code); merge `lane/*` into `dev` (`--no-ff`), full tests, push `dev`. Order: D1 -> B2 -> A1 -> QW1 (rebase/merge qw1-wiring onto new dev) -> W1-A.
-2. QW1 live: run the `live` tests from qw1-wiring (runtime from local zips, model install, one chat turn, tok/s >= 20 GPU); record evidence here.
-3. Then dispatch W2-A (B, needs W0-A + Q1) and Q2b (C comparative smoke) to cx.
-4. Owner: confirm PROVISIONAL DTO-01..08; decide env fixes above.
+1. QW1 live: if `qw1-live3.log` passes, record tok/s evidence here; get a delta review of the two lead fixes (CDN allowlist 'B1: allow HF regional CDN', CUDA UMD parse) then merge A1 (after `fix-a1c` + lead re-run) -> QW1 -> W1-A into dev (`--no-ff`), full suite, push.
+2. Plan: fable re-scores r2 with the same rubric (write `SCORE_fable_r2.md`); < 91 -> one more astra round with the audit inline; still < 91 -> escalate to owner.
+3. Execute the >= 91 plan: dispatch the first wave briefs to cx (unique streams), reviews ag first (no-tools inline diffs), cc fallback.
+4. Owner: confirm PROVISIONAL DTO-01..08 (+ A1 freeze entries proposed in `.worktrees/a1-cks-contracts/VERDICT.md`); decide env fixes; Playwright (browser harness) dep for UI DOM tests.
 
 ## Session log
 
