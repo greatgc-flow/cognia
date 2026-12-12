@@ -330,18 +330,23 @@ def test_ui04_runtime_install_rejects_invalid_input_without_publication(tmp_path
 
 
 def test_runtime_manifest_variant_selection():
-    from cognia.lab.engines.llamacpp_dist import read_manifest, select_release
+    from cognia.lab.engines.runtime_bundle import read_bundles, select_bundle
 
     def gpu(backend):
         return GpuInfo(index=0, name="fixture", backend=backend, vram_total_bytes=2048, vram_free_bytes=1024)
 
-    releases = read_manifest()
-    assert set(releases) == {"cpu", "cuda12", "cuda13", "vulkan"}
-    assert select_release(host(), releases).variant == "cpu"
-    assert select_release(host(gpus=(gpu("vulkan"),)), releases).variant == "vulkan"
-    assert select_release(host(gpus=(gpu("cuda"),)), releases).variant == "cuda12"
-    cuda13 = host(gpus=(gpu("cuda"),)).model_copy(update={"engines": {"cuda": "13.0"}})
-    assert select_release(cuda13, releases).variant == "cuda13"
+    bundles = read_bundles()
+    assert set(bundles) == {"cpu", "cuda13", "vulkan"}
+    assert {bundle.release.tag for bundle in bundles.values()} == {"b13171"}
+    assert select_bundle(host(), bundles).release.variant == "cpu"
+    assert select_bundle(host(gpus=(gpu("vulkan"),)), bundles).release.variant == "vulkan"
+
+    cuda_host = host(gpus=(gpu("cuda"),))
+    assert select_bundle(cuda_host, bundles).release.variant == "cpu"
+    cuda12 = cuda_host.model_copy(update={"engines": {"cuda": "12.8"}})
+    assert select_bundle(cuda12, bundles).release.variant == "cpu"
+    cuda13 = cuda_host.model_copy(update={"engines": {"cuda": "13.5"}})
+    assert select_bundle(cuda13, bundles).release.variant == "cuda13"
 
 
 def test_ui18_transformers_refuses_bin_only_and_unregistered_shards(tmp_path):

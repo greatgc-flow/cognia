@@ -1,32 +1,29 @@
-# Windows x64 release candidates. Fill both TODO fields from independently verified assets.
+# Official Windows x64 assets, pinned from lead-verified downloads.
 [[release]]
-tag = "b7000"
+tag = "b13171"
 variant = "cpu"
-asset = "llama-b7000-bin-win-cpu-x64.zip"
-url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-cpu-x64.zip"
-size = "TODO"
-sha256 = "TODO"
+asset = "llama-b13171-bin-win-cpu-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cpu-x64.zip"
+size = 25741203
+sha256 = "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef"
 
 [[release]]
-tag = "b7000"
-variant = "cuda12"
-asset = "llama-b7000-bin-win-cuda-12.4-x64.zip"
-url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-cuda-12.4-x64.zip"
-size = "TODO"
-sha256 = "TODO"
-
-[[release]]
-tag = "b7000"
+tag = "b13171"
 variant = "cuda13"
-asset = "llama-b7000-bin-win-cuda-13.0-x64.zip"
-url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-cuda-13.0-x64.zip"
-size = "TODO"
-sha256 = "TODO"
+asset = "llama-b13171-bin-win-cuda-13.5-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-13.5-x64.zip"
+size = 236039904
+sha256 = "a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a"
 
 [[release]]
-tag = "b7000"
+tag = "b13171"
 variant = "vulkan"
-asset = "llama-b7000-bin-win-vulkan-x64.zip"
-url = "https://github.com/ggml-org/llama.cpp/releases/download/b7000/llama-b7000-bin-win-vulkan-x64.zip"
-size = "TODO"
-sha256 = "TODO"
+asset = "llama-b13171-bin-win-vulkan-x64.zip"
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-vulkan-x64.zip"
+size = 39010051
+sha256 = "71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd"
+
+[cuda13_dll]
+asset = "cudart-llama-bin-win-cuda-13.5-x64.zip"
+size = 426314199
+sha256 = "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"

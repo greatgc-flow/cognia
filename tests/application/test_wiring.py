@@ -1,0 +1,161 @@
+import hashlib
+import io
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from cognia.application.models import PlanSelection
+from cognia.contracts.lab import (
+    ChatMessage, GenerateEvent, GpuInfo, HostCapabilities, JobState, LabError, LoadedModel, PinnedRepo, PlannedFile,
+)
+from cognia.lab.engines.llamacpp_dist import RuntimeRelease
+
+
+def archive(**members):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as zipped:
+        for name, content in members.items():
+            zipped.writestr(name, content)
+    return data.getvalue()
+
+
+def test_qw1_runtime_bundle_verifies_local_archives_and_survives_restart(tmp_path):
+    from cognia.lab.engines.runtime_bundle import RuntimeBundle, RuntimeSource
+
+    root = tmp_path / "data"
+    root.mkdir()
+    source_dir = tmp_path / "zips"
+    source_dir.mkdir()
+    base = "https://github.com/ggml-org/llama.cpp/releases/download/b1/"
+    main = archive(**{"llama-server.exe": b"server"})
+    dll = archive(**{"cudart64_13.dll": b"cuda"})
+    main_name, dll_name = "llama-main.zip", "cudart-llama-test.zip"
+    (source_dir / main_name).write_bytes(main)
+    (source_dir / dll_name).write_bytes(b"corrupt")
+    release = RuntimeRelease("b1", main_name, base + main_name, len(main), hashlib.sha256(main).hexdigest(), "cuda13")
+    bundle = RuntimeBundle(release, dll_name, len(dll), hashlib.sha256(dll).hexdigest())
+    source = RuntimeSource(bundle, source_dir)
+    host = capabilities()
+
+    with pytest.raises(LabError, match="INTEGRITY_FAILED"):
+        bundle.install(root, source, host)
+    assert bundle.installed(root) is None
+
+    (source_dir / dll_name).write_bytes(dll)
+    executable = bundle.install(root, source, host)
+    assert executable.read_bytes() == b"server"
+    assert executable.with_name("cudart64_13.dll").read_bytes() == b"cuda"
+    assert bundle.installed(root) == executable
+
+
+def capabilities(**updates):
+    host = HostCapabilities(os="Windows 11", python="3.12", cpu_logical=8,
+                            ram_total_bytes=16 << 30, ram_free_bytes=12 << 30,
+                            disk_free_bytes=16 << 30)
+    return host.model_copy(update=updates)
+
+
+def test_qw1_install_pinned_gguf_through_real_store(tmp_path, monkeypatch):
+    from cognia.application import wiring
+
+    gguf = b"GGUF fixture"
+    name = "Qwen3-1.7B-Q4_K_M.gguf"
+    commit = "a" * 40
+
+    class Catalog:
+        def resolve(self, ref):
+            assert ref.revision in {"main", commit}
+            return PinnedRepo(kind="model", repo_id=ref.repo_id, commit=commit)
+
+        def list_files(self, repo):
+            assert repo.commit == commit
+            return [
+                PlannedFile(path=name, size=len(gguf), sha256=hashlib.sha256(gguf).hexdigest(),
+                            digest_source="upstream"),
+                PlannedFile(path="README.md", size=4, digest_source="none"),
+            ]
+
+        def card(self, repo):
+            return {"license": "apache-2.0"}
+
+    class Fetcher:
+        def fetch(self, repo, path, dest, expected, cancel):
+            assert repo.commit == commit and path == name
+            assert not cancel.cancelled()
+            Path(dest).write_bytes(gguf)
+
+    class Host:
+        def __init__(self, root):
+            pass
+
+        def probe(self):
+            return capabilities()
+
+    monkeypatch.setattr(wiring, "HfHubCatalog", Catalog)
+    monkeypatch.setattr(wiring, "HttpsFetcher", Fetcher)
+    monkeypatch.setattr(wiring, "SystemHostProbe", Host)
+    service = wiring.build_service(tmp_path)
+    engine = service.engines.get("llama.cpp")
+    assert engine is not None
+    monkeypatch.setattr(engine, "version", lambda: "b13171")
+    monkeypatch.setattr(engine, "load", lambda profile, artifact: LoadedModel(
+        handle="fixture", profile_id=profile.profile_id, engine="llama.cpp", device="cpu"))
+    monkeypatch.setattr(engine, "generate", lambda model, messages, params, cancel: iter([
+        GenerateEvent(seq=0, type="delta", text="Fixture reply"),
+        GenerateEvent(seq=1, type="done"),
+    ]))
+    monkeypatch.setattr(engine, "unload", lambda model: None)
+    try:
+        plan = service.plan("https://huggingface.co/unsloth/Qwen3-1.7B-GGUF",
+                            PlanSelection(files=(name,)))
+        assert plan.repo.commit == commit and [file.path for file in plan.files] == [name]
+        assert plan.license == "apache-2.0"
+        receipt = service.install(plan, plan.plan_digest, "qw1-fake")
+        result = service.wait(receipt.job_id)
+        assert result.state == JobState.SUCCEEDED, result.error
+        [entry] = service.list_models()
+        assert entry.artifact.artifact_id == result.result_ref
+        assert (Path(entry.artifact.local_dir) / name).read_bytes() == gguf
+        assert service.plan("unsloth/Qwen3-1.7B-GGUF").cached_bytes == len(gguf)
+        profile = service.load_default(entry.artifact.artifact_id)
+        chat = service.start_chat(profile.profile_id, [ChatMessage(role="user", content="Hello")], None)
+        events = list(service.chat_events(chat.job_id, timeout=5))
+        assert [(event.type, event.text) for event in events] == [("delta", "Fixture reply"), ("done", "")]
+        assert service.wait(chat.job_id).state == JobState.SUCCEEDED
+        assert not service.store.resources(chat.job_id).gpu_exclusive
+    finally:
+        service.wait_idle()
+        service.unload()
+        service.store.close()
+
+
+def test_qw1_serve_entry_point_uses_real_factory(monkeypatch, tmp_path):
+    from cognia.cli import main
+
+    service = object()
+    calls = []
+    builds = []
+
+    def build(root, **kwargs):
+        builds.append((root, kwargs))
+        return service
+
+    monkeypatch.setattr(main, "build_service", build)
+    monkeypatch.setattr(main, "serve", lambda svc, **kwargs: calls.append((svc, kwargs)))
+    assert main.main(["--data-root", str(tmp_path), "serve", "--no-browser"]) == 0
+    assert calls == [(service, {"port": 8765, "open_browser": False})]
+    assert main.main(["--data-root", str(tmp_path), "serve", "--no-browser", "--install-runtime",
+                      "--runtime-archives", str(tmp_path)]) == 0
+    assert builds == [(tmp_path, {}), (tmp_path, {"install_llama": True, "runtime_archives": tmp_path})]
+
+
+def test_qw1_manifest_selects_only_supported_gpu_runtime():
+    from cognia.lab.engines.runtime_bundle import read_bundles, select_bundle
+
+    bundles = read_bundles()
+    assert set(bundles) == {"cpu", "cuda13", "vulkan"}
+    assert bundles["cuda13"].dll_size == 426314199
+    gpu = GpuInfo(index=0, name="fixture", backend="cuda", vram_total_bytes=12 << 30, vram_free_bytes=11 << 30)
+    assert select_bundle(capabilities(gpus=(gpu,), engines={"cuda": "13.5"}), bundles).release.variant == "cuda13"
+    assert select_bundle(capabilities(gpus=(gpu,), engines={"cuda": "12.8"}), bundles).release.variant == "cpu"

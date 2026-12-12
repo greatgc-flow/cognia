@@ -8,14 +8,9 @@ import sys
 from pathlib import Path
 
 from cognia.application.lab_service import LabService
+from cognia.application.wiring import build_service
 from cognia.contracts.lab import LabError
 from cognia.web.server import serve
-
-
-def build_service(data_root: Path) -> LabService:
-    """TODO(lead): wire real adapters (HF catalog, artifact registry, SQLite job store, engines, host probe)
-    after the lane merges. Until then only `--fake` works."""
-    raise NotImplementedError("real adapters are not wired yet; use --fake")
 
 
 def _service(args) -> LabService:
@@ -23,6 +18,8 @@ def _service(args) -> LabService:
     if args.fake:
         from cognia.testing.fakes import build_fake_service
         return build_fake_service(root)
+    if getattr(args, "install_runtime", False):
+        return build_service(root, install_llama=True, runtime_archives=args.runtime_archives)
     return build_service(root)
 
 
@@ -85,9 +82,11 @@ def make_parser() -> argparse.ArgumentParser:
     i.add_argument("ref")
     i.add_argument("--json", action="store_true")
     add("jobs", _cmd_jobs, help="list jobs")
-    w = add("web", _cmd_web, help="start the local WebUI (127.0.0.1 only)")
+    w = add("serve", _cmd_web, aliases=["web"], help="start the local WebUI (127.0.0.1 only)")
     w.add_argument("--port", type=int, default=8765)
     w.add_argument("--no-browser", action="store_true")
+    w.add_argument("--install-runtime", action="store_true", help="install the pinned llama.cpp runtime before serving")
+    w.add_argument("--runtime-archives", type=Path, help="read pinned ZIPs from this directory with --install-runtime")
     return p
 
 
@@ -95,10 +94,6 @@ def main(argv: list[str] | None = None) -> int:
     args = make_parser().parse_args(argv)
     try:
         svc = _service(args)
-    except NotImplementedError:
-        print("error: real adapters are not wired yet; pass --fake to use the deterministic fakes.", file=sys.stderr)
-        return 2
-    try:
         return args.fn(svc, args)
     except LabError as e:
         i = e.info
