@@ -1,11 +1,16 @@
 from contextlib import closing
-from dataclasses import fields
-from datetime import datetime
+from dataclasses import FrozenInstanceError, fields
+from datetime import UTC, datetime, timedelta, timezone
 from importlib import import_module
 import json
+import os
 from pathlib import Path
 import runpy
+import shutil
 import sqlite3
+import subprocess
+import sys
+import tomllib
 from zipfile import ZipFile
 
 import pytest
@@ -57,6 +62,25 @@ def test_ports_lease():
     )
 
 
+@pytest.mark.parametrize("field", ["expires_utc", "deadline_utc"])
+@pytest.mark.parametrize(
+    "tz", [None, timezone(timedelta(hours=9))], ids=["naive", "offset-plus-09"]
+)
+def test_ports_lease_rejects_non_utc_timestamps(field, tz):
+    utc = datetime(2026, 1, 1, tzinfo=UTC)
+    timestamps = {"expires_utc": utc, "deadline_utc": utc}
+    timestamps[field] = utc.replace(tzinfo=tz)
+    with pytest.raises(ValueError):
+        ports.Lease("task", 1, 1, **timestamps)
+
+
+def test_ports_lease_rejects_mutation():
+    utc = datetime(2026, 1, 1, tzinfo=UTC)
+    lease = ports.Lease("task", 1, 1, utc, utc)
+    with pytest.raises(FrozenInstanceError):
+        setattr(lease, "fence", 2)
+
+
 def test_ports_capture():
     missing = [
         name for name in (
@@ -100,6 +124,40 @@ def test_ports_wheel_installed_resource(tmp_path, monkeypatch):
     loader = runpy.run_path(str(package / "cks.py"))
     contracts = loader["Contracts"](package / "cks" / "v1")
     assert contracts.index == cks.default().index
+
+
+def test_ports_wheel_layout_loads_default_contract_index(tmp_path):
+    with (ROOT / "pyproject.toml").open("rb") as config:
+        force_include = tomllib.load(config)["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    layout = tmp_path / "site-packages"
+    shutil.copytree(ROOT / "src" / "cognia", layout / "cognia")
+    for source, target in force_include.items():
+        source_path = ROOT / source
+        target_path = layout / target
+        if source_path.is_dir():
+            shutil.copytree(source_path, target_path, dirs_exist_ok=True)
+        else:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_path, target_path)
+
+    result = subprocess.run(
+        [
+            str(Path(sys.executable).absolute()),
+            "-c",
+            "from pathlib import Path\n"
+            "import sys\n"
+            "import cognia\n"
+            "from cognia.contracts import cks\n"
+            "assert Path(cognia.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve())\n"
+            "assert cks.default().index['error_codes']\n",
+            str(layout),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(layout)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_ports_w1a_upgrade_fixture(tmp_path):

@@ -48,7 +48,11 @@ class ContractViolation(ValueError):
 
 
 def default_root() -> Path:
-    return Path(__file__).resolve().parents[3] / "contracts" / "cks" / "v1"
+    module_path = Path(__file__).resolve()
+    packaged_root = module_path.parent / "cks" / "v1"
+    if packaged_root.exists():
+        return packaged_root
+    return module_path.parents[3] / "contracts" / "cks" / "v1"
 
 
 def _ecma_pattern(pattern: str) -> str:

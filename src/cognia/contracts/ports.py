@@ -1,7 +1,7 @@
 """CKS capture, workflow and lease ports shared by the core lanes."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import BinaryIO, ContextManager, Protocol, TypedDict
 
 
@@ -115,8 +115,9 @@ class Lease:
     deadline_utc: datetime
 
     def __post_init__(self) -> None:
-        if self.expires_utc.utcoffset() is None or self.deadline_utc.utcoffset() is None:
-            raise ValueError("Lease expiry and deadline must be timezone-aware.")
+        zero_offset = timedelta(0)
+        if self.expires_utc.utcoffset() != zero_offset or self.deadline_utc.utcoffset() != zero_offset:
+            raise ValueError("Lease expiry and deadline must have a UTC offset of zero.")
 
 
 class LeaseGuardPort(Protocol):
