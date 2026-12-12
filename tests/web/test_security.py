@@ -111,6 +111,7 @@ def test_ui13_validation_errors_do_not_echo_input_or_traceback(api):
 def test_ui13_oversized_body_rejected(api):
     r = api.client.post("/api/inspect", content=b"{" + b" " * (2 << 20) + b"}", headers={**api.h, "Content-Type": "application/json"})
     assert r.status_code == 413
+    assert r.headers["Content-Security-Policy"] and r.headers["X-Frame-Options"] == "DENY"
 
 
 def test_ui13_finding_10_oversized_body_rejected_without_content_length(api, monkeypatch):

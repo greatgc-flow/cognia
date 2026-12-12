@@ -84,6 +84,16 @@ def _ok(data) -> JSONResponse:
     return JSONResponse(redact_json(data))
 
 
+def _secure(resp: Response) -> Response:
+    resp.headers["Content-Security-Policy"] = CSP
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 class _LimitBody:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -98,12 +108,12 @@ class _LimitBody:
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
-                await _error("BAD_REQUEST", "request", "Incomplete request body.")(scope, receive, send)
+                await _secure(_error("BAD_REQUEST", "request", "Incomplete request body."))(scope, receive, send)
                 return
             chunk = message.get("body", b"")
             size += len(chunk)
             if size > MAX_BODY:
-                await _error("BAD_REQUEST", "request", "Request body too large.", 413)(scope, receive, send)
+                await _secure(_error("BAD_REQUEST", "request", "Request body too large.", 413))(scope, receive, send)
                 return
             if chunk:
                 chunks.append(chunk)
@@ -134,14 +144,7 @@ def create_app(service: LabService, *, session_token: str, port: int | None = No
             return False
         return 0 < int(p) <= 65535 and (port is None or int(p) == port)
 
-    def headers(resp: Response) -> Response:
-        resp.headers["Content-Security-Policy"] = CSP
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["X-Frame-Options"] = "DENY"
-        resp.headers["Referrer-Policy"] = "no-referrer"
-        resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
+    headers = _secure
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
