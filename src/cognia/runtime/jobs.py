@@ -61,6 +61,10 @@ def _fail(code: str, message: str, *, retryable: bool = False, stage: str = "job
     return cls(ErrorInfo(code=code, stage=stage, retryable=retryable, message=message))
 
 
+def _submission_digest(kind: JobKind, request: dict, resources: ResourceRequest) -> str:
+    return canonical_digest({"kind": kind.value, "request": request, "resources": resources.model_dump(mode="json")})
+
+
 class SQLiteJobStore:
     def __init__(self, path: str | Path):
         self._path = str(path)
@@ -142,6 +146,10 @@ class SQLiteJobStore:
         return r
 
     @staticmethod
+    def _row_by_key(c: sqlite3.Connection, idempotency_key: str) -> sqlite3.Row | None:
+        return c.execute("SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+
+    @staticmethod
     def _apply(c: sqlite3.Connection, job_id: str, **cols) -> None:
         """Update columns, bump seq, stamp updated_at and append the event (same transaction)."""
         now = _now()
@@ -173,14 +181,45 @@ class SQLiteJobStore:
 
     # -- JobStore port -------------------------------------------------------------------
     def submit(self, kind: JobKind, idempotency_key: str, request: dict, resources: ResourceRequest) -> JobReceipt:
-        digest = canonical_digest({"kind": kind.value, "request": request, "resources": resources.model_dump(mode="json")})
+        digest = _submission_digest(kind, request, resources)
         with self._tx() as c:
-            r = c.execute("SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+            r = self._row_by_key(c, idempotency_key)
             if r is not None:
                 if r["request_digest"] != digest or r["retry_of"] is not None:
                     raise _fail("CONFLICT", "idempotency key already used with a different request")
                 return self._receipt(r)
             job_id = self._insert(c, kind=kind, key=idempotency_key, request=request, resources=resources, digest=digest)
+            return self._receipt(self._row(c, job_id))
+
+    def find_by_key(self, idempotency_key: str) -> JobReceipt | None:
+        row = self._row_by_key(self._conn(), idempotency_key)
+        return self._receipt(row) if row is not None else None
+
+    def submit_download(self, idempotency_key: str, request: dict, *,
+                        disk_bytes: int, disk_budget: int) -> JobReceipt:
+        kind = JobKind.DOWNLOAD
+        with self._tx() as c:
+            row = self._row_by_key(c, idempotency_key)
+            if row is not None:
+                stored_request = json.loads(row["request_json"])
+                if row["kind"] != kind.value or stored_request != json.loads(json.dumps(request)):
+                    raise LabError(ErrorInfo(code="CONFLICT", stage="submit", retryable=False,
+                                             message="Idempotency key reused with a different request.",
+                                             action="Use a new idempotency key."))
+                return self._receipt(row)
+
+            # Persisted resources reserve space until the same row becomes terminal or interrupted.
+            active = c.execute(
+                "SELECT resources_json FROM jobs WHERE state IN ('PLANNED','QUEUED','RUNNING','CANCEL_REQUESTED')"
+            )
+            reserved = sum(ResourceRequest.model_validate_json(row["resources_json"]).disk_bytes for row in active)
+            if reserved + disk_bytes > disk_budget:
+                raise LabError(ErrorInfo(code="INSUFFICIENT_DISK", stage="install", retryable=False,
+                                         message="Not enough unreserved disk space.",
+                                         action="Free disk space or choose a smaller variant."))
+            resources = ResourceRequest(disk_bytes=disk_bytes, network=True)
+            job_id = self._insert(c, kind=kind, key=idempotency_key, request=request, resources=resources,
+                                  digest=_submission_digest(kind, request, resources))
             return self._receipt(self._row(c, job_id))
 
     def get(self, job_id: str) -> JobReceipt:
@@ -280,7 +319,7 @@ class SQLiteJobStore:
     def retry(self, job_id: str, idempotency_key: str) -> JobReceipt:
         with self._tx() as c:
             r = self._row(c, job_id)
-            existing = c.execute("SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+            existing = self._row_by_key(c, idempotency_key)
             if existing is not None:
                 if existing["retry_of"] != job_id:
                     raise _fail("CONFLICT", "idempotency key already used by another request")

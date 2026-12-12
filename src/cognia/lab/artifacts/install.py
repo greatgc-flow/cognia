@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+import re
 import hashlib
 from http.client import HTTPException
 import json
@@ -28,6 +29,12 @@ _CDN_HOSTS = frozenset({
     "cdn-lfs-eu-1.hf.co", "cas-bridge.xethub.hf.co",
 })
 _INDEX_LIMIT = 16 << 20
+_REGIONAL_CDN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.cdn\.hf\.co")
+
+
+def _approved_host(netloc: str) -> bool:
+    """Exact Hub/CDN hosts, or a bare regional HF CDN host (no userinfo or port)."""
+    return netloc in HUB_HOSTS | _CDN_HOSTS or _REGIONAL_CDN.fullmatch(netloc) is not None
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -62,8 +69,9 @@ class HttpsFetcher:
         for _ in range(6):
             check_cancelled(cancel)
             parts = urlsplit(url)
-            host = parts.netloc.lower()
-            if parts.scheme != "https" or host not in HUB_HOSTS | _CDN_HOSTS or parts.fragment:
+            # ASCII check before lowercasing: Unicode case mapping can yield ASCII letters (e.g. U+212A -> "k").
+            host = parts.netloc.lower() if parts.netloc.isascii() else ""
+            if parts.scheme != "https" or not _approved_host(host) or parts.fragment:
                 raise error("UPSTREAM_ERROR", "acquire", "The Hub redirected to an unapproved origin.")
             headers = {"Accept-Encoding": "identity"}
             if host == "huggingface.co" and token:

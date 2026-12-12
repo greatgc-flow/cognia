@@ -302,7 +302,13 @@ def test_ui04_https_resume_and_strip_credentials_on_redirect(setup, data_parent,
     assert [request.get_header("Range") for request in requests] == ["bytes=2-", "bytes=2-"]
 
 
-def test_ui04_https_rejects_unapproved_redirect(setup, data_parent, monkeypatch):
+@pytest.mark.parametrize("location", [
+    "https://outside.invalid/weights", "http://us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co./weights",
+    "https://user@us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co:8443/weights",
+    "https://cdn.hf.co.evil.invalid/weights", "https://evilcdn.hf.co/weights", "https://us.aws.cdn.hf.\u212ao/weights",
+    "https://\u212a.cdn.hf.co/weights",  # U+212A lowercases to ASCII "k": isolates the ASCII guard
+])
+def test_ui04_https_rejects_unapproved_redirect(setup, data_parent, monkeypatch, location):
     from io import BytesIO
     from urllib.error import HTTPError
 
@@ -316,7 +322,7 @@ def test_ui04_https_rejects_unapproved_redirect(setup, data_parent, monkeypatch)
 
     def open_request(request, *, timeout):
         requests.append(request)
-        raise HTTPError(request.full_url, 302, "redirect", {"Location": "https://outside.invalid/weights"}, BytesIO())
+        raise HTTPError(request.full_url, 302, "redirect", {"Location": location}, BytesIO())
 
     monkeypatch.setattr(fetcher._opener, "open", open_request)
     file = plan.files[0]
@@ -348,3 +354,15 @@ def test_ui02_catalog_blocks_external_pagination_before_sdk_follows_it(monkeypat
     monkeypatch.setattr(hub, "get_session", lambda: client, raising=False)
     with pytest.raises(LabError, match="UPSTREAM_ERROR"):
         hub.HfHubCatalog().list_files(PinnedRepo(kind="model", repo_id="owner/model", commit=COMMIT))
+
+
+@pytest.mark.parametrize("host,ok", [
+    ("huggingface.co", True), ("cas-bridge.xethub.hf.co", True),
+    ("us.aws.cdn.hf.co", True), ("eu.aws.cdn.hf.co", True),
+    ("cdn.hf.co.evil.invalid", False), ("evilcdn.hf.co", False), ("cdn.hf.co", False),
+    ("user@us.aws.cdn.hf.co", False), ("us.aws.cdn.hf.co:8443", False), ("outside.invalid", False),
+])
+def test_ui04_redirect_host_allowlist_covers_hf_regional_cdn(host, ok):
+    from cognia.lab.artifacts import install as acquisition
+
+    assert acquisition._approved_host(host) is ok

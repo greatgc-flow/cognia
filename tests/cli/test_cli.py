@@ -3,7 +3,9 @@ import json
 
 import pytest
 
+from cognia.application import wiring
 from cognia.cli import main as cli
+from cognia.testing.fakes import build_fake_service
 
 
 def test_ui01_doctor_json_matches_service(capsys, tmp_path):
@@ -42,11 +44,18 @@ def test_web_fake_wires_service_and_defaults(monkeypatch, tmp_path):
     assert seen["port"] == 9123 and seen["open_browser"] is False and seen["svc"].doctor().ready
 
 
-def test_real_wiring_is_a_todo_hook(capsys, tmp_path):
-    with pytest.raises(NotImplementedError):
-        cli.build_service(tmp_path)
-    assert cli.main(["--data-root", str(tmp_path), "doctor"]) == 2
-    assert "--fake" in capsys.readouterr().err
+def test_ui01_doctor_uses_wired_build_service(capsys, monkeypatch, tmp_path):
+    assert cli.build_service is wiring.build_service
+    calls = []
+
+    def build(root):
+        calls.append(root)
+        return build_fake_service(root)
+
+    monkeypatch.setattr(cli, "build_service", build)
+    assert cli.main(["--data-root", str(tmp_path), "doctor", "--json"]) == 0
+    assert calls == [tmp_path]
+    assert json.loads(capsys.readouterr().out)["ready"] is True
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
