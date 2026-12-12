@@ -306,6 +306,7 @@ def test_ui04_https_resume_and_strip_credentials_on_redirect(setup, data_parent,
     "https://outside.invalid/weights", "http://us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co./weights",
     "https://user@us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co:8443/weights",
     "https://cdn.hf.co.evil.invalid/weights", "https://evilcdn.hf.co/weights", "https://us.aws.cdn.hf.\u212ao/weights",
+    "https://\u212a.cdn.hf.co/weights",  # U+212A lowercases to ASCII "k": isolates the ASCII guard
 ])
 def test_ui04_https_rejects_unapproved_redirect(setup, data_parent, monkeypatch, location):
     from io import BytesIO
