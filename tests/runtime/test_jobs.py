@@ -1,0 +1,262 @@
+import sqlite3
+import threading
+
+import pytest
+
+from cognia.contracts.lab import (
+    ErrorInfo, JobKind, JobState, JobStore, LabError, ResourceRequest, StaleFenceError,
+)
+from cognia.runtime.jobs import SQLiteJobStore
+
+RES = ResourceRequest()
+REQ = {"repo": "a/b", "n": 1}
+
+
+@pytest.fixture
+def db(tmp_path):
+    return tmp_path / "jobs.db"
+
+
+@pytest.fixture
+def store(db):
+    s = SQLiteJobStore(db)
+    yield s
+    s.close()
+
+
+def code(exc_info):
+    return exc_info.value.info.code
+
+
+def err(c="FAILED_X"):
+    return ErrorInfo(code=c, stage="run", retryable=False, message="boom")
+
+
+def test_store_satisfies_port(store):
+    assert isinstance(store, JobStore)
+
+
+def test_pragmas_and_schema_version(store, db):
+    c = sqlite3.connect(db)
+    assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert c.execute("PRAGMA application_id").fetchone()[0] != 0
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 1
+    c.close()
+    conn = store._conn()
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert conn.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+
+
+def test_foreign_application_id_rejected(tmp_path):
+    p = tmp_path / "x.db"
+    c = sqlite3.connect(p)
+    c.execute("PRAGMA application_id=12345")
+    c.execute("CREATE TABLE t(a)")
+    c.commit()
+    c.close()
+    with pytest.raises(LabError) as e:
+        SQLiteJobStore(p)
+    assert code(e) == "INTERNAL"
+
+
+def test_ui20_submit_idempotent_same_request(store):
+    a = store.submit(JobKind.DOWNLOAD, "k1", REQ, RES)
+    b = store.submit(JobKind.DOWNLOAD, "k1", dict(REQ), RES)
+    assert a == b and a.state == JobState.QUEUED and a.attempt == 1 and a.fence == 0
+    assert store.request(a.job_id) == REQ
+
+
+def test_ui20_submit_different_request_conflicts(store):
+    store.submit(JobKind.DOWNLOAD, "k1", REQ, RES)
+    with pytest.raises(LabError) as e:
+        store.submit(JobKind.DOWNLOAD, "k1", {"repo": "other"}, RES)
+    assert code(e) == "CONFLICT"
+    with pytest.raises(LabError) as e:
+        store.submit(JobKind.LOAD, "k1", REQ, RES)
+    assert code(e) == "CONFLICT"
+
+
+def test_ui20_concurrent_submit_same_key_yields_one_job(store):
+    out, errors = [], []
+    barrier = threading.Barrier(8)
+
+    def run():
+        try:
+            barrier.wait()
+            out.append(store.submit(JobKind.GENERATE, "same", REQ, RES))
+        except Exception as ex:  # pragma: no cover
+            errors.append(ex)
+
+    ts = [threading.Thread(target=run) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errors
+    assert len({r.job_id for r in out}) == 1
+    assert len(store.list()) == 1
+
+
+def test_get_unknown_is_not_found(store):
+    with pytest.raises(LabError) as e:
+        store.get("nope")
+    assert code(e) == "NOT_FOUND"
+
+
+def test_claim_bumps_fence_and_seq(store):
+    j = store.submit(JobKind.DOWNLOAD, "k", REQ, RES)
+    c = store.claim(j.job_id)
+    assert c.state == JobState.RUNNING and c.fence == j.fence + 1 and c.seq > j.seq
+    with pytest.raises(LabError) as e:
+        store.claim(j.job_id)
+    assert code(e) == "INVALID_TRANSITION"
+
+
+def test_update_fenced_and_seq_monotonic(store):
+    j = store.claim(store.submit(JobKind.DOWNLOAD, "k", REQ, RES).job_id)
+    u = store.update(j.job_id, j.fence, stage="download", progress_bytes=5, total_bytes=None)
+    assert u.stage == "download" and u.progress_bytes == 5 and u.total_bytes is None and u.seq > j.seq
+    with pytest.raises(StaleFenceError) as e:
+        store.update(j.job_id, j.fence + 7, stage="x")
+    assert code(e) == "STALE_FENCE"
+    assert store.get(j.job_id).seq == u.seq
+
+
+def test_transition_success_and_terminal_immutable(store):
+    j = store.claim(store.submit(JobKind.DOWNLOAD, "k", REQ, RES).job_id)
+    s = store.transition(j.job_id, j.fence, JobState.SUCCEEDED, result_ref="art1")
+    assert s.state == JobState.SUCCEEDED and s.result_ref == "art1"
+    for dst in (JobState.FAILED, JobState.RUNNING, JobState.SUCCEEDED):
+        with pytest.raises(LabError) as e:
+            store.transition(j.job_id, j.fence, dst)
+        assert code(e) == "INVALID_TRANSITION"
+    with pytest.raises(LabError):
+        store.update(j.job_id, j.fence, stage="late")
+    assert store.get(j.job_id) == s
+
+
+def test_transition_failed_records_error(store):
+    j = store.claim(store.submit(JobKind.DOWNLOAD, "k", REQ, RES).job_id)
+    f = store.transition(j.job_id, j.fence, JobState.FAILED, error=err())
+    assert f.error.code == "FAILED_X"
+
+
+def test_invalid_transition_rejected(store):
+    j = store.submit(JobKind.DOWNLOAD, "k", REQ, RES)
+    with pytest.raises(LabError) as e:
+        store.transition(j.job_id, j.fence, JobState.SUCCEEDED)
+    assert code(e) == "INVALID_TRANSITION"
+
+
+def test_ui06_cancel_queued_goes_straight_to_cancelled(store):
+    j = store.submit(JobKind.DOWNLOAD, "k", REQ, RES)
+    c = store.request_cancel(j.job_id)
+    assert c.state == JobState.CANCELLED
+    assert store.request_cancel(j.job_id).state == JobState.CANCELLED  # idempotent
+
+
+def test_ui06_cancel_running_then_late_success_rejected(store):
+    j = store.claim(store.submit(JobKind.DOWNLOAD, "k", REQ, RES).job_id)
+    c = store.request_cancel(j.job_id)
+    assert c.state == JobState.CANCEL_REQUESTED and c.fence == j.fence
+    with pytest.raises(LabError) as e:
+        store.transition(j.job_id, j.fence, JobState.SUCCEEDED)
+    assert code(e) == "INVALID_TRANSITION"
+    done = store.transition(j.job_id, j.fence, JobState.CANCELLED)
+    assert done.state == JobState.CANCELLED
+    with pytest.raises(LabError):
+        store.transition(j.job_id, j.fence, JobState.SUCCEEDED)
+    assert store.get(j.job_id).state == JobState.CANCELLED
+
+
+def test_ui20_crash_reopen_reconcile_marks_interrupted_never_succeeded(db):
+    s1 = SQLiteJobStore(db)
+    a = s1.claim(s1.submit(JobKind.DOWNLOAD, "a", REQ, RES).job_id)
+    b = s1.claim(s1.submit(JobKind.DOWNLOAD, "b", REQ, RES).job_id)
+    s1.request_cancel(b.job_id)
+    q = s1.submit(JobKind.DOWNLOAD, "q", REQ, RES)
+    d = s1.claim(s1.submit(JobKind.DOWNLOAD, "d", REQ, RES).job_id)
+    s1.transition(d.job_id, d.fence, JobState.SUCCEEDED)
+    s1.close()  # simulated crash: no clean worker shutdown
+    s2 = SQLiteJobStore(db)
+    changed = s2.reconcile_startup()
+    assert {r.job_id for r in changed} == {a.job_id, b.job_id}
+    assert all(r.state == JobState.INTERRUPTED for r in changed)
+    assert s2.get(q.job_id).state == JobState.QUEUED
+    assert s2.get(d.job_id).state == JobState.SUCCEEDED
+    # late completion from the dead worker's fence is rejected
+    with pytest.raises(StaleFenceError):
+        s2.transition(a.job_id, a.fence, JobState.SUCCEEDED)
+    assert s2.get(a.job_id).state == JobState.INTERRUPTED
+    assert s2.reconcile_startup() == []
+    s2.close()
+
+
+def test_ui20_late_completion_after_interrupt_and_retry(store):
+    j = store.claim(store.submit(JobKind.DOWNLOAD, "k", REQ, RES).job_id)
+    [i] = store.reconcile_startup()
+    with pytest.raises(StaleFenceError):
+        store.transition(j.job_id, j.fence, JobState.SUCCEEDED)
+    r = store.retry(i.job_id, "retry-1")
+    assert r.job_id != j.job_id and r.retry_of == j.job_id and r.attempt == 2
+    assert r.state == JobState.QUEUED
+    assert store.request(r.job_id) == REQ
+    assert store.retry(i.job_id, "retry-1") == r  # idempotent
+    # fences are per attempt; a wrong fence on the new attempt is stale
+    c = store.claim(r.job_id)
+    with pytest.raises(StaleFenceError):
+        store.transition(r.job_id, c.fence + 1, JobState.SUCCEEDED)
+    assert store.transition(r.job_id, c.fence, JobState.SUCCEEDED).state == JobState.SUCCEEDED
+
+
+def test_retry_only_from_interrupted_or_failed(store):
+    j = store.submit(JobKind.DOWNLOAD, "k", REQ, RES)
+    with pytest.raises(LabError) as e:
+        store.retry(j.job_id, "r")
+    assert code(e) == "INVALID_TRANSITION"
+    c = store.claim(j.job_id)
+    store.transition(c.job_id, c.fence, JobState.FAILED, error=err())
+    assert store.retry(j.job_id, "r").attempt == 2
+
+
+def test_retry_key_reuse_for_other_job_conflicts(store):
+    a = store.claim(store.submit(JobKind.DOWNLOAD, "a", REQ, RES).job_id)
+    store.transition(a.job_id, a.fence, JobState.FAILED, error=err())
+    b = store.claim(store.submit(JobKind.DOWNLOAD, "b", REQ, RES).job_id)
+    store.transition(b.job_id, b.fence, JobState.FAILED, error=err())
+    store.retry(a.job_id, "rk")
+    with pytest.raises(LabError) as e:
+        store.retry(b.job_id, "rk")
+    assert code(e) == "CONFLICT"
+
+
+def test_ui06_events_replay_for_reconnect(store):
+    j = store.submit(JobKind.DOWNLOAD, "k", REQ, RES)
+    c = store.claim(j.job_id)
+    store.update(j.job_id, c.fence, stage="download")
+    store.transition(j.job_id, c.fence, JobState.SUCCEEDED)
+    ev = store.events(j.job_id)
+    seqs = [e["seq"] for e in ev]
+    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
+    assert [e["state"] for e in ev][-1] == "SUCCEEDED"
+    assert ev[-1]["seq"] == store.get(j.job_id).seq
+    after = store.events(j.job_id, since_seq=seqs[1])
+    assert [e["seq"] for e in after] == seqs[2:]
+    assert {"seq", "state", "stage", "ts"} <= set(ev[0])
+
+
+def test_events_append_only(store):
+    j = store.submit(JobKind.DOWNLOAD, "k", REQ, RES)
+    conn = store._conn()
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("UPDATE job_events SET state='X'")
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("DELETE FROM job_events")
+    assert store.events(j.job_id)
+
+
+def test_list_active_only_and_limit(store):
+    a = store.submit(JobKind.DOWNLOAD, "a", REQ, RES)
+    store.submit(JobKind.DOWNLOAD, "b", REQ, RES)
+    store.request_cancel(a.job_id)
+    assert len(store.list()) == 2
+    assert len(store.list(active_only=True)) == 1
+    assert len(store.list(limit=1)) == 1

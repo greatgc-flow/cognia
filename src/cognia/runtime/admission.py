@@ -1,0 +1,99 @@
+"""Resource admission: ADMIT / QUEUE (temporary contention) / REJECT (impossible)."""
+from __future__ import annotations
+
+import enum
+import threading
+from dataclasses import dataclass
+
+from cognia.contracts.lab import ErrorInfo, HostCapabilities, JobReceipt, JobState, ResourceRequest
+
+
+class Verdict(str, enum.Enum):
+    ADMIT = "ADMIT"
+    QUEUE = "QUEUE"
+    REJECT = "REJECT"
+
+
+@dataclass(frozen=True)
+class AdmissionDecision:
+    verdict: Verdict
+    error: ErrorInfo | None = None
+
+
+_RELEASE_STATES = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED})
+
+
+def _info(code: str, what: str, retryable: bool, action: str | None) -> ErrorInfo:
+    return ErrorInfo(code=code, stage="admission", retryable=retryable, message=what, action=action)
+
+
+class ResourceAdmission:
+    def __init__(self, caps: HostCapabilities):
+        self._caps = caps
+        self._leases: dict[str, ResourceRequest] = {}
+        self._lock = threading.Lock()
+
+    def leased(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._leases
+
+    def active_leases(self) -> dict[str, ResourceRequest]:
+        with self._lock:
+            return dict(self._leases)
+
+    def release(self, job_id: str) -> None:
+        with self._lock:
+            self._leases.pop(job_id, None)
+
+    def on_state(self, receipt: JobReceipt) -> None:
+        """Release the lease when the job reaches a terminal (or interrupted) state."""
+        if receipt.state in _RELEASE_STATES:
+            self.release(receipt.job_id)
+
+    def admit(self, job_id: str, req: ResourceRequest) -> AdmissionDecision:
+        with self._lock:
+            if job_id in self._leases:
+                return AdmissionDecision(Verdict.ADMIT)
+            bad = self._impossible(req)
+            if bad:
+                return AdmissionDecision(Verdict.REJECT, bad)
+            wait = self._contended(req)
+            if wait:
+                return AdmissionDecision(Verdict.QUEUE, wait)
+            self._leases[job_id] = req
+            return AdmissionDecision(Verdict.ADMIT)
+
+    # -- internals -----------------------------------------------------------------------
+    def _gpu_total(self) -> int:
+        return max((g.vram_total_bytes for g in self._caps.gpus), default=0)
+
+    def _gpu_free(self) -> int:
+        return max((g.vram_free_bytes if g.vram_free_bytes is not None else g.vram_total_bytes
+                    for g in self._caps.gpus), default=0)
+
+    def _impossible(self, r: ResourceRequest) -> ErrorInfo | None:
+        c = self._caps
+        if r.ram_bytes > c.ram_total_bytes:
+            return _info("INSUFFICIENT_MEMORY", "Requested RAM exceeds total system memory.", False,
+                         "Choose a smaller model or quantization.")
+        if r.vram_bytes > self._gpu_total() or (r.gpu_exclusive and not c.gpus):
+            return _info("INSUFFICIENT_VRAM", "Requested VRAM exceeds the largest available GPU.", False,
+                         "Choose a smaller model, lower context, or run on CPU.")
+        if r.disk_bytes > c.disk_free_bytes:
+            return _info("INSUFFICIENT_DISK", "Requested disk space exceeds free space at the data root.", False,
+                         "Free disk space or pick a smaller artifact.")
+        return None
+
+    def _contended(self, r: ResourceRequest) -> ErrorInfo | None:
+        c, held = self._caps, list(self._leases.values())
+        if r.ram_bytes > c.ram_free_bytes - sum(h.ram_bytes for h in held):
+            return _info("INSUFFICIENT_MEMORY", "Memory is currently held by other jobs; queued.", True, None)
+        if r.disk_bytes > c.disk_free_bytes - sum(h.disk_bytes for h in held):
+            return _info("INSUFFICIENT_DISK", "Disk space is currently reserved by other jobs; queued.", True, None)
+        uses_gpu = r.vram_bytes > 0 or r.gpu_exclusive
+        if uses_gpu:
+            if any(h.gpu_exclusive for h in held) or (r.gpu_exclusive and any(h.vram_bytes > 0 for h in held)):
+                return _info("INSUFFICIENT_VRAM", "The GPU is held exclusively or needed exclusively; queued.", True, None)
+            if r.vram_bytes > self._gpu_free() - sum(h.vram_bytes for h in held):
+                return _info("INSUFFICIENT_VRAM", "VRAM is currently held by other jobs; queued.", True, None)
+        return None
