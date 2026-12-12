@@ -1,0 +1,86 @@
+from cognia.contracts.lab import GpuInfo, HostCapabilities, JobState, ResourceRequest
+from cognia.runtime.admission import Verdict, ResourceAdmission
+
+GiB = 1 << 30
+
+
+def caps(ram_total=32, ram_free=24, disk=100, vram=12, vram_free=12, gpus=True):
+    g = (GpuInfo(index=0, name="RTX", vram_total_bytes=vram * GiB, vram_free_bytes=vram_free * GiB, backend="cuda"),) if gpus else ()
+    return HostCapabilities(os="x", python="3", cpu_logical=8, ram_total_bytes=ram_total * GiB,
+                            ram_free_bytes=ram_free * GiB, disk_free_bytes=disk * GiB, gpus=g)
+
+
+def req(ram=0, vram=0, disk=0, excl=False):
+    return ResourceRequest(ram_bytes=ram * GiB, vram_bytes=vram * GiB, disk_bytes=disk * GiB, gpu_exclusive=excl)
+
+
+def test_ui19_admit_when_fits():
+    d = ResourceAdmission(caps()).admit("j1", req(ram=4, vram=6, disk=10))
+    assert d.verdict == Verdict.ADMIT and d.error is None
+
+
+def test_ui19_reject_impossible_codes():
+    a = ResourceAdmission(caps())
+    for r, c in ((req(ram=33), "INSUFFICIENT_MEMORY"), (req(vram=13), "INSUFFICIENT_VRAM"),
+                 (req(disk=101), "INSUFFICIENT_DISK")):
+        d = a.admit("j", r)
+        assert d.verdict == Verdict.REJECT and d.error.code == c and d.error.retryable is False
+
+
+def test_ui19_reject_vram_without_gpu():
+    d = ResourceAdmission(caps(gpus=False)).admit("j", req(vram=1))
+    assert d.verdict == Verdict.REJECT and d.error.code == "INSUFFICIENT_VRAM"
+
+
+def test_ui19_queue_on_contention_then_admit_after_release():
+    a = ResourceAdmission(caps())
+    assert a.admit("j1", req(vram=8)).verdict == Verdict.ADMIT
+    d = a.admit("j2", req(vram=8))
+    assert d.verdict == Verdict.QUEUE and d.error.code == "INSUFFICIENT_VRAM" and d.error.retryable
+    a.release("j1")
+    assert a.admit("j2", req(vram=8)).verdict == Verdict.ADMIT
+
+
+def test_ui19_queue_disk_and_ram():
+    a = ResourceAdmission(caps())
+    a.admit("j1", req(ram=20, disk=80))
+    assert a.admit("j2", req(ram=10)).error.code == "INSUFFICIENT_MEMORY"
+    assert a.admit("j3", req(disk=30)).error.code == "INSUFFICIENT_DISK"
+
+
+def test_ui19_queue_when_currently_free_below_request_but_total_ok():
+    a = ResourceAdmission(caps(ram_free=4))
+    assert a.admit("j", req(ram=8)).verdict == Verdict.QUEUE
+
+
+def test_ui19_gpu_exclusive_serializes():
+    a = ResourceAdmission(caps())
+    assert a.admit("j1", req(vram=1, excl=True)).verdict == Verdict.ADMIT
+    assert a.admit("j2", req(vram=1)).verdict == Verdict.QUEUE
+    assert a.admit("j3", req(excl=True)).verdict == Verdict.QUEUE
+    a.release("j1")
+    assert a.admit("j4", req(vram=1)).verdict == Verdict.ADMIT
+    assert a.admit("j5", req(excl=True)).verdict == Verdict.QUEUE  # j4 uses the GPU
+    assert a.admit("j6", req(ram=1)).verdict == Verdict.ADMIT  # CPU-only never blocked
+
+
+def test_ui19_admit_is_idempotent_per_job():
+    a = ResourceAdmission(caps())
+    a.admit("j1", req(vram=8))
+    assert a.admit("j1", req(vram=8)).verdict == Verdict.ADMIT
+    assert a.leased("j1") and len(a.active_leases()) == 1
+
+
+def test_ui19_release_on_terminal_states():
+    from cognia.contracts.lab import JobKind, JobReceipt
+    a = ResourceAdmission(caps())
+    for i, st in enumerate((JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED)):
+        a.admit(f"j{i}", req(vram=1))
+        rc = JobReceipt(job_id=f"j{i}", attempt=1, kind=JobKind.LOAD, state=st, fence=1,
+                        idempotency_key="k", created_at="t", updated_at="t")
+        a.on_state(rc)
+        assert not a.leased(f"j{i}")
+    a.admit("r", req(vram=1))
+    a.on_state(JobReceipt(job_id="r", attempt=1, kind=JobKind.LOAD, state=JobState.RUNNING, fence=1,
+                          idempotency_key="k", created_at="t", updated_at="t"))
+    assert a.leased("r")
