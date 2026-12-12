@@ -2,15 +2,15 @@
 
 ## Now
 
-Plan r2 re-score by fable (`_pkg/plan/SCORE_fable_r2.md`) -> >= 91: dispatch wave 1 briefs; < 91: one more astra round with the audit inline.
+Wave 1 of `_pkg/plan/PLAN_DETAILED.md` (r3, fable 96/100, `SCORE_fable_r3.md`): Q1, D1b, A2, B4 on cx (streams `cognia-w1-<lane>`, worktrees `.worktrees/{q1-spec,d1b-comparison,a2-migrations,b4-workflow}`), phase 1 = tests only -> lead runs red -> phase 2 implement -> review (ag; fable when ag is low) -> merge.
 
 ## State (max 5 lines)
 
-- `dev` 929a97c (pushed 2026-12-13): A1 (d843d1e fix-a1c, lead-verified 1-line schema regex + 24 tests; no peer re-review), QW1 and W1-A merged `--no-ff`; full suite 890 passed, 2 skipped, 4 deselected (live).
-- QW1 lead fixes: cx delta review -> 2 fixed (CUDA header spacing, ASCII redirect-host guard with isolating test red on old code), finding 1 declined and accepted by cx delta2 (CUDA 12.x -> CPU is pre-existing; only cuda13 pinned).
-- Follow-up: cuda12 runtime pin (new scope, plan backlog). Hostile-card DOM browser test still NOT_RUN (needs Playwright decision).
-- Plan: astra r2 (71 WPs, 29 waves, self-score 93) awaiting independent fable re-score.
-- Env: peerhub stream names unique per peer; ag needs no-tools inline briefs; cx venv broken (cx cannot run tests; lead re-runs); worktree tests use `PYTHONPATH=src`; worktree files are LF (`.gitattributes eol=lf`).
+- `dev` 20f23ad pushed 2026-12-13: E0 merged (ports TaskSpec/HandlerSpec/Lease, packaged CKS root lookup, W1-A upgrade fixture; ag approve + fable approve after delta); full suite 902 passed, 3 skipped, 4 deselected (live). Earlier today A1, QW1, W1-A merged.
+- Owner 2026-12-13: confirmed DTO-01..08 + A1 freeze (DECISIONS 4b49c7e, 18 codes); deferred Playwright and cuda12 pin; approved peerhub 0.43.0 upgrade when no asks run (blocked so far by another session's ask).
+- cx cannot run the project venv: sandbox cannot read the base interpreter (`_sys/env/python-versions/3.12/pbs-...`, owner-only ACL). A Users:RX grant needs owner approval (auto mode blocked it); peerhub issue #1044. Until then the lead runs every red/green.
+- Open: hatchling not in the dev group, so the real wheel build test skips (simulated wheel-layout test covers lookup); E0 F5 (capture signature pins) optional.
+- Env: peerhub stream names unique per peer; ag needs no-tools inline briefs; ag G-7D nearly exhausted (use fable as 2nd reviewer, F-7D under pace); worktree tests use `PYTHONPATH=<wt>/src`; .py files LF, docs/DECISIONS.md CRLF.
 
 ## Owner approvals (2026-12-12, valid while owner away ~8h)
 
@@ -31,12 +31,12 @@ Plan r2 re-score by fable (`_pkg/plan/SCORE_fable_r2.md`) -> >= 91: dispatch wav
 
 ## Next actions
 
-1. Plan: fable r2 score >= 91 -> step 2; else one astra round with the audit inline; still < 91 -> escalate to owner.
-2. Execute the plan: dispatch the first wave briefs to cx (unique streams), reviews of cx code by ag (no-tools inline diffs), cc fallback; merge each wave into dev before the next.
-3. Owner: confirm PROVISIONAL DTO-01..08 (+ A1 freeze entries in `.worktrees/a1-cks-contracts/VERDICT.md`); env fixes (cx venv); Playwright dep for UI DOM tests; cuda12 runtime pin.
+1. Wave 1: when each `_pkg/briefs/w1-<lane>.p1.log` shows EXIT=, run the lane's test file (red), reply on its stream with the red cause, then review and merge each lane; then dispatch wave 2 briefs (Q2, D2, A3, B5 in the plan).
+2. peerhub 0.43.0 upgrade once `peerhub update --plan` is not BLOCKED.
+3. Owner: Users:RX on the venv base interpreter for cx; hatchling dev dep (optional).
 
 ## Session log
 
 - 2026-12-12 lead: baseline docs on main; approvals recorded; venv (.venv, Python 3.12.16, torch 2.11+cu128 CUDA OK); lab contracts frozen; 6 lanes dispatched; B3 merged; AGENTS.md gained owner file/document discipline and peer onboarding (GEMINI.md, CLAUDE.md pointers).
 
-Resume: Cognia lead, read D:/Engram2/workspace/cognia/docs/HANDOFF.md Now/State/Next; check `_pkg/plan/SCORE_fable_r2.md`. Old resume: `cd D:/Engram2/workspace/cognia` (branch dev) and read docs/HANDOFF.md Now/Next; check peers with `peerhub diag running`.
+Resume: Cognia lead, read D:/Engram2/workspace/cognia/docs/HANDOFF.md Now/State/Next; check `_pkg/briefs/w1-*.p1.log` for EXIT=. Old resume: `cd D:/Engram2/workspace/cognia` (branch dev) and read docs/HANDOFF.md Now/Next; check peers with `peerhub diag running`.
