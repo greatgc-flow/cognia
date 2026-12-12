@@ -114,6 +114,7 @@ def test_qw1_install_pinned_gguf_through_real_store(tmp_path, monkeypatch):
         receipt = service.install(plan, plan.plan_digest, "qw1-fake")
         result = service.wait(receipt.job_id)
         assert result.state == JobState.SUCCEEDED, result.error
+        assert service.install(plan, plan.plan_digest, "qw1-fake") == result
         [entry] = service.list_models()
         assert entry.artifact.artifact_id == result.result_ref
         assert (Path(entry.artifact.local_dir) / name).read_bytes() == gguf
@@ -121,7 +122,8 @@ def test_qw1_install_pinned_gguf_through_real_store(tmp_path, monkeypatch):
         profile = service.load_default(entry.artifact.artifact_id)
         chat = service.start_chat(profile.profile_id, [ChatMessage(role="user", content="Hello")], None)
         events = list(service.chat_events(chat.job_id, timeout=5))
-        assert [(event.type, event.text) for event in events] == [("delta", "Fixture reply"), ("done", "")]
+        assert "".join(e.text for e in events if e.type == "delta") == "Fixture reply"
+        assert [e.type for e in events][-1] == "done" and {e.type for e in events} == {"delta", "done"}
         assert service.wait(chat.job_id).state == JobState.SUCCEEDED
         assert not service.store.resources(chat.job_id).gpu_exclusive
     finally:

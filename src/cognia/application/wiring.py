@@ -182,7 +182,7 @@ class _WiredLabService(LabService):
             fence = self.store.claim(job_id).fence
         except LabError:
             return
-        cancel = _StoreCancel(self.store, job_id)
+        cancel = _StoreCancel(self.store, job_id, fence)
 
         def progress(stage: str, done: int, total: int | None) -> None:
             if stage != "registered":

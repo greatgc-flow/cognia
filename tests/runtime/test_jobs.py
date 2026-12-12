@@ -1,5 +1,6 @@
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -93,6 +94,114 @@ def test_ui20_concurrent_submit_same_key_yields_one_job(store):
     assert not errors
     assert len({r.job_id for r in out}) == 1
     assert len(store.list()) == 1
+
+
+def test_submit_download_replays_same_key_after_reopen(store, db):
+    assert store.find_by_key("download") is None
+    job = store.submit_download("download", REQ, disk_bytes=8, disk_budget=10)
+    running = store.claim(job.job_id)
+    done = store.transition(job.job_id, running.fence, JobState.SUCCEEDED)
+    store.close()
+
+    reopened = SQLiteJobStore(db)
+    try:
+        assert reopened.find_by_key("download") == done
+        assert reopened.submit_download("download", dict(REQ), disk_bytes=9, disk_budget=0) == done
+        assert reopened.resources(job.job_id) == ResourceRequest(disk_bytes=8, network=True)
+        assert reopened.list() == [done]
+    finally:
+        reopened.close()
+
+
+def test_submit_download_conflicts_on_different_request_or_kind(store):
+    store.submit_download("download", REQ, disk_bytes=8, disk_budget=10)
+    store.submit(JobKind.LOAD, "load", REQ, RES)
+
+    with pytest.raises(LabError) as e:
+        store.submit_download("download", {"repo": "other"}, disk_bytes=8, disk_budget=0)
+    assert code(e) == "CONFLICT"
+    with pytest.raises(LabError) as e:
+        store.submit_download("load", REQ, disk_bytes=8, disk_budget=0)
+    assert code(e) == "CONFLICT"
+
+
+def test_submit_download_rejects_insufficient_disk_without_consuming_key(store):
+    store.submit(JobKind.DATASET, "dataset", REQ, ResourceRequest(disk_bytes=7))
+    with pytest.raises(LabError) as e:
+        store.submit_download("download", REQ, disk_bytes=4, disk_budget=10)
+    assert code(e) == "INSUFFICIENT_DISK"
+    assert e.value.info.stage == "install" and not e.value.info.retryable
+    assert store.find_by_key("download") is None
+    accepted = store.submit_download("download", REQ, disk_bytes=3, disk_budget=10)
+    assert store.find_by_key("download") == accepted
+
+
+@pytest.mark.parametrize("state", [JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED])
+def test_submit_download_releases_reservation_after_completion_or_interruption(store, state):
+    first = store.submit_download("first", REQ, disk_bytes=10, disk_budget=10)
+    running = store.claim(first.job_id)
+    if state is JobState.CANCELLED:
+        store.request_cancel(first.job_id)
+    with pytest.raises(LabError) as e:
+        store.submit_download("second", REQ, disk_bytes=1, disk_budget=10)
+    assert code(e) == "INSUFFICIENT_DISK"
+    if state is JobState.INTERRUPTED:
+        store.reconcile_startup()
+    else:
+        store.transition(first.job_id, running.fence, state)
+    assert store.get(first.job_id).state is state
+    assert store.submit_download("second", REQ, disk_bytes=10, disk_budget=10).job_id != first.job_id
+
+
+@pytest.mark.parametrize("same_key", [False, True])
+def test_submit_download_reserve_or_replay_is_atomic_across_connections(store, db, same_key):
+    other = SQLiteJobStore(db)
+    barrier = threading.Barrier(2)
+
+    def submit(worker_store, key):
+        worker_store._conn()
+        barrier.wait(timeout=10)
+        try:
+            return worker_store.submit_download(key, REQ, disk_bytes=7, disk_budget=10)
+        except LabError as exc:
+            return exc.info.code
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(submit, store, "first")
+            second = pool.submit(submit, other, "first" if same_key else "second")
+            outcomes = [first.result(), second.result()]
+        [job] = store.list()
+        if same_key:
+            assert outcomes == [job, job]
+        else:
+            assert outcomes.count(job) == outcomes.count("INSUFFICIENT_DISK") == 1
+    finally:
+        other.close()
+
+
+def test_submit_download_retry_preserves_lineage_and_disk_reservation(store):
+    source = store.submit_download("source", REQ, disk_bytes=10, disk_budget=10)
+    running = store.claim(source.job_id)
+    store.transition(source.job_id, running.fence, JobState.FAILED, error=err())
+    with pytest.raises(LabError) as e:
+        store.retry(source.job_id, "source")
+    assert code(e) == "CONFLICT"
+
+    retry = store.retry(source.job_id, "retry")
+    assert retry.job_id != source.job_id and retry.retry_of == source.job_id and retry.attempt == 2
+    assert store.find_by_key("retry") == retry
+    assert store.request(retry.job_id) == REQ
+    assert store.resources(retry.job_id) == store.resources(source.job_id)
+    assert store.submit_download("retry", REQ, disk_bytes=10, disk_budget=0) == retry
+    with pytest.raises(LabError) as e:
+        store.submit_download("blocked", REQ, disk_bytes=1, disk_budget=10)
+    assert code(e) == "INSUFFICIENT_DISK"
+
+    running = store.claim(retry.job_id)
+    done = store.transition(retry.job_id, running.fence, JobState.SUCCEEDED)
+    assert store.retry(source.job_id, "retry") == done
+    assert store.get(source.job_id).state is JobState.FAILED
 
 
 def test_get_unknown_is_not_found(store):
