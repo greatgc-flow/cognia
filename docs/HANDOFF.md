@@ -12,6 +12,14 @@ Collect in-flight lane results, review, merge into `dev`; then QW1 live wiring (
 - Known: cx read-only sandbox could not run `.venv` python (pytest NOT_RUN in its review); check whether writable asks can. PACE rule: cc < ag, cx (cx implements and reviews Claude code; ag reviews cx code; no new Claude subagents).
 - NOT_RUN: UI01-24 (except contract/unit parts), MFX all, G1-G4, real model/download, browser smoke.
 
+## Owner approvals (2026-12-12, valid while owner away ~8h)
+
+- QW1: download official llama.cpp Windows CUDA release (ggml-org GitHub) + Qwen3-1.7B GGUF Q4_K_M (HF); run on 127.0.0.1 only.
+- Reviews of cx code: ag first, cc fallback when ag quota is exhausted/hold.
+- A1 W0-A decisions: lead records cx recommendations as PROVISIONAL in DECISIONS.md and may start W1-A; owner confirms later.
+- New small, widely used PyPI deps and two-rejection review disputes: lead decides, logs reason here.
+- Done: `jsonschema>=4.23` runtime dep (3a0af85).
+
 ## Lanes
 
 | Lane | Task | Status |
