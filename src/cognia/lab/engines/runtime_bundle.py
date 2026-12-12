@@ -181,7 +181,8 @@ def read_bundles() -> dict[Variant, RuntimeBundle]:
 def select_bundle(host: HostCapabilities, bundles: dict[Variant, RuntimeBundle]) -> RuntimeBundle:
     version = host.engines.get("cuda", "0.0")
     match = re.fullmatch(r"(\d+)\.(\d+)", version)
-    if match is None or (int(match[1]), int(match[2])) < (13, 5):
+    # CUDA minor-version compatibility: the cuda-13.5 build runs on any 13.x driver.
+    if match is None or int(match[1]) < 13:
         host = host.model_copy(update={"gpus": tuple(gpu for gpu in host.gpus if gpu.backend != "cuda")})
     release = select_release(host, {variant: bundle.release for variant, bundle in bundles.items()})
     return bundles[release.variant]

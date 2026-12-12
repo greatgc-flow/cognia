@@ -65,7 +65,12 @@ def _cuda_version(caps: HostCapabilities) -> str | None:
         info = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=5, check=False, shell=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    match = re.search(r"CUDA Version:\s+(\d+\.\d+)", info.stdout) if info.returncode == 0 else None
+    return _parse_cuda_version(info.stdout) if info.returncode == 0 else None
+
+
+def _parse_cuda_version(text: str) -> str | None:
+    """nvidia-smi header: 'CUDA Version: X.Y' (<= 590 drivers) or 'CUDA UMD Version: X.Y' (610+)."""
+    match = re.search(r"CUDA (?:UMD )?Version:\s+(\d+\.\d+)", text)
     return match[1] if match else None
 
 
