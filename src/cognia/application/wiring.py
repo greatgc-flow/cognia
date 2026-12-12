@@ -70,7 +70,7 @@ def _cuda_version(caps: HostCapabilities) -> str | None:
 
 def _parse_cuda_version(text: str) -> str | None:
     """nvidia-smi header: 'CUDA Version: X.Y' (<= 590 drivers) or 'CUDA UMD Version: X.Y' (610+)."""
-    match = re.search(r"CUDA (?:UMD )?Version:\s+(\d+\.\d+)", text)
+    match = re.search(r"CUDA[ \t]+(?:UMD[ \t]+)?Version[ \t]*:[ \t]*(\d+\.\d+)", text)
     return match[1] if match else None
 
 

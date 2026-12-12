@@ -163,12 +163,16 @@ def test_qw1_manifest_selects_only_supported_gpu_runtime():
     assert select_bundle(capabilities(gpus=(gpu,), engines={"cuda": "12.8"}), bundles).release.variant == "cpu"
     # CUDA minor-version compatibility: the 13.5 build runs on any 13.x driver (verified on 610.88 / UMD 13.3).
     assert select_bundle(capabilities(gpus=(gpu,), engines={"cuda": "13.3"}), bundles).release.variant == "cuda13"
+    assert select_bundle(capabilities(gpus=(gpu,), engines={"cuda": "13.10"}), bundles).release.variant == "cuda13"
 
 
 @pytest.mark.parametrize("header,expected", [
     ("| NVIDIA-SMI 580.10    Driver Version: 580.10    CUDA Version: 13.0     |", "13.0"),
     ("| NVIDIA-SMI 610.88    KMD Version: 610.88    CUDA UMD Version: 13.3     |", "13.3"),
     ("| NVIDIA-SMI 610.88    no cuda here |", None),
+    ("CUDA  UMD   Version :13.10", "13.10"),
+    ("CUDA Version:12.4", "12.4"),
+    ("CUDA Version: n/a", None),
 ])
 def test_qw1_cuda_version_parses_old_and_umd_nvidia_smi_headers(header, expected):
     from cognia.application.wiring import _parse_cuda_version

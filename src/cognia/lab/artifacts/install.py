@@ -69,7 +69,8 @@ class HttpsFetcher:
         for _ in range(6):
             check_cancelled(cancel)
             parts = urlsplit(url)
-            host = parts.netloc.lower()
+            # ASCII check before lowercasing: Unicode case mapping can yield ASCII letters (e.g. U+212A -> "k").
+            host = parts.netloc.lower() if parts.netloc.isascii() else ""
             if parts.scheme != "https" or not _approved_host(host) or parts.fragment:
                 raise error("UPSTREAM_ERROR", "acquire", "The Hub redirected to an unapproved origin.")
             headers = {"Accept-Encoding": "identity"}

@@ -302,7 +302,12 @@ def test_ui04_https_resume_and_strip_credentials_on_redirect(setup, data_parent,
     assert [request.get_header("Range") for request in requests] == ["bytes=2-", "bytes=2-"]
 
 
-def test_ui04_https_rejects_unapproved_redirect(setup, data_parent, monkeypatch):
+@pytest.mark.parametrize("location", [
+    "https://outside.invalid/weights", "http://us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co./weights",
+    "https://user@us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co:8443/weights",
+    "https://cdn.hf.co.evil.invalid/weights", "https://evilcdn.hf.co/weights", "https://us.aws.cdn.hf.\u212ao/weights",
+])
+def test_ui04_https_rejects_unapproved_redirect(setup, data_parent, monkeypatch, location):
     from io import BytesIO
     from urllib.error import HTTPError
 
@@ -316,7 +321,7 @@ def test_ui04_https_rejects_unapproved_redirect(setup, data_parent, monkeypatch)
 
     def open_request(request, *, timeout):
         requests.append(request)
-        raise HTTPError(request.full_url, 302, "redirect", {"Location": "https://outside.invalid/weights"}, BytesIO())
+        raise HTTPError(request.full_url, 302, "redirect", {"Location": location}, BytesIO())
 
     monkeypatch.setattr(fetcher._opener, "open", open_request)
     file = plan.files[0]
