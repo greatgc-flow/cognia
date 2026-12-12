@@ -10,6 +10,8 @@ from cognia.contracts.lab import HubCatalog, PinnedRepo
 DATA_EXTS = {".parquet", ".jsonl", ".csv", ".tsv", ".txt"}
 _SHARD = re.compile(r"-\d{3,}(?:-of-\d{3,})?$")
 _SPLIT_DIRS = {"train", "test", "validation", "valid", "dev", "val"}
+_ARTIFACT_DIRS = {"doc", "docs", "documentation", "license", "licenses", "licence", "licences"}
+_ARTIFACT_NAMES = _ARTIFACT_DIRS | {"copying", "notice", "copyright", "changelog", "authors", "contributing"}
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,9 @@ def _classify(path: str) -> tuple[str, str] | None:
     dot = name.rfind(".")
     if dot <= 0 or name[dot:].lower() not in DATA_EXTS:
         return None
-    if name.lower().startswith("readme"):
+    stem = name[:dot].lower()
+    if (stem.startswith("readme") or re.split(r"[-_. ]", stem, maxsplit=1)[0] in _ARTIFACT_NAMES
+            or any(part.lower() in _ARTIFACT_DIRS for part in parts[:-1])):
         return None
     dirs = parts[:-1]
     if dirs and dirs[0] == "data":

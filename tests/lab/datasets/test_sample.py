@@ -1,7 +1,10 @@
+import json
+import random
+
 import pytest
 
 from cognia.contracts.lab import LabError, PinnedRepo
-from cognia.lab.datasets.sample import build_sample
+from cognia.lab.datasets.sample import IndexedRow, build_sample
 
 REPO = PinnedRepo(kind="dataset", repo_id="org/data", commit="b" * 40)
 ROWS = [{"id": f"r{i}", "q": f"질문 {i}", "p": f"passage {i}", "lab": "pos" if i % 4 == 0 else "neg"} for i in range(40)]
@@ -19,8 +22,32 @@ def test_ui21_same_seed_same_digest_changed_seed_new_digest():
     assert len(a.row_ids) == 10 and len(set(a.row_ids)) == 10
 
 
-def test_ui21_order_of_input_rows_does_not_change_sample():
-    assert mk(3).row_ids == mk(3, rows=list(reversed(ROWS))).row_ids
+@pytest.mark.parametrize("id_column", [None, "id"])
+def test_ui21_shuffled_rows_and_shards_preserve_selected_records_and_digest(id_column):
+    shards = [("a.jsonl", ROWS[:20]), ("b.jsonl", ROWS[20:])]
+
+    def sample(shuffle):
+        sources, records = [], {}
+        rng = random.Random(7)
+        for path, rows in shards:
+            indexed = list(enumerate(rows))
+            if shuffle:
+                rng.shuffle(indexed)
+            inputs = []
+            for ordinal, row in indexed:
+                if id_column:
+                    rid, item = f"id:{row[id_column]}", row
+                else:
+                    rid, item = f"{path}#{ordinal}", IndexedRow(ordinal, row)
+                records[rid] = row["id"]
+                inputs.append(item)
+            sources.append((path, inputs))
+        if shuffle:
+            sources.reverse()
+        manifest = build_sample(REPO, None, "train", 3, sources, FM, n=10, id_column=id_column)
+        return [records[rid] for rid in manifest.row_ids], manifest.sample_digest
+
+    assert sample(False) == sample(True)
 
 
 def test_ui09_row_id_from_id_column_or_path_index():
@@ -33,9 +60,27 @@ def test_ui09_row_id_from_id_column_or_path_index():
 def test_ui09_stratified_by_label_proportional():
     m = mk(5, stratify_by="lab")
     pos = [r for r in m.row_ids if ROWS[int(r.split("#")[1])]["lab"] == "pos"]
-    assert len(pos) == 2 or len(pos) == 3  # 10 of 40 rows are pos -> ~2.5 of 10
+    assert len(pos) == 2  # The tied extra seat goes to "neg" before "pos".
     assert len(m.row_ids) == 10
     assert mk(5, stratify_by="lab").sample_digest == m.sample_digest
+
+
+@pytest.mark.parametrize("first,second", [({"lab": 1}, {"lab": "1"}), ({}, {"lab": None})])
+def test_ui09_strata_distinguish_types_and_missing_labels(first, second):
+    rows = [{"id": f"r{i}", "q": "q", **label}
+            for i, label in enumerate([first, first, second, second])]
+    manifest = build_sample(REPO, None, "train", 5, [("a.jsonl", rows)], {"query": "q"},
+                            n=2, id_column="id", stratify_by="lab")
+    assert len(set(manifest.row_ids) & {"id:r0", "id:r1"}) == 1
+
+
+def test_ui09_sparse_jsonl_rejects_missing_mapped_field_on_selected_row(tmp_path):
+    path = tmp_path / "sparse.jsonl"
+    path.write_bytes(b'{"q":"a","p":"b"}\n{"q":"c"}\n')
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    with pytest.raises(LabError) as exc:
+        build_sample(REPO, None, "train", 1, [(path.name, rows)], {"query": "q", "passage": "p"}, n=2)
+    assert exc.value.info.code == "FIELD_MAP_INVALID"
 
 
 def test_ui09_n_larger_than_population_takes_all():

@@ -59,7 +59,10 @@ def test_ui09_data_dir_and_root_layouts():
 
 
 def test_ui09_loading_script_only_is_unsupported():
-    r = inspect_dataset(FakeCatalog(["miracl.py", "README.md"], {"license": "apache-2.0"}), REPO)
+    r = inspect_dataset(
+        FakeCatalog(["miracl.py", "README.md", "LICENSE.txt", "docs/format.txt"], {"license": "apache-2.0"}),
+        REPO,
+    )
     assert r.status == "UNSUPPORTED"
     assert r.configs == {}
     assert any("script" in x for x in r.reasons)

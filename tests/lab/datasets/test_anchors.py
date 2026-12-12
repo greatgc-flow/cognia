@@ -34,7 +34,10 @@ def test_ui09_out_of_range_and_invalid():
     assert map_span("abc", 5, "c").status == "OUT_OF_RANGE"
     assert map_span("abc", -1, "a").status == "OUT_OF_RANGE"
     assert map_span("abc", 0, "").status == "INVALID"
-    assert map_span("abc\ud800", 3, "x").status in ("INVALID", "MISMATCH")
+
+
+def test_ui09_matching_span_with_unpaired_surrogate_in_source_is_invalid():
+    assert map_span("abc\ud800", 0, "abc").status == "INVALID"
 
 
 def test_ui09_astral_char_counts_as_one_codepoint():

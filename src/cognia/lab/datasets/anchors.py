@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,8 @@ def map_span(context: str, answer_start: int, answer_text: str, *, max_candidate
     end = answer_start + len(answer_text)
     if answer_start < 0 or end > len(context):
         return SpanResult("OUT_OF_RANGE", answer_start, end, reason="span outside context")
+    if _SURROGATE.search(context):
+        return SpanResult("INVALID", answer_start, end, reason="context is not valid Unicode text")
     if context[answer_start:end] != answer_text:
         cands: list[int] = []
         i = context.find(answer_text)
@@ -37,9 +42,6 @@ def map_span(context: str, answer_start: int, answer_text: str, *, max_candidate
             "MISMATCH", answer_start, end,
             reason="span text mismatch at declared offset", candidates=tuple(cands),
         )
-    try:
-        bs = len(context[:answer_start].encode("utf-8"))
-        be = bs + len(answer_text.encode("utf-8"))
-    except UnicodeEncodeError:
-        return SpanResult("INVALID", answer_start, end, reason="context is not valid Unicode text")
+    bs = len(context[:answer_start].encode("utf-8"))
+    be = bs + len(answer_text.encode("utf-8"))
     return SpanResult("OK", answer_start, end, bs, be)
