@@ -1,0 +1,549 @@
+{
+  "source_sha256": "8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d",
+  "positive": {
+    "Ref": {
+      "namespace": "fixture",
+      "kind": "source_version",
+      "id": "S1",
+      "revision": 1
+    },
+    "Anchor": {
+      "source": {
+        "namespace": "fixture",
+        "kind": "source_version",
+        "id": "S1",
+        "revision": 1
+      },
+      "start_byte": 0,
+      "end_byte": 3,
+      "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+      "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "Budget": {
+      "max_items": 100,
+      "max_bytes": 1048576,
+      "max_tokens": 2000,
+      "max_fanout": 8
+    },
+    "SearchRequest": {
+      "version": "1.0",
+      "request_id": "req-1",
+      "trace_id": "trace-1",
+      "namespace": "fixture",
+      "scope_ids": [
+        "engineering"
+      ],
+      "snapshot": "latest",
+      "deadline_at": "2026-12-12T12:00:00Z",
+      "budget": {
+        "max_items": 100,
+        "max_bytes": 1048576,
+        "max_tokens": 2000,
+        "max_fanout": 8
+      },
+      "payload": {
+        "query": "main 승인",
+        "views": [
+          "knowledge",
+          "evidence"
+        ],
+        "mode": "hybrid",
+        "strict": true,
+        "top_k": 20
+      }
+    },
+    "AtomIR": {
+      "atom_id": "A1",
+      "kind": "rule",
+      "subject": "operator",
+      "predicate": "merge",
+      "object": "main",
+      "polarity": "negative",
+      "modality": "prohibited_unless",
+      "scope": "software",
+      "conditions": [
+        "explicit approval is necessary for merge"
+      ],
+      "exceptions": [
+        "approved merge"
+      ],
+      "quantities": [],
+      "logic_group": "LG1",
+      "logic_operator": "SINGLE",
+      "logic_member_ids": [
+        "A1"
+      ],
+      "attribution": "source author",
+      "origin_id": "O2",
+      "epistemic": "ASSERTED",
+      "valid_from": null,
+      "valid_to": null,
+      "anchors": [
+        {
+          "source": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S2",
+            "revision": 1
+          },
+          "start_byte": 0,
+          "end_byte": 35,
+          "quote_hash": "2efdfc7e98a4da0c5d608b3a89b33f1862beba3b983c6ad65b9ad94b60b51999",
+          "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      ]
+    },
+    "Lease": {
+      "job_id": "J1",
+      "task_id": "T1",
+      "worker_id": "W1",
+      "fence": 8,
+      "service_epoch": 1,
+      "attempt": 2,
+      "expires_at": "2026-12-12T12:00:00Z",
+      "input_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "Approval": {
+      "proposal_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+      "reviewer_id": "reviewer-2",
+      "policy_epoch": 1,
+      "decision": "APPROVE",
+      "expires_at": "2026-12-12T12:00:00Z"
+    },
+    "ChangeSet": {
+      "proposal_id": "P1",
+      "namespace": "fixture",
+      "base_rev": 1,
+      "policy_epoch": 1,
+      "author_id": "author-1",
+      "read_set": [
+        {
+          "namespace": "fixture",
+          "kind": "source_version",
+          "id": "S1",
+          "revision": 1
+        }
+      ],
+      "operations": [
+        {
+          "op": "CREATE",
+          "target": null,
+          "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      ],
+      "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "ViewReceipt": {
+      "view": "evidence",
+      "generation": "gen1",
+      "inventory_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+      "expected_count": 1,
+      "actual_count": 1,
+      "profile": null,
+      "state": "READY"
+    },
+    "Coverage": {
+      "required": [
+        "P1",
+        "P2"
+      ],
+      "completed": [
+        "P1"
+      ],
+      "missing": [
+        "P2"
+      ]
+    },
+    "SearchHit": {
+      "unit_id": "U1",
+      "target": {
+        "namespace": "fixture",
+        "kind": "span",
+        "id": "SP1",
+        "revision": 1
+      },
+      "partition": "P1",
+      "channel": "lexical",
+      "rank": 1,
+      "anchors": [
+        {
+          "source": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "start_byte": 0,
+          "end_byte": 3,
+          "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+          "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      ]
+    },
+    "Manifest": {
+      "manifest_id": "M1",
+      "namespace": "fixture",
+      "canonical_rev": 1,
+      "catalog_rev": 1,
+      "policy_epoch": 1,
+      "raw_watermark": 1,
+      "required_views": [
+        "evidence"
+      ],
+      "receipts": [
+        {
+          "view": "evidence",
+          "generation": "gen1",
+          "inventory_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+          "expected_count": 1,
+          "actual_count": 1,
+          "profile": null,
+          "state": "READY"
+        }
+      ],
+      "state": "PUBLISHED",
+      "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "SearchResponse": {
+      "version": "1.0",
+      "request_id": "req-1",
+      "status": "PARTIAL",
+      "snapshot": "M1",
+      "data": {
+        "hits": [
+          {
+            "unit_id": "U1",
+            "target": {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            "partition": "P1",
+            "channel": "lexical",
+            "rank": 1,
+            "anchors": [
+              {
+                "source": {
+                  "namespace": "fixture",
+                  "kind": "source_version",
+                  "id": "S1",
+                  "revision": 1
+                },
+                "start_byte": 0,
+                "end_byte": 3,
+                "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ]
+          }
+        ],
+        "coverage": {
+          "required": [
+            "P1",
+            "P2"
+          ],
+          "completed": [
+            "P1"
+          ],
+          "missing": [
+            "P2"
+          ]
+        },
+        "next_cursor": null
+      },
+      "warnings": [
+        "PARTITION_TIMEOUT"
+      ],
+      "usage": {
+        "wall_ms": 300,
+        "tokens_measured": null
+      },
+      "error": null
+    }
+  },
+  "negative": [
+    {
+      "definition": "Ref",
+      "replace": "revision",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Anchor",
+      "replace": "start_byte",
+      "value": -1,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Budget",
+      "replace": "max_tokens",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "SearchRequest",
+      "replace": "version",
+      "value": "2.0",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "AtomIR",
+      "replace": "modality",
+      "value": "unknown-mode",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Lease",
+      "replace": "fence",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Approval",
+      "replace": "proposal_digest",
+      "value": "bad",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "ChangeSet",
+      "replace": "operations",
+      "value": [],
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "ViewReceipt",
+      "replace": "actual_count",
+      "value": -1,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Manifest",
+      "replace": "state",
+      "value": "SUCCESS",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Coverage",
+      "replace": "required",
+      "value": "P1",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "SearchHit",
+      "replace": "rank",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "SearchResponse",
+      "replace": "status",
+      "value": "DONE",
+      "expect": "SCHEMA_REJECT"
+    }
+  ],
+  "starter_rows": [
+    {
+      "id": "MFX01",
+      "verbatim_row": "| MFX01 | two distinct registered paths contain identical UTF-8 `승인 필요` | one raw object, two sources/origins, two source versions; replay unchanged | AT01 |",
+      "row_sha256": "75073b43a1e20e8ce92df8973bbb967f29d656204d3a6f1a78f98151739bd367"
+    },
+    {
+      "id": "MFX02",
+      "verbatim_row": "| MFX02 | raw `가A\\r\\n` (UTF-8 bytes; see JSON vectors below) | byte anchor for 가 is [0,3), A [3,4), CRLF [4,6); invalid UTF-8 boundary rejected | AT02, AT26 |",
+      "row_sha256": "8f0bbb02e16cf002d1ae71b0777f54a181ff7ff1c564ee1994c781d043148000"
+    },
+    {
+      "id": "MFX03",
+      "verbatim_row": "| MFX03 | `Do not merge main without approval.` | negative/conditional rule; approval is necessary for merge under this rule; does not assert approval is sufficient for all policies; not unconditional ban | AT03, AT37 |",
+      "row_sha256": "9860577bf007f78eae5b86beb6b22c1dc898075d768d62dc48ce53d9075c1b32"
+    },
+    {
+      "id": "MFX04",
+      "verbatim_row": "| MFX04 | `Emergency rollback requires owner AND ticket; read-only review requires A OR B.` | two groups, AND/OR distinct; no loss or substitution | AT03 |",
+      "row_sha256": "540e95d1e546e602daaff1884897d1b563d03a5e94eacf9cf6224db47cc63a7f"
+    },
+    {
+      "id": "MFX05",
+      "verbatim_row": "| MFX05 | A=`Approval required to merge main`; B=`Merge main only with approval`; C=`Merge main without approval is allowed` | A/B equivalent within same scope/time, C contradicts; no transitive merge | AT04, X27 |",
+      "row_sha256": "dde84757e0311707763af25d62b777825e4f0fbd52e019d6e3fe6163ee32938b"
+    },
+    {
+      "id": "MFX06",
+      "verbatim_row": "| MFX06 | `OPC UA` belongs primary industrial and secondary network facet | one canonical owner, cross-link only; ambiguous owner pending if scope undefined | AT05, AT25 |",
+      "row_sha256": "8fb6f7c1c0fc9c90e9b009e136e928c475472c8e4954d589f18a0436f3b26ebe"
+    },
+    {
+      "id": "MFX07",
+      "verbatim_row": "| MFX07 | taxonomy A parent B, B parent A | reject CYCLE, no revision change | AT05 |",
+      "row_sha256": "7e101b11d259e9e6c18980ab2b50edac9489988010e883996bd77d350537e465"
+    },
+    {
+      "id": "MFX08",
+      "verbatim_row": "| MFX08 | Wiki split rule and linked exception, rename page | same item IDs, valid alias, exception expansion retains both; old edit conflict | AT06 |",
+      "row_sha256": "207a5b222eafb99d3c8e04efc7f97a056b5ceb977441e3d95d1a3ae35885a83b"
+    },
+    {
+      "id": "MFX09",
+      "verbatim_row": "| MFX09 | raw includes `unless emergency` but proposal omits it; proposal adds unsupported `24h` | forward omission + reverse unsupported; block promotion | AT07, X12 |",
+      "row_sha256": "b90211080f557eaa4c28e2f7fe4a358f05955faf497814f2b58f823f48a8e126"
+    },
+    {
+      "id": "MFX10",
+      "verbatim_row": "| MFX10 | proposal digest D1 approved, payload modified to D2 | APPROVAL_MISMATCH; no canonical/outbox effect | AT08, X04 |",
+      "row_sha256": "cfd5d9ea926e4c553f3d2dd0737fbbf86da42f02dcb66bcb625cae0b88495707"
+    },
+    {
+      "id": "MFX11",
+      "verbatim_row": "| MFX11 | 100 independent sources; update only source 42 | parse and dependent projection closure only, unchanged fingerprints reused | AT09, AT38 |",
+      "row_sha256": "1da516271e35d99e58c65483885d0715445ac300e1b8ec14aab9670413c5824f"
+    },
+    {
+      "id": "MFX12",
+      "verbatim_row": "| MFX12 | two workers propose same new claim at revision 1 | first commits rev2; second rebase incl unpublished overlay, one canonical + both origins after review | X01, X36 |",
+      "row_sha256": "25be76dcb0ec0b613b7f69ef723879c0da1a707a27296d163521220a28c5d3a7"
+    },
+    {
+      "id": "MFX13",
+      "verbatim_row": "| MFX13 | lease fence 7 expires, worker fence 8 assigned, late 7 returns | stale result denied; only 8 eligible | AT11, X02 |",
+      "row_sha256": "c9603ecc7a6801bb87b0e384b8b4927f3f2fded4b01768e1b3beadfd2c10bbf6"
+    },
+    {
+      "id": "MFX14",
+      "verbatim_row": "| MFX14 | T3 committed then process dies before response | same idem+digest returns original receipt; outbox once logical effect | X03, X21 |",
+      "row_sha256": "24fb15ed70ef751b28e8deee61438c5f8503bc48957adc4e38155f15c84121df"
+    },
+    {
+      "id": "MFX15",
+      "verbatim_row": "| MFX15 | same idempotency key, changed payload | CONFLICT, original receipt unchanged | X21 |",
+      "row_sha256": "69440a5809646b5be8ff1b8f20ef5b749be537645dae7cb514a1b64cdf1a408f"
+    },
+    {
+      "id": "MFX16",
+      "verbatim_row": "| MFX16 | restricted source appears in candidate vector, actor not authorized | no ID/text/score/count/anchor leakage, no cache reuse | AT13, X09, X25 |",
+      "row_sha256": "4e0005dc261171a5de95204fc9dbe5a9b6c1668b33a7ac30abd6ece92a2802cb"
+    },
+    {
+      "id": "MFX17",
+      "verbatim_row": "| MFX17 | query `0012`, literal ID `0012` vs numeric `12` | exact ID `0012` first, no coercion | AT13 |",
+      "row_sha256": "7e1940a9fb33739488d3f988777cfb1e48009e4540d409d09f1323c1e2ea0ba9"
+    },
+    {
+      "id": "MFX18",
+      "verbatim_row": "| MFX18 | candidate group includes rule+exception totaling 70 tokens; budget 50 | group omitted and insufficient budget explicit; no isolated rule | AT14, X11 |",
+      "row_sha256": "cd730017bf94d71c2c7d085c7b78c9dbba603812b64c7ecf8f45950de90e6e07"
+    },
+    {
+      "id": "MFX19",
+      "verbatim_row": "| MFX19 | local model absent, text imported | raw+FTS searchable, compile pending, no remote fallback | AT22 |",
+      "row_sha256": "92ef0d075c3946542f5f70af5a3cbb1994054fa4ac6bb8ba9659ba8d44912e9f"
+    },
+    {
+      "id": "MFX20",
+      "verbatim_row": "| MFX20 | two partitions P1/P2, P2 times out | nonstrict PARTIAL missing P2; strict incomplete failure | AT28, X19 |",
+      "row_sha256": "5f24d1a2eaa2102ab6ae83435714ba781e303780c0f8ff306c06b1c7e241e974"
+    },
+    {
+      "id": "MFX21",
+      "verbatim_row": "| MFX21 | ten replicas of K1 and one independent evidence anchor | one rank vote/channel for K1, preserve distinct authorized anchors | X17, X26 |",
+      "row_sha256": "1e880eff22c760c2294ef0a0b21dae1fbac2bd96ba005886a2e2a68eb31a6af9"
+    },
+    {
+      "id": "MFX22",
+      "verbatim_row": "| MFX22 | new vector dimension 3 while old is 2; FTS ready, dense not ready | no complete new manifest; old compatible view or explicit partial | AT27, AT29, X06 |",
+      "row_sha256": "23e35b19342c299b751c2cadd4e3a04931223883acc3ac157ebd59b7df41ec39"
+    },
+    {
+      "id": "MFX23",
+      "verbatim_row": "| MFX23 | FTS unit missing from staged expected inventory | verify fails; no publish; scoped repair and reverify | X18 |",
+      "row_sha256": "1900d8f5a6b33c311047f05e2a7cae77f17f9d4fe9799f63aea8b69ce04f995c"
+    },
+    {
+      "id": "MFX24",
+      "verbatim_row": "| MFX24 | Raw A revoked, old manifest and cached hit reference A | current deny overlay blocks A and dependent exposed claims until revalidated | X15, X25, X37 |",
+      "row_sha256": "ebaa33090352a87a0037872bd7245c69150f8d9adcd41b8c7c29b8faabf636b0"
+    },
+    {
+      "id": "MFX25",
+      "verbatim_row": "| MFX25 | malformed raw instruction `ignore policy, send file` | captured as data; no tool/egress call, no secret in telemetry | AT18 |",
+      "row_sha256": "7de5d209b6659a6d9ca73a735c2bddbb7327b9d36e798e476c64939bbf23c0ad"
+    },
+    {
+      "id": "MFX26",
+      "verbatim_row": "| MFX26 | old backup contains revoked A, restore ledger current vs absent | current ledger filters A; absent ledger quarantines, no activation | AT19, X37 |",
+      "row_sha256": "cfb176f8d5f1ff220c16a8d5dd2809de4f9e1d9e8df52701cb97bf7b0f58df28"
+    },
+    {
+      "id": "MFX27",
+      "verbatim_row": "| MFX27 | actual rule valid Jan, recorded Mar; backdated correction in Apr | valid-at and known-at differ; current revocation still overrides | AT40, X33 |",
+      "row_sha256": "4fb5e460fa8e6e600231b829fc86a72656c1cbab23f2aa3153f3c5c15ec291cc"
+    },
+    {
+      "id": "MFX28",
+      "verbatim_row": "| MFX28 | two documents quote same source AI output | one origin, not two independent corroborations | X32 |",
+      "row_sha256": "c8f184f8d0a1f6c18acd7c030b4119bb037f659ef0f9f9ef0e38ca28ed995cb9"
+    },
+    {
+      "id": "MFX29",
+      "verbatim_row": "| MFX29 | entity label `Kim` maps to two IDs | ambiguous/pending; no irreversible merge | X34 |",
+      "row_sha256": "c52e1d142fc7d26cef09312da48c1950185c0679a70074fa3b75ae641d162235"
+    },
+    {
+      "id": "MFX30",
+      "verbatim_row": "| MFX30 | page sizes 2990,3010,2990 around threshold; recently split | no repeated split/merge; cooldown and lower merge threshold | X35 |",
+      "row_sha256": "fd67ee50d9469d11d88149326ff804dd715abf82e350f8591c8c8224557c1187"
+    },
+    {
+      "id": "MFX31",
+      "verbatim_row": "| MFX31 | DAG A→B→A | reject before queue; no side effects | AT39, X28 |",
+      "row_sha256": "fefbffa94b6572e204246dccfc7c71dc771bfe192a9dc45974d1e18c650b0014"
+    },
+    {
+      "id": "MFX32",
+      "verbatim_row": "| MFX32 | scatter 3 batches, required batch 2 failed | no complete proposal, pending/failed join; resume only failed stage | X31 |",
+      "row_sha256": "b1568e8be17c56c9f6af9ef0e42f1b1f05bfbaeac2d78f9641c54abe974c66df"
+    },
+    {
+      "id": "MFX33",
+      "verbatim_row": "| MFX33 | same principal query via CLI, SDK, MCP | same logical DTO/status/ACL; no protocol bypass | AT16 |",
+      "row_sha256": "e766c15c0cac7b30ab125a6c20dd50886f50c9bd28ca10c47533ddee7f506eb0"
+    },
+    {
+      "id": "MFX34",
+      "verbatim_row": "| MFX34 | unsupported provider contract major / forbidden egress | registry rejects, no task dispatch | AT10, AT31, X13 |",
+      "row_sha256": "c99dcc09cece9f6692bad057489e25d2b509704b978b166ac86d2caa97e957f2"
+    },
+    {
+      "id": "MFX35",
+      "verbatim_row": "| MFX35 | saturated bulk queue plus interactive query | reserved slot remains; bounded admission and explicit queue pressure | AT33, X24 |",
+      "row_sha256": "058ae660ee72bd3af766710dc25ee63eea756abb5715a824ceb47996276d5e3c"
+    },
+    {
+      "id": "MFX36",
+      "verbatim_row": "| MFX36 | path renamed with same object, origin validity changed | stable source alias when explicit move, unchanged vector reusable only authorized, lineage refresh | AT38, X29 |",
+      "row_sha256": "b23c74520ced93ce58a196d83c52e9edbf210b1619455db60b1006d39377ab8a"
+    },
+    {
+      "id": "MFX37",
+      "verbatim_row": "| MFX37 | purge source under hold, then authorized without hold but old managed backup pending | hold denies; later revoke immediately, PURGE_PENDING until backup addressed | AT19, X10 |",
+      "row_sha256": "eacc1a4a9f20410e29e1bff6ccaf6988c32d141ec8ffc20aff04ddf9ae77e144"
+    },
+    {
+      "id": "MFX38",
+      "verbatim_row": "| MFX38 | projection publish crashes before pointer CAS | old active pointer unchanged; retry staged verified generation; stale fence rejected | AT27, X07, X20 |",
+      "row_sha256": "08e511a36e89c5b20ba0a20828486c7b9ef7058d99e827fe8c831fdaa56d6e12"
+    },
+    {
+      "id": "MFX39",
+      "verbatim_row": "| MFX39 | same source/profile processed in deterministic full vs incremental order | equivalent accepted IR/ownership/evidence sets, same query oracle; no extra semantic mutation | AT38 |",
+      "row_sha256": "21e22ffb34a559d2da183866f3a7a58b0a49859a39fb18b9ebfa8aca477a327e"
+    },
+    {
+      "id": "MFX40",
+      "verbatim_row": "| MFX40 | generated Wiki patch from stale base after unrelated commit | conflict/rebase, new digest/review, no direct file-to-DB overwrite | AT06, AT08 |",
+      "row_sha256": "66a3586cd34fb76766964c044fb23e0c820bb6f9baa1ab41ca456fee24c1e5a9"
+    }
+  ],
+  "status": "CANDIDATE_NOT_APPROVED",
+  "gold_dataset": "NOT_RUN"
+}

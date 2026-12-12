@@ -1,0 +1,988 @@
+{
+  "status": "CANDIDATE_NOT_FROZEN",
+  "operations": {
+    "capture": {
+      "schema": "CapturePayloadCandidate",
+      "example": {
+        "root_id": "fixture",
+        "relative_path": "a.md"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "source_ref",
+        "job_id"
+      ],
+      "notes": "Two mutually exclusive capture forms; exact handle/content naming proposed; enforce UTF-8 byte and total envelope limit separately.",
+      "request_schema": "CaptureRequestCandidate"
+    },
+    "compile": {
+      "schema": "CompilePayloadCandidate",
+      "example": {
+        "source_version_refs": [
+          {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          }
+        ],
+        "profile_id": "fake"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "job_id"
+      ],
+      "notes": "",
+      "request_schema": "CompileRequestCandidate"
+    },
+    "proposal_read": {
+      "schema": "ProposalReadPayloadCandidate",
+      "example": {
+        "proposal_id": "P1"
+      },
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "digest",
+        "base_rev",
+        "operations",
+        "evidence",
+        "review_status"
+      ],
+      "notes": "",
+      "request_schema": "ProposalReadRequestCandidate"
+    },
+    "approve": {
+      "schema": "ApprovePayloadCandidate",
+      "example": {
+        "proposal_id": "P1",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "decision": "APPROVE",
+        "expiry": "2026-12-13T00:00:00Z"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "approval_ref",
+        "job_id"
+      ],
+      "notes": "Trusted reviewer is service-derived; no MCP exposure.",
+      "request_schema": "ApproveRequestCandidate"
+    },
+    "search": {
+      "schema": "SearchPayloadCandidate",
+      "example": {
+        "query": "0012",
+        "views": [
+          "knowledge"
+        ],
+        "mode": "hybrid",
+        "strict": true,
+        "top_k": 20
+      },
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "hits",
+        "coverage",
+        "next_cursor"
+      ],
+      "notes": "Proposed cursor addition; baseline SearchRequest unchanged.",
+      "request_schema": "SearchRequestCandidate"
+    },
+    "read": {
+      "schema": "ReadPayloadCandidate",
+      "example": {
+        "ref": {
+          "namespace": "fixture",
+          "kind": "knowledge",
+          "id": "S1",
+          "revision": 1
+        }
+      },
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "text",
+        "ir",
+        "anchors"
+      ],
+      "notes": "Readable kinds require confirmation; all reads authorized.",
+      "request_schema": "ReadRequestCandidate"
+    },
+    "trace": {
+      "schema": "TracePayloadCandidate",
+      "example": {
+        "ref": {
+          "namespace": "fixture",
+          "kind": "knowledge",
+          "id": "S1",
+          "revision": 1
+        },
+        "direction": "ancestors",
+        "edge_types": [
+          "lineage"
+        ],
+        "max_depth": 3,
+        "max_nodes": 200
+      },
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "refs",
+        "edges",
+        "next_cursor"
+      ],
+      "notes": "Direction names/limits proposed; edge vocabulary open.",
+      "request_schema": "TraceRequestCandidate"
+    },
+    "context": {
+      "schema": "ContextPayloadCandidate",
+      "example": {
+        "query": "rule",
+        "max_tokens": 2000,
+        "views": [
+          "knowledge"
+        ],
+        "strict": true
+      },
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "groups",
+        "token_count",
+        "estimated",
+        "omissions",
+        "coverage"
+      ],
+      "notes": "Budget is additionally constrained by envelope/profile.",
+      "request_schema": "ContextRequestCandidate"
+    },
+    "patch": {
+      "schema": "PatchPayloadCandidate",
+      "example": {
+        "base_ref": {
+          "namespace": "fixture",
+          "kind": "wiki",
+          "id": "S1",
+          "revision": 1
+        },
+        "section_id": "S1",
+        "changes": [
+          {
+            "field": "title",
+            "value": "New"
+          }
+        ],
+        "reason": "rename"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "proposal_id",
+        "job_id"
+      ],
+      "notes": "Field allowlist and exact typed patch discriminators OPEN; schema cannot authorize canonical edits.",
+      "request_schema": "PatchRequestCandidate"
+    },
+    "correct": {
+      "schema": "CorrectPayloadCandidate",
+      "example": {
+        "target_ref": {
+          "namespace": "fixture",
+          "kind": "knowledge",
+          "id": "S1",
+          "revision": 1
+        },
+        "reason": "clarification",
+        "supporting_anchors": [
+          {
+            "source": {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            },
+            "start_byte": 0,
+            "end_byte": 3,
+            "quote_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "parser_fp": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ],
+        "refuting_anchors": []
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "proposal_id",
+        "job_id"
+      ],
+      "notes": "",
+      "request_schema": "CorrectRequestCandidate"
+    },
+    "revoke": {
+      "schema": "RevokePayloadCandidate",
+      "example": {
+        "target_ref": {
+          "namespace": "fixture",
+          "kind": "source_version",
+          "id": "S1",
+          "revision": 1
+        },
+        "permit_ref": "permit-1",
+        "reason": "owner authorized"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "receipt",
+        "job_id"
+      ],
+      "notes": "Permit proof verified at authority; hold and policy checks required; no MCP exposure.",
+      "request_schema": "RevokeRequestCandidate"
+    },
+    "purge": {
+      "schema": "PurgePayloadCandidate",
+      "example": {
+        "target_ref": {
+          "namespace": "fixture",
+          "kind": "source_version",
+          "id": "S1",
+          "revision": 1
+        },
+        "permit_ref": "permit-1",
+        "reason": "owner authorized"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "receipt",
+        "job_id"
+      ],
+      "notes": "Permit proof verified at authority; hold and policy checks required; no MCP exposure.",
+      "request_schema": "PurgeRequestCandidate"
+    },
+    "status": {
+      "schema": "StatusPayloadCandidate",
+      "example": {
+        "job_id": "J1"
+      },
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "stage_receipts",
+        "counts",
+        "state"
+      ],
+      "notes": "Read scope enforced.",
+      "request_schema": "StatusRequestCandidate"
+    },
+    "cancel": {
+      "schema": "CancelPayloadCandidate",
+      "example": {
+        "job_id": "J1"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "stage_receipts",
+        "counts",
+        "state"
+      ],
+      "notes": "Cancel precommit only; current fence required at sink.",
+      "request_schema": "CancelRequestCandidate"
+    },
+    "audit": {
+      "schema": "AuditPayloadCandidate",
+      "example": {
+        "mode": "structural",
+        "full": false
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "job_id",
+        "report_ref",
+        "report"
+      ],
+      "notes": "Scope and budget in trusted envelope; no approval from audit findings.",
+      "request_schema": "AuditRequestCandidate"
+    },
+    "backup": {
+      "schema": "BackupPayloadCandidate",
+      "example": {
+        "destination_id": "registered-local-destination"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "receipt",
+        "job_id"
+      ],
+      "notes": "Registered local destination only; exact backup ref/receipt and activation contract OPEN.",
+      "request_schema": "BackupRequestCandidate"
+    },
+    "restore": {
+      "schema": "RestorePayloadCandidate",
+      "example": {
+        "destination_id": "registered-local-destination",
+        "backup_ref": "B1"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "receipt",
+        "job_id"
+      ],
+      "notes": "Registered local destination only; exact backup ref/receipt and activation contract OPEN.",
+      "request_schema": "RestoreRequestCandidate"
+    },
+    "relocate": {
+      "schema": "RelocatePayloadCandidate",
+      "example": {
+        "destination_id": "registered-local-destination"
+      },
+      "mutation": true,
+      "output_fields_pending_exact_schema": [
+        "receipt",
+        "job_id"
+      ],
+      "notes": "Registered local destination only; exact backup ref/receipt and activation contract OPEN.",
+      "request_schema": "RelocateRequestCandidate"
+    },
+    "capabilities": {
+      "schema": "CapabilitiesPayloadCandidate",
+      "example": {},
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "registry",
+        "dependency_status"
+      ],
+      "notes": "Scope in envelope; no network probe by default.",
+      "request_schema": "CapabilitiesRequestCandidate"
+    },
+    "doctor": {
+      "schema": "DoctorPayloadCandidate",
+      "example": {},
+      "mutation": false,
+      "output_fields_pending_exact_schema": [
+        "registry",
+        "dependency_status"
+      ],
+      "notes": "Scope in envelope; no network probe by default.",
+      "request_schema": "DoctorRequestCandidate"
+    }
+  },
+  "shape_vectors": [
+    {
+      "operation": "capture",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "root_id": "fixture",
+          "relative_path": "a.md"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "compile",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "source_version_refs": [
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "profile_id": "fake"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "proposal_read",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1"
+        }
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "approve",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1",
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "decision": "APPROVE",
+          "expiry": "2026-12-13T00:00:00Z"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "search",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20
+        }
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "read",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          }
+        }
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "trace",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "lineage"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        }
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "context",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "rule",
+          "max_tokens": 2000,
+          "views": [
+            "knowledge"
+          ],
+          "strict": true
+        }
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "patch",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "field": "title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "correct",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "reason": "clarification",
+          "supporting_anchors": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+              "parser_fp": "1111111111111111111111111111111111111111111111111111111111111111"
+            }
+          ],
+          "refuting_anchors": []
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "revoke",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "purge",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "status",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1"
+        }
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "cancel",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "audit",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "mode": "structural",
+          "full": false
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "backup",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "destination_id": "registered-local-destination"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "restore",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "destination_id": "registered-local-destination",
+          "backup_ref": "B1"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "relocate",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "destination_id": "registered-local-destination"
+        },
+        "idempotency_key": "idem-1"
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "capabilities",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {}
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    },
+    {
+      "operation": "doctor",
+      "valid_request": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {}
+      },
+      "positive": "PASS",
+      "unknown_payload_field_rejected": "PASS",
+      "missing_required_field_rejected": "PASS"
+    }
+  ],
+  "known_open": [
+    "Per-operation result schemas and status-specific failure envelopes",
+    "Patch field allowlist and precise typed discriminator",
+    "Canonical edge type vocabulary and reference kind coverage",
+    "Cursor and warning/error normalization",
+    "Complete trusted-principal and business validation",
+    "Independent review and owner acceptance"
+  ]
+}

@@ -1,0 +1,2868 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:review:operation-dto-candidate:1.0",
+  "$comment": "Proposed shapes only. Not G0 approved. No product TDD authorized by these schemas. Original 13 definitions unchanged.",
+  "$defs": {
+    "Ref": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "enum": [
+            "raw",
+            "source_version",
+            "span",
+            "chunk",
+            "atom",
+            "knowledge",
+            "wiki",
+            "index_unit",
+            "taxonomy",
+            "proposal",
+            "manifest",
+            "job"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "namespace",
+        "kind",
+        "id",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "Anchor": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/Ref"
+        },
+        "start_byte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_byte": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quote_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "parser_fp": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "source",
+        "start_byte",
+        "end_byte",
+        "quote_hash",
+        "parser_fp"
+      ],
+      "additionalProperties": false
+    },
+    "Budget": {
+      "type": "object",
+      "properties": {
+        "max_items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        },
+        "max_fanout": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        }
+      },
+      "required": [
+        "max_items",
+        "max_bytes",
+        "max_tokens",
+        "max_fanout"
+      ],
+      "additionalProperties": false
+    },
+    "SearchRequest": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "views": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "evidence",
+                  "atom",
+                  "knowledge",
+                  "wiki"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 4
+            },
+            "mode": {
+              "enum": [
+                "exact",
+                "lexical",
+                "dense",
+                "hybrid"
+              ]
+            },
+            "strict": {
+              "type": "boolean"
+            },
+            "top_k": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "query",
+            "views",
+            "mode",
+            "strict",
+            "top_k"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "AtomIR": {
+      "type": "object",
+      "properties": {
+        "atom_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kind": {
+          "enum": [
+            "fact",
+            "concept",
+            "rule",
+            "procedure",
+            "decision",
+            "experience",
+            "question",
+            "claim"
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "predicate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "object": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "polarity": {
+          "enum": [
+            "positive",
+            "negative",
+            "unknown"
+          ]
+        },
+        "modality": {
+          "enum": [
+            "asserted",
+            "required",
+            "permitted",
+            "prohibited",
+            "prohibited_unless",
+            "uncertain"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "exceptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "quantities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "literal": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "unit": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "literal",
+              "unit"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "logic_group": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "logic_operator": {
+          "enum": [
+            "SINGLE",
+            "AND",
+            "OR",
+            "ORDERED"
+          ]
+        },
+        "logic_member_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "attribution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "origin_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "epistemic": {
+          "enum": [
+            "ASSERTED",
+            "VERIFIED",
+            "INFERRED",
+            "HYPOTHESIS"
+          ]
+        },
+        "valid_from": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valid_to": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Anchor"
+          },
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "atom_id",
+        "kind",
+        "subject",
+        "predicate",
+        "object",
+        "polarity",
+        "modality",
+        "scope",
+        "conditions",
+        "exceptions",
+        "quantities",
+        "logic_group",
+        "logic_operator",
+        "logic_member_ids",
+        "attribution",
+        "origin_id",
+        "epistemic",
+        "valid_from",
+        "valid_to",
+        "anchors"
+      ],
+      "additionalProperties": false
+    },
+    "Lease": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "worker_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "fence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "service_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "input_fp": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "job_id",
+        "task_id",
+        "worker_id",
+        "fence",
+        "service_epoch",
+        "attempt",
+        "expires_at",
+        "input_fp"
+      ],
+      "additionalProperties": false
+    },
+    "Approval": {
+      "type": "object",
+      "properties": {
+        "proposal_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "reviewer_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "policy_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "decision": {
+          "enum": [
+            "APPROVE",
+            "REJECT"
+          ]
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "proposal_digest",
+        "reviewer_id",
+        "policy_epoch",
+        "decision",
+        "expires_at"
+      ],
+      "additionalProperties": false
+    },
+    "ChangeSet": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "base_rev": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "policy_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "author_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "read_set": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "minItems": 1,
+          "maxItems": 1000
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "enum": [
+                  "CREATE",
+                  "UPDATE",
+                  "MERGE",
+                  "SPLIT",
+                  "MOVE",
+                  "RENAME",
+                  "LINK",
+                  "WITHDRAW",
+                  "SUPERSEDE"
+                ]
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Ref"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "payload_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "op",
+              "target",
+              "payload_digest"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 1000
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "namespace",
+        "base_rev",
+        "policy_epoch",
+        "author_id",
+        "read_set",
+        "operations",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "ViewReceipt": {
+      "type": "object",
+      "properties": {
+        "view": {
+          "enum": [
+            "evidence",
+            "atom",
+            "knowledge",
+            "wiki",
+            "fts",
+            "dense"
+          ]
+        },
+        "generation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "inventory_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "expected_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actual_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "READY",
+            "FAILED",
+            "PENDING"
+          ]
+        }
+      },
+      "required": [
+        "view",
+        "generation",
+        "inventory_digest",
+        "expected_count",
+        "actual_count",
+        "profile",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Manifest": {
+      "type": "object",
+      "properties": {
+        "manifest_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "canonical_rev": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "catalog_rev": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "policy_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "raw_watermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "required_views": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "evidence",
+              "atom",
+              "knowledge",
+              "wiki",
+              "fts",
+              "dense"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 6
+        },
+        "receipts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewReceipt"
+          },
+          "minItems": 1,
+          "maxItems": 6
+        },
+        "state": {
+          "enum": [
+            "STAGED",
+            "VERIFIED",
+            "PUBLISHED",
+            "RETIRED"
+          ]
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "manifest_id",
+        "namespace",
+        "canonical_rev",
+        "catalog_rev",
+        "policy_epoch",
+        "raw_watermark",
+        "required_views",
+        "receipts",
+        "state",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "completed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 0,
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "required",
+        "completed",
+        "missing"
+      ],
+      "additionalProperties": false
+    },
+    "SearchHit": {
+      "type": "object",
+      "properties": {
+        "unit_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "target": {
+          "$ref": "#/$defs/Ref"
+        },
+        "partition": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "channel": {
+          "enum": [
+            "exact",
+            "lexical",
+            "dense"
+          ]
+        },
+        "rank": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Anchor"
+          },
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "unit_id",
+        "target",
+        "partition",
+        "channel",
+        "rank",
+        "anchors"
+      ],
+      "additionalProperties": false
+    },
+    "SearchResponse": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "enum": [
+            "OK",
+            "PARTIAL",
+            "FAILED"
+          ]
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SearchHit"
+              },
+              "minItems": 0,
+              "maxItems": 100
+            },
+            "coverage": {
+              "$ref": "#/$defs/Coverage"
+            },
+            "next_cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "hits",
+            "coverage",
+            "next_cursor"
+          ],
+          "additionalProperties": false
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "wall_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens_measured": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "wall_ms",
+            "tokens_measured"
+          ],
+          "additionalProperties": false
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "retryable": {
+                  "type": "boolean"
+                },
+                "safe_message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                }
+              },
+              "required": [
+                "code",
+                "retryable",
+                "safe_message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "status",
+        "snapshot",
+        "data",
+        "warnings",
+        "usage",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "CapturePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "relative_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "content_utf8": {
+          "type": "string",
+          "maxLength": 1048576
+        },
+        "origin_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "root_id",
+            "relative_path"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "content_utf8"
+                ]
+              },
+              {
+                "required": [
+                  "origin_key"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "content_utf8",
+            "origin_key"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "root_id"
+                ]
+              },
+              {
+                "required": [
+                  "relative_path"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "CompilePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "source_version_refs": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/Ref"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "source_version"
+                  }
+                }
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "profile_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "source_version_refs",
+        "profile_id"
+      ],
+      "additionalProperties": false
+    },
+    "ProposalReadPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "proposal_id"
+      ],
+      "additionalProperties": false
+    },
+    "ApprovePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "decision": {
+          "enum": [
+            "APPROVE",
+            "REJECT"
+          ]
+        },
+        "expiry": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "digest",
+        "decision",
+        "expiry"
+      ],
+      "additionalProperties": false
+    },
+    "SearchPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "views": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "evidence",
+              "atom",
+              "knowledge",
+              "wiki"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 4
+        },
+        "mode": {
+          "enum": [
+            "exact",
+            "lexical",
+            "dense",
+            "hybrid"
+          ]
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "query",
+        "views",
+        "mode",
+        "strict",
+        "top_k"
+      ],
+      "additionalProperties": false
+    },
+    "ReadPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Ref"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "knowledge",
+                    "wiki",
+                    "atom",
+                    "span",
+                    "chunk",
+                    "source_version"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "TracePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/Ref"
+        },
+        "direction": {
+          "enum": [
+            "ancestors",
+            "descendants",
+            "both"
+          ]
+        },
+        "edge_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "max_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "max_nodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "ref",
+        "direction",
+        "edge_types",
+        "max_depth",
+        "max_nodes"
+      ],
+      "additionalProperties": false
+    },
+    "ContextPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "views": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "evidence",
+              "atom",
+              "knowledge",
+              "wiki"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 4
+        },
+        "strict": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query",
+        "max_tokens",
+        "views",
+        "strict"
+      ],
+      "additionalProperties": false
+    },
+    "PatchPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "base_ref": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Ref"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "wiki"
+                }
+              }
+            }
+          ]
+        },
+        "section_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "boolean",
+                  "integer",
+                  "null",
+                  "array",
+                  "object"
+                ]
+              }
+            },
+            "required": [
+              "field",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "base_ref",
+        "section_id",
+        "changes",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "CorrectPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "target_ref": {
+          "$ref": "#/$defs/Ref"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "supporting_anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Anchor"
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "refuting_anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Anchor"
+          },
+          "minItems": 0,
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "target_ref",
+        "reason",
+        "supporting_anchors",
+        "refuting_anchors"
+      ],
+      "additionalProperties": false
+    },
+    "RevokePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "target_ref": {
+          "$ref": "#/$defs/Ref"
+        },
+        "permit_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "target_ref",
+        "permit_ref",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "PurgePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "target_ref": {
+          "$ref": "#/$defs/Ref"
+        },
+        "permit_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "target_ref",
+        "permit_ref",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "StatusPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "CancelPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "AuditPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "structural",
+            "semantic"
+          ]
+        },
+        "full": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "full"
+      ],
+      "additionalProperties": false
+    },
+    "BackupPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "destination_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "destination_id"
+      ],
+      "additionalProperties": false
+    },
+    "RestorePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "destination_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "backup_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "destination_id",
+        "backup_ref"
+      ],
+      "additionalProperties": false
+    },
+    "RelocatePayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "destination_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "destination_id"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilitiesPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "DoctorPayloadCandidate": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "CaptureRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/CapturePayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "CompileRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/CompilePayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "ProposalReadRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/ProposalReadPayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "ApproveRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/ApprovePayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "SearchRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/SearchPayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "ReadRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/ReadPayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "TraceRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/TracePayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "ContextRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/ContextPayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "PatchRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/PatchPayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "CorrectRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/CorrectPayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "RevokeRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/RevokePayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "PurgeRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/PurgePayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "StatusRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/StatusPayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "CancelRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/CancelPayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "AuditRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/AuditPayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "BackupRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/BackupPayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "RestoreRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/RestorePayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "RelocateRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/RelocatePayloadCandidate"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilitiesRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/CapabilitiesPayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "DoctorRequestCandidate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "enum": [
+            "1.0"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "trace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "payload": {
+          "$ref": "#/$defs/DoctorPayloadCandidate"
+        }
+      },
+      "required": [
+        "version",
+        "request_id",
+        "trace_id",
+        "namespace",
+        "scope_ids",
+        "snapshot",
+        "deadline_at",
+        "budget",
+        "payload"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

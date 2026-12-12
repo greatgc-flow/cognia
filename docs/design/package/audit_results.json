@@ -1,0 +1,274 @@
+{
+  "source_sha256": "8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d",
+  "source_bytes": 269590,
+  "source_lines": 3046,
+  "python": "3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]",
+  "sqlite": "3.46.1",
+  "jsonschema": "4.26.0",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "results": [
+    {
+      "check": "Baseline R rows",
+      "status": "PASS",
+      "evidence": {
+        "count": 43,
+        "distinct": 43,
+        "missing": []
+      }
+    },
+    {
+      "check": "Baseline AT rows",
+      "status": "PASS",
+      "evidence": {
+        "count": 43,
+        "distinct": 43,
+        "missing": []
+      }
+    },
+    {
+      "check": "Baseline X rows",
+      "status": "PASS",
+      "evidence": {
+        "count": 38,
+        "distinct": 38,
+        "missing": []
+      }
+    },
+    {
+      "check": "MVP scope rows",
+      "status": "PASS",
+      "evidence": {
+        "count": 43,
+        "distinct": 43,
+        "missing": []
+      }
+    },
+    {
+      "check": "AT disposition rows",
+      "status": "PASS",
+      "evidence": {
+        "count": 43,
+        "distinct": 43,
+        "missing": []
+      }
+    },
+    {
+      "check": "X disposition rows",
+      "status": "PASS",
+      "evidence": {
+        "count": 38,
+        "distinct": 38,
+        "missing": []
+      }
+    },
+    {
+      "check": "Invariant inventory",
+      "status": "PASS",
+      "evidence": {
+        "count": 22
+      }
+    },
+    {
+      "check": "Group inventory",
+      "status": "PASS",
+      "evidence": {
+        "count": 10
+      }
+    },
+    {
+      "check": "Component inventory",
+      "status": "PASS",
+      "evidence": {
+        "count": 57,
+        "distinct": 57
+      }
+    },
+    {
+      "check": "Starter fixture inventory",
+      "status": "PASS",
+      "evidence": {
+        "count": 40
+      }
+    },
+    {
+      "check": "Starter references resolve",
+      "status": "PASS",
+      "evidence": {
+        "references": 58,
+        "unknown": [],
+        "original_cases_without_starter_reference": [
+          "AT12",
+          "AT15",
+          "AT17",
+          "AT20",
+          "AT21",
+          "AT23",
+          "AT24",
+          "AT30",
+          "AT32",
+          "AT34",
+          "AT35",
+          "AT36",
+          "AT41",
+          "AT42",
+          "AT43",
+          "X05",
+          "X08",
+          "X14",
+          "X16",
+          "X22",
+          "X23",
+          "X30",
+          "X38"
+        ]
+      }
+    },
+    {
+      "check": "Original decision inventory",
+      "status": "PASS",
+      "evidence": {
+        "count": 17
+      }
+    },
+    {
+      "check": "All disposition rows remain NOT_RUN",
+      "status": "PASS",
+      "evidence": "Product status unmodified"
+    },
+    {
+      "check": "Schema meta-validation",
+      "status": "PASS",
+      "evidence": {
+        "definitions": 13
+      }
+    },
+    {
+      "check": "Positive shape vectors",
+      "status": "PASS",
+      "evidence": {
+        "Ref": true,
+        "Anchor": true,
+        "Budget": true,
+        "SearchRequest": true,
+        "AtomIR": true,
+        "Lease": true,
+        "Approval": true,
+        "ChangeSet": true,
+        "ViewReceipt": true,
+        "Coverage": true,
+        "SearchHit": true,
+        "Manifest": true,
+        "SearchResponse": true
+      }
+    },
+    {
+      "check": "Negative shape vectors",
+      "status": "PASS",
+      "evidence": [
+        {
+          "definition": "Ref",
+          "field": "revision",
+          "rejected": true
+        },
+        {
+          "definition": "Anchor",
+          "field": "start_byte",
+          "rejected": true
+        },
+        {
+          "definition": "Budget",
+          "field": "max_tokens",
+          "rejected": true
+        },
+        {
+          "definition": "SearchRequest",
+          "field": "version",
+          "rejected": true
+        },
+        {
+          "definition": "AtomIR",
+          "field": "modality",
+          "rejected": true
+        },
+        {
+          "definition": "Lease",
+          "field": "fence",
+          "rejected": true
+        },
+        {
+          "definition": "Approval",
+          "field": "proposal_digest",
+          "rejected": true
+        },
+        {
+          "definition": "ChangeSet",
+          "field": "operations",
+          "rejected": true
+        },
+        {
+          "definition": "ViewReceipt",
+          "field": "actual_count",
+          "rejected": true
+        },
+        {
+          "definition": "Manifest",
+          "field": "state",
+          "rejected": true
+        },
+        {
+          "definition": "Coverage",
+          "field": "required",
+          "rejected": true
+        },
+        {
+          "definition": "SearchHit",
+          "field": "rank",
+          "rejected": true
+        },
+        {
+          "definition": "SearchResponse",
+          "field": "status",
+          "rejected": true
+        }
+      ]
+    },
+    {
+      "check": "MFX02 byte anchor design vector",
+      "status": "PASS",
+      "evidence": {
+        "hex": "eab080410d0a",
+        "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+        "invalid_boundary_rejected": true
+      }
+    },
+    {
+      "check": "Fence parity",
+      "status": "PASS",
+      "evidence": "Markdown fence parity only"
+    },
+    {
+      "check": "Container-only SQLite infrastructure probe",
+      "status": "PASS",
+      "evidence": {
+        "wal": "wal",
+        "foreign_keys": 1,
+        "korean_exact_token_hits": 1,
+        "not_target_os_qualification": true
+      }
+    }
+  ],
+  "not_run": [
+    "Rev4 byte-equivalence against separate original",
+    "independent review",
+    "target Windows/CPython 3.12 qualification",
+    "complete DTO freeze",
+    "460-case gold benchmark",
+    "G1–G4",
+    "product TDD",
+    "real models",
+    "runtime security and performance",
+    "four independent worker lanes",
+    "Git push"
+  ],
+  "g0": "OPEN"
+}

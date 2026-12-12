@@ -1,0 +1,365 @@
+{
+  "scope": "static verification only",
+  "checks": [
+    {
+      "check": "Rev.5 immutable identity",
+      "status": "PASS",
+      "evidence": "8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d"
+    },
+    {
+      "check": "audit_spec.py",
+      "status": "PASS",
+      "evidence": "PASS Baseline R rows\nPASS Baseline AT rows\nPASS Baseline X rows\nPASS MVP scope rows\nPASS AT disposition rows\nPASS X disposition rows\nPASS Invariant inventory\nPASS Group inventory\nPASS Component inventory\nPASS Starter fixture inventory\nPASS Starter references resolve\nPASS Original decision inventory\nPASS All disposition rows remain NOT_RUN\nPASS Schema meta-validation\nPASS Positive shape vectors\nPASS Negative shape vectors\nPASS MFX02 byte anchor design vector\nPASS Fence parity\nPASS Container-only SQLite infrastructure probe\nSUMMARY 19 / 19 SHA256 8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d\n"
+    },
+    {
+      "check": "draft_operation_dtos.py",
+      "status": "PASS",
+      "evidence": "Operation request drafts: 20 positive/negative shape checks: 60 PASS; result DTOs NOT_FROZEN\n"
+    },
+    {
+      "check": "Schedule node inventory",
+      "status": "PASS",
+      "evidence": 25
+    },
+    {
+      "check": "Predecessor resolution and order",
+      "status": "PASS",
+      "evidence": {
+        "edges": 47,
+        "external_assumed_not_approved": [
+          "Q0",
+          "W0-A"
+        ]
+      }
+    },
+    {
+      "check": "Acyclic schedule",
+      "status": "PASS",
+      "evidence": []
+    },
+    {
+      "check": "Lane capacity",
+      "status": "PASS",
+      "evidence": []
+    },
+    {
+      "check": "Internal checkpoint order",
+      "status": "PASS",
+      "evidence": {
+        "checkpoint_count": 4,
+        "implementation_evidence": "NOT_RUN"
+      }
+    },
+    {
+      "check": "Milestone schedule",
+      "status": "PASS",
+      "evidence": {
+        "QW1": 3,
+        "QW2": 5,
+        "W3-A-real": 7,
+        "W4-A": 13,
+        "W5-B-real": 16,
+        "QUAL": 21
+      }
+    },
+    {
+      "check": "All UI oracles preserved and expanded",
+      "status": "PASS",
+      "evidence": 24
+    },
+    {
+      "check": "Owner discovery seeds",
+      "status": "PASS",
+      "evidence": [
+        "Qwen/Qwen4-35B-A3B",
+        "unsloth/Qwen4-35B-A3B-GGUF",
+        "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        "google/physical-engineerings-last-exam"
+      ]
+    },
+    {
+      "check": "Gate and scope disclaimers",
+      "status": "PASS",
+      "evidence": "presence only, not runtime enforcement"
+    }
+  ],
+  "schedule": {
+    "Q1": {
+      "label": "Q1 artifact/runtime foundation",
+      "lane": "B",
+      "pred": [
+        "Q0"
+      ],
+      "duration": 2,
+      "start": 0,
+      "end": 2
+    },
+    "Q2a": {
+      "label": "Q2a dataset/oracle prep",
+      "lane": "C",
+      "pred": [
+        "Q0"
+      ],
+      "duration": 1,
+      "start": 0,
+      "end": 1
+    },
+    "Q2b": {
+      "label": "Q2b actual comparative smoke",
+      "lane": "C",
+      "pred": [
+        "Q1",
+        "Q2a"
+      ],
+      "duration": 2,
+      "start": 2,
+      "end": 4
+    },
+    "Q3a": {
+      "label": "Q3a install + playground WebUI",
+      "lane": "D",
+      "pred": [
+        "Q0"
+      ],
+      "duration": 3,
+      "start": 0,
+      "end": 3
+    },
+    "QW1": {
+      "label": "QW1 model playground",
+      "lane": "milestone",
+      "pred": [
+        "Q1",
+        "Q3a"
+      ],
+      "duration": 0,
+      "start": 3,
+      "end": 3
+    },
+    "Q3b": {
+      "label": "Q3b datasets + compare WebUI",
+      "lane": "D",
+      "pred": [
+        "Q3a"
+      ],
+      "duration": 2,
+      "start": 3,
+      "end": 5
+    },
+    "QW2": {
+      "label": "QW2 benchmark workbench",
+      "lane": "milestone",
+      "pred": [
+        "Q2b",
+        "Q3b"
+      ],
+      "duration": 0,
+      "start": 5,
+      "end": 5
+    },
+    "W1-A": {
+      "label": "W1-A raw capture",
+      "lane": "A",
+      "pred": [
+        "W0-A"
+      ],
+      "duration": 2,
+      "start": 0,
+      "end": 2
+    },
+    "W1-B": {
+      "label": "W1-B authority",
+      "lane": "A",
+      "pred": [
+        "W1-A"
+      ],
+      "duration": 3,
+      "start": 2,
+      "end": 5
+    },
+    "W2-A": {
+      "label": "W2-A runtime",
+      "lane": "B",
+      "pred": [
+        "W0-A",
+        "Q1"
+      ],
+      "duration": 3,
+      "start": 2,
+      "end": 5
+    },
+    "W3-A-fake": {
+      "label": "W3-A fake prep",
+      "lane": "C",
+      "pred": [
+        "W0-A",
+        "Q2b"
+      ],
+      "duration": 2,
+      "start": 4,
+      "end": 6
+    },
+    "W3-A-real": {
+      "label": "W3-A real",
+      "lane": "C",
+      "pred": [
+        "W3-A-fake",
+        "W1-A",
+        "W2-A"
+      ],
+      "duration": 1,
+      "start": 6,
+      "end": 7
+    },
+    "W6-fake": {
+      "label": "W6 fake surface",
+      "lane": "D",
+      "pred": [
+        "W0-A",
+        "Q3b"
+      ],
+      "duration": 4,
+      "start": 5,
+      "end": 9
+    },
+    "W5-A-fake": {
+      "label": "W5-A fake prep",
+      "lane": "B",
+      "pred": [
+        "W0-A",
+        "W2-A"
+      ],
+      "duration": 3,
+      "start": 5,
+      "end": 8
+    },
+    "W3-B-fake": {
+      "label": "W3-B fake",
+      "lane": "C",
+      "pred": [
+        "W3-A-real"
+      ],
+      "duration": 2,
+      "start": 7,
+      "end": 9
+    },
+    "PROFILE": {
+      "label": "Feedback/profile selection",
+      "lane": "owner/reviewer",
+      "pred": [
+        "QW1"
+      ],
+      "duration": 6,
+      "start": 3,
+      "end": 9
+    },
+    "W3-B-real": {
+      "label": "W3-B real",
+      "lane": "C",
+      "pred": [
+        "W3-B-fake",
+        "PROFILE"
+      ],
+      "duration": 1,
+      "start": 9,
+      "end": 10
+    },
+    "W4-A": {
+      "label": "W4-A",
+      "lane": "C",
+      "pred": [
+        "W1-B",
+        "W3-B-real"
+      ],
+      "duration": 3,
+      "start": 10,
+      "end": 13
+    },
+    "W5-B-prep": {
+      "label": "W5-B prep",
+      "lane": "A",
+      "pred": [
+        "W1-B",
+        "W0-A"
+      ],
+      "duration": 2,
+      "start": 5,
+      "end": 7
+    },
+    "W5-A-real": {
+      "label": "W5-A real",
+      "lane": "B",
+      "pred": [
+        "W5-A-fake",
+        "W3-A-real",
+        "W4-A",
+        "PROFILE"
+      ],
+      "duration": 1,
+      "start": 13,
+      "end": 14
+    },
+    "W5-B-real": {
+      "label": "W5-B real",
+      "lane": "A",
+      "pred": [
+        "W5-B-prep",
+        "W4-A",
+        "W5-A-real"
+      ],
+      "duration": 2,
+      "start": 14,
+      "end": 16
+    },
+    "W8-prep": {
+      "label": "W8 prep",
+      "lane": "D",
+      "pred": [
+        "W6-fake"
+      ],
+      "duration": 4,
+      "start": 9,
+      "end": 13
+    },
+    "W6-real": {
+      "label": "W6 real",
+      "lane": "D",
+      "pred": [
+        "W6-fake",
+        "W8-prep",
+        "W5-B-real"
+      ],
+      "duration": 1,
+      "start": 16,
+      "end": 17
+    },
+    "W8-A": {
+      "label": "W8-A",
+      "lane": "D",
+      "pred": [
+        "W1-B",
+        "W5-A-real",
+        "W5-B-real",
+        "W6-real"
+      ],
+      "duration": 2,
+      "start": 17,
+      "end": 19
+    },
+    "QUAL": {
+      "label": "G2/G4 candidate qualification",
+      "lane": "all",
+      "pred": [
+        "W8-A"
+      ],
+      "duration": 2,
+      "start": 19,
+      "end": 21
+    }
+  },
+  "g0": "OPEN",
+  "q0": "OPEN",
+  "product_tdd": "NOT_RUN",
+  "real_models": "NOT_RUN",
+  "independent_review": "NOT_RUN"
+}
