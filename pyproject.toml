@@ -10,6 +10,7 @@ dependencies = [
   "uvicorn>=0.32",
   "huggingface_hub>=0.30",
   "psutil>=6",
+  "jsonschema>=4.23",
 ]
 
 [project.optional-dependencies]
