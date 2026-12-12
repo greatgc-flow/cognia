@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:cks:contracts:v1:status.result",
+  "$id": "urn:cks:contracts:v1:status.result:1.1",
   "title": "CKS v1 status result",
   "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
   "type": "object",
   "properties": {
     "version": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/ResultVersion"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ResultVersion"
     },
     "request_id": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "status": {
       "enum": [
@@ -21,7 +21,7 @@
     "snapshot": {
       "anyOf": [
         {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         {
           "type": "null"
@@ -32,15 +32,15 @@
       "$comment": "constrained per status by allOf (every allowed status has a branch)"
     },
     "warnings": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/Warnings"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Warnings"
     },
     "usage": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/Usage"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Usage"
     },
     "error": {
       "anyOf": [
         {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/Error"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Error"
         },
         {
           "type": "null"
@@ -71,7 +71,7 @@
       "then": {
         "properties": {
           "data": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/JobStatus"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/JobStatus"
           },
           "error": {
             "type": "null"
@@ -93,7 +93,7 @@
             "type": "null"
           },
           "error": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/FailedError"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/FailedError"
           }
         }
       }
@@ -112,7 +112,7 @@
             "type": "null"
           },
           "error": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/CancelledError"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/CancelledError"
           }
         }
       }

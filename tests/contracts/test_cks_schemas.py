@@ -17,6 +17,10 @@ V1 = ROOT / "contracts" / "cks" / "v1"
 PKG = ROOT / "docs" / "design" / "package"
 REV5_SHA256 = "8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d"
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
+REVISED_SCHEMA_IDS = {
+    "common", "search.result", "trace.result", "correct.request", "kb_propose.request",
+    "restore.result", "relocate.result", "status.result",
+}
 
 # Rev.5 §22.1 application methods (revoke/purge, status/cancel, backup/restore/relocate,
 # capabilities/doctor split exactly as in the operation candidate).
@@ -113,6 +117,8 @@ def test_schema_files_declare_2020_12_dialect_and_stable_ids():
         stem = path.name[: -len(".schema.json")]
         assert schema["$schema"] == DIALECT, path.name
         expected = "urn:cks:mvp:contracts:1.0" if stem == "rev5_base" else f"urn:cks:contracts:v1:{stem}"
+        if stem in REVISED_SCHEMA_IDS:
+            expected += ":1.1"
         assert schema["$id"] == expected, path.name
 
 
@@ -308,7 +314,11 @@ def test_dto01_dto04_original_shapes_remain_compatible_and_dto02_is_versioned(ck
     positive = _load(V1 / "vectors" / "rev5_original.json")["positive"]
     assert cks.is_valid("common#RefV1", positive["Ref"])  # DTO-04 superset of base Ref kinds
     cks.validate_request("search", positive["SearchRequest"])  # DTO-01 cursor is additive/optional
-    assert not cks.is_valid("search.result", positive["SearchResponse"])  # DTO-02: 1.0 string warnings not silently reused
+    assert not cks.is_valid("search.result", positive["SearchResponse"])
+    result = next(c["instance"] for c in _valid_cases("result") if c["schema"] == "search.result")
+    assert result["version"] == "1.1"
+    assert cks.is_valid("search.result", result)
+    assert not cks.is_valid("search.result", {**result, "warnings": ["PARTITION_TIMEOUT"]})
 
 
 # --- loader --------------------------------------------------------------------------------

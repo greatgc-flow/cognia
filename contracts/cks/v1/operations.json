@@ -105,6 +105,11 @@
       "http": 500,
       "retryable": false,
       "meaning": "non-retryable internal failure; detail only via detail_ref"
+    },
+    "APPROVAL_MISMATCH": {
+      "http": 409,
+      "retryable": false,
+      "meaning": "approval digest does not match the proposal digest (MFX10)"
     }
   },
   "operations": {

@@ -4,13 +4,13 @@ Status: **FROZEN_CANDIDATE**. Every item below is pending approval by the lead, 
 
 - Normative source: `docs/design/package/CKS_Pre_TDD_Design_Rev5.md` (Rev.5 sha256 `8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d`).
 - Findings resolved here: `docs/design/package/G0_REVIEW.md` DTO-01..08.
-- Machine-readable contract: `contracts/cks/v1/` (JSON Schema 2020-12), with sha256 of every file in `MANIFEST.json`.
-- Loader: `src/cognia/contracts/cks.py`.
-- Oracle tests: `tests/contracts/test_cks_schemas.py`.
+- Machine-readable contract in `contracts/cks/v1/` uses JSON Schema 2020-12. `MANIFEST.json` records the SHA-256 of each schema, index and vector file.
+- The loader in `src/cognia/contracts/cks.py` pins the release manifest SHA-256 and checks the file inventory and contents. It rejects symlinks, reparse points and paths that resolve outside the contract root.
+- Oracle tests are in `tests/contracts/test_cks_schemas.py` and `tests/contracts/test_cks_review.py`.
 
 ## 0. Compatibility rules
 
-- **Additive and versioned only.** The 13 Rev.5 §24.2 base definitions (Ref, Anchor, Budget, SearchRequest, AtomIR, Lease, Approval, ChangeSet, ViewReceipt, Manifest, Coverage, SearchHit, SearchResponse):
+- **Base definitions.** The 13 Rev.5 §24.2 base definitions (Ref, Anchor, Budget, SearchRequest, AtomIR, Lease, Approval, ChangeSet, ViewReceipt, Manifest, Coverage, SearchHit, SearchResponse):
   - are kept byte-identical in `rev5_base.schema.json` (`$id` `urn:cks:mvp:contracts:1.0`);
   - are referenced, never edited.
 - **Original vectors.** The 13 positive and 13 negative Rev.5 §24.3/§24.4 vectors are reproduced exactly in `vectors/rev5_original.json`, with the source file sha256.
@@ -18,6 +18,7 @@ Status: **FROZEN_CANDIDATE**. Every item below is pending approval by the lead, 
 - **Versions.**
   - Requests stay `version: "1.0"`. Rev.5 §7.4.1 says an unknown major version is rejected before dispatch.
   - Results are `version: "1.1"`; see DTO-02.
+  - The schema identifiers for `common`, `search.result`, `trace.result`, `correct.request`, `kb_propose.request`, `restore.result`, `relocate.result` and `status.result` carry the `:1.1` suffix for the tightened validation rules. Request and result envelope versions are independent of schema identifiers.
 - **Closed objects.** Every object is closed (`additionalProperties: false`). There are only two exceptions, the pre-dispatch generic envelopes in §3: `envelope.request.payload` and `envelope.result.data`. The operation schemas close both.
 - **Regex semantics.** Patterns use ECMA-262 semantics: `$` is end of input and `\d`/`\w` are ASCII. The loader enforces this, so `"S1\n"` never matches `^...$`.
 - **Timestamps.** `date-time` must be UTC `Z` (Rev.5 §21.1 "canonical UTC").
@@ -66,6 +67,11 @@ DTO-06 resolution details:
 
 ## 2. Facade operations (Rev.5 §22.1), request and result schemas
 
+- **DTO-01.** Search OK/PARTIAL and trace OK return a concrete manifest ID in `snapshot` on every page. A non-null `next_cursor` is valid only on these successful results.
+- **DTO-02.** `search.result#CoverageV1_1` includes optional opaque `routing`, preserving the Rev.5 §7.4.1 `"bounded"` example. The typed search vectors validate that example and reject string warnings at result version `1.1`.
+- **DTO-04 and DTO-08.** The two correction anchor lists use `correct.request#AnchorV1_1`. It requires an opaque `source_version` reference and rejects drive-qualified IDs. MCP `kb_propose` uses the same correction payload.
+- **DTO-06.** Restore and relocate OK receipts require `verified: true`. `JobStatus` requires a typed `proposal_ref` when its state is `PENDING_REVIEW`. It supports optional `source_counts` (total, succeeded, failed, pending, cancelled), `coverage_pending` (target IDs), `view_lag` (revision lag by evidence, atom, knowledge and wiki view) and `resource_stats` (wall and CPU milliseconds, peak memory bytes).
+
 All 20 operations share the request envelope (§3) and their own result schema.
 - Request schema: `contracts/cks/v1/<op>.request.schema.json`.
 - Result schema: `contracts/cks/v1/<op>.result.schema.json`.
@@ -109,6 +115,8 @@ MCP-only schema: `kb_propose.request`/`kb_propose.result` (DTO-08).
 
 **Result envelope** (`version "1.1"`):
 - Fields: `{version, request_id, status, snapshot|null, data, warnings: Warning[<=100], usage {wall_ms, tokens_measured|null}, error|null}`.
+- Operation validation uses only operation or MCP tool names from `operations.json`. Generic envelopes are available through schema-name validation for pre-dispatch checks.
+- Validation errors contain schema paths and fixed messages.
 
 | Status | HTTP | `data` | `error` |
 |---|---|---|---|
@@ -133,6 +141,7 @@ MCP-only schema: `kb_propose.request`/`kb_propose.result` (DTO-08).
 | DENIED | 403 | no | denied when existence may be known |
 | NOT_FOUND | 404 | no | absent, **or** existence hidden (indistinguishable) |
 | CONFLICT | 409 | no | idempotency digest mismatch; state conflict (postcommit cancel) |
+| APPROVAL_MISMATCH | 409 | no | approval digest differs from the proposal digest (MFX10) |
 | REBASE_REQUIRED | 409 | no | base revision moved (§21.3 T3) |
 | SNAPSHOT_EXPIRED | 410 | no | retired manifest / expired lease |
 | CURSOR_INVALID | 400 | no | cursor binding mismatch (DTO-01) |
@@ -222,7 +231,7 @@ The schema accepts all of these. The application must reject them; the code to r
 - **Anchors.** `end_byte > start_byte`; the slice exists in the original; `quote_hash` and `parser_fp` match.
 - **Source identity.** No duplicates in compile `source_version_refs`.
 - **Coverage.** `completed ⊆ required`, `missing = required − completed`, the two are disjoint, and there are no duplicates.
-- **Approval binding.** The approval digest equals the proposal digest; the reviewer is independent of the author; the approval has not expired. A digest change invalidates the approval.
+- **Approval binding.** The approval digest equals the proposal digest; the reviewer is independent of the author; the approval has not expired. MFX10 (AT08, X04) requires `APPROVAL_MISMATCH` and zero canonical or outbox effects when digest D1 was approved and the payload changes to D2. The contract suite checks the typed failure shape. The application oracle remains NOT_RUN.
 - **Fences and CAS.** Task fence, `base_revision` CAS and idempotency digest are checked in T3.
 - **Cursor binding.** The cursor is bound to actor, query, manifest and policy epoch. A mismatch returns CURSOR_INVALID; a stale cursor returns CURSOR_EXPIRED.
 - **Context budget.** `max_tokens <= budget.max_tokens`.
@@ -231,5 +240,5 @@ The schema accepts all of these. The application must reject them; the code to r
 ## 7. Open items for the lead (not decided here)
 
 - `jsonschema` is a dependency, and `contracts/` must be packaged in the wheel (hatch `force-include`).
-- The generator currently lives at `D:/Engram2/workspace/_pkg/a1-cks-contracts/gen_cks_v1.py`, a scratch location. It should be moved into the repo (for example `tools/`) so the generated outputs are maintained via their source.
+- The baseline generator at `D:/Engram2/workspace/_pkg/a1-cks-contracts/gen_cks_v1.py` predates the review changes. Its manifest generation step hashes the revised release files. Update the loader's manifest pin when generating a new release.
 - Still NOT_RUN: the MCP SDK version, the independent reviewer pass, and the CANCELLED HTTP status (409 provisional).

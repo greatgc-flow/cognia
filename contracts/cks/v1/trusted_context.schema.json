@@ -30,26 +30,26 @@
       ]
     },
     "actor_ref": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "namespace": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/NamespaceId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/NamespaceId"
     },
     "effective_scope_ids": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/ScopeIds"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ScopeIds"
     },
     "policy_epoch": {
       "type": "integer",
       "minimum": 1
     },
     "request_id": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "trace_id": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "deadline_at": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/UtcTimestamp"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/UtcTimestamp"
     },
     "budget": {
       "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Budget"
@@ -59,7 +59,7 @@
         {
           "allOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             {
               "not": {
@@ -90,7 +90,7 @@
           "type": "object",
           "properties": {
             "key": {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             "request_digest": {
               "type": "string",

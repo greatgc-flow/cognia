@@ -1624,6 +1624,89 @@
         },
         "error": null
       }
+    },
+    {
+      "id": "search.result.rev5_s7_4_1_example_as_1_1",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 example (structured warnings) under 1.1",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-01",
+        "status": "PARTIAL",
+        "snapshot": "manifest-41",
+        "data": {
+          "hits": [],
+          "coverage": {
+            "required": [
+              "p1",
+              "p2"
+            ],
+            "completed": [
+              "p1"
+            ],
+            "missing": [
+              "p2"
+            ],
+            "routing": "bounded"
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          {
+            "code": "PARTITION_TIMEOUT",
+            "ref": "p2"
+          }
+        ],
+        "usage": {
+          "wall_ms": 1200,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto02_string_warnings_in_1_1",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "DTO-02 requires structured warnings even when the version is 1.1",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-01",
+        "status": "PARTIAL",
+        "snapshot": "manifest-41",
+        "data": {
+          "hits": [],
+          "coverage": {
+            "required": [
+              "p1",
+              "p2"
+            ],
+            "completed": [
+              "p1"
+            ],
+            "missing": [
+              "p2"
+            ],
+            "routing": "bounded"
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          "PARTITION_TIMEOUT"
+        ],
+        "usage": {
+          "wall_ms": 1200,
+          "tokens_measured": null
+        },
+        "error": null
+      }
     }
   ]
 }

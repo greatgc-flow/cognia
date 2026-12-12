@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:cks:contracts:v1:common",
+  "$id": "urn:cks:contracts:v1:common:1.1",
   "title": "CKS v1 common definitions",
   "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
   "$defs": {
@@ -19,7 +19,7 @@
     "ScopeIds": {
       "type": "array",
       "items": {
-        "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+        "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
       },
       "minItems": 1,
       "maxItems": 128
@@ -68,13 +68,13 @@
       "type": "object",
       "properties": {
         "namespace": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/NamespaceId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/NamespaceId"
         },
         "kind": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/RefKind"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefKind"
         },
         "id": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/Id128"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Id128"
         },
         "revision": {
           "type": "integer",
@@ -120,12 +120,12 @@
       "type": "object",
       "properties": {
         "code": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/WarningCode"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/WarningCode"
         },
         "ref": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             {
               "type": "null"
@@ -147,7 +147,7 @@
     "Warnings": {
       "type": "array",
       "items": {
-        "$ref": "urn:cks:contracts:v1:common#/$defs/Warning"
+        "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Warning"
       },
       "minItems": 0,
       "maxItems": 100
@@ -159,6 +159,7 @@
         "DENIED",
         "NOT_FOUND",
         "CONFLICT",
+        "APPROVAL_MISMATCH",
         "REBASE_REQUIRED",
         "SNAPSHOT_EXPIRED",
         "CURSOR_INVALID",
@@ -177,7 +178,7 @@
       "type": "object",
       "properties": {
         "code": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/ErrorCode"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ErrorCode"
         },
         "retryable": {
           "type": "boolean"
@@ -193,7 +194,7 @@
           "maximum": 86400000
         },
         "detail_ref": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         }
       },
       "required": [
@@ -252,7 +253,7 @@
     "FailedError": {
       "allOf": [
         {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/Error"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Error"
         },
         {
           "properties": {
@@ -268,7 +269,7 @@
     "CancelledError": {
       "allOf": [
         {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/Error"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Error"
         },
         {
           "properties": {
@@ -365,13 +366,13 @@
       "type": "object",
       "properties": {
         "task_id": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         "stage": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/Stage"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Stage"
         },
         "state": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/TaskState"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/TaskState"
         },
         "attempt": {
           "type": "integer",
@@ -385,7 +386,7 @@
         "result_ref": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
             },
             {
               "type": "null"
@@ -395,7 +396,7 @@
         "error_code": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/ErrorCode"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ErrorCode"
             },
             {
               "type": "null"
@@ -451,24 +452,24 @@
       "type": "object",
       "properties": {
         "job_id": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         "workflow": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/Workflow"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Workflow"
         },
         "state": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/JobState"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/JobState"
         },
         "stage_receipts": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/StageReceipt"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/StageReceipt"
           },
           "minItems": 0,
           "maxItems": 100
         },
         "counts": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/JobCounts"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/JobCounts"
         },
         "committed_revision": {
           "anyOf": [
@@ -484,10 +485,75 @@
         "searchable_snapshot": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             {
               "type": "null"
+            }
+          ]
+        },
+        "source_counts": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/JobCounts"
+        },
+        "coverage_pending": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+          },
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "view_lag": {
+          "type": "object",
+          "properties": {
+            "evidence": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "atom": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "knowledge": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "wiki": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "resource_stats": {
+          "type": "object",
+          "properties": {
+            "wall_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cpu_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "peak_memory_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "proposal_ref": {
+          "allOf": [
+            {
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "proposal"
+                }
+              }
             }
           ]
         }
@@ -501,7 +567,19 @@
         "committed_revision",
         "searchable_snapshot"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "state": {
+            "const": "PENDING_REVIEW"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "proposal_ref"
+        ]
+      }
     },
     "ProposalState": {
       "enum": [
@@ -561,7 +639,7 @@
       "type": "object",
       "properties": {
         "edge_id": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         "space": {
           "enum": [
@@ -570,13 +648,13 @@
           ]
         },
         "relation": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/EdgeType"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/EdgeType"
         },
         "from": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
         },
         "to": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
         }
       },
       "required": [
@@ -599,14 +677,14 @@
           "then": {
             "properties": {
               "relation": {
-                "$ref": "urn:cks:contracts:v1:common#/$defs/LineageRelation"
+                "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/LineageRelation"
               }
             }
           },
           "else": {
             "properties": {
               "relation": {
-                "$ref": "urn:cks:contracts:v1:common#/$defs/SemanticRelation"
+                "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/SemanticRelation"
               },
               "from": {
                 "properties": {
@@ -862,7 +940,7 @@
             {
               "allOf": [
                 {
-                  "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+                  "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
                 },
                 {
                   "properties": {
@@ -894,7 +972,7 @@
         "job_id": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             {
               "type": "null"
@@ -947,7 +1025,7 @@
         "canonical_ref": {
           "allOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
             },
             {
               "properties": {
@@ -967,7 +1045,7 @@
         "logic_group": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             {
               "type": "null"
@@ -977,7 +1055,7 @@
         "mandatory_refs": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
           },
           "minItems": 0,
           "maxItems": 100
@@ -1022,7 +1100,7 @@
           ]
         },
         "ref": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
         },
         "oracle": {
           "type": "string",
@@ -1031,7 +1109,7 @@
         "evidence_refs": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
           },
           "minItems": 0,
           "maxItems": 32
@@ -1067,7 +1145,7 @@
         "findings": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/AuditFinding"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/AuditFinding"
           },
           "minItems": 0,
           "maxItems": 1000
@@ -1075,7 +1153,7 @@
         "next_cursor": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/Cursor"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Cursor"
             },
             {
               "type": "null"
@@ -1103,7 +1181,7 @@
       "type": "object",
       "properties": {
         "port_id": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         "contract_major": {
           "type": "integer",
@@ -1112,13 +1190,13 @@
         "operations": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
           },
           "minItems": 0,
           "maxItems": 64
         },
         "adapter_id": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         "adapter_version": {
           "type": "string",
@@ -1152,7 +1230,7 @@
         "profiles": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
           },
           "minItems": 0,
           "maxItems": 64
@@ -1176,7 +1254,7 @@
       "type": "object",
       "properties": {
         "name": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         "required": {
           "type": "boolean"
@@ -1192,7 +1270,7 @@
         "detail_code": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             {
               "type": "null"
@@ -1241,6 +1319,12 @@
         "state"
       ],
       "additionalProperties": false
+    },
+    "PinnedSnapshot": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId",
+      "not": {
+        "const": "latest"
+      }
     }
   }
 }
