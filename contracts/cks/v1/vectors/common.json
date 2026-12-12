@@ -1,0 +1,154 @@
+{
+  "operation": null,
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "common.refv1.dto04_base_kind",
+      "schema": "common#RefV1",
+      "expect": "VALID",
+      "oracle": "base Ref ⊆ RefV1",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "source_version",
+        "id": "S1",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_kind_approval",
+      "schema": "common#RefV1",
+      "expect": "VALID",
+      "oracle": "added kind",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "approval",
+        "id": "X1",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_kind_receipt",
+      "schema": "common#RefV1",
+      "expect": "VALID",
+      "oracle": "added kind",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "receipt",
+        "id": "X1",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_kind_backup",
+      "schema": "common#RefV1",
+      "expect": "VALID",
+      "oracle": "added kind",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "backup",
+        "id": "X1",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_kind_report",
+      "schema": "common#RefV1",
+      "expect": "VALID",
+      "oracle": "added kind",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "report",
+        "id": "X1",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_unknown_kind",
+      "schema": "common#RefV1",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "closed kinds",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "file",
+        "id": "S1",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_path_as_id",
+      "schema": "common#RefV1",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "opaque ids, never paths",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "source_version",
+        "id": "notes/a.md",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_trailing_newline_id",
+      "schema": "common#RefV1",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "ECMA-262 `$` = end of input",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "source_version",
+        "id": "S1\n",
+        "revision": 1
+      }
+    },
+    {
+      "id": "common.refv1.dto04_revision_zero",
+      "schema": "common#RefV1",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§21.1 revisions positive",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "namespace": "fixture",
+        "kind": "source_version",
+        "id": "S1",
+        "revision": 0
+      }
+    },
+    {
+      "id": "rev5_base.approval.trailing_newline_digest",
+      "schema": "rev5_base#Approval",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "base pattern evaluated with ECMA-262 anchors by the loader",
+      "instance": {
+        "proposal_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d\n",
+        "reviewer_id": "reviewer-2",
+        "policy_epoch": 1,
+        "decision": "APPROVE",
+        "expires_at": "2026-12-12T12:00:00Z"
+      }
+    }
+  ]
+}

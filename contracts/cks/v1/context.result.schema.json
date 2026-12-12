@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:contracts:v1:context.result",
+  "title": "CKS v1 context result",
+  "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/ResultVersion"
+    },
+    "request_id": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    },
+    "status": {
+      "enum": [
+        "OK",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "snapshot": {
+      "anyOf": [
+        {
+          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data": {
+      "$comment": "constrained per status by allOf (every allowed status has a branch)"
+    },
+    "warnings": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/Warnings"
+    },
+    "usage": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/Usage"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "urn:cks:contracts:v1:common#/$defs/Error"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "request_id",
+    "status",
+    "snapshot",
+    "data",
+    "warnings",
+    "usage",
+    "error"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "OK"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/Data"
+              },
+              {
+                "properties": {
+                  "coverage": {
+                    "properties": {
+                      "missing": {
+                        "maxItems": 0
+                      }
+                    }
+                  },
+                  "insufficient_budget": {
+                    "const": false
+                  }
+                }
+              }
+            ]
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "PARTIAL"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/Data"
+              },
+              {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "coverage": {
+                        "properties": {
+                          "missing": {
+                            "minItems": 1
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "insufficient_budget": {
+                        "const": true
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "FAILED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "urn:cks:contracts:v1:common#/$defs/FailedError"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "CANCELLED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "urn:cks:contracts:v1:common#/$defs/CancelledError"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "properties": {
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:cks:contracts:v1:common#/$defs/ContextGroup"
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "token_count": {
+          "$ref": "urn:cks:contracts:v1:common#/$defs/TokenCount"
+        },
+        "omitted_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+          },
+          "minItems": 0,
+          "maxItems": 1000
+        },
+        "coverage": {
+          "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Coverage"
+        },
+        "insufficient_budget": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "groups",
+        "token_count",
+        "omitted_refs",
+        "coverage",
+        "insufficient_budget"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

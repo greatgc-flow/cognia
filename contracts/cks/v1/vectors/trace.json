@@ -1,0 +1,1202 @@
+{
+  "operation": "trace",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "trace.request.valid",
+      "schema": "trace.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        }
+      }
+    },
+    {
+      "id": "trace.request.missing_required_payload_field",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 required field",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        }
+      }
+    },
+    {
+      "id": "trace.request.unknown_payload_field",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200,
+          "unknown_field": 1
+        }
+      }
+    },
+    {
+      "id": "trace.request.unknown_envelope_field",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        },
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "trace.request.major_version_2",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        }
+      }
+    },
+    {
+      "id": "trace.request.actor_in_payload",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200,
+          "actor_ref": "user-1"
+        }
+      }
+    },
+    {
+      "id": "trace.request.actor_in_envelope",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        },
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "trace.request.read_with_idempotency_key",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "idempotency only on mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "trace.result.valid_ok",
+      "schema": "trace.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "parsed_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.result.valid_failed",
+      "schema": "trace.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "trace.result.valid_cancelled",
+      "schema": "trace.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "trace.result.status_not_allowed_accepted",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "parsed_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.result.success_with_error",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "parsed_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "trace.result.success_without_data",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.result.failed_with_data",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "parsed_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "trace.result.version_1_0",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "parsed_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.result.unknown_data_field",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "parsed_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null,
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.request.dto01_cursor_with_latest_snapshot",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "cursor bound to manifest",
+      "dto": [
+        "DTO-01"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200,
+          "cursor": "dHJhY2UtMg"
+        }
+      }
+    },
+    {
+      "id": "trace.request.dto06_generic_lineage_edge_type",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "typed edge vocabulary",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "lineage"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        }
+      }
+    },
+    {
+      "id": "trace.request.dto06_semantic_edge_type",
+      "schema": "trace.request",
+      "expect": "VALID",
+      "oracle": "§23.1 relation labels",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "CONTRADICTS",
+            "EXCEPTION_TO"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        }
+      }
+    },
+    {
+      "id": "trace.request.dto04_ref_kind_receipt_not_traceable",
+      "schema": "trace.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "trace kinds",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R1",
+            "revision": 1
+          },
+          "direction": "ancestors",
+          "edge_types": [
+            "parsed_from",
+            "extracted_from",
+            "represents"
+          ],
+          "max_depth": 3,
+          "max_nodes": 200
+        }
+      }
+    },
+    {
+      "id": "trace.result.dto06_lineage_pair_not_allowed",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§21.2 typed edge pairs",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "parsed_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "atom",
+                "id": "A1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.result.dto06_semantic_relation_in_lineage_space",
+      "schema": "trace.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "separate type spaces",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E1",
+              "space": "lineage",
+              "relation": "CONTRADICTS",
+              "from": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.result.dto06_semantic_edge",
+      "schema": "trace.result",
+      "expect": "VALID",
+      "oracle": "§23.1 relation labels",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E2",
+              "space": "semantic",
+              "relation": "EXCEPTION_TO",
+              "from": {
+                "namespace": "fixture",
+                "kind": "knowledge",
+                "id": "K2",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "knowledge",
+                "id": "K1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trace.result.dto07_self_loop_edge",
+      "schema": "trace.result",
+      "expect": "SCHEMA_ACCEPT_APP_REJECT",
+      "oracle": "acyclic lineage is an application check",
+      "dto": [
+        "DTO-07"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "root": {
+            "namespace": "fixture",
+            "kind": "span",
+            "id": "SP1",
+            "revision": 1
+          },
+          "nodes": [
+            {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            {
+              "namespace": "fixture",
+              "kind": "source_version",
+              "id": "S1",
+              "revision": 1
+            }
+          ],
+          "edges": [
+            {
+              "edge_id": "E3",
+              "space": "lineage",
+              "relation": "derived_from",
+              "from": {
+                "namespace": "fixture",
+                "kind": "knowledge",
+                "id": "K1",
+                "revision": 1
+              },
+              "to": {
+                "namespace": "fixture",
+                "kind": "knowledge",
+                "id": "K1",
+                "revision": 1
+              }
+            }
+          ],
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}

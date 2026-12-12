@@ -1,0 +1,349 @@
+{
+  "source_file": "docs/design/package/rev5_vectors.extracted.json",
+  "source_file_sha256": "d9d5da0b719fc9b943806a1c5a54bb4ec4dbfd4f55939d8e76613106d62fe183",
+  "rev5_sha256": "8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d",
+  "schema": "rev5_base",
+  "note": "Reproduced exactly from Rev.5 §24.3/§24.4 extraction; negative = replace field in matching positive.",
+  "positive": {
+    "Ref": {
+      "namespace": "fixture",
+      "kind": "source_version",
+      "id": "S1",
+      "revision": 1
+    },
+    "Anchor": {
+      "source": {
+        "namespace": "fixture",
+        "kind": "source_version",
+        "id": "S1",
+        "revision": 1
+      },
+      "start_byte": 0,
+      "end_byte": 3,
+      "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+      "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "Budget": {
+      "max_items": 100,
+      "max_bytes": 1048576,
+      "max_tokens": 2000,
+      "max_fanout": 8
+    },
+    "SearchRequest": {
+      "version": "1.0",
+      "request_id": "req-1",
+      "trace_id": "trace-1",
+      "namespace": "fixture",
+      "scope_ids": [
+        "engineering"
+      ],
+      "snapshot": "latest",
+      "deadline_at": "2026-12-12T12:00:00Z",
+      "budget": {
+        "max_items": 100,
+        "max_bytes": 1048576,
+        "max_tokens": 2000,
+        "max_fanout": 8
+      },
+      "payload": {
+        "query": "main 승인",
+        "views": [
+          "knowledge",
+          "evidence"
+        ],
+        "mode": "hybrid",
+        "strict": true,
+        "top_k": 20
+      }
+    },
+    "AtomIR": {
+      "atom_id": "A1",
+      "kind": "rule",
+      "subject": "operator",
+      "predicate": "merge",
+      "object": "main",
+      "polarity": "negative",
+      "modality": "prohibited_unless",
+      "scope": "software",
+      "conditions": [
+        "explicit approval is necessary for merge"
+      ],
+      "exceptions": [
+        "approved merge"
+      ],
+      "quantities": [],
+      "logic_group": "LG1",
+      "logic_operator": "SINGLE",
+      "logic_member_ids": [
+        "A1"
+      ],
+      "attribution": "source author",
+      "origin_id": "O2",
+      "epistemic": "ASSERTED",
+      "valid_from": null,
+      "valid_to": null,
+      "anchors": [
+        {
+          "source": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S2",
+            "revision": 1
+          },
+          "start_byte": 0,
+          "end_byte": 35,
+          "quote_hash": "2efdfc7e98a4da0c5d608b3a89b33f1862beba3b983c6ad65b9ad94b60b51999",
+          "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      ]
+    },
+    "Lease": {
+      "job_id": "J1",
+      "task_id": "T1",
+      "worker_id": "W1",
+      "fence": 8,
+      "service_epoch": 1,
+      "attempt": 2,
+      "expires_at": "2026-12-12T12:00:00Z",
+      "input_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "Approval": {
+      "proposal_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+      "reviewer_id": "reviewer-2",
+      "policy_epoch": 1,
+      "decision": "APPROVE",
+      "expires_at": "2026-12-12T12:00:00Z"
+    },
+    "ChangeSet": {
+      "proposal_id": "P1",
+      "namespace": "fixture",
+      "base_rev": 1,
+      "policy_epoch": 1,
+      "author_id": "author-1",
+      "read_set": [
+        {
+          "namespace": "fixture",
+          "kind": "source_version",
+          "id": "S1",
+          "revision": 1
+        }
+      ],
+      "operations": [
+        {
+          "op": "CREATE",
+          "target": null,
+          "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      ],
+      "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "ViewReceipt": {
+      "view": "evidence",
+      "generation": "gen1",
+      "inventory_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+      "expected_count": 1,
+      "actual_count": 1,
+      "profile": null,
+      "state": "READY"
+    },
+    "Coverage": {
+      "required": [
+        "P1",
+        "P2"
+      ],
+      "completed": [
+        "P1"
+      ],
+      "missing": [
+        "P2"
+      ]
+    },
+    "SearchHit": {
+      "unit_id": "U1",
+      "target": {
+        "namespace": "fixture",
+        "kind": "span",
+        "id": "SP1",
+        "revision": 1
+      },
+      "partition": "P1",
+      "channel": "lexical",
+      "rank": 1,
+      "anchors": [
+        {
+          "source": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "start_byte": 0,
+          "end_byte": 3,
+          "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+          "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      ]
+    },
+    "Manifest": {
+      "manifest_id": "M1",
+      "namespace": "fixture",
+      "canonical_rev": 1,
+      "catalog_rev": 1,
+      "policy_epoch": 1,
+      "raw_watermark": 1,
+      "required_views": [
+        "evidence"
+      ],
+      "receipts": [
+        {
+          "view": "evidence",
+          "generation": "gen1",
+          "inventory_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+          "expected_count": 1,
+          "actual_count": 1,
+          "profile": null,
+          "state": "READY"
+        }
+      ],
+      "state": "PUBLISHED",
+      "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+    },
+    "SearchResponse": {
+      "version": "1.0",
+      "request_id": "req-1",
+      "status": "PARTIAL",
+      "snapshot": "M1",
+      "data": {
+        "hits": [
+          {
+            "unit_id": "U1",
+            "target": {
+              "namespace": "fixture",
+              "kind": "span",
+              "id": "SP1",
+              "revision": 1
+            },
+            "partition": "P1",
+            "channel": "lexical",
+            "rank": 1,
+            "anchors": [
+              {
+                "source": {
+                  "namespace": "fixture",
+                  "kind": "source_version",
+                  "id": "S1",
+                  "revision": 1
+                },
+                "start_byte": 0,
+                "end_byte": 3,
+                "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ]
+          }
+        ],
+        "coverage": {
+          "required": [
+            "P1",
+            "P2"
+          ],
+          "completed": [
+            "P1"
+          ],
+          "missing": [
+            "P2"
+          ]
+        },
+        "next_cursor": null
+      },
+      "warnings": [
+        "PARTITION_TIMEOUT"
+      ],
+      "usage": {
+        "wall_ms": 300,
+        "tokens_measured": null
+      },
+      "error": null
+    }
+  },
+  "negative": [
+    {
+      "definition": "Ref",
+      "replace": "revision",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Anchor",
+      "replace": "start_byte",
+      "value": -1,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Budget",
+      "replace": "max_tokens",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "SearchRequest",
+      "replace": "version",
+      "value": "2.0",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "AtomIR",
+      "replace": "modality",
+      "value": "unknown-mode",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Lease",
+      "replace": "fence",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Approval",
+      "replace": "proposal_digest",
+      "value": "bad",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "ChangeSet",
+      "replace": "operations",
+      "value": [],
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "ViewReceipt",
+      "replace": "actual_count",
+      "value": -1,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Manifest",
+      "replace": "state",
+      "value": "SUCCESS",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "Coverage",
+      "replace": "required",
+      "value": "P1",
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "SearchHit",
+      "replace": "rank",
+      "value": 0,
+      "expect": "SCHEMA_REJECT"
+    },
+    {
+      "definition": "SearchResponse",
+      "replace": "status",
+      "value": "DONE",
+      "expect": "SCHEMA_REJECT"
+    }
+  ]
+}

@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:contracts:v1:search.request",
+  "title": "CKS v1 search request",
+  "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/RequestVersion"
+    },
+    "request_id": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    },
+    "trace_id": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    },
+    "namespace": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/NamespaceId"
+    },
+    "scope_ids": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/ScopeIds"
+    },
+    "snapshot": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    },
+    "deadline_at": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/UtcTimestamp"
+    },
+    "budget": {
+      "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Budget"
+    },
+    "payload": {
+      "$ref": "#/$defs/Payload"
+    }
+  },
+  "required": [
+    "version",
+    "request_id",
+    "trace_id",
+    "namespace",
+    "scope_ids",
+    "snapshot",
+    "deadline_at",
+    "budget",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "payload": {
+            "required": [
+              "cursor"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "snapshot": {
+            "not": {
+              "const": "latest"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Payload": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "views": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "evidence",
+              "atom",
+              "knowledge",
+              "wiki"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 4
+        },
+        "mode": {
+          "enum": [
+            "exact",
+            "lexical",
+            "dense",
+            "hybrid"
+          ]
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "$ref": "urn:cks:contracts:v1:common#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "query",
+        "views",
+        "mode",
+        "strict",
+        "top_k"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

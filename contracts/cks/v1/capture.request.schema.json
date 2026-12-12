@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:contracts:v1:capture.request",
+  "title": "CKS v1 capture request",
+  "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/RequestVersion"
+    },
+    "request_id": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    },
+    "trace_id": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    },
+    "namespace": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/NamespaceId"
+    },
+    "scope_ids": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/ScopeIds"
+    },
+    "snapshot": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    },
+    "deadline_at": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/UtcTimestamp"
+    },
+    "budget": {
+      "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Budget"
+    },
+    "payload": {
+      "$ref": "#/$defs/Payload"
+    },
+    "idempotency_key": {
+      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+    }
+  },
+  "required": [
+    "version",
+    "request_id",
+    "trace_id",
+    "namespace",
+    "scope_ids",
+    "snapshot",
+    "deadline_at",
+    "budget",
+    "payload",
+    "idempotency_key"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Payload": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+        },
+        "relative_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\\\\\x00-\\x1f:*?\\\"<>|]+$"
+        },
+        "content_utf8": {
+          "type": "string",
+          "maxLength": 1048576
+        },
+        "origin_key": {
+          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "root_id",
+            "relative_path"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "content_utf8"
+                ]
+              },
+              {
+                "required": [
+                  "origin_key"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "content_utf8",
+            "origin_key"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "root_id"
+                ]
+              },
+              {
+                "required": [
+                  "relative_path"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

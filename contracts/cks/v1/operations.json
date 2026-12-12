@@ -1,0 +1,449 @@
+{
+  "contract": "cks/1",
+  "status": "FROZEN_CANDIDATE",
+  "rev5_sha256": "8cb35026f92fbfb0d6e91e4805426222ac1030cf8d4a7ae5ee36bd2f4d1fe75d",
+  "request_version": "1.0",
+  "result_version": "1.1",
+  "status_semantics": {
+    "OK": "completed; data required; error null",
+    "ACCEPTED": "durable job created, not completed; data.job_id required; error null",
+    "PARTIAL": "usable but incomplete; data.coverage.missing non-empty (or context insufficient_budget); error null",
+    "PENDING_REVIEW": "staged proposal awaits review; data.proposal_ref + digest required; error null",
+    "FAILED": "data null; error required (code != CANCELLED)",
+    "CANCELLED": "data null; error.code CANCELLED"
+  },
+  "http_status": {
+    "OK": 200,
+    "PARTIAL": 200,
+    "ACCEPTED": 202,
+    "PENDING_REVIEW": 202,
+    "FAILED": "error_codes[code].http",
+    "CANCELLED": 409
+  },
+  "error_codes": {
+    "INVALID_REQUEST": {
+      "http": 400,
+      "retryable": false,
+      "meaning": "schema/limit/payload-size violation; rejected before dispatch"
+    },
+    "UNSUPPORTED_VERSION": {
+      "http": 400,
+      "retryable": false,
+      "meaning": "unknown major version or required capability; rejected before dispatch"
+    },
+    "DENIED": {
+      "http": 403,
+      "retryable": false,
+      "meaning": "authorized-to-know target or operation denied by current policy"
+    },
+    "NOT_FOUND": {
+      "http": 404,
+      "retryable": false,
+      "meaning": "absent OR existence must be hidden; byte-identical to absent apart from request_id"
+    },
+    "CONFLICT": {
+      "http": 409,
+      "retryable": false,
+      "meaning": "idempotency key reused with different request digest, or state conflict (e.g. postcommit cancel)"
+    },
+    "REBASE_REQUIRED": {
+      "http": 409,
+      "retryable": false,
+      "meaning": "base revision changed (Rev.5 §21.3 T3); re-stage with a new digest"
+    },
+    "SNAPSHOT_EXPIRED": {
+      "http": 410,
+      "retryable": false,
+      "meaning": "pinned manifest retired or lease expired"
+    },
+    "CURSOR_INVALID": {
+      "http": 400,
+      "retryable": false,
+      "meaning": "cursor not bound to this actor/query/manifest (DTO-01)"
+    },
+    "CURSOR_EXPIRED": {
+      "http": 410,
+      "retryable": false,
+      "meaning": "cursor policy epoch or manifest no longer current (DTO-01)"
+    },
+    "UNSUPPORTED_CAPABILITY": {
+      "http": 400,
+      "retryable": false,
+      "meaning": "no qualified adapter/profile; fails before job admission"
+    },
+    "BUDGET_EXHAUSTED": {
+      "http": 400,
+      "retryable": false,
+      "meaning": "request budget cannot cover a mandatory unit (strict)"
+    },
+    "INCOMPLETE_COVERAGE": {
+      "http": 503,
+      "retryable": true,
+      "meaning": "strict request with a missing required target (Rev.5 §23.2)"
+    },
+    "QUOTA": {
+      "http": 429,
+      "retryable": true,
+      "meaning": "admission overflow (Rev.5 §22.3 retryable QUOTA)"
+    },
+    "UNAVAILABLE": {
+      "http": 503,
+      "retryable": true,
+      "meaning": "dependency or authority temporarily unavailable"
+    },
+    "TIMEOUT": {
+      "http": 504,
+      "retryable": true,
+      "meaning": "deadline exceeded"
+    },
+    "CANCELLED": {
+      "http": 409,
+      "retryable": false,
+      "meaning": "request or job cancelled before effect; used only with status CANCELLED"
+    },
+    "PERMANENT_FAILURE": {
+      "http": 500,
+      "retryable": false,
+      "meaning": "non-retryable internal failure; detail only via detail_ref"
+    }
+  },
+  "operations": {
+    "capture": {
+      "mutation": true,
+      "request_schema": "capture.request",
+      "result_schema": "capture.result",
+      "statuses": [
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_ingest"
+      ],
+      "permission": "capture"
+    },
+    "compile": {
+      "mutation": true,
+      "request_schema": "compile.request",
+      "result_schema": "compile.result",
+      "statuses": [
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "source read + proposal"
+    },
+    "proposal_read": {
+      "mutation": false,
+      "request_schema": "proposal_read.request",
+      "result_schema": "proposal_read.result",
+      "statuses": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "authorized scope"
+    },
+    "approve": {
+      "mutation": true,
+      "request_schema": "approve.request",
+      "result_schema": "approve.result",
+      "statuses": [
+        "OK",
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "local reviewer role, distinct actor; never MCP"
+    },
+    "search": {
+      "mutation": false,
+      "request_schema": "search.request",
+      "result_schema": "search.result",
+      "statuses": [
+        "OK",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_search"
+      ],
+      "permission": "read"
+    },
+    "read": {
+      "mutation": false,
+      "request_schema": "read.request",
+      "result_schema": "read.result",
+      "statuses": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_read"
+      ],
+      "permission": "read, current policy"
+    },
+    "trace": {
+      "mutation": false,
+      "request_schema": "trace.request",
+      "result_schema": "trace.result",
+      "statuses": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_evidence"
+      ],
+      "permission": "read, every edge/target rechecked"
+    },
+    "context": {
+      "mutation": false,
+      "request_schema": "context.request",
+      "result_schema": "context.result",
+      "statuses": [
+        "OK",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_context"
+      ],
+      "permission": "read"
+    },
+    "patch": {
+      "mutation": true,
+      "request_schema": "patch.request",
+      "result_schema": "patch.result",
+      "statuses": [
+        "ACCEPTED",
+        "PENDING_REVIEW",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_propose"
+      ],
+      "permission": "proposal (staging only)"
+    },
+    "correct": {
+      "mutation": true,
+      "request_schema": "correct.request",
+      "result_schema": "correct.result",
+      "statuses": [
+        "ACCEPTED",
+        "PENDING_REVIEW",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_propose"
+      ],
+      "permission": "proposal (staging only)"
+    },
+    "revoke": {
+      "mutation": true,
+      "request_schema": "revoke.request",
+      "result_schema": "revoke.result",
+      "statuses": [
+        "OK",
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "privileged local; hold checked; never MCP"
+    },
+    "purge": {
+      "mutation": true,
+      "request_schema": "purge.request",
+      "result_schema": "purge.result",
+      "statuses": [
+        "OK",
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "privileged local; permit + hold; never MCP"
+    },
+    "status": {
+      "mutation": false,
+      "request_schema": "status.request",
+      "result_schema": "status.result",
+      "statuses": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_job_status"
+      ],
+      "permission": "submitter/admin"
+    },
+    "cancel": {
+      "mutation": true,
+      "request_schema": "cancel.request",
+      "result_schema": "cancel.result",
+      "statuses": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_job_cancel"
+      ],
+      "permission": "submitter/admin; precommit only"
+    },
+    "audit": {
+      "mutation": true,
+      "request_schema": "audit.request",
+      "result_schema": "audit.result",
+      "statuses": [
+        "OK",
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "audit; findings never approve"
+    },
+    "backup": {
+      "mutation": true,
+      "request_schema": "backup.request",
+      "result_schema": "backup.result",
+      "statuses": [
+        "OK",
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "admin; registered local destination"
+    },
+    "restore": {
+      "mutation": true,
+      "request_schema": "restore.request",
+      "result_schema": "restore.result",
+      "statuses": [
+        "OK",
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "admin; isolated, never overwrite"
+    },
+    "relocate": {
+      "mutation": true,
+      "request_schema": "relocate.request",
+      "result_schema": "relocate.result",
+      "statuses": [
+        "OK",
+        "ACCEPTED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "admin; registered local destination"
+    },
+    "capabilities": {
+      "mutation": false,
+      "request_schema": "capabilities.request",
+      "result_schema": "capabilities.result",
+      "statuses": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [
+        "kb_capabilities"
+      ],
+      "permission": "read; no secrets, no outside probe"
+    },
+    "doctor": {
+      "mutation": false,
+      "request_schema": "doctor.request",
+      "result_schema": "doctor.result",
+      "statuses": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "mcp_tools": [],
+      "permission": "admin; no outside probe"
+    }
+  },
+  "mcp_tools": {
+    "kb_capabilities": {
+      "operations": [
+        "capabilities"
+      ],
+      "request_schema": "capabilities.request",
+      "result_schema": "capabilities.result"
+    },
+    "kb_search": {
+      "operations": [
+        "search"
+      ],
+      "request_schema": "search.request",
+      "result_schema": "search.result"
+    },
+    "kb_read": {
+      "operations": [
+        "read"
+      ],
+      "request_schema": "read.request",
+      "result_schema": "read.result"
+    },
+    "kb_evidence": {
+      "operations": [
+        "trace"
+      ],
+      "request_schema": "trace.request",
+      "result_schema": "trace.result"
+    },
+    "kb_context": {
+      "operations": [
+        "context"
+      ],
+      "request_schema": "context.request",
+      "result_schema": "context.result"
+    },
+    "kb_job_status": {
+      "operations": [
+        "status"
+      ],
+      "request_schema": "status.request",
+      "result_schema": "status.result"
+    },
+    "kb_ingest": {
+      "operations": [
+        "capture"
+      ],
+      "request_schema": "capture.request",
+      "result_schema": "capture.result"
+    },
+    "kb_propose": {
+      "operations": [
+        "patch",
+        "correct"
+      ],
+      "request_schema": "kb_propose.request",
+      "result_schema": "kb_propose.result"
+    },
+    "kb_job_cancel": {
+      "operations": [
+        "cancel"
+      ],
+      "request_schema": "cancel.request",
+      "result_schema": "cancel.result"
+    }
+  }
+}

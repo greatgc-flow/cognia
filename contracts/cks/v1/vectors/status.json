@@ -1,0 +1,663 @@
+{
+  "operation": "status",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "status.request.valid",
+      "schema": "status.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1"
+        }
+      }
+    },
+    {
+      "id": "status.request.missing_required_payload_field",
+      "schema": "status.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 required field",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {}
+      }
+    },
+    {
+      "id": "status.request.unknown_payload_field",
+      "schema": "status.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1",
+          "unknown_field": 1
+        }
+      }
+    },
+    {
+      "id": "status.request.unknown_envelope_field",
+      "schema": "status.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1"
+        },
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "status.request.major_version_2",
+      "schema": "status.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1"
+        }
+      }
+    },
+    {
+      "id": "status.request.actor_in_payload",
+      "schema": "status.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1",
+          "actor_ref": "user-1"
+        }
+      }
+    },
+    {
+      "id": "status.request.actor_in_envelope",
+      "schema": "status.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1"
+        },
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "status.request.read_with_idempotency_key",
+      "schema": "status.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "idempotency only on mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "job_id": "J1"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "status.result.valid_ok",
+      "schema": "status.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "job_id": "J1",
+          "workflow": "WF01",
+          "state": "RUNNING",
+          "stage_receipts": [
+            {
+              "task_id": "T1",
+              "stage": "M01",
+              "state": "SUCCEEDED",
+              "attempt": 1,
+              "fence": 1,
+              "result_ref": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "error_code": null
+            }
+          ],
+          "counts": {
+            "total": 3,
+            "succeeded": 1,
+            "failed": 0,
+            "pending": 2,
+            "cancelled": 0
+          },
+          "committed_revision": null,
+          "searchable_snapshot": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "status.result.valid_failed",
+      "schema": "status.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "status.result.valid_cancelled",
+      "schema": "status.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "status.result.status_not_allowed_accepted",
+      "schema": "status.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "job_id": "J1",
+          "workflow": "WF01",
+          "state": "RUNNING",
+          "stage_receipts": [
+            {
+              "task_id": "T1",
+              "stage": "M01",
+              "state": "SUCCEEDED",
+              "attempt": 1,
+              "fence": 1,
+              "result_ref": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "error_code": null
+            }
+          ],
+          "counts": {
+            "total": 3,
+            "succeeded": 1,
+            "failed": 0,
+            "pending": 2,
+            "cancelled": 0
+          },
+          "committed_revision": null,
+          "searchable_snapshot": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "status.result.success_with_error",
+      "schema": "status.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "job_id": "J1",
+          "workflow": "WF01",
+          "state": "RUNNING",
+          "stage_receipts": [
+            {
+              "task_id": "T1",
+              "stage": "M01",
+              "state": "SUCCEEDED",
+              "attempt": 1,
+              "fence": 1,
+              "result_ref": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "error_code": null
+            }
+          ],
+          "counts": {
+            "total": 3,
+            "succeeded": 1,
+            "failed": 0,
+            "pending": 2,
+            "cancelled": 0
+          },
+          "committed_revision": null,
+          "searchable_snapshot": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "status.result.success_without_data",
+      "schema": "status.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "status.result.failed_with_data",
+      "schema": "status.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "job_id": "J1",
+          "workflow": "WF01",
+          "state": "RUNNING",
+          "stage_receipts": [
+            {
+              "task_id": "T1",
+              "stage": "M01",
+              "state": "SUCCEEDED",
+              "attempt": 1,
+              "fence": 1,
+              "result_ref": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "error_code": null
+            }
+          ],
+          "counts": {
+            "total": 3,
+            "succeeded": 1,
+            "failed": 0,
+            "pending": 2,
+            "cancelled": 0
+          },
+          "committed_revision": null,
+          "searchable_snapshot": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "status.result.version_1_0",
+      "schema": "status.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "job_id": "J1",
+          "workflow": "WF01",
+          "state": "RUNNING",
+          "stage_receipts": [
+            {
+              "task_id": "T1",
+              "stage": "M01",
+              "state": "SUCCEEDED",
+              "attempt": 1,
+              "fence": 1,
+              "result_ref": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "error_code": null
+            }
+          ],
+          "counts": {
+            "total": 3,
+            "succeeded": 1,
+            "failed": 0,
+            "pending": 2,
+            "cancelled": 0
+          },
+          "committed_revision": null,
+          "searchable_snapshot": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "status.result.unknown_data_field",
+      "schema": "status.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "job_id": "J1",
+          "workflow": "WF01",
+          "state": "RUNNING",
+          "stage_receipts": [
+            {
+              "task_id": "T1",
+              "stage": "M01",
+              "state": "SUCCEEDED",
+              "attempt": 1,
+              "fence": 1,
+              "result_ref": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "error_code": null
+            }
+          ],
+          "counts": {
+            "total": 3,
+            "succeeded": 1,
+            "failed": 0,
+            "pending": 2,
+            "cancelled": 0
+          },
+          "committed_revision": null,
+          "searchable_snapshot": null,
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "status.result.dto06_unknown_job_state",
+      "schema": "status.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§21.4 job states",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "job_id": "J1",
+          "workflow": "WF01",
+          "state": "DONE",
+          "stage_receipts": [
+            {
+              "task_id": "T1",
+              "stage": "M01",
+              "state": "SUCCEEDED",
+              "attempt": 1,
+              "fence": 1,
+              "result_ref": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "error_code": null
+            }
+          ],
+          "counts": {
+            "total": 3,
+            "succeeded": 1,
+            "failed": 0,
+            "pending": 2,
+            "cancelled": 0
+          },
+          "committed_revision": null,
+          "searchable_snapshot": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}

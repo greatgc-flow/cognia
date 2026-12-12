@@ -1,0 +1,852 @@
+{
+  "operation": "patch",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "patch.request.valid",
+      "schema": "patch.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.missing_required_payload_field",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 required field",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.unknown_payload_field",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename",
+          "unknown_field": 1
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.unknown_envelope_field",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1",
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "patch.request.major_version_2",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.actor_in_payload",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename",
+          "actor_ref": "user-1"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.actor_in_envelope",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1",
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "patch.request.missing_idempotency_key",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 idem required for mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        }
+      }
+    },
+    {
+      "id": "patch.result.valid_accepted",
+      "schema": "patch.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null,
+          "proposal_digest": null,
+          "job_id": "J1"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "patch.result.valid_pending_review",
+      "schema": "patch.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PENDING_REVIEW",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": {
+            "namespace": "fixture",
+            "kind": "proposal",
+            "id": "P1",
+            "revision": 1
+          },
+          "proposal_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+          "job_id": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "patch.result.valid_failed",
+      "schema": "patch.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "patch.result.valid_cancelled",
+      "schema": "patch.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "patch.result.status_not_allowed_ok",
+      "schema": "patch.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null,
+          "proposal_digest": null,
+          "job_id": "J1"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "patch.result.success_with_error",
+      "schema": "patch.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null,
+          "proposal_digest": null,
+          "job_id": "J1"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "patch.result.success_without_data",
+      "schema": "patch.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "patch.result.failed_with_data",
+      "schema": "patch.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null,
+          "proposal_digest": null,
+          "job_id": "J1"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "patch.result.version_1_0",
+      "schema": "patch.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null,
+          "proposal_digest": null,
+          "job_id": "J1"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "patch.result.unknown_data_field",
+      "schema": "patch.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null,
+          "proposal_digest": null,
+          "job_id": "J1",
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "patch.request.dto06_reorder_items",
+      "schema": "patch.request",
+      "expect": "VALID",
+      "oracle": "typed patch change",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "reorder_items",
+              "item_refs": [
+                {
+                  "namespace": "fixture",
+                  "kind": "knowledge",
+                  "id": "K2",
+                  "revision": 1
+                },
+                {
+                  "namespace": "fixture",
+                  "kind": "knowledge",
+                  "id": "K1",
+                  "revision": 1
+                }
+              ]
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.dto06_untyped_field_value_change",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "candidate {field,value} replaced by discriminated op",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "field": "title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.dto06_unknown_change_op",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "never parse generated Markdown as command",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "apply_markdown",
+              "value": "# x"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.dto06_set_title_object_value",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "typed value",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "wiki",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": {
+                "x": 1
+              }
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.request.dto04_base_ref_not_wiki",
+      "schema": "patch.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "patch base is a Wiki ref",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "base_ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "section_id": "S1",
+          "changes": [
+            {
+              "op": "set_title",
+              "value": "New"
+            }
+          ],
+          "reason": "rename"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "patch.result.dto06_pending_review_without_proposal",
+      "schema": "patch.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "PENDING_REVIEW names the staged proposal",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PENDING_REVIEW",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null,
+          "proposal_digest": null,
+          "job_id": "J1"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}
