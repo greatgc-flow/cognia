@@ -1,0 +1,49 @@
+"""CLI surface: UI01 (doctor), UI15-style parity with the shared LabService."""
+import json
+
+import pytest
+
+from cognia.cli import main as cli
+
+
+def test_ui01_doctor_json_matches_service(capsys, tmp_path):
+    assert cli.main(["--data-root", str(tmp_path), "doctor", "--json", "--fake"]) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d["ready"] is True and "host" in d and d["checks"]
+
+
+def test_doctor_text_lists_checks(capsys, tmp_path):
+    assert cli.main(["--data-root", str(tmp_path), "doctor", "--fake"]) == 0
+    out = capsys.readouterr().out
+    assert "ready" in out.lower() and "engine" in out
+
+
+def test_inspect_prints_variants(capsys, tmp_path):
+    assert cli.main(["--data-root", str(tmp_path), "inspect", "acme/tiny-gguf", "--fake"]) == 0
+    out = capsys.readouterr().out
+    assert "Q4_K_M" in out and "recommended" in out
+
+
+def test_inspect_error_has_code_action_and_exit_code(capsys, tmp_path):
+    assert cli.main(["--data-root", str(tmp_path), "inspect", "https://evil.example/a/b", "--fake"]) == 1
+    err = capsys.readouterr().err
+    assert "INVALID_REF" in err
+
+
+def test_jobs_empty(capsys, tmp_path):
+    assert cli.main(["--data-root", str(tmp_path), "jobs", "--fake"]) == 0
+    assert "no jobs" in capsys.readouterr().out.lower()
+
+
+def test_web_fake_wires_service_and_defaults(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(cli, "serve", lambda svc, **kw: seen.update(svc=svc, **kw))
+    assert cli.main(["--data-root", str(tmp_path), "web", "--fake", "--port", "9123", "--no-browser"]) == 0
+    assert seen["port"] == 9123 and seen["open_browser"] is False and seen["svc"].doctor().ready
+
+
+def test_real_wiring_is_a_todo_hook(capsys, tmp_path):
+    with pytest.raises(NotImplementedError):
+        cli.build_service(tmp_path)
+    assert cli.main(["--data-root", str(tmp_path), "doctor"]) == 2
+    assert "--fake" in capsys.readouterr().err
