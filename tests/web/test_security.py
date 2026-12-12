@@ -57,11 +57,24 @@ def test_ui13_mutation_needs_csrf_header_and_same_origin(api):
 
 
 def test_ui13_all_mutating_routes_are_protected(api):
-    for method, path in [("POST", "/api/plan"), ("POST", "/api/install"), ("POST", "/api/jobs/job-1/cancel"),
-                         ("POST", "/api/models/load"), ("POST", "/api/models/unload"), ("POST", "/api/chat"),
-                         ("DELETE", "/api/models/x")]:
-        r = api.client.request(method, path, json={}, headers={"Origin": "http://evil.example"})
-        assert r.status_code == 403, (method, path)
+    routes = [(method, route.path) for route in api.client.app.routes
+              for method in getattr(route, "methods", set()) - {"GET", "HEAD"}]
+    assert routes
+    for method, template in routes:
+        path = template.replace("{job_id}", "job-1").replace("{artifact_id}", "x")
+        missing = api.client.request(method, path, json={}, headers={"Origin": ORIGIN})
+        assert missing.status_code == 403 and missing.json()["error"]["code"] == "CSRF", (method, path)
+        invalid = api.client.request(method, path, json={}, headers={
+            "Origin": "http://evil.example", "X-CSRF-Token": api.csrf,
+        })
+        assert invalid.status_code == 403 and invalid.json()["error"]["code"] == "UNAUTHORIZED", (method, path)
+
+
+def test_ui13_finding_09_origin_must_match_request_host(api):
+    r = api.client.post("/api/inspect", json={"ref": "acme/tiny-gguf"}, headers={
+        "Origin": f"http://localhost:{PORT}", "X-CSRF-Token": api.csrf,
+    })
+    assert r.status_code == 403 and r.json()["error"]["code"] == "UNAUTHORIZED"
 
 
 def test_ui13_no_cors_preflight(api):
@@ -98,3 +111,14 @@ def test_ui13_validation_errors_do_not_echo_input_or_traceback(api):
 def test_ui13_oversized_body_rejected(api):
     r = api.client.post("/api/inspect", content=b"{" + b" " * (2 << 20) + b"}", headers={**api.h, "Content-Type": "application/json"})
     assert r.status_code == 413
+    assert r.headers["Content-Security-Policy"] and r.headers["X-Frame-Options"] == "DENY"
+
+
+def test_ui13_finding_10_oversized_body_rejected_without_content_length(api, monkeypatch):
+    from cognia.web import app
+
+    monkeypatch.setattr(app, "MAX_BODY", 128)
+    content = iter([b'{"ref":"acme/tiny-gguf"}', b" " * 80, b" " * 80])
+    r = api.client.post("/api/inspect", content=content, headers={**api.h, "Content-Type": "application/json"})
+    assert "content-length" not in r.request.headers
+    assert r.status_code == 413 and api.svc.catalog.calls == []

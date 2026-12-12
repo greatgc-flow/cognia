@@ -39,8 +39,9 @@
       "jobs.running": "개 작업 실행 중", "err.network": "로컬 서버에 연결할 수 없습니다.",
     },
   };
+  const newChat = () => ({ source: null, jobId: null, busy: false, stopRequested: false, history: [], usage: null });
   const state = { locale: localStorage.getItem("cognia.locale") || ((navigator.language || "").startsWith("ko") ? "ko" : "en"),
-    csrf: "", screen: "home", jobs: [], plan: null, planKey: null, inspect: null, chat: { source: null, jobId: null, busy: false, history: [] },
+    csrf: "", screen: "home", jobs: [], plan: null, planKey: null, inspect: null, chat: newChat(),
     startedAt: {} };
 
   const t = (k) => (I18N[state.locale] && I18N[state.locale][k]) || I18N.en[k] || k;
@@ -232,6 +233,30 @@
   });
 
   // ---- Playground --------------------------------------------------------------------
+  function drawChat() {
+    const log = $("log");
+    if (!log) return;
+    const chat = state.chat;
+    log.replaceChildren(...chat.history.map((h) => el("div", { class: "msg " + h.role },
+      el("b", { text: h.role === "user" ? t("pg.you") : t("pg.model_") }), h.content)));
+    log.scrollTop = log.scrollHeight;
+    $("usage").textContent = chat.usage ? t("pg.usage") + ": " + Object.entries(chat.usage)
+      .map(([key, value]) => key + "=" + (Math.round(value * 100) / 100)).join(", ") : "";
+    $("btn-send").disabled = chat.busy;
+    $("btn-stop").disabled = !chat.busy || chat.stopRequested;
+  }
+  const cancelChat = (jobId) => api("/api/jobs/" + encodeURIComponent(jobId) + "/cancel", "POST");
+  const stopChat = guarded(async () => {
+    const chat = state.chat;
+    chat.stopRequested = true;
+    drawChat();
+    try {
+      if (chat.jobId) await cancelChat(chat.jobId);
+    } catch (e) {
+      if (chat === state.chat) { chat.stopRequested = false; drawChat(); throw e; }
+    }
+  });
+
   async function renderPlayground() {
     const s = $("screen-playground");
     const prevMsg = $("msg") ? $("msg").value : "";
@@ -249,51 +274,84 @@
     const usage = el("p", { class: "muted", id: "usage" });
     s.replaceChildren(el("h1", { text: t("nav.playground") }), el("div", { class: "row" }, el("label", { for: "model-pick", text: t("pg.model") }), sel), log, usage,
       el("label", { for: "msg", text: t("pg.msg") }), msg, el("div", { class: "row" }, send, stop, fresh), adv);
-    let models = [];
-    try { models = (await api("/api/models")).models; } catch (e) { toast(errText(e)); }
-    sel.append(el("option", { value: "", text: models.length ? t("pg.pick") : t("pg.nomodel") }));
-    for (const m of models) sel.append(el("option", { value: m.artifact.artifact_id, text: m.artifact.repo.repo_id + (m.loaded ? " · " + t("pg.loaded") : ""), selected: m.loaded }));
-    const draw = () => { log.replaceChildren(...state.chat.history.map((h) => el("div", { class: "msg " + h.role }, el("b", { text: h.role === "user" ? t("pg.you") : t("pg.model_") }), h.content))); log.scrollTop = log.scrollHeight; };
-    draw();
-    const setBusy = (b) => { state.chat.busy = b; send.disabled = b; stop.disabled = !b; };
-    setBusy(state.chat.busy);
-    fresh.addEventListener("click", () => { closeStream(); state.chat.history = []; setBusy(false); usage.textContent = ""; draw(); msg.focus(); });
-    stop.addEventListener("click", guarded(async () => { if (state.chat.jobId) await api("/api/jobs/" + encodeURIComponent(state.chat.jobId) + "/cancel", "POST"); }));
+    drawChat();
+    fresh.addEventListener("click", guarded(async () => {
+      const old = state.chat;
+      state.chat = newChat();
+      if (old.source) old.source.close();
+      msg.value = "";
+      drawChat();
+      msg.focus();
+      if (old.jobId) await cancelChat(old.jobId);
+    }));
+    stop.addEventListener("click", stopChat);
     const submit = guarded(async () => {
       const text = msg.value.trim();
-      if (!text || state.chat.busy || !sel.value) { if (!sel.value) toast(t("pg.pick")); return; }
-      setBusy(true);
+      const chat = state.chat, artifact = sel.value;
+      if (!text || chat.busy || !artifact) { if (!artifact) toast(t("pg.pick")); return; }
+      const p = {};
+      for (const [id, key] of [["p-temp", "temperature"], ["p-topp", "top_p"], ["p-max", "max_tokens"]]) {
+        if ($(id).value !== "") p[key] = Number($(id).value);
+      }
+      chat.busy = true;
+      chat.stopRequested = false;
+      drawChat();
       try {
-        const profile = await api("/api/models/load", "POST", { artifact_id: sel.value });
-        const body = { profile_id: profile.profile_id, messages: state.chat.history.map((h) => ({ role: h.role, content: h.content })).concat([{ role: "user", content: text }]) };
-        const p = {}, n = (id) => { const v = $(id).value; return v === "" ? undefined : Number(v); };
-        if (n("p-temp") !== undefined) p.temperature = n("p-temp");
-        if (n("p-topp") !== undefined) p.top_p = n("p-topp");
-        if (n("p-max") !== undefined) p.max_tokens = n("p-max");
-        if (Object.keys(p).length) body.params = p;   // simple mode sends no params at all
+        const profile = await api("/api/models/load", "POST", { artifact_id: artifact });
+        if (chat !== state.chat) return;
+        if (chat.stopRequested) { chat.busy = false; drawChat(); return; }
+        const body = { profile_id: profile.profile_id, messages: [...chat.history, { role: "user", content: text }] };
+        if (Object.keys(p).length) body.params = p;
         const r = await api("/api/chat", "POST", body);
-        state.chat.history.push({ role: "user", content: text }, { role: "assistant", content: "" });
-        msg.value = ""; draw(); usage.textContent = "";
-        stream(r.job_id, draw, usage, setBusy);
-      } catch (e) { setBusy(false); throw e; }
+        if (chat !== state.chat) { await cancelChat(r.job_id); return; }
+        chat.history.push({ role: "user", content: text }, { role: "assistant", content: "" });
+        const input = $("msg");
+        if (input && input.value.trim() === text) input.value = "";
+        chat.usage = null;
+        stream(chat, r.job_id);
+        drawChat();
+      } catch (e) {
+        if (chat === state.chat) { chat.busy = false; drawChat(); throw e; }
+      }
     });
     send.addEventListener("click", submit);
     msg.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); } });
+    let models = [];
+    try { models = (await api("/api/models")).models; } catch (e) { toast(errText(e)); }
+    if ($("model-pick") !== sel) return;
+    sel.append(el("option", { value: "", text: models.length ? t("pg.pick") : t("pg.nomodel") }));
+    for (const m of models) sel.append(el("option", { value: m.artifact.artifact_id, text: m.artifact.repo.repo_id + (m.loaded ? " · " + t("pg.loaded") : ""), selected: m.loaded }));
   }
-  function closeStream() { if (state.chat.source) { state.chat.source.close(); state.chat.source = null; } }
-  function stream(jobId, draw, usage, setBusy) {
-    closeStream();
-    state.chat.jobId = jobId;
+  function stream(chat, jobId) {
+    chat.jobId = jobId;
     const es = new EventSource("/api/chat/" + encodeURIComponent(jobId) + "/events");  // browser resends Last-Event-ID on reconnect
-    state.chat.source = es;
-    const last = () => state.chat.history[state.chat.history.length - 1];
-    const finish = () => { es.close(); state.chat.source = null; setBusy(false); };
-    es.addEventListener("delta", (ev) => { last().content += JSON.parse(ev.data).text; draw(); });
-    es.addEventListener("usage", (ev) => { const u = JSON.parse(ev.data).usage || {}; usage.textContent = t("pg.usage") + ": " + Object.entries(u).map(([k, v]) => k + "=" + (Math.round(v * 100) / 100)).join(", "); });
+    chat.source = es;
+    const current = () => state.chat === chat && chat.source === es;
+    const finish = () => {
+      es.close();
+      if (!current()) return;
+      chat.source = null;
+      chat.jobId = null;
+      chat.busy = false;
+      drawChat();
+    };
+    es.addEventListener("delta", (ev) => {
+      if (!current()) return;
+      chat.history[chat.history.length - 1].content += JSON.parse(ev.data).text;
+      drawChat();
+    });
+    es.addEventListener("usage", (ev) => {
+      if (!current()) return;
+      chat.usage = JSON.parse(ev.data).usage;
+      drawChat();
+    });
     es.addEventListener("done", finish);
     es.addEventListener("error", (ev) => {
+      if (!current()) return;
       if (ev.data) { const e = JSON.parse(ev.data).error; if (e && e.code !== "CANCELLED") toast(errText(e)); finish(); }
+      else if (es.readyState === EventSource.CLOSED) finish();
     });
+    if (chat.stopRequested) stopChat();
   }
 
   // ---- boot --------------------------------------------------------------------------

@@ -8,9 +8,9 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
-from time import monotonic, sleep
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from cognia.contracts.lab import (
@@ -140,6 +140,69 @@ def test_ui05_llama_embeddings_preserve_input_order(tmp_path):
     engine.unload(loaded)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object")
+def test_ui06_review_1_llama_job_kills_server_when_host_dies():
+    command = """
+import os
+import sys
+from cognia.lab.engines.llamacpp import _launch
+
+process = _launch([sys.executable, "-c", "import time; time.sleep(60)"], "fixture")
+print(process.pid, flush=True)
+sys.stdin.read()
+"""
+    import cognia
+    env = dict(os.environ, PYTHONPATH=str(Path(cognia.__file__).resolve().parents[1]))
+    with subprocess.Popen([sys.executable, "-c", command], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, env=env) as parent:
+        child = None
+        try:
+            child = psutil.Process(int(parent.stdout.readline()))
+            assert child.is_running()
+            parent.kill()
+            parent.wait(timeout=5)
+            child.wait(timeout=2)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+            if child is not None:
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+
+
+@pytest.mark.parametrize("failures,expected_ports", [(1, [54001, 54002]), (3, [54001, 54002, 54003])])
+def test_ui05_review_4_llama_retries_early_exit_with_fresh_ports(tmp_path, failures, expected_ports):
+    from cognia.lab.engines.llamacpp import LlamaCppEngine
+
+    ports = iter(expected_ports)
+    launches, stops = [], []
+    transport = FakeLlamaHTTP()
+    binary = tmp_path / "llama-server.exe"
+    binary.touch()
+
+    def launch(argv, api_key):
+        port = int(argv[argv.index("--port") + 1])
+        process = SimpleNamespace(pid=123, poll=lambda: 1) if len(launches) < failures else Process()
+        launches.append((port, process))
+        return process
+
+    engine = LlamaCppEngine(tmp_path, binary, "fixture", http=transport, launcher=launch,
+                            terminate=stops.append, rss=lambda pid: None, host=host, port=lambda: next(ports))
+    profile, artifact = model_fixture(tmp_path / "model")
+    if failures == 1:
+        loaded = engine.load(profile, artifact)
+        assert transport.requests[0][0] == expected_ports[-1]
+        engine.unload(loaded)
+    else:
+        with pytest.raises(LabError, match="UNSUPPORTED"):
+            engine.load(profile, artifact)
+        assert transport.requests == []
+    assert [port for port, _ in launches] == expected_ports
+    assert stops == [process for _, process in launches]
+
+
 def test_ui06_llama_cancel_closes_stream_and_fences_late_completion(tmp_path):
     transport = FakeLlamaHTTP()
     transport.cancel_mode = True
@@ -164,8 +227,20 @@ def test_ui06_llama_cancel_closes_stream_and_fences_late_completion(tmp_path):
         engine.unload(loaded)
 
 
-def test_ui06_llama_cancel_releases_slot_with_paused_consumer(tmp_path):
+def test_ui06_review_2_llama_cancel_releases_slot_after_paused_stream_teardown(tmp_path):
     transport = FakeLlamaHTTP()
+    tearing_down, finish_teardown, torn_down = (threading.Event() for _ in range(3))
+    stream = transport.stream
+
+    def track_teardown(*args, **kwargs):
+        try:
+            yield from stream(*args, **kwargs)
+        finally:
+            tearing_down.set()
+            if finish_teardown.wait(3):
+                torn_down.set()
+
+    transport.stream = track_teardown
     engine = fake_llama(tmp_path, transport, [], [])
     profile, artifact = model_fixture(tmp_path / "model")
     loaded = engine.load(profile, artifact)
@@ -174,18 +249,15 @@ def test_ui06_llama_cancel_releases_slot_with_paused_consumer(tmp_path):
     try:
         assert next(old_stream).type == "delta"
         cancel.event.set()
-        deadline = monotonic() + 3
-        while True:
-            try:
-                events = list(engine.generate(loaded, [], profile.params, Cancel()))
-                break
-            except LabError as exc:
-                if exc.info.code != "BUSY" or monotonic() >= deadline:
-                    raise
-                sleep(0.025)
-        assert transport.closed.is_set() and events[-1].type == "done"
+        assert tearing_down.wait(2)
+        with pytest.raises(LabError, match="BUSY"):
+            next(engine.generate(loaded, [], profile.params, Cancel()))
+        finish_teardown.set()
         assert list(old_stream) == []
+        assert torn_down.is_set() and transport.closed.is_set()
+        assert list(engine.generate(loaded, [], profile.params, Cancel()))[-1].type == "done"
     finally:
+        finish_teardown.set()
         old_stream.close()
         engine.unload(loaded)
 
@@ -295,6 +367,18 @@ def test_ui04_runtime_install_is_verified_atomic_and_idempotent(tmp_path):
     assert calls == [release.url]
 
 
+def test_ui04_review_5_runtime_extraction_enforces_actual_cumulative_disk_budget(tmp_path):
+    from cognia.lab.engines.llamacpp_dist import _extract
+
+    entries = [zipfile.ZipInfo("llama-server.exe"), zipfile.ZipInfo("ggml.dll")]
+    for entry in entries:
+        entry.file_size = 1
+    archive = SimpleNamespace(infolist=lambda: entries, open=lambda item: io.BytesIO(b"1234"))
+    with pytest.raises(LabError, match="INSUFFICIENT_DISK|INTEGRITY_FAILED"):
+        _extract(archive, tmp_path, free_bytes=6)
+    assert sum(path.stat().st_size for path in tmp_path.iterdir()) <= 6
+
+
 @pytest.mark.parametrize("fault", ["size", "hash", "traversal", "absolute", "symlink", "windows", "disk", "url", "todo"])
 def test_ui04_runtime_install_rejects_invalid_input_without_publication(tmp_path, fault):
     from dataclasses import replace
@@ -373,6 +457,105 @@ def test_ui19_transformers_blocks_before_backend_load_and_chooses_device(tmp_pat
     assert request.vram_bytes > 0 and request.gpu_exclusive
     request = engine.estimate(list(artifact.files), profile, host(gpus=(gpu.model_copy(update={"vram_free_bytes": 1}),)))
     assert request.vram_bytes == 0
+
+
+@pytest.mark.parametrize("stage", ["load", "generate", "embed"])
+@pytest.mark.parametrize("cuda", [False, True], ids=["memory", "cuda_oom"])
+def test_ui19_review_3_6_transformers_device_and_retryable_oom(tmp_path, monkeypatch, stage, cuda):
+    from contextlib import contextmanager, nullcontext
+    from queue import Empty
+    from cognia.lab.engines.transformers_engine import TransformersEngine
+
+    class CudaOOM(RuntimeError):
+        pass
+
+    class Streamer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __next__(self):
+            raise Empty
+
+    device = "cuda:1" if cuda else "cpu"
+    placements, cleaned = [], []
+    fail = stage
+
+    def exhaust_memory(operation):
+        if fail == operation:
+            raise CudaOOM("fixture") if cuda else MemoryError("fixture")
+
+    class Model:
+        def to(self, selected):
+            placements.append(selected)
+            exhaust_memory("load")
+            return self
+
+        def eval(self):
+            return self
+
+        def generate(self, **kwargs):
+            exhaust_memory("generate")
+
+        def __call__(self, **kwargs):
+            exhaust_memory("embed")
+
+    class Tokenizer:
+        chat_template = None
+
+        def __call__(self, *args, **kwargs):
+            return SimpleNamespace(to=lambda selected: {"input_ids": SimpleNamespace(shape=(1, 3))})
+
+    def loader(factory):
+        return SimpleNamespace(from_pretrained=lambda *args, **kwargs: factory())
+
+    @contextmanager
+    def selected_device(selected):
+        assert selected == device
+        yield
+
+    transformers = SimpleNamespace(
+        AutoConfig=loader(object), AutoTokenizer=loader(Tokenizer), AutoModel=loader(Model),
+        AutoModelForCausalLM=loader(Model), TextIteratorStreamer=Streamer,
+        StoppingCriteria=object, StoppingCriteriaList=list,
+    )
+    torch = SimpleNamespace(inference_mode=nullcontext, cuda=SimpleNamespace(
+        OutOfMemoryError=CudaOOM, device=selected_device,
+        empty_cache=lambda: cleaned.append(device),
+    ))
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    profile, artifact = model_fixture(tmp_path / "model", ("config.json", "model.safetensors"),
+                                      engine="transformers", task="embedding" if stage == "embed" else "chat")
+    (Path(artifact.local_dir) / "config.json").write_text('{"model_type":"llama"}')
+    gpu = GpuInfo(index=1, name="fixture", backend="cuda", vram_total_bytes=10**10,
+                  vram_free_bytes=10**10 if cuda else 1)
+    engine = TransformersEngine(tmp_path, host=lambda: host(gpus=(gpu,)))
+    loaded = None
+    try:
+        if stage == "load":
+            with pytest.raises(LabError) as failure:
+                engine.load(profile, artifact)
+            info = failure.value.info
+            fail = None
+            loaded = engine.load(profile, artifact)
+        else:
+            loaded = engine.load(profile, artifact)
+            if stage == "generate":
+                events = list(engine.generate(loaded, [], profile.params, Cancel()))
+                assert [event.type for event in events] == ["error"]
+                info = events[0].error
+            else:
+                with pytest.raises(LabError) as failure:
+                    engine.embed(loaded, ["fixture"])
+                info = failure.value.info
+        assert info is not None
+        assert (info.code, info.retryable) == ("INSUFFICIENT_VRAM" if cuda else "INSUFFICIENT_MEMORY", True)
+        assert cleaned == ([device] if cuda else [])
+        assert loaded.device == device
+        assert placements == [device] * (2 if stage == "load" else 1)
+    finally:
+        if loaded is not None:
+            engine.unload(loaded)
 
 
 def test_ui18_transformers_refuses_index_paths_outside_the_artifact(tmp_path):

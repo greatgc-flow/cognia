@@ -37,6 +37,18 @@ Evidence of approval: owner answers in the lead Claude Code session, 2026-12-12 
 
 Status OPEN until `docs/contracts/` freeze lands on the core branch; each resolution is recorded there with its vector file hash.
 
+PROVISIONAL (2026-12-12, owner pre-authorized; owner confirms later): lead accepts the A1 candidate resolutions in `docs/contracts/CKS_CONTRACTS_W0.md` (lane/a1-cks-contracts bbe9269), summarized:
+- DTO-01 cursor is opaque and requires a pinned snapshot, never "latest".
+- DTO-02 results v1.1 with closed-enum structured warnings; 1.0 SearchResponse string warnings kept as legacy.
+- DTO-03 closed set of 17 error codes with fixed HTTP status + retryable flag; retry_after_ms only when retryable; hidden objects -> NOT_FOUND.
+- DTO-04 RefV1 adds approval/receipt/backup/report kinds; opaque ids (no `/` or newline), revision >= 1, lowercase namespace ids.
+- DTO-05 envelope idempotency_key required on all 12 mutations, forbidden on reads; actor/policy_epoch/base_revision only in service-set trusted_context.
+- DTO-06 patch ops closed (set_title, set_text, reorder_items); typed lineage edges per Rev.5 §21.2; separate 8-relation semantic space.
+- DTO-07 per-operation allowed statuses; ACCEPTED requires job_id, PENDING_REVIEW requires proposal; cancel OK => CANCELLED; CANCELLED -> HTTP 409 (provisional).
+- DTO-08 kb_propose maps only to patch/correct staging; kb_evidence maps to trace; restore requires verify_only and returns activated=false.
+- Timestamps UTC `Z`; standard JSON Schema regex semantics; context max_tokens <= 32768; contracts/ force-included in the wheel; generator moves under `tools/`; ports go to `src/cognia/contracts/ports.py`.
+
 ## Change log
 
 - 2026-12-12: register created; Q0 approved; G0 M-O01/M-O05 approved; M-O03/M-O04/M-O06 bounded risk accepted; stack approved.
+- 2026-12-12: DTO-01..08 PROVISIONAL per A1 candidate (owner pre-authorized during absence).

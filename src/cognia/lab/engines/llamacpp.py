@@ -5,6 +5,7 @@ import json
 import math
 import os
 import secrets
+import signal
 import socket
 import subprocess
 from collections.abc import Callable, Iterable, Iterator
@@ -13,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
-from typing import Protocol
+from typing import Protocol, cast
 from uuid import uuid4
 
 import psutil
@@ -27,6 +28,7 @@ from ._common import artifact_path, error, installed_file, local_host, relative_
 from .llamacpp_dist import Variant
 
 _LOOPBACK = "127.0.0.1"
+_START_ATTEMPTS = 3
 _GGUF_ARCHITECTURES = frozenset("""
     bert bloom chatglm command-r deepseek deepseek2 distilbert falcon gpt2 gptj gptneox
     gemma gemma2 gemma3 gemma3n granite granite-moe internlm2 llama llama4 mamba
@@ -43,6 +45,10 @@ class ServerProcess(Protocol):
     pid: int
 
     def poll(self) -> int | None: ...
+
+
+class _EarlyServerExit(OSError):
+    pass
 
 
 class ServerHTTP(Protocol):
@@ -105,32 +111,27 @@ def _launch(argv: list[str], api_key: str) -> ServerProcess:
                    if not key.upper().startswith("LLAMA_")
                    and key.upper() not in {"HF_TOKEN", "HF_HUB_TOKEN", "HUGGING_FACE_HUB_TOKEN"}}
     environment["LLAMA_API_KEY"] = api_key
+    if os.name == "nt":
+        from ._windows_job import launch_windows
+
+        return launch_windows(argv, environment)
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, shell=False, env=environment, cwd=Path(argv[0]).parent,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            start_new_session=True)
 
 
 def _terminate(process: ServerProcess) -> None:
-    if process.poll() is not None:
+    if os.name == "nt":
+        from ._windows_job import WindowsServerProcess
+
+        cast(WindowsServerProcess, process).stop()
         return
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
     try:
-        root = psutil.Process(process.pid)
-        children = root.children(recursive=True)
-        processes = [root, *children]
-        for child in processes:
-            with suppress(psutil.NoSuchProcess):
-                child.terminate()
-        _, alive = psutil.wait_procs(processes, timeout=3)
-        for child in alive:
-            with suppress(psutil.NoSuchProcess):
-                child.kill()
-        _, alive = psutil.wait_procs(alive, timeout=3)
-        if alive:
-            raise OSError("llama-server process tree did not exit")
-    except psutil.NoSuchProcess:
-        pass
-    finally:
-        process.poll()
+        cast(subprocess.Popen, process).wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        raise OSError("llama-server process did not exit") from None
 
 
 def _rss(pid: int) -> int | None:
@@ -280,16 +281,24 @@ class LlamaCppEngine:
         api_key = secrets.token_urlsafe(32)
         process = None
         try:
-            port = self._port()
-            argv = [str(self._binary), "--host", _LOOPBACK, "--port", str(port),
-                    "--model", str(paths[entry]), "-c", str(profile.context_tokens),
+            argv = ["--model", str(paths[entry]), "-c", str(profile.context_tokens),
                     "-ngl", str(layers), "--jinja", "--parallel", "1", *device_args]
             if projectors:
                 argv.extend(("--mmproj", str(paths[next(iter(projectors))])))
             if profile.task == "embedding":
                 argv.append("--embedding")
-            process = self._launch(argv, api_key)
-            self._wait_ready(process, port, api_key)
+            for attempt in range(_START_ATTEMPTS):
+                port = self._port()
+                process = self._launch([str(self._binary), "--host", _LOOPBACK, "--port", str(port), *argv], api_key)
+                try:
+                    self._wait_ready(process, port, api_key)
+                except _EarlyServerExit:
+                    if attempt + 1 == _START_ATTEMPTS:
+                        raise
+                    previous, process = process, None
+                    self._stop_failed_start(previous)
+                else:
+                    break
             measured = {"load_s": monotonic() - start}
             rss = self._rss(process.pid)
             if rss is not None:
@@ -298,14 +307,17 @@ class LlamaCppEngine:
                                  engine=self.engine_id, device=device, measured=measured)
         except (OSError, RuntimeError, psutil.Error):
             if process is not None:
-                try:
-                    self._terminate(process)
-                except (OSError, psutil.Error):
-                    raise error("INTERNAL", "load", "llama-server failed to start and its process tree could not be stopped.") from None
+                self._stop_failed_start(process)
             raise error("UNSUPPORTED", "load", "llama-server could not load the model or become ready.", retryable=True) from None
         with self._lock:
             self._servers[loaded.handle] = _Server(process, port, profile.task, api_key)
         return loaded
+
+    def _stop_failed_start(self, process: ServerProcess) -> None:
+        try:
+            self._terminate(process)
+        except (OSError, psutil.Error):
+            raise error("INTERNAL", "load", "llama-server failed to start and its process tree could not be stopped.") from None
 
     def _wait_ready(self, process: ServerProcess, port: int, api_key: str) -> None:
         deadline = monotonic() + self._ready_timeout
@@ -317,6 +329,8 @@ class LlamaCppEngine:
             except (OSError, ValueError, AttributeError, http.client.HTTPException):
                 pass
             sleep(min(0.05, max(0, deadline - monotonic())))
+        if process.poll() is not None:
+            raise _EarlyServerExit("llama-server exited before becoming ready")
         raise OSError("llama-server never became ready")
 
     def _server(self, model: LoadedModel, task: str) -> _Server:
@@ -339,8 +353,10 @@ class LlamaCppEngine:
         finished = Event()
         interrupted = Event()
         close_lock = Lock()
+        reader_lock = Lock()
         close_stream = None
-        slot_released = False
+        lines = None
+        stream_closed = False
 
         def cancelled() -> bool:
             return interrupted.is_set() or cancel.cancelled() or server.revoked.is_set()
@@ -352,12 +368,19 @@ class LlamaCppEngine:
                 if cancelled():
                     close()
 
-        def release_slot() -> None:
-            nonlocal slot_released
-            with close_lock:
-                if not slot_released:
+        def finish_stream() -> None:
+            nonlocal stream_closed
+            with reader_lock:
+                if stream_closed:
+                    return
+                stream_closed = True
+                try:
+                    if lines is not None:
+                        close = getattr(lines, "close", None)
+                        if close is not None:
+                            close()
+                finally:
                     server.slot.release()
-                    slot_released = True
 
         def watch_cancellation() -> None:
             while not finished.wait(0.025):
@@ -368,24 +391,30 @@ class LlamaCppEngine:
                             if close_stream is not None:
                                 close_stream()
                     finally:
-                        release_slot()
+                        # An abort wakes a blocked read. Wait for it before closing the iterator.
+                        finish_stream()
                     return
 
         watcher = Thread(target=watch_cancellation, daemon=True)
-        lines = None
         terminal = None
         observed: dict[str, float] = {}
         try:
             watcher.start()
             body = {**params.model_dump(exclude_none=True), "stream": True,
                     "timings_per_token": True, "messages": [item.model_dump() for item in messages]}
-            if cancelled():
-                return
-            lines = self._http.stream(server.port, "/v1/chat/completions", body, register_close,
-                                      api_key=server.api_key)
-            for data in _sse_data(lines):
+            with reader_lock:
                 if cancelled():
                     return
+                lines = self._http.stream(server.port, "/v1/chat/completions", body, register_close,
+                                          api_key=server.api_key)
+            payloads = _sse_data(lines)
+            while True:
+                with reader_lock:
+                    if cancelled():
+                        return
+                    data = next(payloads, None)
+                if data is None or cancelled():
+                    break
                 if data == "[DONE]":
                     terminal = "done"
                     break
@@ -408,12 +437,7 @@ class LlamaCppEngine:
             finished.set()
             if watcher.ident is not None:
                 watcher.join()
-            try:
-                close = getattr(lines, "close", None)
-                if close is not None:
-                    close()
-            finally:
-                release_slot()
+            finish_stream()
         if cancelled():
             return
         if terminal is None:

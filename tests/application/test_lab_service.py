@@ -1,11 +1,12 @@
 """Lab use-case facade (Execution Plan Rev.3 §4.3-4.5, §4.8): UI01-UI03, UI06, UI07, UI17, UI20."""
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from cognia.contracts import lab as c
 from cognia.testing.fakes import (
-    FakeCatalog, FakeHostProbe, FakeInstaller, InMemoryJobStore, build_fake_service,
+    FakeCatalog, FakeEngine, FakeHostProbe, FakeInstaller, InMemoryJobStore, build_fake_service,
 )
 
 TINY = "acme/tiny-gguf"
@@ -136,10 +137,16 @@ def test_install_succeeds_registers_artifact_and_reports_bytes(tmp_path):
 def test_ui20_double_click_install_returns_same_receipt_and_runs_once(tmp_path):
     svc = build_fake_service(tmp_path)
     plan = _plan(svc)
-    out = []
-    ts = [threading.Thread(target=lambda: out.append(_install(svc, plan, "same-key"))) for _ in range(6)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
+    barrier = threading.Barrier(6)
+
+    def submit():
+        barrier.wait(timeout=5)
+        return _install(svc, plan, "same-key")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(submit) for _ in range(6)]
+        out = [future.result(timeout=5) for future in futures]
+    assert len(out) == 6
     assert len({r.job_id for r in out}) == 1
     svc.wait(out[0].job_id)
     assert len(svc.installer.calls) == 1 and len(svc.jobs()) == 1
@@ -265,3 +272,276 @@ def test_unload_and_remove_rules(tmp_path):
     assert not svc.list_models()[0].loaded
     svc.remove(aid)
     assert svc.list_models() == [] and profile.artifact_id == aid
+
+
+class CancelAtTransition(InMemoryJobStore):
+    cancel_on = None
+
+    def transition(self, job_id, fence, dst, **kwargs):
+        if dst is self.cancel_on:
+            self.request_cancel(job_id)
+        return super().transition(job_id, fence, dst, **kwargs)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_finding_01_install_cancellation_at_publication(tmp_path, shared):
+    from cognia.application.ports import StagedInstall
+
+    class StagingInstaller(FakeInstaller):
+        def install(self, plan, progress, cancel):
+            staged = super().install(plan, progress, cancel)
+            owned = tmp_path / f"attempt-{len(self.calls)}"
+            owned.write_text("staged", encoding="utf-8")
+            return StagedInstall(staged.artifact, owned.unlink)
+
+    store = CancelAtTransition()
+    svc = build_fake_service(tmp_path, store=store, installer=StagingInstaller(tmp_path))
+    plan = _plan(svc)
+    if shared:
+        previous = svc.wait(_install(svc, plan, "winner").job_id)
+        original = svc.registry.get(previous.result_ref)
+        svc.registry.set_pinned(original.artifact_id, True)
+    store.cancel_on = c.JobState.SUCCEEDED
+    losing = _install(svc, plan, "loser")
+    svc.wait_idle()
+    assert svc.job(losing.job_id).state is c.JobState.CANCELLED
+    assert svc.registry.list() == ([original.model_copy(update={"pinned": True})] if shared else [])
+    assert [path.name for path in tmp_path.iterdir()] == (["attempt-1"] if shared else [])
+
+
+@pytest.mark.parametrize("engine_error", [False, True])
+def test_finding_02_chat_terminal_event_follows_fenced_receipt(tmp_path, engine_error, monkeypatch):
+    from cognia.application.lab_service import _ChatLog
+
+    store = CancelAtTransition()
+    engine = FakeEngine()
+    svc = build_fake_service(tmp_path, store=store, engine=engine)
+    profile = _ready_model(svc)
+    if engine_error:
+        def generate(*args):
+            raise RuntimeError("engine failure")
+        engine.generate = generate
+    add = _ChatLog.add
+    states = []
+
+    def observe(log, event):
+        if event.type in ("done", "error"):
+            states.append(svc.jobs()[-1].state)
+        add(log, event)
+
+    monkeypatch.setattr(_ChatLog, "add", observe)
+    store.cancel_on = c.JobState.FAILED if engine_error else c.JobState.SUCCEEDED
+    receipt = svc.start_chat(profile.profile_id, [c.ChatMessage(role="user", content="hi")], None)
+    events = list(svc.chat_events(receipt.job_id))
+    assert svc.job(receipt.job_id).state is c.JobState.CANCELLED
+    assert events[-1].type == "error" and events[-1].error.code == "CANCELLED"
+    assert all(event.type != "done" for event in events)
+    assert states == [c.JobState.CANCELLED]
+
+
+def test_finding_03_chat_idempotency_hash_preserves_message_boundaries(tmp_path):
+    svc = build_fake_service(tmp_path)
+    profile = _ready_model(svc)
+    one = [c.ChatMessage(role="user", content="hi\x00assistant:bye")]
+    two = [c.ChatMessage(role="user", content="hi"), c.ChatMessage(role="assistant", content="bye")]
+    svc.start_chat(profile.profile_id, one, None, "key")
+    with pytest.raises(c.LabError) as exc:
+        svc.start_chat(profile.profile_id, two, None, "key")
+    assert exc.value.info.code == "CONFLICT"
+    svc.wait_idle()
+
+
+def test_finding_04_chat_replay_after_eviction_and_unload(tmp_path, monkeypatch):
+    monkeypatch.setattr("cognia.application.lab_service._MAX_LOGS", 1)
+    svc = build_fake_service(tmp_path, engine=FakeEngine(token_delay=0))
+    profile = _ready_model(svc)
+    messages = [c.ChatMessage(role="user", content="hi")]
+    first = svc.start_chat(None, messages, None, "first")
+    svc.wait_idle()
+    for key in ("second", "third"):
+        svc.start_chat(profile.profile_id, messages, None, key)
+        svc.wait_idle()
+    assert first.job_id not in svc._logs
+    replay = svc.start_chat(None, messages, None, "first")
+    assert replay.state is c.JobState.SUCCEEDED and replay.job_id == first.job_id
+    assert first.job_id not in svc._logs
+    svc.unload()
+    assert svc.start_chat(None, messages, None, "first") == replay
+    assert [event.type for event in svc.chat_events(first.job_id)] == ["done"]
+    resumed = list(svc.chat_events(first.job_id, after=2))
+    assert len(resumed) == 1 and resumed[0].type == "done" and resumed[0].seq > 2
+
+
+def test_finding_04_chat_busy_leaves_key_available(tmp_path):
+    gate = threading.Event()
+    engine = FakeEngine()
+
+    def generate(*args):
+        assert gate.wait(5)
+        yield c.GenerateEvent(seq=0, type="done")
+
+    engine.generate = generate
+    svc = build_fake_service(tmp_path, engine=engine)
+    profile = _ready_model(svc)
+    messages = [c.ChatMessage(role="user", content="hi")]
+    svc.start_chat(profile.profile_id, messages, None, "running")
+    try:
+        with pytest.raises(c.LabError) as exc:
+            svc.start_chat(profile.profile_id, messages, None, "retry")
+        assert exc.value.info.code == "BUSY"
+        assert len(svc.jobs()) == 2
+    finally:
+        gate.set()
+        svc.wait_idle()
+    retried = svc.start_chat(profile.profile_id, messages, None, "retry")
+    assert svc.wait(retried.job_id).state is c.JobState.SUCCEEDED
+
+
+def test_finding_05_install_replay_precedes_admission(tmp_path):
+    engine = FakeEngine()
+    host = FakeHostProbe()
+    svc = build_fake_service(tmp_path, engine=engine, host=host)
+    plan = _plan(svc)
+    done = svc.wait(_install(svc, plan).job_id)
+    engine._version = None
+    host.disk = 0
+    restarted = build_fake_service(tmp_path, engine=engine, host=host, store=svc.store)
+    assert restarted.install_confirmed(plan.plan_digest, plan.plan_digest, "k1") == done
+    assert _install(restarted, plan) == done
+    assert restarted.installer.calls == []
+
+
+def test_finding_05_install_replay_resumes_an_unclaimed_reservation(tmp_path):
+    svc = build_fake_service(tmp_path)
+    plan = _plan(svc)
+    queued = svc.store.submit_download(
+        "queued", {"plan_digest": plan.plan_digest, "plan": plan.model_dump(mode="json")},
+        disk_bytes=plan.new_bytes, disk_budget=svc.disk_free_bytes(),
+    )
+    restarted = build_fake_service(tmp_path, store=svc.store)
+    assert restarted.install_confirmed(plan.plan_digest, plan.plan_digest, "queued") == queued
+    assert restarted.wait(queued.job_id, timeout=1).state is c.JobState.SUCCEEDED
+
+
+def test_finding_04_chat_replay_resumes_an_unclaimed_receipt(tmp_path):
+    svc = build_fake_service(tmp_path)
+    profile = _ready_model(svc)
+    messages = [c.ChatMessage(role="user", content="hi")]
+    digest = c.canonical_digest([message.model_dump(mode="json") for message in messages])
+    queued = svc.store.submit(c.JobKind.GENERATE, "queued", {
+        "profile_id": profile.profile_id, "messages_sha256": digest, "params": profile.params.model_dump(mode="json"),
+    }, c.ResourceRequest(gpu_exclusive=True))
+    assert svc.start_chat(None, messages, None, "queued") == queued
+    assert svc.wait(queued.job_id, timeout=1).state is c.JobState.SUCCEEDED
+
+
+def test_finding_05_active_installs_reserve_disk(tmp_path):
+    from cognia.application.lab_service import DISK_RESERVE
+
+    gate = threading.Event()
+    host = FakeHostProbe()
+    svc = build_fake_service(tmp_path, host=host, installer=FakeInstaller(tmp_path, gate=gate))
+    plan = _plan(svc)
+    host.disk = DISK_RESERVE + plan.new_bytes
+    first = _install(svc, plan, "first")
+    try:
+        with pytest.raises(c.LabError) as exc:
+            _install(svc, plan, "next")
+        assert exc.value.info.code == "INSUFFICIENT_DISK"
+        assert len(svc.jobs()) == 1
+    finally:
+        gate.set()
+        svc.wait_idle()
+    assert svc.job(first.job_id).state is c.JobState.SUCCEEDED
+    assert svc.wait(_install(svc, plan, "next").job_id).state is c.JobState.SUCCEEDED
+
+
+@pytest.mark.parametrize("entry_file", ["../outside.gguf", "unregistered.gguf", "C:/outside.gguf", None])
+def test_finding_06_load_requires_registered_entry_file(tmp_path, entry_file):
+    engine = FakeEngine()
+    svc = build_fake_service(tmp_path, engine=engine)
+    done = svc.wait(_install(svc, _plan(svc)).job_id)
+    profile = svc.default_profile(done.result_ref).model_copy(update={"entry_file": entry_file})
+    with pytest.raises(c.LabError) as exc:
+        svc.load(profile)
+    assert exc.value.info.code == "UNSAFE_PATH"
+    assert engine.loaded == []
+
+
+def test_finding_06_remove_holds_lock_through_registry_deletion(tmp_path, monkeypatch):
+    svc = build_fake_service(tmp_path)
+    done = svc.wait(_install(svc, _plan(svc)).job_id)
+    remove = svc.registry.remove
+    paused, release, load_entered = threading.Event(), threading.Event(), threading.Event()
+    lookup = svc.registry.get
+
+    def remove_paused(*args, **kwargs):
+        paused.set()
+        assert release.wait(5)
+        return remove(*args, **kwargs)
+
+    def observe_lookup(*args, **kwargs):
+        load_entered.set()
+        return lookup(*args, **kwargs)
+
+    monkeypatch.setattr(svc.registry, "remove", remove_paused)
+    monkeypatch.setattr(svc.registry, "get", observe_lookup)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        removal = pool.submit(svc.remove, done.result_ref)
+        try:
+            assert paused.wait(5)
+            loading = pool.submit(svc.load_default, done.result_ref)
+            assert not load_entered.wait(0.2)
+        finally:
+            release.set()
+        removal.result(timeout=5)
+        with pytest.raises(c.LabError) as exc:
+            loading.result(timeout=5)
+        assert exc.value.info.code == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("url", [
+    "https://[invalid/acme/tiny-gguf", "https://huggingface.co:invalid/acme/tiny-gguf",
+    "https://huggingface.co:0/acme/tiny-gguf", "https://huggingface.co//acme/tiny-gguf",
+    "https://huggingface.co/acme/tiny-gguf/extra", "https://huggingface.co/acme/tiny-gguf/tree/main/extra",
+    "https://huggingface.co/acme/tiny-gguf/blob/main/../README.md",
+])
+def test_ui02_finding_11_validates_entire_url_before_catalog(tmp_path, url):
+    svc = build_fake_service(tmp_path)
+    with pytest.raises(c.LabError) as exc:
+        svc.inspect(url)
+    assert exc.value.info.code == "INVALID_REF" and svc.catalog.calls == []
+
+
+@pytest.mark.parametrize("other_key", ["source", "unrelated-attempt"])
+def test_finding_13_retry_key_cannot_rewrite_lineage(other_key):
+    store = InMemoryJobStore()
+
+    def failed(key):
+        job = store.submit(c.JobKind.DOWNLOAD, key, {"x": 1}, c.ResourceRequest())
+        running = store.claim(job.job_id)
+        return store.transition(job.job_id, running.fence, c.JobState.FAILED)
+
+    source = failed("source")
+    other = failed("other")
+    unrelated = store.retry(other.job_id, "unrelated-attempt")
+    with pytest.raises(c.LabError) as exc:
+        store.retry(source.job_id, other_key)
+    assert exc.value.info.code == "CONFLICT"
+    assert store.get(source.job_id) == source and store.get(unrelated.job_id) == unrelated
+    retry = store.retry(source.job_id, "retry")
+    running = store.claim(retry.job_id)
+    done = store.transition(retry.job_id, running.fence, c.JobState.SUCCEEDED)
+    assert store.retry(source.job_id, "retry") == done
+
+
+def test_finding_13_claim_records_queued_before_running():
+    class TracedStore(InMemoryJobStore):
+        def _put(self, receipt, **updates):
+            assert c.transition_allowed(receipt.state, updates["state"])
+            return super()._put(receipt, **updates)
+
+    store = TracedStore()
+    planned = store.submit(c.JobKind.DOWNLOAD, "key", {}, c.ResourceRequest())
+    running = store.claim(planned.job_id)
+    assert running.state is c.JobState.RUNNING and running.seq == planned.seq + 2

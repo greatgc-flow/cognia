@@ -17,13 +17,14 @@ from typing import Any, Iterator
 from cognia.application.models import (
     DoctorCheck, DoctorReport, InspectResult, ModelEntry, PlanSelection, VariantInfo,
 )
-from cognia.application.ports import EngineRegistry, Installer, Planner
-from cognia.application.redact import redact, redact_info
+from cognia.application.ports import AdmissionJobStore, EngineRegistry, Installer, InstallRegistry, Planner
+from cognia.application.redact import StreamRedactor, redact, redact_info, redact_json
 from cognia.application.refs import parse_ref
 from cognia.contracts.lab import (
-    ArtifactRegistry, ChatMessage, Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, HostProbe,
+    ChatMessage, Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, HostProbe,
     HubCatalog, InstalledArtifact, JobKind, JobReceipt, JobState, JobStore, LabError, LoadedModel,
     ModelProfile, PlannedFile, RepoRef, ResourceRequest, SamplingParams, StaleFenceError,
+    canonical_digest, check_relative_path,
 )
 
 log = logging.getLogger("cognia.lab")
@@ -35,6 +36,7 @@ _SHARD = re.compile(r"-\d{5}-of-\d{5}(?=\.gguf$)", re.I)
 _QUANT = re.compile(r"(?i)(?<![A-Za-z0-9])((?:IQ|Q)\d[A-Za-z0-9_]*|BF16|F16|F32)(?![A-Za-z0-9])")
 _QUANT_PREF = ("Q4_K_M", "Q4_K_S", "Q5_K_M", "Q5_K_S", "Q6_K", "Q8_0")
 _MAX_LOGS = 20
+_UNCLAIMED = (JobState.PLANNED, JobState.QUEUED)
 
 
 def _err(code: str, stage: str, message: str, action: str | None = None, retryable: bool = False) -> LabError:
@@ -86,16 +88,17 @@ class _ChatLog:
 
 
 class _StoreCancel:
-    def __init__(self, store: JobStore, job_id: str) -> None:
-        self._store, self._job = store, job_id
+    def __init__(self, store: JobStore, job_id: str, fence: int) -> None:
+        self._store, self._job, self._fence = store, job_id, fence
 
     def cancelled(self) -> bool:
-        return self._store.get(self._job).state in (JobState.CANCEL_REQUESTED, JobState.CANCELLED)
+        job = self._store.get(self._job)
+        return job.fence != self._fence or job.state is not JobState.RUNNING
 
 
 class LabService:
-    def __init__(self, *, catalog: HubCatalog, planner: Planner, installer: Installer, registry: ArtifactRegistry,
-                 jobs: JobStore, engines: EngineRegistry, host: HostProbe, data_root: Path | str) -> None:
+    def __init__(self, *, catalog: HubCatalog, planner: Planner, installer: Installer, registry: InstallRegistry,
+                 jobs: AdmissionJobStore, engines: EngineRegistry, host: HostProbe, data_root: Path | str) -> None:
         self.catalog, self.planner, self.installer, self.registry = catalog, planner, installer, registry
         self.store, self.engines, self.host, self.data_root = jobs, engines, host, Path(data_root)
         self._lock = threading.RLock()
@@ -210,43 +213,64 @@ class LabService:
         return plan
 
     # ---- install -------------------------------------------------------------------
-    @_guard
-    def install(self, plan: DownloadPlan, consent_digest: str, idempotency_key: str) -> JobReceipt:
-        if consent_digest != plan.plan_digest:
+    def _install_replay(self, plan_digest: str, consent_digest: str, key: str) -> JobReceipt | None:
+        if consent_digest != plan_digest:
             raise _err("STALE_CONSENT", "install", "Confirmation does not match the current plan.",
                        "Preview the download again and confirm the new plan.")
-        if not idempotency_key or len(idempotency_key) > 128:
+        if not key or len(key) > 128:
             raise _err("BAD_REQUEST", "install", "A bounded idempotency key is required.")
-        engine = self.engines.get(plan.engine) if plan.engine != "none" else None
-        if plan.engine == "none":
-            raise _err("UNSUPPORTED", "install", "No engine supports this plan.")
-        if engine is None or engine.version() is None:
-            raise _err("ENGINE_MISSING", "install", f"Engine {plan.engine} is not installed.",
-                       f"Install {plan.engine}, then run doctor.")
-        free = self.disk_free_bytes()
-        if plan.new_bytes + DISK_RESERVE > free:
-            raise _err("INSUFFICIENT_DISK", "install",
-                       f"Needs {plan.new_bytes + DISK_RESERVE} bytes incl. reserve, {free} free.",
-                       "Free disk space or choose a smaller variant.")
-        receipt = self.store.submit(
-            JobKind.DOWNLOAD, idempotency_key,
-            {"plan_digest": plan.plan_digest, "plan": plan.model_dump(mode="json")},
-            ResourceRequest(disk_bytes=plan.new_bytes, network=True),
-        )
-        with self._lock:
-            if receipt.job_id not in self._threads and receipt.state in (JobState.PLANNED, JobState.QUEUED):
-                t = threading.Thread(target=self._run_install, args=(receipt.job_id, plan), daemon=True,
-                                     name=f"install-{receipt.job_id}")
-                self._threads[receipt.job_id] = t
-                t.start()
+        receipt = self.store.find_by_key(key)
+        if receipt and (receipt.kind is not JobKind.DOWNLOAD
+                        or self.store.request(receipt.job_id).get("plan_digest") != plan_digest):
+            raise _err("CONFLICT", "install", "Idempotency key reused with a different request.",
+                       "Use a new idempotency key.")
         return receipt
+
+    @_guard
+    def install_confirmed(self, plan_digest: str, consent_digest: str, idempotency_key: str) -> JobReceipt:
+        return self._install_confirmed(plan_digest, consent_digest, idempotency_key)
+
+    @_guard
+    def install(self, plan: DownloadPlan, consent_digest: str, idempotency_key: str) -> JobReceipt:
+        return self._install_confirmed(plan.plan_digest, consent_digest, idempotency_key, plan)
+
+    def _install_confirmed(self, plan_digest: str, consent_digest: str, idempotency_key: str,
+                           plan: DownloadPlan | None = None) -> JobReceipt:
+        with self._lock:
+            replay = self._install_replay(plan_digest, consent_digest, idempotency_key)
+            if replay is not None:
+                if replay.state in _UNCLAIMED and replay.job_id not in self._threads:
+                    saved_plan = DownloadPlan.model_validate(self.store.request(replay.job_id)["plan"])
+                    self._start_install_worker(replay, saved_plan)
+                return replay
+            if plan is None:
+                plan = self.get_plan(plan_digest)
+            if plan.engine == "none":
+                raise _err("UNSUPPORTED", "install", "No engine supports this plan.")
+            engine = self.engines.get(plan.engine)
+            if engine is None or engine.version() is None:
+                raise _err("ENGINE_MISSING", "install", f"Engine {plan.engine} is not installed.",
+                           f"Install {plan.engine}, then run doctor.")
+            receipt = self.store.submit_download(
+                idempotency_key, {"plan_digest": plan.plan_digest, "plan": plan.model_dump(mode="json")},
+                disk_bytes=plan.new_bytes, disk_budget=self.disk_free_bytes() - DISK_RESERVE,
+            )
+            if receipt.state in _UNCLAIMED and receipt.job_id not in self._threads:
+                self._start_install_worker(receipt, plan)
+            return receipt
+
+    def _start_install_worker(self, receipt: JobReceipt, plan: DownloadPlan) -> None:
+        thread = threading.Thread(target=self._run_install, args=(receipt.job_id, plan), daemon=True,
+                                  name=f"install-{receipt.job_id}")
+        thread.start()
+        self._threads[receipt.job_id] = thread
 
     def _run_install(self, job_id: str, plan: DownloadPlan) -> None:
         try:
             fence = self.store.claim(job_id).fence
         except LabError:
             return  # cancelled before start or already owned elsewhere
-        cancel = _StoreCancel(self.store, job_id)
+        cancel = _StoreCancel(self.store, job_id, fence)
 
         def progress(stage: str, done: int, total: int | None) -> None:
             try:
@@ -255,30 +279,55 @@ class LabService:
                 pass
 
         try:
-            artifact = self.installer.install(plan, progress, cancel)
-            if cancel.cancelled():
-                self._finish(job_id, fence, JobState.CANCELLED)
-                return
-            self.registry.register(artifact)
+            staged = self.installer.install(plan, progress, cancel)
+            adopted = False
             try:
-                self.store.transition(job_id, fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
-            except LabError:  # lost the race with a cancel: no half-registered artifact
-                self.registry.remove(artifact.artifact_id)
+                with self._lock:
+                    current = self.store.get(job_id)
+                    if current.fence != fence or current.state is not JobState.RUNNING:
+                        self._finish(job_id, fence, JobState.SUCCEEDED)
+                        return
+                    artifact_id = staged.artifact.artifact_id
+                    try:
+                        self.registry.get(artifact_id)
+                    except LabError as exc:
+                        if exc.info.code != "NOT_FOUND":
+                            raise
+                        self.registry.register(staged.artifact)
+                        registered = True
+                    else:
+                        registered = False
+                    try:
+                        self.store.transition(job_id, fence, JobState.SUCCEEDED, result_ref=artifact_id)
+                        adopted = registered
+                    finally:
+                        if registered and not adopted:
+                            self.registry.unregister(artifact_id)
+            finally:
+                if not adopted:
+                    staged.discard()
         except StaleFenceError:
             return
         except LabError as e:
-            state = JobState.CANCELLED if e.info.code == "CANCELLED" else JobState.FAILED
-            self._finish(job_id, fence, state, redact_info(e.info) if state is JobState.FAILED else None)
-        except Exception as e:  # noqa: BLE001 - never leak details to clients
-            log.error("install job %s failed: %s", job_id, type(e).__name__)
+            self._finish(job_id, fence, JobState.FAILED, redact_info(e.info))
+        except Exception:
+            log.error("Install job failed with an unexpected error.")
             self._finish(job_id, fence, JobState.FAILED, ErrorInfo(
                 code="INTERNAL", stage="install", retryable=False, message="Unexpected internal error."))
 
-    def _finish(self, job_id: str, fence: int, state: JobState, error: ErrorInfo | None = None) -> None:
-        try:
-            self.store.transition(job_id, fence, state, error=error)
-        except LabError:
-            pass
+    def _finish(self, job_id: str, fence: int, state: JobState, error: ErrorInfo | None = None) -> JobReceipt:
+        current = self.store.get(job_id)
+        while current.fence == fence and current.state in (JobState.RUNNING, JobState.CANCEL_REQUESTED):
+            cancelling = current.state is JobState.CANCEL_REQUESTED
+            try:
+                return self.store.transition(job_id, fence, JobState.CANCELLED if cancelling else state,
+                                             error=None if cancelling else error)
+            except LabError:
+                latest = self.store.get(job_id)
+                if latest.fence == current.fence and latest.state is current.state:
+                    raise
+                current = latest
+        return current
 
     # ---- jobs ----------------------------------------------------------------------
     def jobs(self, *, active_only: bool = False) -> list[JobReceipt]:
@@ -310,13 +359,15 @@ class LabService:
 
     # ---- models --------------------------------------------------------------------
     def list_models(self) -> list[ModelEntry]:
-        loaded = self._loaded[0] if self._loaded else None
-        return [ModelEntry(artifact=a, loaded=bool(loaded and loaded.artifact_id == a.artifact_id),
-                           profile_id=loaded.profile_id if loaded and loaded.artifact_id == a.artifact_id else None)
-                for a in self.registry.list()]
+        with self._lock:
+            loaded = self._loaded[0] if self._loaded else None
+            return [ModelEntry(artifact=a, loaded=bool(loaded and loaded.artifact_id == a.artifact_id),
+                               profile_id=loaded.profile_id if loaded and loaded.artifact_id == a.artifact_id else None)
+                    for a in self.registry.list()]
 
     def default_profile(self, artifact_id: str) -> ModelProfile:
-        art = self.registry.get(artifact_id)
+        with self._lock:
+            art = self.registry.get(artifact_id)
         files = [PlannedFile(path=f.path, size=f.size, sha256=f.sha256, digest_source=f.digest_source, role=f.role)
                  for f in art.files]
         compat = self._compat(files, {})
@@ -331,27 +382,47 @@ class LabService:
 
     @_guard
     def load_default(self, artifact_id: str) -> ModelProfile:
-        profile = self.default_profile(artifact_id)
-        self.load(profile)
-        return profile
+        with self._lock:
+            profile = self.default_profile(artifact_id)
+            self.load(profile)
+            return profile
 
     @_guard
     def load(self, profile: ModelProfile) -> LoadedModel:
-        artifact = self.registry.get(profile.artifact_id)
-        engine = self.engines.get(profile.engine)
-        if engine is None or engine.version() is None:
-            raise _err("ENGINE_MISSING", "load", f"Engine {profile.engine} is not installed.",
-                       f"Install {profile.engine}, then run doctor.")
         with self._lock:
             if self._active_chat:
                 raise _err("BUSY", "load", "A generation is running.", "Stop it first.")
+            artifact = self.registry.get(profile.artifact_id)
+            self._validate_entry_file(profile, artifact)
+            engine = self.engines.get(profile.engine)
+            if engine is None or engine.version() is None:
+                raise _err("ENGINE_MISSING", "load", f"Engine {profile.engine} is not installed.",
+                           f"Install {profile.engine}, then run doctor.")
             if self._loaded:
-                if self._loaded[0].profile_id == profile.profile_id:
+                if self._loaded[0] == profile:
                     return self._loaded[1]
                 self._unload_locked()
             model = engine.load(profile, artifact)
             self._loaded = (profile, model)
             return model
+
+    def _validate_entry_file(self, profile: ModelProfile, artifact: InstalledArtifact) -> None:
+        try:
+            data_root = self.data_root.resolve()
+            local_dir = Path(artifact.local_dir)
+            artifact_root = local_dir.resolve()
+            if not local_dir.is_absolute() or artifact_root == data_root or not artifact_root.is_relative_to(data_root):
+                raise ValueError("Invalid artifact root")
+            entry = profile.entry_file
+            if entry is None and profile.engine != "llama.cpp":
+                return
+            if entry is None or ":" in entry or entry not in {f.path for f in artifact.files}:
+                raise ValueError("Invalid entry file")
+            resolved = (artifact_root / check_relative_path(entry)).resolve()
+            if resolved == artifact_root or not resolved.is_relative_to(artifact_root):
+                raise ValueError("Invalid entry file")
+        except (OSError, RuntimeError, ValueError):
+            raise _err("UNSAFE_PATH", "load", "The entry file must belong to the registered artifact.") from None
 
     def _unload_locked(self) -> None:
         if self._loaded:
@@ -372,97 +443,138 @@ class LabService:
     def remove(self, artifact_id: str) -> None:
         with self._lock:
             in_use = frozenset({self._loaded[0].artifact_id}) if self._loaded else frozenset()
-        self.registry.remove(artifact_id, in_use=in_use)
+            self.registry.remove(artifact_id, in_use=in_use)
 
     # ---- chat ----------------------------------------------------------------------
     @_guard
     def start_chat(self, profile_id: str | None, messages: list[ChatMessage], params: SamplingParams | None,
                    idempotency_key: str | None = None) -> JobReceipt:
+        if not messages:
+            raise _err("BAD_REQUEST", "generate", "At least one message is required.")
+        if idempotency_key is not None and len(idempotency_key) > 128:
+            raise _err("BAD_REQUEST", "generate", "A bounded idempotency key is required.")
+        key = idempotency_key or uuid.uuid4().hex
+        digest = canonical_digest([message.model_dump(mode="json") for message in messages])
+        explicit_params = params.model_dump(mode="json") if params is not None else None
         with self._lock:
+            existing = self.store.find_by_key(key)
+            if existing is not None:
+                request = self.store.request(existing.job_id)
+                if (existing.kind is not JobKind.GENERATE or request.get("messages_sha256") != digest
+                        or (profile_id is not None and request.get("profile_id") != profile_id)
+                        or (explicit_params is not None and request.get("params") != explicit_params)):
+                    raise _err("CONFLICT", "generate", "Idempotency key reused with a different request.",
+                               "Use a new idempotency key.")
+                if (existing.state in _UNCLAIMED and not self._active_chat and self._loaded
+                        and self._loaded[0].profile_id == request["profile_id"]):
+                    profile, model = self._loaded
+                    self._start_chat_worker(existing, profile, model, messages,
+                                            SamplingParams.model_validate(request["params"]))
+                return existing
+            if self._active_chat:
+                raise _err("BUSY", "generate", "Another generation is running.", "Wait or stop it first.", True)
             if not self._loaded or (profile_id and self._loaded[0].profile_id != profile_id):
                 raise _err("MISSING_ARTIFACT", "generate", "That model is not loaded.", "Select and load a model first.")
-            if not messages:
-                raise _err("BAD_REQUEST", "generate", "At least one message is required.")
             profile, model = self._loaded
             sampling = params or profile.params
-            key = idempotency_key or uuid.uuid4().hex
-            digest = hashlib.sha256("\x00".join(f"{m.role}:{m.content}" for m in messages).encode()).hexdigest()
             receipt = self.store.submit(  # prompts stay in memory; only a digest is durable
                 JobKind.GENERATE, key,
                 {"profile_id": profile.profile_id, "messages_sha256": digest, "params": sampling.model_dump(mode="json")},
                 ResourceRequest(gpu_exclusive=True))
-            if receipt.job_id in self._logs:
-                return receipt
-            if self._active_chat:
-                self.store.request_cancel(receipt.job_id)
-                raise _err("BUSY", "generate", "Another generation is running.", "Wait or stop it first.", True)
-            log_ = self._logs[receipt.job_id] = _ChatLog()
-            self._active_chat = receipt.job_id
-            for old in [j for j, lg in self._logs.items() if lg.finished][:-_MAX_LOGS]:
-                del self._logs[old]
-            t = threading.Thread(target=self._run_chat, args=(receipt.job_id, profile, model, list(messages), sampling, log_),
-                                 daemon=True, name=f"chat-{receipt.job_id}")
-            self._threads[receipt.job_id] = t
-            t.start()
-        return receipt
+            if receipt.state in _UNCLAIMED:
+                self._start_chat_worker(receipt, profile, model, messages, sampling)
+            return receipt
+
+    def _start_chat_worker(self, receipt: JobReceipt, profile: ModelProfile, model: LoadedModel,
+                           messages: list[ChatMessage], params: SamplingParams) -> None:
+        job_id = receipt.job_id
+        log_ = _ChatLog()
+        thread = threading.Thread(target=self._run_chat, args=(job_id, profile, model, list(messages), params, log_),
+                                  daemon=True, name=f"chat-{job_id}")
+        thread.start()
+        self._logs[job_id] = log_
+        self._threads[job_id] = thread
+        self._active_chat = job_id
+        for old in [job for job, events in self._logs.items() if events.finished][:-_MAX_LOGS]:
+            del self._logs[old]
+
+    @staticmethod
+    def _chat_terminal_event(receipt: JobReceipt, seq: int) -> GenerateEvent:
+        if receipt.state is JobState.SUCCEEDED:
+            return GenerateEvent(seq=seq, type="done")
+        error = receipt.error
+        if receipt.state is JobState.CANCELLED:
+            error = ErrorInfo(code="CANCELLED", stage="generate", retryable=False, message="Generation stopped.")
+        return GenerateEvent(seq=seq, type="error", error=redact_info(error) if error else ErrorInfo(
+            code="INTERRUPTED", stage="generate", retryable=True, message="Generation was interrupted."))
 
     def _run_chat(self, job_id, profile, model, messages, params, log_: _ChatLog) -> None:
         seq = 0
+        redactor = StreamRedactor()
+        terminal_event = None
 
         def emit(ev: GenerateEvent) -> None:
             nonlocal seq
             log_.add(ev.model_copy(update={"seq": seq}))
             seq += 1
 
-        fence = None
-        terminal: JobState | None = None
-        error: ErrorInfo | None = None
         try:
-            fence = self.store.claim(job_id).fence
-            cancel = _StoreCancel(self.store, job_id)
-            engine = self.engines.get(profile.engine)
-            finished_ok = False
-            for ev in engine.generate(model, messages, params, cancel):
-                if ev.type == "error" and ev.error:
-                    error = redact_info(ev.error)
-                    ev = ev.model_copy(update={"error": error})
+            try:
+                fence = self.store.claim(job_id).fence
+            except LabError:
+                receipt = self.store.get(job_id)
+                if receipt.state.terminal or receipt.state is JobState.INTERRUPTED:
+                    terminal_event = self._chat_terminal_event(receipt, seq)
+                return
+            cancel = _StoreCancel(self.store, job_id, fence)
+            error: ErrorInfo | None = None
+            usage: list[GenerateEvent] = []
+            try:
+                engine = self.engines.get(profile.engine)
+                if engine is None:
+                    raise _err("ENGINE_MISSING", "generate", "The loaded model's engine is unavailable.")
+                for ev in engine.generate(model, messages, params, cancel):
+                    if ev.type == "delta":
+                        text = redactor.feed(ev.text)
+                        if text:
+                            emit(GenerateEvent(seq=0, type="delta", text=text))
+                    elif ev.type == "usage":
+                        usage.append(GenerateEvent(seq=0, type="usage", usage=redact_json(ev.usage)))
+                    else:
+                        if ev.type == "error":
+                            error = redact_info(ev.error) if ev.error else ErrorInfo(
+                                code="INTERNAL", stage="generate", retryable=False, message="Generation failed.")
+                        break
+            except LabError as exc:
+                error = redact_info(exc.info)
+            except Exception:
+                log.error("Chat job failed with an unexpected error.")
+                error = ErrorInfo(code="INTERNAL", stage="generate", retryable=False,
+                                  message="Unexpected internal error.")
+            final = self._finish(job_id, fence, JobState.FAILED if error else JobState.SUCCEEDED, error)
+            remainder = redactor.finish()
+            if remainder:
+                emit(GenerateEvent(seq=0, type="delta", text=remainder))
+            for ev in usage:
                 emit(ev)
-                finished_ok = finished_ok or ev.type == "done"
-                if ev.type in ("done", "error"):
-                    break
-            if cancel.cancelled():
-                terminal = JobState.CANCELLED
-                if not finished_ok and error is None:
-                    emit(GenerateEvent(seq=0, type="error", error=ErrorInfo(
-                        code="CANCELLED", stage="generate", retryable=False, message="Generation stopped.")))
-            elif error:
-                terminal = JobState.FAILED
-            else:
-                if not finished_ok:
-                    emit(GenerateEvent(seq=0, type="done"))
-                terminal = JobState.SUCCEEDED
-        except LabError as e:
-            error = redact_info(e.info)
-            terminal = JobState.FAILED
-            emit(GenerateEvent(seq=0, type="error", error=error))
-        except Exception as e:  # noqa: BLE001
-            log.error("chat job %s failed: %s", job_id, type(e).__name__)
-            error = ErrorInfo(code="INTERNAL", stage="generate", retryable=False, message="Unexpected internal error.")
-            terminal = JobState.FAILED
-            emit(GenerateEvent(seq=0, type="error", error=error))
+            terminal_event = self._chat_terminal_event(final, seq)
         finally:
-            if fence is not None and terminal is not None:
-                self._finish(job_id, fence, terminal, error if terminal is JobState.FAILED else None)
             with self._lock:
                 if self._active_chat == job_id:
                     self._active_chat = None
-            log_.finish()
+                if terminal_event is not None:
+                    emit(terminal_event)
+                log_.finish()
 
     def chat_events(self, job_id: str, after: int = -1, timeout: float = 120.0) -> Iterator[GenerateEvent]:
         with self._lock:
             log_ = self._logs.get(job_id)
         if log_ is None:
-            raise _err("NOT_FOUND", "generate", "Unknown or expired chat job.")
+            receipt = self.store.get(job_id)
+            if receipt.kind is not JobKind.GENERATE or not (receipt.state.terminal or receipt.state is JobState.INTERRUPTED):
+                raise _err("NOT_FOUND", "generate", "Unknown or expired chat job.")
+            yield self._chat_terminal_event(receipt, max(0, after + 1))
+            return
         nxt = after + 1
         end = time.monotonic() + timeout
         while True:

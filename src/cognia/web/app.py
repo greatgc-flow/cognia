@@ -11,6 +11,7 @@ import hmac
 import itertools
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Iterator
 
@@ -19,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from cognia.application.lab_service import DISK_RESERVE, LabService
 from cognia.application.models import PlanSelection
@@ -82,34 +84,73 @@ def _ok(data) -> JSONResponse:
     return JSONResponse(redact_json(data))
 
 
+def _secure(resp: Response) -> Response:
+    resp.headers["Content-Security-Policy"] = CSP
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+class _LimitBody:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD"):
+            await self.app(scope, receive, send)
+            return
+
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                await _secure(_error("BAD_REQUEST", "request", "Incomplete request body."))(scope, receive, send)
+                return
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > MAX_BODY:
+                await _secure(_error("BAD_REQUEST", "request", "Request body too large.", 413))(scope, receive, send)
+                return
+            if chunk:
+                chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+
+        body: bytes | None = b"".join(chunks)
+
+        async def replay() -> Message:
+            nonlocal body
+            if body is None:
+                return await receive()
+            message = {"type": "http.request", "body": body, "more_body": False}
+            body = None
+            return message
+
+        await self.app(scope, replay, send)
+
+
 def create_app(service: LabService, *, session_token: str, port: int | None = None) -> FastAPI:
     app = FastAPI(title="Cognia", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(_LimitBody)
     csrf_token = hmac.new(session_token.encode(), b"cognia-csrf-v1", hashlib.sha256).hexdigest()
 
     def host_ok(host: str) -> bool:
         name, sep, p = host.rpartition(":")
-        if not sep or name not in ("127.0.0.1", "localhost") or not p.isdigit():
+        if not sep or name not in ("127.0.0.1", "localhost") or not re.fullmatch(r"[0-9]{1,5}", p):
             return False
-        return port is None or int(p) == port
+        return 0 < int(p) <= 65535 and (port is None or int(p) == port)
 
-    def origin_ok(origin: str) -> bool:
-        if not origin.startswith("http://"):
-            return False
-        return host_ok(origin[len("http://"):])
-
-    def headers(resp: Response) -> Response:
-        resp.headers["Content-Security-Policy"] = CSP
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["X-Frame-Options"] = "DENY"
-        resp.headers["Referrer-Policy"] = "no-referrer"
-        resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
+    headers = _secure
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
         try:
-            if not host_ok(request.headers.get("host", "")):
+            host = request.headers.get("host", "")
+            if not host_ok(host):
                 return headers(_error("UNAUTHORIZED", "request", "Host not allowed.", 403))
             if request.url.path.startswith("/api"):
                 supplied = request.cookies.get(COOKIE, "")
@@ -118,20 +159,21 @@ def create_app(service: LabService, *, session_token: str, port: int | None = No
                                           "Reload the page from the Cognia launcher."))
             if request.method not in ("GET", "HEAD"):
                 origin = request.headers.get("origin", "")
-                if not origin_ok(origin):
+                if origin != f"http://{host}":
                     return headers(_error("UNAUTHORIZED", "request", "Cross-origin request refused.", 403))
                 if not hmac.compare_digest(request.headers.get("x-csrf-token", "").encode(), csrf_token.encode()):
                     return headers(_error("CSRF", "request", "Missing or invalid CSRF token.", 403,
                                           "Reload the page and try again."))
                 try:
-                    too_big = int(request.headers.get("content-length", "0")) > MAX_BODY
+                    too_big = not 0 <= int(request.headers.get("content-length", "0")) <= MAX_BODY
                 except ValueError:
                     too_big = True
                 if too_big:
                     return headers(_error("BAD_REQUEST", "request", "Request body too large.", 413))
             return headers(await call_next(request))
-        except Exception as e:  # noqa: BLE001 - never leak details
-            log.error("unhandled %s on %s", type(e).__name__, request.url.path)
+        except Exception:  # noqa: BLE001 - never leak details
+            route = request.scope.get("route")
+            log.error("unhandled request on %s", getattr(route, "path", "<unmatched>"))
             return headers(_error("INTERNAL", "request", "Unexpected internal error."))
 
     @app.exception_handler(LabError)
@@ -185,8 +227,8 @@ def create_app(service: LabService, *, session_token: str, port: int | None = No
 
     @app.post("/api/install")
     def install(body: InstallBody):
-        p = service.get_plan(body.plan_digest)
-        return _ok(service.install(p, body.consent_digest, body.idempotency_key).model_dump(mode="json"))
+        receipt = service.install_confirmed(body.plan_digest, body.consent_digest, body.idempotency_key)
+        return _ok(receipt.model_dump(mode="json"))
 
     @app.get("/api/jobs")
     def jobs():
