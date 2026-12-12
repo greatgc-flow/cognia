@@ -1,0 +1,1712 @@
+{
+  "operation": "search",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "search.request.valid",
+      "schema": "search.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20
+        }
+      }
+    },
+    {
+      "id": "search.request.missing_required_payload_field",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 required field",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20
+        }
+      }
+    },
+    {
+      "id": "search.request.unknown_payload_field",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20,
+          "unknown_field": 1
+        }
+      }
+    },
+    {
+      "id": "search.request.unknown_envelope_field",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20
+        },
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "search.request.major_version_2",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20
+        }
+      }
+    },
+    {
+      "id": "search.request.actor_in_payload",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20,
+          "actor_ref": "user-1"
+        }
+      }
+    },
+    {
+      "id": "search.request.actor_in_envelope",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20
+        },
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "search.request.read_with_idempotency_key",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "idempotency only on mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "search.result.valid_ok",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.valid_partial",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PARTIAL",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1",
+              "P2"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": [
+              "P2"
+            ]
+          },
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.valid_failed",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "search.result.valid_cancelled",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "search.result.status_not_allowed_accepted",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.success_with_error",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "search.result.success_without_data",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.failed_with_data",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "search.result.version_1_0",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.unknown_data_field",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI",
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.request.dto01_cursor_on_pinned_manifest",
+      "schema": "search.request",
+      "expect": "VALID",
+      "oracle": "§22.1 cursor",
+      "dto": [
+        "DTO-01"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "M1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20,
+          "cursor": "c2VhcmNoLTI"
+        }
+      }
+    },
+    {
+      "id": "search.request.dto01_cursor_with_latest_snapshot",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "cursor bound to manifest",
+      "dto": [
+        "DTO-01"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20,
+          "cursor": "c2VhcmNoLTI"
+        }
+      }
+    },
+    {
+      "id": "search.request.dto01_cursor_not_opaque_token",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "opaque cursor",
+      "dto": [
+        "DTO-01"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "M1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20,
+          "cursor": "../page/2"
+        }
+      }
+    },
+    {
+      "id": "search.request.dto01_cursor_bound_to_other_query",
+      "schema": "search.request",
+      "expect": "SCHEMA_ACCEPT_APP_REJECT",
+      "oracle": "cursor binding (actor/query/manifest/policy) is an application check -> CURSOR_INVALID",
+      "dto": [
+        "DTO-01",
+        "DTO-07"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "M1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "0012",
+          "views": [
+            "knowledge"
+          ],
+          "mode": "hybrid",
+          "strict": true,
+          "top_k": 20,
+          "cursor": "Y3Vyc29yLWZvci1xdWVyeS1i"
+        }
+      }
+    },
+    {
+      "id": "search.request.rev5_s7_4_1_example_missing_strict",
+      "schema": "search.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 illustrative example omits `strict`, which §24.2 SearchRequest requires",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-01",
+        "trace_id": "trace-01",
+        "namespace": "work",
+        "scope_ids": [
+          "tax-01"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "OPC UA timeout",
+          "views": [
+            "knowledge",
+            "evidence"
+          ],
+          "mode": "hybrid",
+          "top_k": 20
+        }
+      }
+    },
+    {
+      "id": "search.result.dto02_structured_warning",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 warning object",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PARTIAL",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1",
+              "P2"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": [
+              "P2"
+            ]
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          {
+            "code": "PARTITION_TIMEOUT",
+            "ref": "P2"
+          }
+        ],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto02_string_warning",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "string warnings are 1.0 only",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PARTIAL",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1",
+              "P2"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": [
+              "P2"
+            ]
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          "PARTITION_TIMEOUT"
+        ],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto02_unknown_warning_code",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "closed warning codes",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [
+          {
+            "code": "DEBUG_DUMP",
+            "ref": null
+          }
+        ],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto02_warning_ref_is_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "safe opaque refs only",
+      "dto": [
+        "DTO-02",
+        "DTO-04"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [
+          {
+            "code": "PARTITION_TIMEOUT",
+            "ref": "D:/data/fixture/p2"
+          }
+        ],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto03_failed_retryable_with_retry_after_and_detail_ref",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 retry_after_ms/detail_ref",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "QUOTA",
+          "retryable": true,
+          "safe_message": "Queue full.",
+          "retry_after_ms": 2000,
+          "detail_ref": "diag-01"
+        }
+      }
+    },
+    {
+      "id": "search.result.dto03_retry_after_on_non_retryable",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "retry hint only when retryable",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "DENIED",
+          "retryable": false,
+          "safe_message": "Denied.",
+          "retry_after_ms": 10
+        }
+      }
+    },
+    {
+      "id": "search.result.dto03_invalid_request_marked_retryable",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "code/retryable table",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "INVALID_REQUEST",
+          "retryable": true,
+          "safe_message": "Bad."
+        }
+      }
+    },
+    {
+      "id": "search.result.dto03_detail_ref_is_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "opaque detail_ref",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "PERMANENT_FAILURE",
+          "retryable": false,
+          "safe_message": "Failed.",
+          "detail_ref": "../logs/trace.txt"
+        }
+      }
+    },
+    {
+      "id": "search.result.dto03_error_extra_field",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "no internals in errors",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "PERMANENT_FAILURE",
+          "retryable": false,
+          "safe_message": "Failed.",
+          "stack": "Traceback ..."
+        }
+      }
+    },
+    {
+      "id": "search.result.dto03_unknown_error_code",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "closed error codes; hidden existence = NOT_FOUND",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "EXISTS_BUT_HIDDEN",
+          "retryable": false,
+          "safe_message": "x"
+        }
+      }
+    },
+    {
+      "id": "search.result.dto03_cancelled_with_non_cancel_code",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "CANCELLED uses code CANCELLED",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "search.result.dto03_failed_with_cancel_code",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "FAILED never uses code CANCELLED",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "search.result.dto06_ok_with_missing_coverage",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "OK means no missing required target",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1",
+              "P2"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": [
+              "P2"
+            ]
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto06_partial_without_missing",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "PARTIAL names a missing target",
+      "dto": [
+        "DTO-06"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PARTIAL",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto07_coverage_sets_inconsistent",
+      "schema": "search.result",
+      "expect": "SCHEMA_ACCEPT_APP_REJECT",
+      "oracle": "completed ⊆ required, missing = required − completed, disjoint: application check",
+      "dto": [
+        "DTO-07"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PARTIAL",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P9"
+            ],
+            "missing": [
+              "P1",
+              "P1"
+            ]
+          },
+          "next_cursor": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.rev5_s7_4_1_example_as_1_1",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 example (structured warnings) under 1.1",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-01",
+        "status": "PARTIAL",
+        "snapshot": "manifest-41",
+        "data": {
+          "hits": [],
+          "coverage": {
+            "required": [
+              "p1",
+              "p2"
+            ],
+            "completed": [
+              "p1"
+            ],
+            "missing": [
+              "p2"
+            ],
+            "routing": "bounded"
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          {
+            "code": "PARTITION_TIMEOUT",
+            "ref": "p2"
+          }
+        ],
+        "usage": {
+          "wall_ms": 1200,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "search.result.dto02_string_warnings_in_1_1",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "DTO-02 requires structured warnings even when the version is 1.1",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-01",
+        "status": "PARTIAL",
+        "snapshot": "manifest-41",
+        "data": {
+          "hits": [],
+          "coverage": {
+            "required": [
+              "p1",
+              "p2"
+            ],
+            "completed": [
+              "p1"
+            ],
+            "missing": [
+              "p2"
+            ],
+            "routing": "bounded"
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          "PARTITION_TIMEOUT"
+        ],
+        "usage": {
+          "wall_ms": 1200,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}

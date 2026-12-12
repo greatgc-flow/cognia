@@ -1,0 +1,678 @@
+{
+  "operation": "proposal_read",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "proposal_read.request.valid",
+      "schema": "proposal_read.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1"
+        }
+      }
+    },
+    {
+      "id": "proposal_read.request.missing_required_payload_field",
+      "schema": "proposal_read.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 required field",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {}
+      }
+    },
+    {
+      "id": "proposal_read.request.unknown_payload_field",
+      "schema": "proposal_read.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1",
+          "unknown_field": 1
+        }
+      }
+    },
+    {
+      "id": "proposal_read.request.unknown_envelope_field",
+      "schema": "proposal_read.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1"
+        },
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "proposal_read.request.major_version_2",
+      "schema": "proposal_read.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1"
+        }
+      }
+    },
+    {
+      "id": "proposal_read.request.actor_in_payload",
+      "schema": "proposal_read.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1",
+          "actor_ref": "user-1"
+        }
+      }
+    },
+    {
+      "id": "proposal_read.request.actor_in_envelope",
+      "schema": "proposal_read.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1"
+        },
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "proposal_read.request.read_with_idempotency_key",
+      "schema": "proposal_read.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "idempotency only on mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "proposal_id": "P1"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "proposal_read.result.valid_ok",
+      "schema": "proposal_read.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "changeset": {
+            "proposal_id": "P1",
+            "namespace": "fixture",
+            "base_rev": 1,
+            "policy_epoch": 1,
+            "author_id": "author-1",
+            "read_set": [
+              {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            ],
+            "operations": [
+              {
+                "op": "CREATE",
+                "target": null,
+                "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ],
+            "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+          },
+          "state": "REVIEW_REQUIRED",
+          "evidence": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+              "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+            }
+          ],
+          "approvals": []
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "proposal_read.result.valid_failed",
+      "schema": "proposal_read.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "proposal_read.result.valid_cancelled",
+      "schema": "proposal_read.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "proposal_read.result.status_not_allowed_accepted",
+      "schema": "proposal_read.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "changeset": {
+            "proposal_id": "P1",
+            "namespace": "fixture",
+            "base_rev": 1,
+            "policy_epoch": 1,
+            "author_id": "author-1",
+            "read_set": [
+              {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            ],
+            "operations": [
+              {
+                "op": "CREATE",
+                "target": null,
+                "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ],
+            "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+          },
+          "state": "REVIEW_REQUIRED",
+          "evidence": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+              "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+            }
+          ],
+          "approvals": []
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "proposal_read.result.success_with_error",
+      "schema": "proposal_read.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "changeset": {
+            "proposal_id": "P1",
+            "namespace": "fixture",
+            "base_rev": 1,
+            "policy_epoch": 1,
+            "author_id": "author-1",
+            "read_set": [
+              {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            ],
+            "operations": [
+              {
+                "op": "CREATE",
+                "target": null,
+                "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ],
+            "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+          },
+          "state": "REVIEW_REQUIRED",
+          "evidence": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+              "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+            }
+          ],
+          "approvals": []
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "proposal_read.result.success_without_data",
+      "schema": "proposal_read.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "proposal_read.result.failed_with_data",
+      "schema": "proposal_read.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "changeset": {
+            "proposal_id": "P1",
+            "namespace": "fixture",
+            "base_rev": 1,
+            "policy_epoch": 1,
+            "author_id": "author-1",
+            "read_set": [
+              {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            ],
+            "operations": [
+              {
+                "op": "CREATE",
+                "target": null,
+                "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ],
+            "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+          },
+          "state": "REVIEW_REQUIRED",
+          "evidence": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+              "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+            }
+          ],
+          "approvals": []
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "proposal_read.result.version_1_0",
+      "schema": "proposal_read.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "changeset": {
+            "proposal_id": "P1",
+            "namespace": "fixture",
+            "base_rev": 1,
+            "policy_epoch": 1,
+            "author_id": "author-1",
+            "read_set": [
+              {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            ],
+            "operations": [
+              {
+                "op": "CREATE",
+                "target": null,
+                "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ],
+            "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+          },
+          "state": "REVIEW_REQUIRED",
+          "evidence": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+              "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+            }
+          ],
+          "approvals": []
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "proposal_read.result.unknown_data_field",
+      "schema": "proposal_read.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "changeset": {
+            "proposal_id": "P1",
+            "namespace": "fixture",
+            "base_rev": 1,
+            "policy_epoch": 1,
+            "author_id": "author-1",
+            "read_set": [
+              {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              }
+            ],
+            "operations": [
+              {
+                "op": "CREATE",
+                "target": null,
+                "payload_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+              }
+            ],
+            "digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+          },
+          "state": "REVIEW_REQUIRED",
+          "evidence": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+              "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+            }
+          ],
+          "approvals": [],
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}

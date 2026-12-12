@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:contracts:v1:capabilities.result",
+  "title": "CKS v1 capabilities result",
+  "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ResultVersion"
+    },
+    "request_id": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "status": {
+      "enum": [
+        "OK",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "snapshot": {
+      "anyOf": [
+        {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data": {
+      "$comment": "constrained per status by allOf (every allowed status has a branch)"
+    },
+    "warnings": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Warnings"
+    },
+    "usage": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Usage"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Error"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "request_id",
+    "status",
+    "snapshot",
+    "data",
+    "warnings",
+    "usage",
+    "error"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "OK"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/Data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "FAILED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/FailedError"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "CANCELLED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/CancelledError"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "properties": {
+        "service_mode": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ServiceMode"
+        },
+        "registry": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/CapabilityEntry"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "dependency_status": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/DependencyStatus"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "service_mode",
+        "registry",
+        "dependency_status"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

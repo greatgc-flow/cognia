@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:contracts:v1:trusted_context",
+  "title": "CKS v1 trusted context (Ctx), service-created",
+  "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07). Never accepted from a client; built from authenticated identity (Rev.5 §7.4.1, DTO-05).",
+  "type": "object",
+  "properties": {
+    "operation": {
+      "enum": [
+        "capture",
+        "compile",
+        "proposal_read",
+        "approve",
+        "search",
+        "read",
+        "trace",
+        "context",
+        "patch",
+        "correct",
+        "revoke",
+        "purge",
+        "status",
+        "cancel",
+        "audit",
+        "backup",
+        "restore",
+        "relocate",
+        "capabilities",
+        "doctor"
+      ]
+    },
+    "actor_ref": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "namespace": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/NamespaceId"
+    },
+    "effective_scope_ids": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ScopeIds"
+    },
+    "policy_epoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "request_id": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "trace_id": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "deadline_at": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/UtcTimestamp"
+    },
+    "budget": {
+      "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Budget"
+    },
+    "snapshot": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+            },
+            {
+              "not": {
+                "const": "latest"
+              }
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base_revision": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "idempotency": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "key": {
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+            },
+            "request_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "key",
+            "request_digest"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "operation",
+    "actor_ref",
+    "namespace",
+    "effective_scope_ids",
+    "policy_epoch",
+    "request_id",
+    "trace_id",
+    "deadline_at",
+    "budget",
+    "snapshot",
+    "base_revision",
+    "idempotency"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "enum": [
+              "capture",
+              "compile",
+              "approve",
+              "patch",
+              "correct",
+              "revoke",
+              "purge",
+              "cancel",
+              "audit",
+              "backup",
+              "restore",
+              "relocate"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "idempotency": {
+            "not": {
+              "type": "null"
+            }
+          },
+          "base_revision": {
+            "type": "integer"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "idempotency": {
+            "type": "null"
+          },
+          "base_revision": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

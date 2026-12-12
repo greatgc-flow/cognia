@@ -1,0 +1,578 @@
+{
+  "operation": "revoke",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "revoke.request.valid",
+      "schema": "revoke.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "revoke.request.missing_required_payload_field",
+      "schema": "revoke.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 required field",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "revoke.request.unknown_payload_field",
+      "schema": "revoke.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized",
+          "unknown_field": 1
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "revoke.request.unknown_envelope_field",
+      "schema": "revoke.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1",
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "revoke.request.major_version_2",
+      "schema": "revoke.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "revoke.request.actor_in_payload",
+      "schema": "revoke.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized",
+          "actor_ref": "user-1"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "revoke.request.actor_in_envelope",
+      "schema": "revoke.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1",
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "revoke.request.missing_idempotency_key",
+      "schema": "revoke.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 idem required for mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        }
+      }
+    },
+    {
+      "id": "revoke.result.valid_ok",
+      "schema": "revoke.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R2",
+            "revision": 1
+          },
+          "policy_epoch": 2,
+          "job_id": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "revoke.result.valid_accepted",
+      "schema": "revoke.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R2",
+            "revision": 1
+          },
+          "policy_epoch": 2,
+          "job_id": "J3"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "revoke.result.valid_failed",
+      "schema": "revoke.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "revoke.result.valid_cancelled",
+      "schema": "revoke.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "revoke.result.status_not_allowed_partial",
+      "schema": "revoke.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PARTIAL",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R2",
+            "revision": 1
+          },
+          "policy_epoch": 2,
+          "job_id": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "revoke.result.success_with_error",
+      "schema": "revoke.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R2",
+            "revision": 1
+          },
+          "policy_epoch": 2,
+          "job_id": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "revoke.result.success_without_data",
+      "schema": "revoke.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "revoke.result.failed_with_data",
+      "schema": "revoke.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R2",
+            "revision": 1
+          },
+          "policy_epoch": 2,
+          "job_id": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "revoke.result.version_1_0",
+      "schema": "revoke.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R2",
+            "revision": 1
+          },
+          "policy_epoch": 2,
+          "job_id": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "revoke.result.unknown_data_field",
+      "schema": "revoke.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R2",
+            "revision": 1
+          },
+          "policy_epoch": 2,
+          "job_id": null,
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}

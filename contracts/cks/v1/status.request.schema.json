@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:contracts:v1:status.request",
+  "title": "CKS v1 status request",
+  "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RequestVersion"
+    },
+    "request_id": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "trace_id": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "namespace": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/NamespaceId"
+    },
+    "scope_ids": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ScopeIds"
+    },
+    "snapshot": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "deadline_at": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/UtcTimestamp"
+    },
+    "budget": {
+      "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Budget"
+    },
+    "payload": {
+      "$ref": "#/$defs/Payload"
+    }
+  },
+  "required": [
+    "version",
+    "request_id",
+    "trace_id",
+    "namespace",
+    "scope_ids",
+    "snapshot",
+    "deadline_at",
+    "budget",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Payload": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

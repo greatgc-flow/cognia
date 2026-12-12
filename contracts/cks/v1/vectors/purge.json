@@ -1,0 +1,638 @@
+{
+  "operation": "purge",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "purge.request.valid",
+      "schema": "purge.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "purge.request.missing_required_payload_field",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 required field",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "purge.request.unknown_payload_field",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized",
+          "unknown_field": 1
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "purge.request.unknown_envelope_field",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1",
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "purge.request.major_version_2",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "purge.request.actor_in_payload",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized",
+          "actor_ref": "user-1"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "purge.request.actor_in_envelope",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1",
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "purge.request.missing_idempotency_key",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 idem required for mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "source_version",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        }
+      }
+    },
+    {
+      "id": "purge.result.valid_ok",
+      "schema": "purge.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R3",
+            "revision": 1
+          },
+          "job_id": null,
+          "purge_state": "PURGED"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "purge.result.valid_accepted",
+      "schema": "purge.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": null,
+          "job_id": "J4",
+          "purge_state": "PURGE_PENDING"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "purge.result.valid_failed",
+      "schema": "purge.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "purge.result.valid_cancelled",
+      "schema": "purge.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "purge.result.status_not_allowed_partial",
+      "schema": "purge.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "PARTIAL",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R3",
+            "revision": 1
+          },
+          "job_id": null,
+          "purge_state": "PURGED"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "purge.result.success_with_error",
+      "schema": "purge.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R3",
+            "revision": 1
+          },
+          "job_id": null,
+          "purge_state": "PURGED"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "purge.result.success_without_data",
+      "schema": "purge.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "purge.result.failed_with_data",
+      "schema": "purge.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R3",
+            "revision": 1
+          },
+          "job_id": null,
+          "purge_state": "PURGED"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "purge.result.version_1_0",
+      "schema": "purge.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R3",
+            "revision": 1
+          },
+          "job_id": null,
+          "purge_state": "PURGED"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "purge.result.unknown_data_field",
+      "schema": "purge.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R3",
+            "revision": 1
+          },
+          "job_id": null,
+          "purge_state": "PURGED",
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "purge.request.dto04_target_not_raw_or_source",
+      "schema": "purge.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "purge target kinds",
+      "dto": [
+        "DTO-04"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "permit_ref": "permit-1",
+          "reason": "owner authorized"
+        },
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "purge.result.ok_but_pending",
+      "schema": "purge.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§23.3 no false purge completion",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "receipt_ref": {
+            "namespace": "fixture",
+            "kind": "receipt",
+            "id": "R3",
+            "revision": 1
+          },
+          "job_id": null,
+          "purge_state": "PURGE_PENDING"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}

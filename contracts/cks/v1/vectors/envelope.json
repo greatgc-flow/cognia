@@ -1,0 +1,427 @@
+{
+  "operation": null,
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "envelope.request.rev5_s7_4_1_example",
+      "schema": "envelope.request",
+      "expect": "VALID",
+      "oracle": "§7.4.1 example",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-01",
+        "trace_id": "trace-01",
+        "namespace": "work",
+        "scope_ids": [
+          "tax-01"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "OPC UA timeout",
+          "views": [
+            "knowledge",
+            "evidence"
+          ],
+          "mode": "hybrid",
+          "top_k": 20
+        }
+      }
+    },
+    {
+      "id": "envelope.request.major_version_2",
+      "schema": "envelope.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-01",
+        "trace_id": "trace-01",
+        "namespace": "work",
+        "scope_ids": [
+          "tax-01"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "OPC UA timeout",
+          "views": [
+            "knowledge",
+            "evidence"
+          ],
+          "mode": "hybrid",
+          "top_k": 20
+        }
+      }
+    },
+    {
+      "id": "envelope.request.dto05_actor_field",
+      "schema": "envelope.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "client identities are hints only, never fields",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-01",
+        "trace_id": "trace-01",
+        "namespace": "work",
+        "scope_ids": [
+          "tax-01"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "query": "OPC UA timeout",
+          "views": [
+            "knowledge",
+            "evidence"
+          ],
+          "mode": "hybrid",
+          "top_k": 20
+        },
+        "actor_ref": "admin"
+      }
+    },
+    {
+      "id": "envelope.result.rev5_s7_4_1_example_as_1_1",
+      "schema": "envelope.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 example (structured warnings) under 1.1",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-01",
+        "status": "PARTIAL",
+        "snapshot": "manifest-41",
+        "data": {
+          "hits": [],
+          "coverage": {
+            "required": [
+              "p1",
+              "p2"
+            ],
+            "completed": [
+              "p1"
+            ],
+            "missing": [
+              "p2"
+            ],
+            "routing": "bounded"
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          {
+            "code": "PARTITION_TIMEOUT",
+            "ref": "p2"
+          }
+        ],
+        "usage": {
+          "wall_ms": 1200,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "envelope.result.rev5_s7_4_1_example_verbatim_1_0",
+      "schema": "envelope.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "1.0 results keep §24.2 string warnings; structured warnings are 1.1",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-01",
+        "status": "PARTIAL",
+        "snapshot": "manifest-41",
+        "data": {
+          "hits": [],
+          "coverage": {
+            "required": [
+              "p1",
+              "p2"
+            ],
+            "completed": [
+              "p1"
+            ],
+            "missing": [
+              "p2"
+            ],
+            "routing": "bounded"
+          },
+          "next_cursor": null
+        },
+        "warnings": [
+          {
+            "code": "PARTITION_TIMEOUT",
+            "ref": "p2"
+          }
+        ],
+        "usage": {
+          "wall_ms": 1200,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "envelope.result.dto03_accepted_without_job",
+      "schema": "envelope.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "ACCEPTED = durable job",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "proposal_ref": null
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "envelope.result.dto03_failed_without_error",
+      "schema": "envelope.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "FAILED carries error",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "trusted_context.mutation",
+      "schema": "trusted_context",
+      "expect": "VALID",
+      "oracle": "§7.4.1 Ctx",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "operation": "capture",
+        "actor_ref": "local-user-1",
+        "namespace": "fixture",
+        "effective_scope_ids": [
+          "engineering"
+        ],
+        "policy_epoch": 1,
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "snapshot": "M1",
+        "base_revision": 4,
+        "idempotency": {
+          "key": "idem-1",
+          "request_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      }
+    },
+    {
+      "id": "trusted_context.read",
+      "schema": "trusted_context",
+      "expect": "VALID",
+      "oracle": "§7.4.1 Ctx",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "operation": "search",
+        "actor_ref": "local-user-1",
+        "namespace": "fixture",
+        "effective_scope_ids": [
+          "engineering"
+        ],
+        "policy_epoch": 1,
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "snapshot": "M1",
+        "base_revision": null,
+        "idempotency": null
+      }
+    },
+    {
+      "id": "trusted_context.dto05_mutation_without_idempotency",
+      "schema": "trusted_context",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "idempotency scoped actor/namespace/operation",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "operation": "capture",
+        "actor_ref": "local-user-1",
+        "namespace": "fixture",
+        "effective_scope_ids": [
+          "engineering"
+        ],
+        "policy_epoch": 1,
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "snapshot": "M1",
+        "base_revision": 4,
+        "idempotency": null
+      }
+    },
+    {
+      "id": "trusted_context.dto05_mutation_without_base_revision",
+      "schema": "trusted_context",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 writes carry base_revision",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "operation": "capture",
+        "actor_ref": "local-user-1",
+        "namespace": "fixture",
+        "effective_scope_ids": [
+          "engineering"
+        ],
+        "policy_epoch": 1,
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "snapshot": "M1",
+        "base_revision": null,
+        "idempotency": {
+          "key": "idem-1",
+          "request_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      }
+    },
+    {
+      "id": "trusted_context.dto05_read_with_idempotency",
+      "schema": "trusted_context",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "reads are not idempotent mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "operation": "search",
+        "actor_ref": "local-user-1",
+        "namespace": "fixture",
+        "effective_scope_ids": [
+          "engineering"
+        ],
+        "policy_epoch": 1,
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "snapshot": "M1",
+        "base_revision": null,
+        "idempotency": {
+          "key": "idem-1",
+          "request_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        }
+      }
+    },
+    {
+      "id": "trusted_context.dto05_unpinned_latest_snapshot",
+      "schema": "trusted_context",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "Ctx carries the pinned manifest id",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "operation": "search",
+        "actor_ref": "local-user-1",
+        "namespace": "fixture",
+        "effective_scope_ids": [
+          "engineering"
+        ],
+        "policy_epoch": 1,
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "snapshot": "latest",
+        "base_revision": null,
+        "idempotency": null
+      }
+    }
+  ]
+}

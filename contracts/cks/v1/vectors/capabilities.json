@@ -1,0 +1,617 @@
+{
+  "operation": "capabilities",
+  "status": "FROZEN_CANDIDATE",
+  "cases": [
+    {
+      "id": "capabilities.request.valid",
+      "schema": "capabilities.request",
+      "expect": "VALID",
+      "oracle": "§22.1",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {}
+      }
+    },
+    {
+      "id": "capabilities.request.unknown_payload_field",
+      "schema": "capabilities.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "unknown_field": 1
+        }
+      }
+    },
+    {
+      "id": "capabilities.request.unknown_envelope_field",
+      "schema": "capabilities.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§22.1 unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {},
+        "unknown_field": 1
+      }
+    },
+    {
+      "id": "capabilities.request.major_version_2",
+      "schema": "capabilities.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 unknown major rejects before dispatch",
+      "instance": {
+        "version": "2.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {}
+      }
+    },
+    {
+      "id": "capabilities.request.actor_in_payload",
+      "schema": "capabilities.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "actor_ref": "user-1"
+        }
+      }
+    },
+    {
+      "id": "capabilities.request.actor_in_envelope",
+      "schema": "capabilities.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 identity is service-derived",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {},
+        "actor_ref": "user-1"
+      }
+    },
+    {
+      "id": "capabilities.request.read_with_idempotency_key",
+      "schema": "capabilities.request",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "idempotency only on mutations",
+      "dto": [
+        "DTO-05"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {},
+        "idempotency_key": "idem-1"
+      }
+    },
+    {
+      "id": "capabilities.result.valid_ok",
+      "schema": "capabilities.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "service_mode": "evidence_only",
+          "registry": [
+            {
+              "port_id": "lexical",
+              "contract_major": 1,
+              "operations": [
+                "query",
+                "upsert",
+                "delete"
+              ],
+              "adapter_id": "fake-fts",
+              "adapter_version": "0.1",
+              "config_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+              "egress": "none",
+              "isolation": "in_process",
+              "qualification": "TEST_ONLY",
+              "profiles": []
+            }
+          ],
+          "dependency_status": [
+            {
+              "name": "sqlite-fts5",
+              "required": true,
+              "state": "OK",
+              "detail_code": null
+            }
+          ]
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "capabilities.result.valid_failed",
+      "schema": "capabilities.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "capabilities.result.valid_cancelled",
+      "schema": "capabilities.result",
+      "expect": "VALID",
+      "oracle": "§7.4.1 status semantics",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "CANCELLED",
+        "snapshot": null,
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "CANCELLED",
+          "retryable": false,
+          "safe_message": "Request cancelled."
+        }
+      }
+    },
+    {
+      "id": "capabilities.result.status_not_allowed_accepted",
+      "schema": "capabilities.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "per-operation status set",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "ACCEPTED",
+        "snapshot": "M1",
+        "data": {
+          "service_mode": "evidence_only",
+          "registry": [
+            {
+              "port_id": "lexical",
+              "contract_major": 1,
+              "operations": [
+                "query",
+                "upsert",
+                "delete"
+              ],
+              "adapter_id": "fake-fts",
+              "adapter_version": "0.1",
+              "config_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+              "egress": "none",
+              "isolation": "in_process",
+              "qualification": "TEST_ONLY",
+              "profiles": []
+            }
+          ],
+          "dependency_status": [
+            {
+              "name": "sqlite-fts5",
+              "required": true,
+              "state": "OK",
+              "detail_code": null
+            }
+          ]
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "capabilities.result.success_with_error",
+      "schema": "capabilities.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 data/error exclusive by status",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "service_mode": "evidence_only",
+          "registry": [
+            {
+              "port_id": "lexical",
+              "contract_major": 1,
+              "operations": [
+                "query",
+                "upsert",
+                "delete"
+              ],
+              "adapter_id": "fake-fts",
+              "adapter_version": "0.1",
+              "config_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+              "egress": "none",
+              "isolation": "in_process",
+              "qualification": "TEST_ONLY",
+              "profiles": []
+            }
+          ],
+          "dependency_status": [
+            {
+              "name": "sqlite-fts5",
+              "required": true,
+              "state": "OK",
+              "detail_code": null
+            }
+          ]
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "capabilities.result.success_without_data",
+      "schema": "capabilities.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 OK/PARTIAL/ACCEPTED/PENDING_REVIEW carry data",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": null,
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "capabilities.result.failed_with_data",
+      "schema": "capabilities.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§7.4.1 FAILED carries error only",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "FAILED",
+        "snapshot": "M1",
+        "data": {
+          "service_mode": "evidence_only",
+          "registry": [
+            {
+              "port_id": "lexical",
+              "contract_major": 1,
+              "operations": [
+                "query",
+                "upsert",
+                "delete"
+              ],
+              "adapter_id": "fake-fts",
+              "adapter_version": "0.1",
+              "config_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+              "egress": "none",
+              "isolation": "in_process",
+              "qualification": "TEST_ONLY",
+              "profiles": []
+            }
+          ],
+          "dependency_status": [
+            {
+              "name": "sqlite-fts5",
+              "required": true,
+              "state": "OK",
+              "detail_code": null
+            }
+          ]
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "retryable": false,
+          "safe_message": "Not found."
+        }
+      }
+    },
+    {
+      "id": "capabilities.result.version_1_0",
+      "schema": "capabilities.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "results are versioned 1.1 (structured warnings)",
+      "dto": [
+        "DTO-02"
+      ],
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "service_mode": "evidence_only",
+          "registry": [
+            {
+              "port_id": "lexical",
+              "contract_major": 1,
+              "operations": [
+                "query",
+                "upsert",
+                "delete"
+              ],
+              "adapter_id": "fake-fts",
+              "adapter_version": "0.1",
+              "config_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+              "egress": "none",
+              "isolation": "in_process",
+              "qualification": "TEST_ONLY",
+              "profiles": []
+            }
+          ],
+          "dependency_status": [
+            {
+              "name": "sqlite-fts5",
+              "required": true,
+              "state": "OK",
+              "detail_code": null
+            }
+          ]
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "capabilities.result.unknown_data_field",
+      "schema": "capabilities.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "unknown fields reject",
+      "dto": [
+        "DTO-03"
+      ],
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "service_mode": "evidence_only",
+          "registry": [
+            {
+              "port_id": "lexical",
+              "contract_major": 1,
+              "operations": [
+                "query",
+                "upsert",
+                "delete"
+              ],
+              "adapter_id": "fake-fts",
+              "adapter_version": "0.1",
+              "config_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+              "egress": "none",
+              "isolation": "in_process",
+              "qualification": "TEST_ONLY",
+              "profiles": []
+            }
+          ],
+          "dependency_status": [
+            {
+              "name": "sqlite-fts5",
+              "required": true,
+              "state": "OK",
+              "detail_code": null
+            }
+          ],
+          "unknown_field": 1
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    },
+    {
+      "id": "capabilities.result.remote_egress_adapter",
+      "schema": "capabilities.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "§23.3 no remote egress in MVP",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "service_mode": "evidence_only",
+          "registry": [
+            {
+              "port_id": "lexical",
+              "contract_major": 1,
+              "operations": [
+                "query",
+                "upsert",
+                "delete"
+              ],
+              "adapter_id": "fake-fts",
+              "adapter_version": "0.1",
+              "config_digest": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+              "egress": "internet",
+              "isolation": "in_process",
+              "qualification": "TEST_ONLY",
+              "profiles": []
+            }
+          ],
+          "dependency_status": [
+            {
+              "name": "sqlite-fts5",
+              "required": true,
+              "state": "OK",
+              "detail_code": null
+            }
+          ]
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      }
+    }
+  ]
+}

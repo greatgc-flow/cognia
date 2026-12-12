@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cks:contracts:v1:search.result:1.1",
+  "title": "CKS v1 search result",
+  "$comment": "FROZEN_CANDIDATE (lead approval pending). Rev.5 is normative; shape only, not business validity (Rev.5 §24.2, DTO-07).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ResultVersion"
+    },
+    "request_id": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+    },
+    "status": {
+      "enum": [
+        "OK",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "snapshot": {
+      "anyOf": [
+        {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data": {
+      "$comment": "constrained per status by allOf (every allowed status has a branch)"
+    },
+    "warnings": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Warnings"
+    },
+    "usage": {
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Usage"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Error"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "request_id",
+    "status",
+    "snapshot",
+    "data",
+    "warnings",
+    "usage",
+    "error"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "OK"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/Data"
+              },
+              {
+                "properties": {
+                  "coverage": {
+                    "properties": {
+                      "missing": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "error": {
+            "type": "null"
+          },
+          "snapshot": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/PinnedSnapshot"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "PARTIAL"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/Data"
+              },
+              {
+                "properties": {
+                  "coverage": {
+                    "properties": {
+                      "missing": {
+                        "minItems": 1
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "error": {
+            "type": "null"
+          },
+          "snapshot": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/PinnedSnapshot"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "FAILED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/FailedError"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "CANCELLED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/CancelledError"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "properties": {
+        "hits": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:cks:mvp:contracts:1.0#/$defs/SearchHit"
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "coverage": {
+          "$ref": "#/$defs/CoverageV1_1"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "hits",
+        "coverage",
+        "next_cursor"
+      ],
+      "additionalProperties": false
+    },
+    "CoverageV1_1": {
+      "type": "object",
+      "properties": {
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "completed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "routing": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "required",
+        "completed",
+        "missing"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
