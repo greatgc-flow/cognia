@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Cognia</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<a class="skip" href="#main" data-i18n="skip">Skip to content</a>
+<header>
+  <strong class="brand">Cognia</strong>
+  <nav aria-label="Main" id="nav">
+    <button type="button" data-screen="home" data-i18n="nav.home">Home</button>
+    <button type="button" data-screen="models" data-i18n="nav.models">Models</button>
+    <button type="button" data-screen="playground" data-i18n="nav.playground">Playground</button>
+  </nav>
+  <div class="spacer"></div>
+  <a id="job-indicator" href="#models" role="status" aria-live="polite"></a>
+  <label class="loc"><span data-i18n="locale">Language</span>
+    <select id="locale"><option value="en">English</option><option value="ko">한국어</option></select>
+  </label>
+</header>
+<main id="main" tabindex="-1">
+  <section id="screen-home" hidden></section>
+  <section id="screen-models" hidden></section>
+  <section id="screen-playground" hidden></section>
+</main>
+<div id="toast" role="alert" aria-live="assertive" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
