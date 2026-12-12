@@ -2,7 +2,7 @@
 
 ## Now
 
-Wave 1 of `_pkg/plan/PLAN_DETAILED.md` (r3, fable 96/100, `SCORE_fable_r3.md`): Q1, D1b, A2, B4 on cx (streams `cognia-w1-<lane>`, worktrees `.worktrees/{q1-spec,d1b-comparison,a2-migrations,b4-workflow}`), phase 1 = tests only -> lead runs red -> phase 2 implement -> review (ag; fable when ag is low) -> merge.
+Wave 1 implemented and lead-verified green on 4 lanes (committed, NOT yet reviewed/merged): Q1 `lane/q1-spec` bfd35ec, D1b `lane/d1b-comparison` a230f62, A2 `lane/a2-migrations` e359045 (live windows_lock 1 passed), B4 `lane/b4-workflow` 19171ee. Red 7/7/7/10 failed as expected; lane suites 909/909/909/912 passed. Next: one independent review each (ag inline no-tools; ag G-7D ~2% so use fable for the rest), fix, merge each `--no-ff` into dev, full suite, push; then wave 2 (Q2, D2, A3, B5) with the same 2-phase flow (`_pkg/briefs/w1-*.md` show the brief pattern). D1b proposes lab error codes UNSUPPORTED_FORMAT, INVALID_MAPPING, SPLIT_MISSING (lead decides).
 
 ## State (max 5 lines)
 
@@ -39,4 +39,4 @@ Wave 1 of `_pkg/plan/PLAN_DETAILED.md` (r3, fable 96/100, `SCORE_fable_r3.md`): 
 
 - 2026-12-12 lead: baseline docs on main; approvals recorded; venv (.venv, Python 3.12.16, torch 2.11+cu128 CUDA OK); lab contracts frozen; 6 lanes dispatched; B3 merged; AGENTS.md gained owner file/document discipline and peer onboarding (GEMINI.md, CLAUDE.md pointers).
 
-Resume: Cognia lead, read D:/Engram2/workspace/cognia/docs/HANDOFF.md Now/State/Next; check `_pkg/briefs/w1-*.p1.log` for EXIT=. Old resume: `cd D:/Engram2/workspace/cognia` (branch dev) and read docs/HANDOFF.md Now/Next; check peers with `peerhub diag running`.
+Resume: Cognia lead, read D:/Engram2/workspace/cognia/docs/HANDOFF.md Now/State/Next; review wave 1 lanes (see Now). Old resume: `cd D:/Engram2/workspace/cognia` (branch dev) and read docs/HANDOFF.md Now/Next; check peers with `peerhub diag running`.
