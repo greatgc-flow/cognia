@@ -348,3 +348,15 @@ def test_ui02_catalog_blocks_external_pagination_before_sdk_follows_it(monkeypat
     monkeypatch.setattr(hub, "get_session", lambda: client, raising=False)
     with pytest.raises(LabError, match="UPSTREAM_ERROR"):
         hub.HfHubCatalog().list_files(PinnedRepo(kind="model", repo_id="owner/model", commit=COMMIT))
+
+
+@pytest.mark.parametrize("host,ok", [
+    ("huggingface.co", True), ("cas-bridge.xethub.hf.co", True),
+    ("us.aws.cdn.hf.co", True), ("eu.aws.cdn.hf.co", True),
+    ("cdn.hf.co.evil.invalid", False), ("evilcdn.hf.co", False), ("cdn.hf.co", False),
+    ("user@us.aws.cdn.hf.co", False), ("us.aws.cdn.hf.co:8443", False), ("outside.invalid", False),
+])
+def test_ui04_redirect_host_allowlist_covers_hf_regional_cdn(host, ok):
+    from cognia.lab.artifacts import install as acquisition
+
+    assert acquisition._approved_host(host) is ok
