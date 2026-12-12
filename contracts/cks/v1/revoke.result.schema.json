@@ -6,10 +6,10 @@
   "type": "object",
   "properties": {
     "version": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/ResultVersion"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ResultVersion"
     },
     "request_id": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "status": {
       "enum": [
@@ -22,7 +22,7 @@
     "snapshot": {
       "anyOf": [
         {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         {
           "type": "null"
@@ -33,15 +33,15 @@
       "$comment": "constrained per status by allOf (every allowed status has a branch)"
     },
     "warnings": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/Warnings"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Warnings"
     },
     "usage": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/Usage"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Usage"
     },
     "error": {
       "anyOf": [
         {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/Error"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/Error"
         },
         {
           "type": "null"
@@ -112,7 +112,7 @@
               {
                 "properties": {
                   "job_id": {
-                    "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+                    "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
                   }
                 },
                 "required": [
@@ -141,7 +141,7 @@
             "type": "null"
           },
           "error": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/FailedError"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/FailedError"
           }
         }
       }
@@ -160,7 +160,7 @@
             "type": "null"
           },
           "error": {
-            "$ref": "urn:cks:contracts:v1:common#/$defs/CancelledError"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/CancelledError"
           }
         }
       }
@@ -173,7 +173,7 @@
         "receipt_ref": {
           "allOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
             },
             {
               "properties": {
@@ -193,7 +193,7 @@
         "job_id": {
           "anyOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
             },
             {
               "type": "null"

@@ -1,7 +1,7 @@
 """CKS v1 contract loader: JSON Schema validation by operation name (W0-A, FROZEN_CANDIDATE).
 
 Pure: reads only the packaged contract files under ``contracts/cks/v1`` and verifies them
-against ``MANIFEST.json`` (sha256) before use. No network, no adapters, no I/O beyond those reads.
+against a release-pinned ``MANIFEST.json`` (sha256) before use. No network, no adapters.
 
 Schema names are ``"<stem>"`` (e.g. ``"search.request"``) or ``"<stem>#<Def>"`` (e.g.
 ``"common#RefV1"``, ``"rev5_base#Anchor"``). A schema pass is shape validity only; business
@@ -21,6 +21,8 @@ import functools
 import hashlib
 import json
 import re
+import stat
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -28,8 +30,7 @@ CONTRACT = "cks/1"
 STATUS = "FROZEN_CANDIDATE"
 REQUEST_VERSION = "1.0"
 RESULT_VERSION = "1.1"
-_PREFIX = "urn:cks:contracts:v1:"
-_BASE_STEM = "rev5_base"
+_MANIFEST_SHA256 = "7d1516848585b33278af3bfb08da6d12d29360b65ece78a8a17abb389c58a856"
 _UTC = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z", re.ASCII)
 
 
@@ -87,44 +88,90 @@ def _is_utc_datetime(value: object) -> bool:
     return True
 
 
+def _entry_mode(path: Path) -> int:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or (
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise ContractIntegrityError("symlinks and reparse points are forbidden in contract paths")
+    return info.st_mode
+
+
+def _inventory(root: Path, resolved_root: Path) -> dict[str, Path]:
+    files: dict[str, Path] = {}
+    directories = [root]
+    while directories:
+        for entry in directories.pop().iterdir():
+            mode = _entry_mode(entry)
+            resolved = entry.resolve(strict=True)
+            if not resolved.is_relative_to(resolved_root):
+                raise ContractIntegrityError("contract path escapes the trusted root")
+            if stat.S_ISDIR(mode):
+                directories.append(entry)
+            elif stat.S_ISREG(mode):
+                files[entry.relative_to(root).as_posix()] = resolved
+            else:
+                raise ContractIntegrityError("unsupported contract file type")
+    return files
+
+
+def _schema_pointer(path: Iterable[int | str]) -> str:
+    components = (str(part).replace("~", "~0").replace("/", "~1") for part in path)
+    return "#" + "".join(f"/{component}" for component in components)
+
+
 class Contracts:
     """Integrity-checked CKS v1 contract set."""
 
     def __init__(self, root: Path | str | None = None):
         self.root = Path(root) if root is not None else default_root()
-        self._docs = self._load_verified()
-        self.index: dict[str, Any] = self._docs["operations.json"]
+        try:
+            self._docs = self._load_verified()
+        except OSError:
+            raise ContractIntegrityError("unable to read contract files") from None
+        self._index: dict[str, Any] = self._docs["operations.json"]
         self._validators: dict[str, Any] = {}
         self._registry = None
         self._cls = None
 
     # -- integrity -------------------------------------------------------------------------
     def _load_verified(self) -> dict[str, Any]:
-        manifest_path = self.root / "MANIFEST.json"
-        if not manifest_path.is_file():
+        root = self.root.absolute()
+        for path in reversed(root.parents):
+            _entry_mode(path)
+        if not stat.S_ISDIR(_entry_mode(root)):
+            raise ContractIntegrityError("contract root must be a directory")
+        files = _inventory(root, root.resolve(strict=True))
+        manifest_path = files.pop("MANIFEST.json", None)
+        if manifest_path is None:
             raise ContractIntegrityError("MANIFEST.json missing")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_bytes = manifest_path.read_bytes()
+        if hashlib.sha256(manifest_bytes).hexdigest() != _MANIFEST_SHA256:
+            raise ContractIntegrityError("release MANIFEST.json sha256 mismatch")
+        manifest = json.loads(manifest_bytes)
         if manifest.get("algorithm") != "sha256" or manifest.get("contract") != CONTRACT:
             raise ContractIntegrityError("unsupported manifest")
         listed: dict[str, str] = manifest.get("files", {})
-        on_disk = {p.relative_to(self.root).as_posix() for p in self.root.rglob("*")
-                   if p.is_file() and p.name != "MANIFEST.json"}
-        if set(listed) != on_disk:
-            raise ContractIntegrityError(f"file set differs from manifest: {sorted(set(listed) ^ on_disk)}")
+        if listed.keys() != files.keys():
+            raise ContractIntegrityError("file set differs from manifest")
         docs: dict[str, Any] = {}
         for rel, digest in listed.items():
-            data = (self.root / rel).read_bytes()
+            data = files[rel].read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ContractIntegrityError(f"sha256 mismatch: {rel}")
             docs[rel] = json.loads(data.decode("utf-8"))
         return docs
 
     # -- schema access ---------------------------------------------------------------------
+    @property
+    def index(self) -> dict[str, Any]:
+        return deepcopy(self._index)
+
     def operations(self) -> list[str]:
-        return list(self.index["operations"])
+        return list(self._index["operations"])
 
     def mcp_tools(self) -> list[str]:
-        return list(self.index["mcp_tools"])
+        return list(self._index["mcp_tools"])
 
     def schema_names(self) -> list[str]:
         return sorted(rel[: -len(".schema.json")] for rel in self._docs if rel.endswith(".schema.json"))
@@ -136,6 +183,9 @@ class Contracts:
             raise KeyError(f"unknown contract schema: {stem}") from None
 
     def schema(self, name: str) -> dict[str, Any]:
+        return deepcopy(self._schema(name))
+
+    def _schema(self, name: str) -> dict[str, Any]:
         stem, _, definition = name.partition("#")
         doc = self._document(stem)
         if not definition:
@@ -152,7 +202,7 @@ class Contracts:
 
         def pattern(validator, patrn, instance, schema):
             if validator.is_type(instance, "string") and not _compiled(patrn).search(instance):
-                yield ValidationError(f"{instance!r} does not match {patrn!r}")
+                yield ValidationError("Value does not match the required pattern")
 
         resources = [(doc["$id"], DRAFT202012.create_resource(doc))
                      for rel, doc in self._docs.items() if rel.endswith(".schema.json")]
@@ -164,7 +214,7 @@ class Contracts:
 
     def _validator(self, name: str):
         if name not in self._validators:
-            schema = self.schema(name)  # raises KeyError for unknown names
+            schema = self._schema(name)
             if self._cls is None:
                 self._build()
             if "#" in name:
@@ -174,8 +224,11 @@ class Contracts:
 
     # -- validation ------------------------------------------------------------------------
     def errors(self, name: str, instance: Any) -> list[str]:
-        found: Iterable[Any] = self._validator(name).iter_errors(instance)
-        return sorted(f"{'/'.join(map(str, e.absolute_path)) or '<root>'}: {e.message}" for e in found)
+        # Schema paths contain keywords and names from the verified schema.
+        return sorted(
+            f"{_schema_pointer(error.absolute_schema_path)}: Contract constraint failed"
+            for error in self._validator(name).iter_errors(instance)
+        )
 
     def is_valid(self, name: str, instance: Any) -> bool:
         return self._validator(name).is_valid(instance)
@@ -186,12 +239,10 @@ class Contracts:
             raise ContractViolation(name, errs)
 
     def _stem(self, op_or_tool: str, kind: str) -> str:
-        if op_or_tool in self.index["operations"]:
-            return self.index["operations"][op_or_tool][f"{kind}_schema"]
-        if op_or_tool in self.index["mcp_tools"]:
-            return self.index["mcp_tools"][op_or_tool][f"{kind}_schema"]
-        if f"{op_or_tool}.{kind}.schema.json" in self._docs:  # e.g. kb_propose
-            return f"{op_or_tool}.{kind}"
+        if op_or_tool in self._index["operations"]:
+            return self._index["operations"][op_or_tool][f"{kind}_schema"]
+        if op_or_tool in self._index["mcp_tools"]:
+            return self._index["mcp_tools"][op_or_tool][f"{kind}_schema"]
         raise KeyError(f"unknown operation: {op_or_tool}")
 
     def validate_request(self, op_or_tool: str, instance: Any) -> None:

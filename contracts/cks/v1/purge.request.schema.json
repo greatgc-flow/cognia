@@ -6,25 +6,25 @@
   "type": "object",
   "properties": {
     "version": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/RequestVersion"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RequestVersion"
     },
     "request_id": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "trace_id": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "namespace": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/NamespaceId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/NamespaceId"
     },
     "scope_ids": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/ScopeIds"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/ScopeIds"
     },
     "snapshot": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     },
     "deadline_at": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/UtcTimestamp"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/UtcTimestamp"
     },
     "budget": {
       "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Budget"
@@ -33,7 +33,7 @@
       "$ref": "#/$defs/Payload"
     },
     "idempotency_key": {
-      "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+      "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
     }
   },
   "required": [
@@ -56,7 +56,7 @@
         "target_ref": {
           "allOf": [
             {
-              "$ref": "urn:cks:contracts:v1:common#/$defs/RefV1"
+              "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/RefV1"
             },
             {
               "properties": {
@@ -71,7 +71,7 @@
           ]
         },
         "permit_ref": {
-          "$ref": "urn:cks:contracts:v1:common#/$defs/OpaqueId"
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
         },
         "reason": {
           "type": "string",
