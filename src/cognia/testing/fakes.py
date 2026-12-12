@@ -10,6 +10,7 @@ from typing import Iterator
 
 from cognia.application.lab_service import LabService
 from cognia.application.planner import plan_download
+from cognia.application.ports import StagedInstall
 from cognia.contracts.lab import (
     CancelToken, ChatMessage, Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, HostCapabilities,
     InstalledArtifact, JobKind, JobReceipt, JobState, LabError, LoadedModel, ModelProfile, PinnedRepo,
@@ -166,6 +167,9 @@ class FakeArtifactRegistry:
         self._a[artifact.artifact_id] = artifact
         return artifact
 
+    def unregister(self, artifact_id: str) -> None:
+        self._a.pop(artifact_id, None)
+
     def get(self, artifact_id: str) -> InstalledArtifact:
         if artifact_id not in self._a:
             raise _err("NOT_FOUND", "registry", "Unknown artifact.")
@@ -195,8 +199,9 @@ class FakeInstaller:
         self.root, self.gate, self.honor_cancel, self.fail_with = Path(data_root), gate, honor_cancel, fail_with
         self.calls: list[str] = []
         self.started = threading.Event()
+        self.progress_reported = threading.Event()
 
-    def install(self, plan: DownloadPlan, progress, cancel: CancelToken) -> InstalledArtifact:
+    def install(self, plan: DownloadPlan, progress, cancel: CancelToken) -> StagedInstall:
         self.calls.append(plan.plan_digest)
         self.started.set()
         if self.fail_with:
@@ -204,6 +209,7 @@ class FakeInstaller:
         done = 0
         total = plan.total_bytes
         progress("download", 0, total)
+        self.progress_reported.set()
         for f in plan.files:
             while self.gate is not None and not self.gate.wait(0.005):
                 if self.honor_cancel and cancel.cancelled():
@@ -215,9 +221,10 @@ class FakeInstaller:
         progress("verify", done, total)
         aid = "art-" + plan.plan_digest[:12]
         verified = "upstream" if all(f.digest_source == "upstream" for f in plan.files if f.role == "weights") else "local"
-        return InstalledArtifact(artifact_id=aid, plan_digest=plan.plan_digest, repo=plan.repo, files=plan.files,
-                                 local_dir=str(self.root / "artifacts" / aid), verified=verified,
-                                 installed_at="2026-01-01T00:00:00Z")
+        artifact = InstalledArtifact(artifact_id=aid, plan_digest=plan.plan_digest, repo=plan.repo, files=plan.files,
+                                     local_dir=str(self.root / "artifacts" / aid), verified=verified,
+                                     installed_at="2026-01-01T00:00:00Z")
+        return StagedInstall(artifact, lambda: None)
 
 
 class InMemoryJobStore:
@@ -227,6 +234,7 @@ class InMemoryJobStore:
         self._lock = threading.RLock()
         self._jobs: dict[str, JobReceipt] = {}
         self._req: dict[str, dict] = {}
+        self._resources: dict[str, ResourceRequest] = {}
         self._keys: dict[str, str] = {}
         self._n = 0
         self._tick = 0
@@ -249,7 +257,7 @@ class InMemoryJobStore:
         with self._lock:
             if idempotency_key in self._keys:
                 jid = self._keys[idempotency_key]
-                if self._req[jid] != request:
+                if self._jobs[jid].kind != kind or self._req[jid] != request:
                     raise _err("CONFLICT", "submit", "Idempotency key reused with a different request.",
                                "Use a new idempotency key.")
                 return self._jobs[jid]
@@ -259,7 +267,25 @@ class InMemoryJobStore:
             r = JobReceipt(job_id=jid, attempt=1, kind=kind, state=JobState.PLANNED, fence=0,
                            idempotency_key=idempotency_key, created_at=now, updated_at=now)
             self._jobs[jid], self._req[jid], self._keys[idempotency_key] = r, dict(request), jid
+            self._resources[jid] = resources
             return r
+
+    def find_by_key(self, idempotency_key: str) -> JobReceipt | None:
+        with self._lock:
+            job_id = self._keys.get(idempotency_key)
+            return self._jobs[job_id] if job_id is not None else None
+
+    def submit_download(self, idempotency_key: str, request: dict, *,
+                        disk_bytes: int, disk_budget: int) -> JobReceipt:
+        with self._lock:
+            if idempotency_key not in self._keys:
+                reserved = sum(self._resources[job_id].disk_bytes for job_id, receipt in self._jobs.items()
+                               if not receipt.state.terminal and receipt.state is not JobState.INTERRUPTED)
+                if reserved + disk_bytes > disk_budget:
+                    raise _err("INSUFFICIENT_DISK", "install", "Not enough unreserved disk space.",
+                               "Free disk space or choose a smaller variant.")
+            return self.submit(JobKind.DOWNLOAD, idempotency_key, request,
+                               ResourceRequest(disk_bytes=disk_bytes, network=True))
 
     def get(self, job_id: str) -> JobReceipt:
         with self._lock:
@@ -280,6 +306,8 @@ class InMemoryJobStore:
             r = self._get(job_id)
             if r.state not in (JobState.PLANNED, JobState.QUEUED):
                 raise _err("INVALID_TRANSITION", "claim", f"Cannot claim a {r.state.value} job.")
+            if r.state is JobState.PLANNED:
+                r = self.transition(job_id, r.fence, JobState.QUEUED)
             return self._put(r, state=JobState.RUNNING, fence=r.fence + 1)
 
     def _check_fence(self, r: JobReceipt, fence: int) -> None:
@@ -324,9 +352,15 @@ class InMemoryJobStore:
     def retry(self, job_id: str, idempotency_key: str) -> JobReceipt:
         with self._lock:
             r = self._get(job_id)
+            existing = self.find_by_key(idempotency_key)
+            if existing is not None:
+                if existing.retry_of != r.job_id:
+                    raise _err("CONFLICT", "retry", "Retry key belongs to a different attempt.",
+                               "Use a new idempotency key.")
+                return existing
             if r.state not in (JobState.INTERRUPTED, JobState.FAILED):
                 raise _err("INVALID_TRANSITION", "retry", "Only failed or interrupted jobs can be retried.")
-            new = self.submit(r.kind, idempotency_key, self._req[job_id], ResourceRequest())
+            new = self.submit(r.kind, idempotency_key, self._req[job_id], self._resources[job_id])
             self._jobs[new.job_id] = new.model_copy(update={"attempt": r.attempt + 1, "retry_of": r.job_id})
             return self._jobs[new.job_id]
 

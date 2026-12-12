@@ -95,7 +95,7 @@ def test_ui06_refresh_resumes_job_and_cancel(api):
     plan = a.post("/api/plan", {"ref": "acme/tiny-gguf"}).json()["plan"]
     job = a.post("/api/install", {"plan_digest": plan["plan_digest"], "consent_digest": plan["plan_digest"],
                                   "idempotency_key": "r"}).json()
-    a.svc.installer.started.wait(5)
+    assert a.svc.installer.progress_reported.wait(5)
     listed = a.get("/api/jobs").json()["jobs"]  # what a refreshed page reads
     assert [j["job_id"] for j in listed] == [job["job_id"]] and listed[0]["state"] == "RUNNING"
     assert listed[0]["total_bytes"] == plan["total_bytes"]
@@ -160,3 +160,41 @@ def test_models_unload_and_remove_endpoints(api):
     assert api.post("/api/models/unload").status_code == 200
     assert api.client.delete(f"/api/models/{aid}", headers=api.h).status_code == 200
     assert api.get("/api/models").json()["models"] == []
+
+
+def test_ui07_finding_07_exception_log_uses_route_template(api, monkeypatch, caplog):
+    secret = "hf_" + "A1b2C3d4E5" * 3
+
+    def fail(job_id):
+        raise RuntimeError(f"token={secret}")
+
+    monkeypatch.setattr(api.svc, "job", fail)
+    assert api.get(f"/api/jobs/{secret}").status_code == 500
+    assert secret not in caplog.text and "/api/jobs/{job_id}" in caplog.text
+
+
+def test_ui07_finding_08_split_token_is_redacted_before_stream_and_replay(api, monkeypatch):
+    from cognia.contracts.lab import GenerateEvent
+
+    parts = ["h", "f_", "A1b2C3d4E5", "Z9y8X7w6V5"]
+
+    def generate(*args):
+        for seq, text in enumerate(["before ", *parts, " after"]):
+            yield GenerateEvent(seq=seq, type="delta", text=text)
+
+    monkeypatch.setattr(api.svc.engines.all()[0], "generate", generate)
+    plan = api.post("/api/plan", {"ref": "acme/tiny-gguf"}).json()["plan"]
+    receipt = api.post("/api/install", {"plan_digest": plan["plan_digest"],
+                                       "consent_digest": plan["plan_digest"], "idempotency_key": "split"}).json()
+    artifact_id = _wait_done(api, receipt["job_id"])["result_ref"]
+    api.post("/api/models/load", {"artifact_id": artifact_id})
+    chat = api.post("/api/chat", {"messages": [{"role": "user", "content": "hello"}]}).json()
+    job_id = chat["job_id"]
+    path = f"/api/chat/{job_id}/events"
+    full = api.get(path).text
+    replay = api.get(path, headers={"Last-Event-ID": "0"}).text
+    retained = "".join(ev.text for ev in api.svc.chat_events(job_id))
+    assert retained == "before [REDACTED] after"
+    for response in (full, replay):
+        assert all(part not in response for part in parts[2:])
+        assert "[REDACTED]" in response

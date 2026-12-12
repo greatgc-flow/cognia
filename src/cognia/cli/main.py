@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from cognia.application.lab_service import LabService
+from cognia.application.redact import redact, redact_info, redact_json
 from cognia.contracts.lab import LabError
 from cognia.web.server import serve
 
@@ -26,30 +27,38 @@ def _service(args) -> LabService:
     return build_service(root)
 
 
+def _print(text: str) -> None:
+    print(redact(text))
+
+
+def _print_json(model) -> None:
+    print(json.dumps(redact_json(model.model_dump(mode="json")), ensure_ascii=False, indent=2))
+
+
 def _cmd_doctor(svc: LabService, args) -> int:
     d = svc.doctor()
     if args.json:
-        print(d.model_dump_json(indent=2))
+        _print_json(d)
         return 0
-    print("Cognia is ready." if d.ready else "Cognia needs attention.")
+    _print("Cognia is ready." if d.ready else "Cognia needs attention.")
     for c in d.checks:
-        print(f"  [{'ok' if c.ok else '!!'}] {c.id}: {c.message}")
+        _print(f"  [{'ok' if c.ok else '!!'}] {c.id}: {c.message}")
         if c.action:
-            print(f"       -> {c.action}")
+            _print(f"       -> {c.action}")
     return 0
 
 
 def _cmd_inspect(svc: LabService, args) -> int:
     r = svc.inspect(args.ref)
     if args.json:
-        print(r.model_dump_json(indent=2))
+        _print_json(r)
         return 0
-    print(f"{r.repo.repo_id} @ {r.repo.commit[:12]}  license={r.card.get('license', 'unknown')}  {r.compatibility.status}")
+    _print(f"{r.repo.repo_id} @ {r.repo.commit[:12]}  license={r.card.get('license', 'unknown')}  {r.compatibility.status}")
     for v in r.variants:
         mark = " (recommended)" if v.recommended else ""
-        print(f"  {v.variant_id}: {v.total_bytes} bytes, {v.compatibility.status}{mark}")
+        _print(f"  {v.variant_id}: {v.total_bytes} bytes, {v.compatibility.status}{mark}")
         for reason in v.compatibility.reasons:
-            print(f"      {reason}")
+            _print(f"      {reason}")
     return 0
 
 
@@ -59,7 +68,7 @@ def _cmd_jobs(svc: LabService, args) -> int:
         print("No jobs.")
     for j in jobs:
         prog = "" if j.progress_bytes is None else f" {j.progress_bytes}/{j.total_bytes if j.total_bytes is not None else '?'} bytes"
-        print(f"{j.job_id}  {j.kind.value}  {j.state.value}  {j.stage}{prog}")
+        _print(f"{j.job_id}  {j.kind.value}  {j.state.value}  {j.stage}{prog}")
     return 0
 
 
@@ -94,15 +103,18 @@ def make_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = make_parser().parse_args(argv)
     try:
-        svc = _service(args)
-    except NotImplementedError:
-        print("error: real adapters are not wired yet; pass --fake to use the deterministic fakes.", file=sys.stderr)
-        return 2
-    try:
+        try:
+            svc = _service(args)
+        except NotImplementedError:
+            print("error: real adapters are not wired yet; pass --fake to use the deterministic fakes.", file=sys.stderr)
+            return 2
         return args.fn(svc, args)
     except LabError as e:
-        i = e.info
+        i = redact_info(e.info)
         print(f"error {i.code}: {i.message}" + (f"\n  -> {i.action}" if i.action else ""), file=sys.stderr)
+        return 1
+    except Exception:
+        print("error INTERNAL: Unexpected internal error.", file=sys.stderr)
         return 1
 
 

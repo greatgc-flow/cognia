@@ -37,4 +37,4 @@ def serve(service: LabService, *, port: int = 8765, open_browser: bool = True, h
     print(f"Cognia WebUI: {url}", flush=True)
     if open_browser:
         threading.Timer(0.8, webbrowser.open, args=(url,)).start()
-    uvicorn.run(app, host=LOOPBACK, port=port, log_level="warning", server_header=False)
+    uvicorn.run(app, host=LOOPBACK, port=port, log_level="warning", access_log=False, server_header=False)
