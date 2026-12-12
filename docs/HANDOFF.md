@@ -7,7 +7,7 @@ Collect in-flight lane results, review, merge into `dev`; then QW1 live wiring (
 ## State (max 5 lines)
 
 - `dev`: lab contracts lab/1 + B3 (job store, admission, host probe) merged; 64 tests pass. `main`: docs only.
-- In flight (worktrees `.worktrees/<lane>`, local branches `lane/<lane>`): B1 artifacts (cx batch `cognia-q1-w1`), B2 engines (same batch), D1 web/app/CLI (Claude sonnet), A1 CKS W0 contracts (Claude opus), C1 datasets fix (cx stream `cognia-fix-c1`; review cx: changes_required, 7 major).
+- In flight (worktrees `.worktrees/<lane>`, local branches `lane/<lane>`): B1 artifacts (cx batch `cognia-q1-w1`), B2 engines (same batch), D1 web/app/CLI DONE (70 tests, committed on lane/d1-web, awaiting cx review; proposed contract adds: Planner/Installer/EngineRegistry ports, cache probe, staged-file reaper, retry use case), A1 CKS W0 contracts (Claude opus), C1 datasets fix (cx stream `cognia-fix-c1`; review cx: changes_required, 7 major).
 - Peer outputs: `D:/Engram2/workspace/_pkg/briefs/*.out.md`, logs `*.log`, batch receipt `batch1.receipt.json`; deferred minors `followups.md`. Recover lost asks: `peerhub diag running`, `peerhub result ID --full`.
 - Known: cx read-only sandbox could not run `.venv` python (pytest NOT_RUN in its review); check whether writable asks can. PACE rule: cc < ag, cx (cx implements and reviews Claude code; ag reviews cx code; no new Claude subagents).
 - NOT_RUN: UI01-24 (except contract/unit parts), MFX all, G1-G4, real model/download, browser smoke.
