@@ -1,0 +1,246 @@
+"""FastAPI app factory for the local WebUI (Plan §4.2-4.4; UI13 subset).
+
+Security model: loopback only, Host allowlist, random per-launch session token in an HttpOnly
+SameSite=Strict cookie, CSRF header + Origin check on every non-GET request, no CORS, strict CSP,
+explicit static allowlist, errors as ErrorInfo JSON without secrets or tracebacks.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import itertools
+import json
+import logging
+from pathlib import Path
+from typing import Iterator
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from cognia.application.lab_service import DISK_RESERVE, LabService
+from cognia.application.models import PlanSelection
+from cognia.application.redact import redact_json
+from cognia.contracts.lab import ChatMessage, ErrorInfo, GenerateEvent, LabError, SamplingParams
+
+log = logging.getLogger("cognia.web")
+STATIC_DIR = Path(__file__).parent / "static"
+_ASSETS = {"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; charset=utf-8"}
+MAX_BODY = 1 << 20
+COOKIE = "cognia_session"
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+_STATUS = {
+    "INVALID_REF": 400, "BAD_REQUEST": 400, "NOT_FOUND": 404, "GATED": 403, "ACCESS_DENIED": 403, "CSRF": 403,
+    "UNAUTHORIZED": 401, "STALE_CONSENT": 409, "CONFLICT": 409, "BUSY": 409, "IN_USE": 409, "PINNED": 409,
+    "INSUFFICIENT_DISK": 409, "INSUFFICIENT_MEMORY": 409, "INSUFFICIENT_VRAM": 409, "QUOTA_EXCEEDED": 409,
+    "STALE_FENCE": 409, "INVALID_TRANSITION": 409, "UPSTREAM_ERROR": 502, "OFFLINE": 503,
+    "UNSUPPORTED": 422, "ENGINE_MISSING": 422, "MISSING_ARTIFACT": 422, "INTEGRITY_FAILED": 422,
+    "UNSAFE_PATH": 400, "INTERNAL": 500,
+}
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class InspectBody(_Body):
+    ref: str = Field(max_length=300)
+
+
+class PlanBody(InspectBody):
+    variant: str | None = Field(None, max_length=200)
+    files: list[str] | None = Field(None, max_length=500)
+
+
+class InstallBody(_Body):
+    plan_digest: str = Field(max_length=64)
+    consent_digest: str = Field(max_length=64)
+    idempotency_key: str = Field(max_length=128)
+
+
+class LoadBody(_Body):
+    artifact_id: str = Field(max_length=200)
+
+
+class ChatBody(_Body):
+    profile_id: str | None = Field(None, max_length=100)
+    messages: list[ChatMessage] = Field(max_length=200)
+    params: SamplingParams | None = None
+    idempotency_key: str | None = Field(None, max_length=128)
+
+
+def _error(code: str, stage: str, message: str, status: int | None = None, action: str | None = None,
+           retryable: bool = False) -> JSONResponse:
+    info = ErrorInfo(code=code, stage=stage, retryable=retryable, message=message, action=action)
+    return JSONResponse({"error": redact_json(info.model_dump(mode="json"))}, status_code=status or _STATUS.get(code, 400))
+
+
+def _ok(data) -> JSONResponse:
+    return JSONResponse(redact_json(data))
+
+
+def create_app(service: LabService, *, session_token: str, port: int | None = None) -> FastAPI:
+    app = FastAPI(title="Cognia", docs_url=None, redoc_url=None, openapi_url=None)
+    csrf_token = hmac.new(session_token.encode(), b"cognia-csrf-v1", hashlib.sha256).hexdigest()
+
+    def host_ok(host: str) -> bool:
+        name, sep, p = host.rpartition(":")
+        if not sep or name not in ("127.0.0.1", "localhost") or not p.isdigit():
+            return False
+        return port is None or int(p) == port
+
+    def origin_ok(origin: str) -> bool:
+        if not origin.startswith("http://"):
+            return False
+        return host_ok(origin[len("http://"):])
+
+    def headers(resp: Response) -> Response:
+        resp.headers["Content-Security-Policy"] = CSP
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        try:
+            if not host_ok(request.headers.get("host", "")):
+                return headers(_error("UNAUTHORIZED", "request", "Host not allowed.", 403))
+            if request.url.path.startswith("/api"):
+                supplied = request.cookies.get(COOKIE, "")
+                if not hmac.compare_digest(supplied.encode(), session_token.encode()):
+                    return headers(_error("UNAUTHORIZED", "request", "Missing or invalid session.", 401,
+                                          "Reload the page from the Cognia launcher."))
+            if request.method not in ("GET", "HEAD"):
+                origin = request.headers.get("origin", "")
+                if not origin_ok(origin):
+                    return headers(_error("UNAUTHORIZED", "request", "Cross-origin request refused.", 403))
+                if not hmac.compare_digest(request.headers.get("x-csrf-token", "").encode(), csrf_token.encode()):
+                    return headers(_error("CSRF", "request", "Missing or invalid CSRF token.", 403,
+                                          "Reload the page and try again."))
+                try:
+                    too_big = int(request.headers.get("content-length", "0")) > MAX_BODY
+                except ValueError:
+                    too_big = True
+                if too_big:
+                    return headers(_error("BAD_REQUEST", "request", "Request body too large.", 413))
+            return headers(await call_next(request))
+        except Exception as e:  # noqa: BLE001 - never leak details
+            log.error("unhandled %s on %s", type(e).__name__, request.url.path)
+            return headers(_error("INTERNAL", "request", "Unexpected internal error."))
+
+    @app.exception_handler(LabError)
+    async def _lab(_: Request, exc: LabError):
+        return _error(exc.info.code, exc.info.stage, exc.info.message, None, exc.info.action, exc.info.retryable)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError):
+        return _error("BAD_REQUEST", "request", "Invalid request.", 400)  # never echo input values
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(_: Request, exc: StarletteHTTPException):
+        code = "NOT_FOUND" if exc.status_code == 404 else "BAD_REQUEST"
+        return _error(code, "request", "Not found." if exc.status_code == 404 else "Request refused.", exc.status_code)
+
+    # ---- static (explicit allowlist; no directory serving) ----------------------------
+    def asset(name: str) -> Response:
+        return Response((STATIC_DIR / name).read_bytes(), media_type=_ASSETS.get(name, "text/html; charset=utf-8"))
+
+    @app.get("/")
+    def index() -> Response:
+        resp = Response((STATIC_DIR / "index.html").read_bytes(), media_type="text/html; charset=utf-8")
+        resp.set_cookie(COOKIE, session_token, httponly=True, samesite="strict", path="/")
+        return resp
+
+    @app.get("/static/{name}")
+    def static(name: str) -> Response:
+        if name not in _ASSETS:
+            raise StarletteHTTPException(404)
+        return asset(name)
+
+    # ---- API ----------------------------------------------------------------------------
+    @app.get("/api/session")
+    def session():
+        return _ok({"csrf": csrf_token})
+
+    @app.get("/api/doctor")
+    def doctor():
+        return _ok(service.doctor().model_dump(mode="json"))
+
+    @app.post("/api/inspect")
+    def inspect(body: InspectBody):
+        return _ok(service.inspect(body.ref).model_dump(mode="json"))
+
+    @app.post("/api/plan")
+    def plan(body: PlanBody):
+        p = service.plan(body.ref, PlanSelection(variant=body.variant, files=tuple(body.files) if body.files else None))
+        free = service.disk_free_bytes()
+        return _ok({"plan": p.model_dump(mode="json"), "disk_free_bytes": free,
+                    "fits": p.new_bytes + DISK_RESERVE <= free})
+
+    @app.post("/api/install")
+    def install(body: InstallBody):
+        p = service.get_plan(body.plan_digest)
+        return _ok(service.install(p, body.consent_digest, body.idempotency_key).model_dump(mode="json"))
+
+    @app.get("/api/jobs")
+    def jobs():
+        return _ok({"jobs": [j.model_dump(mode="json") for j in service.jobs()]})
+
+    @app.get("/api/jobs/{job_id}")
+    def job(job_id: str):
+        return _ok(service.job(job_id).model_dump(mode="json"))
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel(job_id: str):
+        return _ok(service.cancel(job_id).model_dump(mode="json"))
+
+    @app.get("/api/models")
+    def models():
+        return _ok({"models": [m.model_dump(mode="json", exclude={"artifact": {"local_dir"}})
+                               for m in service.list_models()]})
+
+    @app.post("/api/models/load")
+    def load(body: LoadBody):
+        profile = service.load_default(body.artifact_id)
+        return _ok(profile.model_dump(mode="json"))
+
+    @app.post("/api/models/unload")
+    def unload():
+        service.unload()
+        return _ok({"ok": True})
+
+    @app.delete("/api/models/{artifact_id}")
+    def remove(artifact_id: str):
+        service.remove(artifact_id)
+        return _ok({"ok": True})
+
+    @app.post("/api/chat")
+    def chat(body: ChatBody):
+        r = service.start_chat(body.profile_id, list(body.messages), body.params, body.idempotency_key)
+        return _ok(r.model_dump(mode="json"))
+
+    def sse(ev: GenerateEvent) -> str:
+        data = json.dumps(redact_json(ev.model_dump(mode="json")), separators=(",", ":"))
+        return f"id: {ev.seq}\nevent: {ev.type}\ndata: {data}\n\n"
+
+    @app.get("/api/chat/{job_id}/events")
+    def chat_events(job_id: str, request: Request, after: int = -1):
+        last = request.headers.get("last-event-id", "")
+        if last.isdigit():
+            after = int(last)
+        it = service.chat_events(job_id, after=after)
+        first = next(it, None)  # raises NOT_FOUND for unknown jobs before streaming starts
+
+        def gen() -> Iterator[str]:
+            for ev in itertools.chain([first] if first else [], it):
+                yield sse(ev)
+
+        return StreamingResponse(gen(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+    return app
