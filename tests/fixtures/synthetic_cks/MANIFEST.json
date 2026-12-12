@@ -1,0 +1,8 @@
+{
+  "name": "synthetic_cks_critical",
+  "description": "20 original synthetic CKS critical examples. Starter expectations are NOT gold; human review required.",
+  "synthetic_starter": true,
+  "count": 20,
+  "license": "original, authored for this project",
+  "files": {"examples.jsonl": {"sha256": "b2e88559584482c78c8a8c7cef76b25d8d4f54f5ec54b2ede139096097c7383c"}}
+}
