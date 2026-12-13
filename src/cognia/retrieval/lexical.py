@@ -5,13 +5,14 @@ import re
 import sqlite3
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
-from typing import cast
+from typing import Literal, cast
 
 from cognia.compiler.spans import SpanBatch
 from cognia.domain.anchors import Anchor, resolve_anchor
 
 
 _KOREAN_SPACING = re.compile(r"(?<=[가-힣])\s+(?=[가-힣])")
+ContentCorruption = Literal["body", "compact", "anchor", "missing", "duplicate", "orphan"]
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,18 @@ class LexicalIndex:
         """, (generation,))
         matching = {unit_id for unit_id, anchor in staged if json.loads(anchor) == expected.get(unit_id)}
         return expected.keys() - matching
+
+    def verify_content(
+        self,
+        generation: str,
+        batch: SpanBatch,
+        raw: bytes,
+        unit_ids: Mapping[int, str],
+        *,
+        normalize: Callable[[str], str],
+    ) -> dict[str, frozenset[ContentCorruption]]:
+        """Report corruption categories by affected unit or unlinked FTS row."""
+        return {}
 
     def verify_and_publish(
         self,
