@@ -87,11 +87,51 @@ def test_migration_fault(db):
     assert (db.in_transaction, tables) == (False, [])
 
 
+def test_migration_rolls_back_all_pending_steps(db):
+    from cognia.storage.migrations import migrate
+
+    migrate(db, ())
+    first = _step(1, "CREATE TABLE migration_first (id INTEGER PRIMARY KEY)")
+    second = _step(
+        2,
+        "INSERT INTO migration_first VALUES (1)",
+        "INSERT INTO migration_first VALUES (1)",
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        migrate(db, (first, second))
+
+    ledger = db.execute("SELECT version, digest FROM schema_migration").fetchall()
+    tables = db.execute("SELECT name FROM sqlite_schema WHERE name = 'migration_first'").fetchall()
+    assert (ledger, tables) == ([], [])
+
+
+def test_migration_rejects_commit_without_changing_ledger(db):
+    from cognia.storage.migrations import migrate
+
+    first = _step(1, "CREATE TABLE migration_first (id INTEGER)")
+    migrate(db, (first,))
+    with pytest.raises(ValueError) as exc:
+        migrate(db, (first, _step(2, "COMMIT")))
+
+    ledger = db.execute("SELECT version, digest FROM schema_migration").fetchall()
+    assert (exc.value.args[0], ledger) == ("NON_ATOMIC", [(1, first[1])])
+
+
 def test_migration_drift(db):
     from cognia.storage.migrations import migrate
 
     migrate(db, (_step(1, "CREATE TABLE migration_probe (id INTEGER)"),))
     changed = _step(1, "CREATE TABLE migration_probe (id TEXT)")
+    with pytest.raises(ValueError) as exc:
+        migrate(db, (changed,))
+    assert exc.value.args[0] == "SCHEMA_DRIFT"
+
+
+def test_migration_rejects_declared_digest_mismatch(db):
+    from cognia.storage.migrations import migrate
+
+    _, digest, _ = _step(1)
+    changed = (1, digest, ("CREATE TABLE migration_probe (id INTEGER)",))
     with pytest.raises(ValueError) as exc:
         migrate(db, (changed,))
     assert exc.value.args[0] == "SCHEMA_DRIFT"
@@ -138,4 +178,18 @@ def test_migration_gap(db):
     third = _step(3, "CREATE TABLE migration_third (id INTEGER)")
     with pytest.raises(ValueError) as exc:
         migrate(db, (first, third))
+    assert exc.value.args[0] == "SCHEMA_GAP"
+
+
+def test_migration_rejects_ledger_gap(db):
+    from cognia.storage.migrations import migrate
+
+    migrate(db, ())
+    first = _step(1, "CREATE TABLE migration_first (id INTEGER)")
+    second = _step(2, "CREATE TABLE migration_second (id INTEGER)")
+    db.execute("INSERT INTO schema_migration (version, digest) VALUES (2, ?)", (first[1],))
+    db.commit()
+
+    with pytest.raises(ValueError) as exc:
+        migrate(db, (first, second))
     assert exc.value.args[0] == "SCHEMA_GAP"

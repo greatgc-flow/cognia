@@ -36,6 +36,11 @@ def _pending_steps(conn: sqlite3.Connection, steps: Sequence[_Step]) -> Sequence
 def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
     """Apply pending steps atomically on an idle connection and return the version.
 
+    All pending steps share one transaction. The runner acquires the write lock
+    even when no steps are pending, so startup may encounter SQLITE_BUSY.
+    Foreign key enforcement stays enabled on the caller's connection, including
+    on error. Rebuild steps must start with PRAGMA defer_foreign_keys = ON.
+
     Each digest hashes the compact UTF-8 JSON array of ordered SQL statements.
     The runner owns the transaction boundaries for the registered SQL.
     """
@@ -49,6 +54,8 @@ def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
         for version, digest, statements in _pending_steps(conn, steps):
             for statement in statements:
                 conn.execute(statement)
+                if not conn.in_transaction:
+                    raise ValueError("NON_ATOMIC")
             conn.execute(
                 "INSERT INTO schema_migration (version, digest) VALUES (?, ?)",
                 (version, digest),
