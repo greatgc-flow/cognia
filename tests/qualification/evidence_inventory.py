@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,12 @@ import subprocess
 
 PACKAGE_ID = r"(?:IMP-\d+|[A-Z]+\d+[a-z]?)(?:-[PF])?"
 SHA = r"[0-9a-f]{7,40}"
+RESOLVED_RANGE = re.compile(
+    rf"(?<![^\s`'\"(\[]) {SHA} \.{{2,3}} ({SHA}) (?=\.? (?:$|[\s`'\")\],:;]))", re.X
+)
+DEPENDENCY = rf"(?:X-[A-Z-]+|{PACKAGE_ID})"
+SEPARATOR = r"(?:\s*[,/+&]\s*|\s+and\s+)"
+PYTEST_DURATION = re.compile(r"\bin \d+\.\d+s(?: \(\d+:\d{2}:\d{2}\))?[ =\t]*$")
 VERDICT = re.compile(
     r"^[ \t]*\**VERDICT\**[ \t]*:?[ \t]*\**[ \t]*"
     r"(approve\b|changes(?:_required)?\b|reject\b|object\b)[^\r\n]*",
@@ -154,12 +161,13 @@ def read_plan(original, improvements):
         if package is None:
             continue
         package["dependency_condition"] = condition
-        expanded = re.sub(r"IMP-\d+(?:[,/]\d+)+", lambda match: re.sub(r"[,/]", " IMP-", match[0]), condition)
-        references = re.findall(rf"\b(?:X-[A-Z-]+|{PACKAGE_ID})\b", expanded)
-        if not references and condition.casefold() not in {"none", "—", "-"}:
+        expanded = re.sub(r"IMP-\d+(?:[,/]\s*\d+)+",
+                          lambda match: re.sub(r"([,/])\s*", r"\1IMP-", match[0]), condition)
+        dependencies = set(package["predecessors"])
+        if re.fullmatch(rf"{DEPENDENCY}(?:{SEPARATOR}{DEPENDENCY})*", expanded):
+            dependencies.update(re.split(SEPARATOR, expanded))
+        elif condition.casefold() not in {"none", "—", "-"}:
             package["unresolved_condition"] = True
-        dependencies = set(references)
-        dependencies.update(package["predecessors"])
         if consumer == "E2" and "E2a-F" in dependencies:
             dependencies.discard("E2a")
         package["predecessors"] = sorted(dependencies)
@@ -244,8 +252,12 @@ def read_briefs(briefs, packages, merges):
             if not verdict:
                 file_gap("unreadable_review_verdict")
                 continue
-            # In a review range only the right endpoint identifies the candidate.
-            prefixes.extend(re.findall(rf"\b(?:{SHA}\.{{2,3}})?({SHA})\b", verdict[0].lower()))
+            # Only fully resolved ranges identify a reviewed tip.
+            citation = RESOLVED_RANGE.sub(r"\1", verdict[0].lower())
+            if ".." in citation:
+                file_gap("unbound_review_evidence")
+                continue
+            prefixes.extend(re.findall(rf"\b{SHA}\b", citation))
         prefix = max(prefixes, key=len, default="")
         if any(not prefix.startswith(value) for value in prefixes):
             file_gap("contradictory_candidate_sha")
@@ -266,10 +278,12 @@ def read_briefs(briefs, packages, merges):
 
         stage = "red" if path.name.endswith(".red.log") else "green"
         summary = next((line for line in reversed(content.splitlines())
-                        if re.search(r"\bin \d+\.\d+s[ =\t]*$", line)), "")
+                        if PYTEST_DURATION.search(line)), "")
         if not bound:
             code = f"unbound_{stage}_evidence" if not prefix else "stale_sha"
             file_gap(code)
+        elif not re.search(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b", summary):
+            file_gap(f"unreadable_{stage}_evidence")
         elif stage == "red" and re.search(r"\b[1-9]\d* failed\b", summary) and fields.get("Red oracle"):
             receipt["red"] = {"status": "FAIL", "expected_failure": fields["Red oracle"]}
         elif stage == "green":
@@ -303,6 +317,39 @@ def apply_bound_dispositions(receipt, fields, content):
     )
 
 
+def negative_controls_rejected():
+    """Exercise the six historical receipt defects against a clean synthetic baseline."""
+    fixture = Path(__file__).parent / "fixtures" / "evidence_inventory.json"
+    baseline = json.loads(fixture.read_text(encoding="utf-8"))
+    if reconcile(baseline)["findings"]:
+        raise ValueError("Negative control baseline has findings")
+    rejected = 0
+    for code in ("missing_red_evidence", "duplicate_mfx_id", "unjustified_skip",
+                 "stale_sha", "missing_independent_verdict", "unmet_predecessor"):
+        sample = deepcopy(baseline)
+        receipt = sample["receipts"][0]
+        review = receipt["reviews"][0]
+        dispositions = receipt["dispositions"]
+        if code == "missing_red_evidence":
+            del receipt["red"]
+        elif code == "duplicate_mfx_id":
+            dispositions.append(dispositions[0].copy())
+        elif code == "unjustified_skip":
+            del dispositions[1]["reason"]
+        elif code == "stale_sha":
+            review["sha"] = "2" * 40
+        elif code == "missing_independent_verdict":
+            review["reviewer"] = receipt["implementer"]
+        else:
+            sample["packages"][0]["predecessors"] = ["IMP-12"]
+        result = reconcile(sample)
+        if result["packages"]["A4"]["qualification"] == "FAIL" and any(
+            f["package"] == "A4" and f["code"] == code for f in result["findings"]
+        ):
+            rejected += 1
+    return rejected
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", required=True, type=Path)
@@ -312,6 +359,7 @@ def main(argv=None):
 
     improvement_path = args.plan.with_name("IMPROVE_PLAN.r3.md.out.md")
     try:
+        rejected = negative_controls_rejected()
         plan = args.plan.read_text(encoding="utf-8-sig")
         improvements = improvement_path.read_text(encoding="utf-8-sig")
         packages = read_plan(plan, improvements)
@@ -340,7 +388,13 @@ def main(argv=None):
         receipt = receipts.get(name, {})
         state["evidence_files"] = receipt.get("evidence_files", [])
         state["review_observations"] = receipt.get("reviews", [])
-    print(json.dumps(report, indent=2, sort_keys=True))
+    summary = {
+        "original_mapped": f"{report['counts']['original']}/72",
+        "imp_mapped": f"{report['counts']['improvement']}/20",
+        "negative_controls_rejected": f"{rejected}/6",
+        "gaps_by_class": dict(Counter(f["classification"] for f in report["findings"])),
+    }
+    print(json.dumps({"summary": summary, **report}, indent=2))
 
 
 if __name__ == "__main__":

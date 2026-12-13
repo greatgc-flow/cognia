@@ -219,7 +219,7 @@ def test_cli_requires_predecessor_graph(tmp_path, inventory_cli, capsys, heading
     assert "predecessor graph" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("row", ["| IMP-12 | pending |", "| IMP-13 | A4 |"])
+@pytest.mark.parametrize("row", ["| IMP-12 | pending |", "| IMP-13 | A4 |", "| IMP-12 | A4 and pending |"])
 def test_cli_rejects_unresolved_dependency_condition(tmp_path, inventory_cli, row):
     graph = tmp_path / "IMPROVE_PLAN.r3.md.out.md"
     graph.write_text(
@@ -256,3 +256,56 @@ def test_cli_classifies_each_unmatched_file(tmp_path, inventory_cli):
     assert set(report["unmatched_evidence_files"]) == files
     assert {f["file"] for f in report["findings"]
             if f["code"] == "unmatched_evidence_file" and f["classification"] == "evidence-gap"} == files
+
+
+@pytest.mark.parametrize("order", ["aaa", "zzz"])
+@pytest.mark.parametrize(("result", "code"), [
+    ("1 failed", "failed_green_evidence"),
+    ("1 passed, 1 skipped", "unattributed_skip"),
+    ("truncated", "unreadable_green_evidence"),
+])
+def test_cli_blocks_adverse_or_unreadable_rerun(tmp_path, inventory_cli, order, result, code):
+    log = tmp_path / f"imp12-{order}.green.log"
+    log.write_text(f"Candidate SHA: 3333333\n=== {result} in 69.69s (0:01:09) ===\n", encoding="utf-8")
+    report = inventory_cli()
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert report["packages"]["A5"]["qualification"] == "FAIL"
+    assert any(f["code"] == code and f["file"] == log.name for f in report["findings"])
+
+
+def test_cli_accepts_elapsed_red_and_green(tmp_path, inventory_cli):
+    for stage in ("red", "green"):
+        log = tmp_path / f"imp12-work.{stage}.log"
+        log.write_text(log.read_text().replace("0.10s", "69.69s (0:01:09)"), encoding="utf-8")
+    assert inventory_cli()["findings"] == []
+
+
+@pytest.mark.parametrize("citation", [
+    "3333333..HEAD", "HEAD...3333333", "3333333..dev", "abcdef0..3333333~1",
+])
+def test_cli_symbolic_range_cannot_bind_candidate(tmp_path, inventory_cli, citation):
+    review = tmp_path / "rev-imp12-work.out.md"
+    review.write_text(f"VERDICT approve `{citation}`\nReviewer: r\nImplementer: i\n", encoding="utf-8")
+    report = inventory_cli()
+    assert report["packages"]["IMP-12"]["review"] == "REVIEW_PENDING"
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert any(f["code"] == "unbound_review_evidence" for f in report["findings"])
+
+
+def test_cli_classifies_truncated_bound_red(tmp_path, inventory_cli):
+    log = tmp_path / "imp12-extra.red.log"
+    log.write_text("Candidate SHA: 3333333\ninterrupted\n", encoding="utf-8")
+    report = inventory_cli()
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert any(f["code"] == "unreadable_red_evidence" and f["file"] == log.name
+               for f in report["findings"])
+
+
+def test_cli_summary_first_counts_actual_mapping_controls_and_gaps(tmp_path, inventory_cli):
+    (tmp_path / "unknown.green.log").write_text("", encoding="utf-8")
+    report = inventory_cli()
+    assert next(iter(report)) == "summary"
+    assert report["summary"] == {
+        "original_mapped": "2/72", "imp_mapped": "1/20",
+        "negative_controls_rejected": "6/6", "gaps_by_class": {"evidence-gap": 1},
+    }
