@@ -25,6 +25,14 @@ class CaptureContext:
 
 
 @dataclass(frozen=True)
+class AuthorityContext(CaptureContext):
+    """Service-issued identity, role and policy epoch for canonical authority."""
+
+    role: str
+    policy_epoch: int
+
+
+@dataclass(frozen=True)
 class SourceOrigin:
     kind: str
     root_id: str
@@ -124,3 +132,16 @@ class LeaseGuardPort(Protocol):
     """Validate the lease and serialize the caller's short guarded operation."""
 
     def guard(self, lease: Lease) -> ContextManager[None]: ...
+
+
+class ApprovalVerifier(Protocol):
+    def __call__(self, reviewer_id: str, approval_digest: bytes, signature: bytes, /) -> bool: ...
+
+
+class CommitAuthorityPort(Protocol):
+    def apply_commit(
+        self, ctx: AuthorityContext, proposal_id: str, approval_id: str,
+        approval_rev: int, key: str, request_digest: str, lease: Lease,
+    ) -> StoredResult: ...
+
+    def read_overlay(self, ctx: AuthorityContext, published_rev: int) -> tuple[RefV1, ...]: ...

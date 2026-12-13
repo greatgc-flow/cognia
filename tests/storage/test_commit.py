@@ -22,9 +22,8 @@ import pytest
 
 from cognia.contracts.ports import CaptureContext, Lease, SourceOrigin
 from cognia.runtime.leases import LeaseStore
-from cognia.storage.authority import authority_migration
 from cognia.storage.capture import SQLiteCaptureStore
-from cognia.storage.migrations import migrate
+from cognia.storage.migrations import MIGRATIONS, migrate
 
 
 _ROOT = Path("D:/Engram2/workspace/cognia/.worktrees/a4-commit")
@@ -186,7 +185,7 @@ def _baseline(root):
     lane = _Lane(root)
     SQLiteCaptureStore(root / "authority.sqlite3")
     with closing(lane.connect()) as conn:
-        migrate(conn, (authority_migration(1), lane.commit.commit_migration(2)))
+        migrate(conn, (*MIGRATIONS, lane.commit.commit_migration(3)))
         conn.execute("INSERT INTO namespace_policy (namespace, policy_epoch) VALUES (?, ?)", (_NS, _EPOCH))
         conn.execute("INSERT INTO canonical_revision (namespace, revision) VALUES (?, 1)", (_NS,))
     return lane
@@ -198,9 +197,9 @@ def _stage_pair(root):
     right = lane.capture("right", b"second origin")
     with closing(lane.connect()) as conn:
         conn.executemany(
-            "INSERT INTO commit_overlay (namespace, canonical_rev, kind, ref_id, ref_rev, effect) "
-            "VALUES (?, 1, 'knowledge_rev', ?, 1, 'upsert')",
-            [(_NS, f"support-{ref['id']}") for ref in (left, right)],
+            "INSERT INTO commit_overlay (namespace, canonical_rev, kind, ref_id, ref_rev, effect, scope_id) "
+            "VALUES (?, 1, 'knowledge_rev', ?, 1, 'upsert', ?)",
+            [(_NS, f"support-{ref['id']}", _SCOPE) for ref in (left, right)],
         )
     lane.stage("left", 1, left)
     lane.stage("right", 1, right)
