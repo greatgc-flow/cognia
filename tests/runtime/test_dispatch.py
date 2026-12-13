@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import subprocess
 import sys
 from collections import Counter
@@ -57,6 +58,7 @@ def _dispatcher(
     clock: Clock | None = None,
     workers: int = 2,
     argv: tuple[str, ...] = (),
+    committed: Callable[[str], bool] = lambda _: False,
 ):
     from cognia.runtime.dispatch import Dispatcher
 
@@ -64,7 +66,7 @@ def _dispatcher(
     receipts = tmp_path / "receipts"
     receipts.mkdir(exist_ok=True)
     leases = LeaseStore(
-        tmp_path / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.0
+        tmp_path / "leases.sqlite", clock.utc, clock.monotonic, committed, lambda: 0.0
     )
     return Dispatcher(
         leases,
@@ -164,18 +166,19 @@ def test_dispatch_signals_deadline(tmp_path):
     clock = Clock()
     dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload, clock=clock)
     _enqueue(dispatcher, "expired", deadline=clock.utc())
+    _enqueue(dispatcher, "next-job")
 
     with pytest.raises(LabError) as error:
         dispatcher.dispatch_next()
 
     assert (error.value.info.code, dispatcher.dispatch_next(), _receipts(tmp_path)) == (
-        "STALE_FENCE", None, ([], 0),
+        "STALE_FENCE", "next-job", ([b"next-job"], 1),
     )
 
 
 def test_dispatch_signals_retry_exhausted(tmp_path):
     def run_batch(_handler: str, _payload: bytes) -> bytes:
-        raise TimeoutError("each attempt failed")
+        raise TypeError("private argument")
 
     clock = Clock()
     dispatcher = _dispatcher(tmp_path, run_batch, clock=clock)
@@ -188,9 +191,61 @@ def test_dispatch_signals_retry_exhausted(tmp_path):
     with pytest.raises(LabError) as error:
         dispatcher.dispatch_next()
 
-    assert (error.value.info.code, dispatcher.dispatch_next(), _receipts(tmp_path)) == (
-        "STALE_FENCE", None, ([], 0),
+    assert (
+        error.value.info.code, error.value.info.message, dispatcher.dispatch_next(), _receipts(tmp_path)
+    ) == (
+        "STALE_FENCE", "The task has exhausted its dispatch attempts. Last batch failure: TypeError.",
+        None, ([], 0),
     )
+
+
+def test_dispatch_identifies_commit_during_attempt(tmp_path):
+    committed = Event()
+
+    def run_batch(_handler: str, payload: bytes) -> bytes:
+        committed.set()
+        return payload
+
+    dispatcher = _dispatcher(tmp_path, run_batch, committed=lambda _: committed.is_set())
+    _enqueue(dispatcher, "committed")
+
+    with pytest.raises(LabError) as error:
+        dispatcher.dispatch_next()
+
+    assert (error.value.info.code, error.value.info.message, _receipts(tmp_path)) == (
+        "STALE_FENCE", "The task was already committed.", ([], 0),
+    )
+
+
+@pytest.mark.parametrize(("failed_calls", "advance"), [
+    (("heartbeat",), 1),
+    (("guard",), 1),
+    (("heartbeat", "retry"), 61),
+])
+def test_dispatch_recovers_after_lease_store_error(tmp_path, monkeypatch, failed_calls, advance):
+    def fail_once(method):
+        pending = True
+
+        def call(*args, **kwargs):
+            nonlocal pending
+            if pending:
+                pending = False
+                raise sqlite3.OperationalError("database is locked")
+            return method(*args, **kwargs)
+
+        return call
+
+    for name in failed_calls:
+        monkeypatch.setattr(LeaseStore, name, fail_once(getattr(LeaseStore, name)))
+    clock = Clock()
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload, clock=clock)
+    _enqueue(dispatcher, "recover")
+    dispatcher.dispatch_next()
+    before_retry = _receipts(tmp_path)
+    clock.elapsed += advance
+    resumed = dispatcher.dispatch_next()
+
+    assert (before_retry, resumed, _receipts(tmp_path)) == (([], 0), "recover", ([b"recover"], 1))
 
 
 def test_dispatch_signals_deadline_during_retry_backoff(tmp_path):
@@ -246,8 +301,8 @@ def test_mfx35_cancelled_replay_releases_queue_capacity(tmp_path):
     dispatcher.cancel("cancelled")
     dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload)
 
+    _enqueue(dispatcher, "cancelled")
     with pytest.raises(LabError) as error:
-        _enqueue(dispatcher, "cancelled")
         dispatcher.dispatch_next()
     for index in range(256):
         _enqueue(dispatcher, f"replacement-{index}")

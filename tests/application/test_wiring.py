@@ -20,6 +20,7 @@ def archive(**members):
     return data.getvalue()
 
 
+@pytest.mark.usefixtures("runtime_install_scratch")
 def test_qw1_runtime_bundle_verifies_local_archives_and_survives_restart(tmp_path):
     from cognia.lab.engines.runtime_bundle import RuntimeBundle, RuntimeSource
 
