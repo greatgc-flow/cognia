@@ -100,8 +100,8 @@ def _failure(request_id: str, code: str, message: str, *, retryable: bool = Fals
 
 
 class _UnconfiguredFacade:
-    def init(self) -> dict:
-        return _result(uuid4().hex, "OK", {"initialized": True}, None)
+    def init(self, request_id: str) -> dict:
+        return _result(request_id, "OK", {"initialized": True}, None)
 
     def dispatch(self, operation: str, request: dict) -> dict:
         return _failure(
@@ -118,7 +118,7 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
     operation = args.operation
     root = Path(args.data_root)
     if operation == "init":
-        result = open_evidence(root).init()
+        result = open_evidence(root).init(request_id)
         cks.validate("envelope.result", result)
         return result
 

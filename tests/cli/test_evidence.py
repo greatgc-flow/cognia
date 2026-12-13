@@ -63,11 +63,11 @@ class StubFacade:
         self.denial_code = None
         self.incomplete_coverage = False
 
-    def init(self):
+    def init(self, request_id):
         self.calls.append(("init", None))
         # Proposed stub-local receipt. A1 has no init operation.
         return {
-            "version": "1.1", "request_id": "init-1", "status": "OK",
+            "version": "1.1", "request_id": request_id, "status": "OK",
             "snapshot": None, "data": {"initialized": True}, "warnings": [],
             "usage": {"wall_ms": 0, "tokens_measured": None}, "error": None,
         }
@@ -193,6 +193,51 @@ def test_cli_routes_lab(cli, monkeypatch, tmp_path, capsys):
     )
 
 
+def _run_cli_child(tmp_path, script, args, *, stdin=None):
+    check_import_root = """
+import sys
+from pathlib import Path
+
+import cognia
+
+if not Path(cognia.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve()):
+    sys.exit(f"NOT_RUN: cognia imported from {cognia.__file__}")
+"""
+    try:
+        completed = subprocess.run(
+            [PYTHON, "-c", check_import_root + script, str(IMPORT_ROOT), *args],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(IMPORT_ROOT)},
+            input=stdin,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+    except PermissionError as exc:
+        pytest.skip(f"NOT_RUN: fresh interpreter denied ({exc})")
+    if completed.stderr.startswith("NOT_RUN:"):
+        pytest.skip(completed.stderr.strip())
+    return completed
+
+
+def test_cli_routes_lab_loads_offline_dispatch_lazily(tmp_path):
+    script = """
+from cognia.cli import main as cli
+
+if "open_lab_compare" in vars(cli):
+    sys.exit("Lab dispatch was already bound at import time.")
+code = cli.main(sys.argv[2:])
+if "open_lab_compare" not in vars(cli):
+    sys.exit("Lab dispatch was not bound by main.")
+sys.exit(code)
+"""
+    completed = _run_cli_child(tmp_path, script, [
+        "--data-root", str(tmp_path), "lab", "compare", "--offline", "--fake", "--json",
+    ])
+    receipt = json.loads(completed.stdout) if completed.returncode == 0 else {}
+    assert (completed.returncode, completed.stderr, receipt.get("state")) == (0, "", "SUCCEEDED")
+
+
 @pytest.mark.parametrize(("cli_mode", "request_mode"), [("exact", "exact"), ("fts", "lexical")])
 def test_mfx19_cli(kb, cli_mode, request_mode):
     invoke, facade, _ = kb
@@ -219,6 +264,63 @@ def _result_errors(contracts, operation, result):
         schema = contracts.index["operations"][operation]["result_schema"]
         errors += contracts.errors(schema, result)
     return errors
+
+
+def test_cli_init_preserves_request_id(cli, monkeypatch, tmp_path, capsys):
+    from cognia.cli import evidence
+
+    request_id = "a" * 32
+    ids = iter((request_id, "b" * 32))
+    monkeypatch.setattr(evidence, "uuid4", lambda: SimpleNamespace(hex=next(ids)))
+    code = cli.main(_kb_args(tmp_path, ROUTES["init"]))
+    output = capsys.readouterr()
+    assert (code, json.loads(output.out)["request_id"]) == (0, request_id)
+
+
+def test_cli_unconfigured_facade_is_unavailable(cli, contracts, tmp_path, capsys):
+    code = cli.main(_kb_args(tmp_path, ROUTES["doctor"]))
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert (code, result["status"], result["error"], _result_errors(contracts, "doctor", result)) == (
+        1, "FAILED",
+        {"code": "UNAVAILABLE", "retryable": True, "safe_message": "No evidence facade is configured."},
+        [],
+    )
+
+
+def test_cli_invalid_request_is_rejected_before_opening_facade(kb, contracts):
+    invoke, _, opened_roots = kb
+    code, result, _ = invoke((
+        "ingest", "--root-id", "fixture", "--relative-path", "../outside.md",
+        "--idempotency-key", "idem-1",
+    ))
+    assert (
+        code, result["status"], result["error"], opened_roots,
+        _result_errors(contracts, "capture", result),
+    ) == (
+        1, "FAILED",
+        {"code": "INVALID_REQUEST", "retryable": False, "safe_message": "Invalid evidence request."},
+        [], [],
+    )
+
+
+def test_cli_dispatch_exception_is_reported_as_permanent_failure(cli, contracts, monkeypatch, tmp_path, capsys):
+    from cognia.cli import evidence
+
+    def fail_to_open(root):
+        raise RuntimeError("private fixture failure")
+
+    monkeypatch.setattr(evidence, "open_evidence", fail_to_open)
+    code = cli.main(_kb_args(tmp_path, ROUTES["doctor"]))
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert (
+        code, result["status"], result["error"], output.err, _result_errors(contracts, "doctor", result),
+    ) == (
+        1, "FAILED",
+        {"code": "PERMANENT_FAILURE", "retryable": False, "safe_message": "Evidence dispatch failed."},
+        "error PERMANENT_FAILURE: Evidence dispatch failed.\n", [],
+    )
 
 
 @pytest.mark.parametrize("operation", ROUTES)
@@ -263,15 +365,7 @@ def test_cli_strict(kb, contracts):
 def test_cli_imports(tmp_path):
     script = """
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
-
-import cognia
-
-root = Path(sys.argv[1]).resolve()
-if not Path(cognia.__file__).resolve().is_relative_to(root):
-    sys.exit(f"NOT_RUN: cognia imported from {cognia.__file__}")
 
 from cognia.cli import evidence
 from cognia.cli.main import main
@@ -296,18 +390,8 @@ finally:
         print(f"Unexpected adapter imports: {', '.join(imported)}", file=sys.stderr)
 sys.exit(code)
 """
-    try:
-        completed = subprocess.run(
-            [PYTHON, "-c", script, str(IMPORT_ROOT), *_kb_args(tmp_path, ROUTES["doctor"])],
-            cwd=tmp_path,
-            env={**os.environ, "PYTHONPATH": str(IMPORT_ROOT)},
-            input=json.dumps(_result("doctor", "valid_ok")),
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-    except PermissionError as exc:
-        pytest.skip(f"NOT_RUN: fresh interpreter denied ({exc})")
-    if completed.stderr.startswith("NOT_RUN:"):
-        pytest.skip(completed.stderr.strip())
+    completed = _run_cli_child(
+        tmp_path, script, _kb_args(tmp_path, ROUTES["doctor"]),
+        stdin=json.dumps(_result("doctor", "valid_ok")),
+    )
     assert (completed.returncode, completed.stderr) == (0, "")
