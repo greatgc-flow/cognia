@@ -4,10 +4,10 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 
 ## Hard rules
 
-- Strict TDD: failing test first, run it and record the cause, then minimal implementation, then refactor. Report exact commands and PASS/FAIL counts. A check you did not execute is `NOT_RUN`; never invent results, approvals or measurements.
+- Strict TDD: implementer runs red before coding, checks the expected cause, implements minimally, runs green, refactors and reruns. Stop on unexpected failures or setup errors. Explain test changes after red and rerun red for new behavior.
 - Preserve requirement/test IDs (R, AT, X, I, G, C, O, MFX, UI, DTO, M-O). Name tests after their oracle, e.g. `test_ui02_rejects_malicious_url`.
 - Edit only the paths your brief assigns. `docs/design/package/`, `docs/DECISIONS.md` and `src/cognia/contracts/` belong to the lead: propose contract changes in your reply.
-- No commit, push, merge, branch, package install or download unless the brief says so. The lead commits.
+- Leave Git writes to the lead. No installs or downloads without authorization. Keep PROVISIONAL work within stated gates and flag unresolved decisions.
 - No network in tests; deterministic fakes. Real-model or network tests carry `@pytest.mark.live` (skipped by default).
 - Security: bind 127.0.0.1 only; no `trust_remote_code`, pickle loading or `shell=True`; validate user paths against registered roots; never log or return secrets.
 - Dependencies: standard library first; runtime deps are in `pyproject.toml`; ask before adding one.
@@ -28,11 +28,13 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 
 - Interpreter: `D:/Engram2/workspace/cognia/.venv/Scripts/python.exe` by absolute path; no leading `cd`, no `cmd /c`.
 - Tests in a worktree: set `PYTHONPATH=<worktree>/src`, then `python -m pytest -q <worktree>/tests/<path> --rootdir <worktree>`. Default marker filter `-m "not live"`.
-- Run red and green yourself and report counts; if the interpreter is denied, report `NOT_RUN` (the lead re-runs).
+- Use a writable implementation ask for tests. Run focused tests by default. Run full or live checks only as assigned and authorized.
 
 ## Reply (at most 20 lines)
 
-Verdict, changed files, red (command + failing tests + cause), green (command + counts), NOT_RUN, contract proposals. Longer notes go to `VERDICT.md` at the worktree root (not committed).
+Give verdict, files, exact commands, counts, red causes, test changes and contract proposals. Label reported evidence by runner. List unexecuted checks as `NOT_RUN` with reasons. Preserve actual failures. Use the assigned report path for longer notes.
+
+Review independently against the supplied scope and revision. Report severity, file:line, impact and fix. For re-review, check the delta and unresolved findings. Flag missing context or a scope change.
 
 ## File and document discipline (owner rule, mandatory)
 
