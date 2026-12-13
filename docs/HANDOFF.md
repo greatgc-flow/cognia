@@ -2,7 +2,11 @@
 
 ## Now
 
-Wave 1 merged into dev (Q1 ag; B4, D1b fable; A2 R=2 fable + ag, lead fixes re-reviewed by cx). Wave 2 in flight, worktrees off dev: Q2 `lane/q2-score` committed, fable approve (minors pending); B5 `lane/b5-leases` and D2 `lane/d2-compare` in cx phase 2; A3 `lane/a3-review` in cx phase 1. Per-lane flow: `_pkg/tools/w2_dispatch.sh WP suffix` (phase 1) -> `w2_red.sh` (lead red) -> `w2_p2.sh` (phase 2) -> lead green + commit -> `rev_brief.sh` + one review -> fix -> merge `--no-ff` -> full suite -> push. Resume: read this, then the newest `_pkg/briefs/w2-*.out.md`.
+Wave 1 merged (Q1 ag; B4, D1b fable; A2 R=2 fable + ag + cx delta). Wave 2: Q2 merged (dev 807f09f, full 972 passed, pushed). Open (all cx-authored, worktrees off dev):
+- B5 `lane/b5-leases` (safety, R=2): fable approve, minors fixed (red 5 -> green 15, live 1). ag review 2 queued after the ag G-7D reset (`_pkg/briefs/rev-b5-leases.ag.log`, EXIT= when done) -> merge.
+- D2 `lane/d2-compare`: fable approve; cx fixing minors (`_pkg/briefs/fix-d2.md` -> `fix-d2.out.md`). Lead: red (stash src) -> green -> commit -> merge.
+- A3 `lane/a3-review` (security, R=2): fable VERDICT changes (4 Major: author_id and approval fields unsigned, decision unchecked, no float/key validation). Lead decisions in `_pkg/briefs/fix-a3.md` (approval digest domain `cognia.approval.v1`, NOT_APPROVED, REVOKED, NONCANONICAL, UNKNOWN_PARENT); cx fixing -> lead red/green -> re-review fable (delta) + ag (`rev-a3-review.ag.md` must be regenerated with `_pkg/tools/rev_brief.sh`) -> merge.
+After all three: full suite, push, then wave 3 per PLAN_DETAILED L3. Per-lane flow: `_pkg/tools/w2_dispatch.sh WP suffix` (phase 1) -> `w2_red.sh` (lead red) -> `w2_p2.sh` (phase 2) -> lead green + commit -> `rev_brief.sh` + one review -> fix -> merge `--no-ff` -> full suite -> push. Resume: read this, then the newest `_pkg/briefs/w2-*.out.md`.
 
 ## State (max 5 lines)
 
