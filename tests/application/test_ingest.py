@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
+from unittest.mock import Mock
 
 import pytest
 
@@ -232,10 +233,7 @@ if not Path(cognia.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve(
 from cognia.application import ingest
 from cognia.contracts.ports import AuthorityContext
 
-if sys.argv[2:] == ['withhold-ready']:
-    print('STARTED', file=sys.stderr, flush=True)
-    sys.stdin.buffer.read(1)
-    raise RuntimeError('Unexpected input during timeout test')
+print('STARTED', file=sys.stderr, flush=True)
 print('READY', file=sys.stderr, flush=True)
 request = json.load(sys.stdin)
 context = request['context']
@@ -266,33 +264,69 @@ def wait_for_ready(child: subprocess.Popen[bytes], timeout: float, expected: byt
             raise subprocess.TimeoutExpired(child.args, timeout)
         if not lines or lines[0].strip() != expected:
             raise RuntimeError(f"Capture child did not acknowledge startup: {lines!r}")
-    except BaseException:
-        child.kill()
-        child.wait(timeout=5)
-        reader.join(timeout=5)
+    except BaseException as startup:
+        # Startup failure only: signal EOF first. Even before STARTED, a child
+        # still stuck after five seconds must be terminated. Preserve the failure.
+        try:
+            assert child.stdin is not None
+            child.stdin.close()
+        except OSError as cleanup:
+            startup.add_note(f"Capture child stdin close failed: {cleanup}")
+        try:
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+            reader.join(timeout=5)
+            if reader.is_alive():
+                startup.add_note("Capture child stderr reader did not exit")
+            else:
+                stderr.close()
+        except (OSError, subprocess.TimeoutExpired) as cleanup:
+            startup.add_note(f"Capture child cleanup failed: {cleanup}")
         raise
 
 
-def capture_child(*args: str) -> subprocess.Popen[bytes]:
+def capture_child() -> subprocess.Popen[bytes]:
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
     env["PYTHONPATH"] = str(WORKTREE_SRC)
     return subprocess.Popen(
-        [INTERPRETER, "-B", "-c", _CAPTURE_CHILD, str(WORKTREE_SRC), *args],
+        [INTERPRETER, "-B", "-c", _CAPTURE_CHILD, str(WORKTREE_SRC)],
         env=env, stdin=subprocess.PIPE, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, shell=False,
     )
 
 
-def test_mfx14_startup_timeout_reaps_child() -> None:
-    with capture_child("withhold-ready") as child:
-        try:
-            wait_for_ready(child, timeout=20, expected=b"STARTED")
+@pytest.mark.parametrize("stuck", [False, True])
+def test_mfx14_startup_timeout_reaps_child(stuck: bool) -> None:
+    child = Mock(args=["capture"])
+    exited = Event()
+
+    def read_ack(limit: int) -> bytes:
+        exited.wait()
+        return b""
+
+    child.kill.side_effect = exited.set
+    if stuck:
+        child.stderr.readline.return_value = b"WRONG\n"
+        child.wait.side_effect = [subprocess.TimeoutExpired(child.args, 5), -1]
+    else:
+        child.stderr.readline.side_effect = read_ack
+        child.stdin.close.side_effect = exited.set
+    try:
+        if stuck:
+            with pytest.raises(RuntimeError, match="WRONG"):
+                wait_for_ready(child, timeout=5, expected=b"STARTED")
+            child.kill.assert_called_once_with()
+            assert child.wait.call_count == 2
+        else:
             with pytest.raises(subprocess.TimeoutExpired):
-                wait_for_ready(child, timeout=0.1)
-            assert child.returncode is not None
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5)
+                wait_for_ready(child, timeout=0, expected=b"STARTED")
+            child.kill.assert_not_called()
+            child.wait.assert_called_once_with(timeout=5)
+        child.stdin.close.assert_called_once_with()
+    finally:
+        exited.set()
 
 
 def test_mfx14_capture(root: Path) -> None:  # X03, X21, supporting capture replay
@@ -302,8 +336,11 @@ def test_mfx14_capture(root: Path) -> None:  # X03, X21, supporting capture repl
         "context": vars(CTX), "root": str(root), "root_id": ROOT_ID,
         "path": "source.txt", "key": "replay",
     }).encode()
-    with capture_child() as child:
-        wait_for_ready(child, timeout=20)
+    # Popen.__exit__ waits indefinitely, so enter only after startup succeeds.
+    child = capture_child()
+    wait_for_ready(child, timeout=20, expected=b"STARTED")
+    wait_for_ready(child, timeout=20)
+    with child:
         try:
             _, stderr = child.communicate(request, timeout=20)
         except subprocess.TimeoutExpired:
