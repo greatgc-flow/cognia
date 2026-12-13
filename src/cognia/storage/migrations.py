@@ -13,12 +13,43 @@ from cognia.storage.deny import deny_migration
 _Step = tuple[int, str, tuple[str, ...]]
 _TRANSACTION_CONTROL = frozenset({sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT})
 
+_PUBLICATION_SCHEMA = (
+    """CREATE TABLE publication_generation (
+           namespace TEXT NOT NULL,
+           generation TEXT NOT NULL,
+           canonical_rev INTEGER NOT NULL CHECK (canonical_rev > 0),
+           policy_epoch INTEGER NOT NULL CHECK (policy_epoch >= 0),
+           scheduler_epoch INTEGER NOT NULL CHECK (scheduler_epoch > 0),
+           fence INTEGER NOT NULL CHECK (fence > 0),
+           manifest TEXT NOT NULL,
+           PRIMARY KEY (namespace, generation),
+           UNIQUE (namespace, canonical_rev)
+       )""",
+    """CREATE TABLE publication_pointer (
+           namespace TEXT PRIMARY KEY NOT NULL,
+           generation TEXT NOT NULL,
+           FOREIGN KEY (namespace, generation) REFERENCES publication_generation (namespace, generation)
+       )""",
+    """CREATE TABLE publication_quarantine (
+           namespace TEXT NOT NULL,
+           event_key TEXT NOT NULL,
+           canonical_rev INTEGER NOT NULL,
+           PRIMARY KEY (namespace, event_key)
+       )""",
+)
+_PUBLICATION_STEP: _Step = (
+    5,
+    sha256(json.dumps(_PUBLICATION_SCHEMA, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest(),
+    _PUBLICATION_SCHEMA,
+)
+
 # The W1-A inline schema is the version-zero baseline.
 MIGRATIONS: tuple[_Step, ...] = (
     authority_migration(1),
     authority_proposal_guards_migration(2),
     commit_migration(3),
     deny_migration(4),
+    _PUBLICATION_STEP,
 )
 
 
