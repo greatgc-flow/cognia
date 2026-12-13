@@ -1,7 +1,12 @@
-"""Fenced dispatch of registered batch handlers."""
+"""Fenced dispatch of registered batch handlers.
+
+TODO: Distinguish replay during backoff from cancellation once B5 exposes lease status.
+TODO: Skip waiting-job claims once B5 reports retry readiness and terminal deadlines.
+"""
 
 import hashlib
 import os
+import sqlite3
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -28,6 +33,7 @@ _WEIGHT_CYCLE = 4
 _LEASE_REASONS = frozenset({
     "COMMITTED", "DEADLINE", "RETRY_EXHAUSTED", "STALE_FENCE", "NAIVE_CLOCK", "REENTRANT",
 })
+_BATCH_ERROR_TYPES = (TypeError, ValueError, KeyError, TimeoutError, OSError, RuntimeError)
 
 
 def _error(code: str, message: str, *, retryable: bool = False) -> LabError:
@@ -38,21 +44,26 @@ def _stale() -> LabError:
     return _error("STALE_FENCE", "The task no longer has a valid dispatch lease.")
 
 
-def _lease_error(reason: str) -> LabError:
+def _lease_error(reason: str, batch_failure: str | None = None) -> LabError:
+    if reason == "COMMITTED":
+        return _error("STALE_FENCE", "The task was already committed.")
     if reason == "DEADLINE":
         return _error("STALE_FENCE", "The dispatch deadline has expired.")
     if reason == "RETRY_EXHAUSTED":
-        return _error("STALE_FENCE", "The task has exhausted its dispatch attempts.")
+        message = "The task has exhausted its dispatch attempts."
+        if batch_failure is not None:
+            message += f" Last batch failure: {batch_failure}."
+        return _error("STALE_FENCE", message)
     return _stale()
 
 
 @contextmanager
-def _lease_errors() -> Iterator[None]:
+def _lease_errors(batch_failure: str | None = None) -> Iterator[None]:
     try:
         yield
     except ValueError as error:
         if str(error) in _LEASE_REASONS:
-            raise _lease_error(str(error)) from None
+            raise _lease_error(str(error), batch_failure) from None
         raise
 
 
@@ -86,6 +97,7 @@ class _Job:
     batch_paths: dict[int, Path]
     fingerprint: bytes
     waiting: bool = False
+    batch_failure: str | None = None
     cancelled: Event = field(default_factory=Event)
 
     @property
@@ -190,6 +202,11 @@ class Dispatcher:
             self._queued[task.id] = job
 
     def dispatch_next(self) -> str | None:
+        """Run one attempt and return its task ID, or None if no task is eligible.
+
+        A poller can catch a task-level STALE_FENCE and call again to process
+        later queued tasks after a terminal attempt.
+        """
         claimed = self._claim_next()
         if claimed is None:
             return None
@@ -197,6 +214,8 @@ class Dispatcher:
         retry = False
         try:
             retry = not self._run_batches(job, lease)
+        except sqlite3.OperationalError:
+            retry = True
         finally:
             self._finish_attempt(job, lease, retry)
         return job.task.id
@@ -208,8 +227,12 @@ class Dispatcher:
         with self._lock:
             try:
                 if retry:
-                    with _lease_errors():
-                        self._leases.retry(lease)
+                    try:
+                        with _lease_errors(job.batch_failure):
+                            self._leases.retry(lease)
+                    except sqlite3.OperationalError:
+                        # Keep the job pending so B5 can recover its expired lease.
+                        pass
                     job.waiting = True
                     self._queued[task_id] = job
             finally:
@@ -238,7 +261,12 @@ class Dispatcher:
                     output = self._run_batch(job.task.handler, payload)
             except LabError:
                 raise
-            except Exception:
+            except Exception as error:
+                # Exception text and tracebacks can include handler inputs.
+                job.batch_failure = next(
+                    (kind.__name__ for kind in _BATCH_ERROR_TYPES if isinstance(error, kind)),
+                    "worker error",
+                )
                 continue
             if not isinstance(output, bytes) or len(output) > _IPC_LIMIT:
                 continue
@@ -321,7 +349,7 @@ class Dispatcher:
                         continue
                     if reason in _LEASE_REASONS:
                         self._queued.pop(task_id)
-                        raise _lease_error(reason) from None
+                        raise _lease_error(reason, job.batch_failure) from None
                     raise
                 finally:
                     if lease is None:
