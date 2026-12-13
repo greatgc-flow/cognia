@@ -3,15 +3,18 @@
 import json
 import re
 import sqlite3
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
-from typing import cast
+from typing import Literal, cast
 
 from cognia.compiler.spans import SpanBatch
 from cognia.domain.anchors import Anchor, resolve_anchor
 
 
 _KOREAN_SPACING = re.compile(r"(?<=[가-힣])\s+(?=[가-힣])")
+ContentCorruption = Literal["body", "compact", "anchor", "missing", "duplicate", "orphan"]
+FindingKey = str | tuple[Literal["fts-row"], int]
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,16 @@ def _expected_units(batch: SpanBatch, unit_ids: Mapping[int, str]) -> dict[str, 
             raise ValueError("An indexable span requires a C2 anchor.")
         units[unit_id] = span.anchor
     return units
+
+
+def _anchor_matches(stored: str, expected: Anchor) -> bool:
+    try:
+        decoded = json.loads(stored)
+        # Sorted JSON distinguishes booleans from offsets while ignoring key order.
+        normalized = json.dumps(decoded, sort_keys=True)
+    except (ValueError, RecursionError):
+        return False
+    return normalized == json.dumps(expected, sort_keys=True)
 
 
 def _match_expression(query: str) -> str | None:
@@ -122,6 +135,53 @@ class LexicalIndex:
         """, (generation,))
         matching = {unit_id for unit_id, anchor in staged if json.loads(anchor) == expected.get(unit_id)}
         return expected.keys() - matching
+
+    def verify_content(
+        self,
+        generation: str,
+        batch: SpanBatch,
+        raw: bytes,
+        unit_ids: Mapping[int, str],
+        *,
+        normalize: Callable[[str], str],
+    ) -> dict[FindingKey, frozenset[ContentCorruption]]:
+        """Key findings by unit ID or ("fts-row", rowid) for unlinked rows."""
+        expected = _expected_units(batch, unit_ids)
+        issues: defaultdict[FindingKey, set[ContentCorruption]] = defaultdict(set)
+        seen: set[str] = set()
+        staged = self._db.execute("""
+            SELECT u.unit_id, u.anchor, f.rowid, f.body, f.compact
+            FROM lexical_units AS u LEFT JOIN lexical_fts AS f ON f.rowid = u.row_id
+            WHERE u.generation = ?
+        """, (generation,))
+        for unit_id, stored_anchor, row_id, body, compact in staged:
+            if unit_id in seen:
+                issues[unit_id].add("duplicate")
+            seen.add(unit_id)
+            anchor = expected.get(unit_id)
+            if anchor is None:
+                issues[unit_id].add("orphan")
+                continue
+            if not _anchor_matches(stored_anchor, anchor):
+                issues[unit_id].add("anchor")
+            if row_id is None:
+                issues[unit_id].add("missing")
+                continue
+            original = resolve_anchor(anchor, raw, batch.parser_fp).decode("utf-8")
+            if body != original:
+                issues[unit_id].add("body")
+            if compact != normalize(original):
+                issues[unit_id].add("compact")
+
+        for unit_id in expected.keys() - seen:
+            issues[unit_id].add("missing")
+        # Unlinked FTS rows have no generation, so check ownership across all generations.
+        for row_id, in self._db.execute("""
+            SELECT f.rowid FROM lexical_fts AS f LEFT JOIN lexical_units AS u ON u.row_id = f.rowid
+            WHERE u.row_id IS NULL
+        """):
+            issues[("fts-row", row_id)].add("orphan")
+        return {key: frozenset(categories) for key, categories in issues.items()}
 
     def verify_and_publish(
         self,
