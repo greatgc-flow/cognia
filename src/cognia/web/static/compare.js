@@ -143,7 +143,9 @@
     const message = "Run " + next.job_id + " · " + next.state.replaceAll("_", " ");
     if (label.textContent !== message) label.textContent = message;
     if (changed && !jobId) {
-      loadResults(next.job_id);
+      if (!viewedRun?.fromHistory || viewedRun.id === next.job_id) {
+        loadResults(next.job_id, viewedRun?.fromHistory);
+      }
       loadHistory();
     }
   }
@@ -199,8 +201,8 @@
     }
   }
 
-  async function loadResults(id) {
-    const run = { id };
+  async function loadResults(id, fromHistory = false) {
+    const run = { id, fromHistory };
     viewedRun = run;
     viewedCase = undefined;
     byId("results").hidden = false;
@@ -371,7 +373,8 @@
     }
   });
   byId("history").addEventListener("change", (event) => {
-    if (event.target.value) loadResults(event.target.value);
+    if (event.target.value) loadResults(event.target.value, true);
+    else if (receipt) loadResults(receipt.job_id);
   });
   byId("feedback-form").addEventListener("submit", submitFeedback);
 

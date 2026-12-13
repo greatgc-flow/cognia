@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable
 from html import escape
 from pathlib import Path
-from typing import Annotated, Iterator
+from typing import Annotated, Iterator, ParamSpec, TypeVar
 
 from fastapi import FastAPI, Query, Request
 from fastapi import Path as ApiPath
@@ -324,13 +324,32 @@ def create_app(
     return app
 
 
-def _mount_compare(app: FastAPI, compare: CompareLive, page: Callable[[str], Response]) -> None:
-    def start(spec: dict) -> dict:
-        if spec["network_policy"] != "offline":
-            raise _compare_error("start", "OFFLINE")
-        return compare.start(spec)
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
 
-    app.include_router(build_compare_router(compare.preview, start, compare.status, compare.cancel))
+
+def _compare_call(
+    stage: str, callback: Callable[_Params, _Result], *args: _Params.args, **kwargs: _Params.kwargs,
+) -> _Result:
+    try:
+        return callback(*args, **kwargs)
+    except LookupError:
+        raise _compare_error(stage, "NOT_FOUND") from None
+    except ValueError as exc:
+        code = exc.args[0] if exc.args else None
+        if not isinstance(code, str) or code not in ERROR_CODES:
+            code = "BAD_REQUEST"
+        raise _compare_error(stage, code) from None
+
+
+def _mount_compare(app: FastAPI, compare: CompareLive, page: Callable[[str], Response]) -> None:
+    runner = compare.runner
+    app.include_router(build_compare_router(
+        compare.previews.lookup,
+        lambda spec: _compare_call("start", compare.start, spec),
+        lambda job_id: _compare_call("status", runner.status, job_id),
+        lambda job_id: _compare_call("cancel", runner.cancel, job_id),
+    ))
 
     @app.get("/compare")
     def compare_page():
@@ -340,41 +359,35 @@ def _mount_compare(app: FastAPI, compare: CompareLive, page: Callable[[str], Res
     def preview_html(body: _PreviewBody):
         if body.repo.kind != "dataset" or (body.seed is None) != (body.field_map is None):
             raise _compare_error("preview", "BAD_REQUEST")
-        try:
-            preview = compare.preview(body.model_dump(mode="json"))
-        except ValueError as exc:
-            code = exc.args[0] if exc.args else None
-            if isinstance(code, str) and code in ERROR_CODES:
-                raise _compare_error("preview", code) from None
-            raise
+        preview = _compare_call("preview", compare.previews.lookup, body.model_dump(mode="json"))
         rows = json.dumps(redact_json(preview)["rows"], indent=2, ensure_ascii=False)
         return HTMLResponse(f'<!doctype html><html lang="en"><meta charset="utf-8">'
                             f'<title>Dataset preview</title><pre>{escape(rows)}</pre></html>')
 
     @app.get("/api/compare/history")
     def history(job_id: Annotated[str | None, Query(min_length=1, max_length=200)] = None):
-        return _ok(compare.history(job_id))
+        return _ok(_compare_call("history", runner.history, job_id))
 
     @app.get("/api/compare/rankings/{job_id}")
     def rankings(job_id: _RunPath):
-        return _ok(compare.rankings(job_id))
+        return _ok(_compare_call("rankings", runner.rankings, job_id))
 
     @app.get("/api/compare/evidence/{job_id}")
     def evidence(job_id: _RunPath, case_id: Annotated[str, Query(min_length=1, max_length=1024)]):
-        raw = compare.evidence(job_id, case_id)
+        raw = _compare_call("evidence", runner.evidence, job_id, case_id)
         original_text = raw.get("text")
         safe = redact_json(raw)
         if safe.get("text") != original_text:
             safe.update(byte_start=None, byte_end=None)
-        return JSONResponse(safe)
+        return _ok(safe)
 
     @app.get("/api/compare/export/{job_id}")
     def export(job_id: _RunPath, format: ReportFormat = "jsonl"):
-        report = compare.export(job_id, format)
+        report = _compare_call("export", runner.export, job_id, format)
         return Response(report, media_type=_EXPORT_TYPES[format], headers={
             "Content-Disposition": f'attachment; filename="comparison.{format}"',
         })
 
     @app.post("/api/compare/feedback")
     def feedback(body: _FeedbackBody):
-        return _ok(compare.feedback(body.model_dump(mode="json")))
+        return _ok(_compare_call("feedback", compare.feedback, body.model_dump(mode="json")))
