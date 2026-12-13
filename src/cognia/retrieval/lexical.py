@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
 from typing import Literal, cast
@@ -34,6 +35,13 @@ def _expected_units(batch: SpanBatch, unit_ids: Mapping[int, str]) -> dict[str, 
             raise ValueError("An indexable span requires a C2 anchor.")
         units[unit_id] = span.anchor
     return units
+
+
+def _anchor_matches(stored: str, expected: Anchor) -> bool:
+    try:
+        return json.loads(stored) == expected
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
 
 
 def _match_expression(query: str) -> str | None:
@@ -134,7 +142,42 @@ class LexicalIndex:
         normalize: Callable[[str], str],
     ) -> dict[str, frozenset[ContentCorruption]]:
         """Report corruption categories by affected unit or unlinked FTS row."""
-        return {}
+        expected = _expected_units(batch, unit_ids)
+        issues: defaultdict[str, set[ContentCorruption]] = defaultdict(set)
+        seen: set[str] = set()
+        staged = self._db.execute("""
+            SELECT u.unit_id, u.anchor, f.rowid, f.body, f.compact
+            FROM lexical_units AS u LEFT JOIN lexical_fts AS f ON f.rowid = u.row_id
+            WHERE u.generation = ?
+        """, (generation,))
+        for unit_id, stored_anchor, row_id, body, compact in staged:
+            if unit_id in seen:
+                issues[unit_id].add("duplicate")
+            seen.add(unit_id)
+            anchor = expected.get(unit_id)
+            if anchor is None:
+                issues[unit_id].add("orphan")
+                continue
+            if not _anchor_matches(stored_anchor, anchor):
+                issues[unit_id].add("anchor")
+            if row_id is None:
+                issues[unit_id].add("missing")
+                continue
+            original = resolve_anchor(anchor, raw, batch.parser_fp).decode("utf-8")
+            if body != original:
+                issues[unit_id].add("body")
+            if compact != normalize(original):
+                issues[unit_id].add("compact")
+
+        for unit_id in expected.keys() - seen:
+            issues[unit_id].add("missing")
+        # Unlinked FTS rows have no generation, so check ownership across all generations.
+        for row_id, in self._db.execute("""
+            SELECT f.rowid FROM lexical_fts AS f LEFT JOIN lexical_units AS u ON u.row_id = f.rowid
+            WHERE u.row_id IS NULL
+        """):
+            issues[f"fts-row:{row_id}"].add("orphan")
+        return {key: frozenset(categories) for key, categories in issues.items()}
 
     def verify_and_publish(
         self,
