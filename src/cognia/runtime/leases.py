@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 
 from cognia.contracts.ports import Lease
 
@@ -31,7 +31,8 @@ class LeaseStore:
         self._monotonic = monotonic
         self._committed = committed
         self._jitter = jitter
-        self._owner = Lock()
+        self._owner = RLock()
+        self._transaction_active = False
 
         with closing(self._connect()) as conn:
             with conn:
@@ -46,7 +47,7 @@ class LeaseStore:
                     raise ValueError("Not a supported Cognia task database")
                 self._epoch = conn.execute(
                     "UPDATE owner SET epoch = epoch + 1 RETURNING epoch"
-                ).fetchone()[0]
+                ).fetchall()[0][0]
             conn.execute("PRAGMA journal_mode=WAL")
 
     def _connect(self) -> sqlite3.Connection:
@@ -82,14 +83,24 @@ class LeaseStore:
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         # Keep the owner lock through the caller's commit. The SQLite lock also
         # prevents a different process from changing the epoch during a guard.
-        with self._owner, closing(self._connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("SELECT epoch FROM owner").fetchone()[0] != self._epoch:
-                raise ValueError("STALE_FENCE")
-            yield conn
+        with self._owner:
+            if self._transaction_active:
+                raise ValueError("REENTRANT")
+            self._transaction_active = True
+            try:
+                with closing(self._connect()) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if conn.execute("SELECT epoch FROM owner").fetchone()[0] != self._epoch:
+                        raise ValueError("STALE_FENCE")
+                    yield conn
+            finally:
+                self._transaction_active = False
 
     def _now(self) -> tuple[float, float]:
-        return self._utc().timestamp(), self._monotonic()
+        utc = self._utc()
+        if utc.utcoffset() is None:
+            raise ValueError("NAIVE_CLOCK")
+        return utc.timestamp(), self._monotonic()
 
     def _passed(self, row: sqlite3.Row, field: str, utc: float, mono: float) -> bool:
         # Monotonic readings are meaningful only in the epoch that wrote them.
@@ -158,7 +169,7 @@ class LeaseStore:
                        until_utc = excluded.until_utc, until_mono = excluded.until_mono
                    RETURNING fence""",
                 (task, self._epoch, deadline_utc, deadline_mono, until_utc, until_mono),
-            ).fetchone()[0]
+            ).fetchall()[0][0]
             return self._lease(task, fence, until_utc, deadline_utc)
 
     def _check_available(self, row: sqlite3.Row, utc: float, mono: float) -> None:
@@ -197,11 +208,18 @@ class LeaseStore:
 
     @contextmanager
     def guard(self, lease: Lease) -> Iterator[None]:
+        """Hold the lease fence through a short writer commit.
+
+        A competing process blocked for the 30-second SQLite busy timeout
+        raises sqlite3.OperationalError. Store calls from the guard's thread
+        raise ValueError("REENTRANT").
+        """
         with self._transaction() as conn:
             self._check_lease(conn, lease, *self._now())
             yield
 
     def cancel(self, task: str) -> None:
+        """Revoke the task and persist a tombstone even if it was never claimed."""
         with self._transaction() as conn:
             row = self._row(conn, task)
             if self._committed(task) or (row is not None and row["state"] == "committed"):
@@ -220,6 +238,11 @@ class LeaseStore:
         )
 
     def recover(self) -> tuple[str, ...]:
+        """Return newly ready tasks after checking durable receipts.
+
+        The scheduler must call this at startup and periodically for expired
+        leases and retries whose backoff has elapsed.
+        """
         with self._transaction() as conn:
             utc, mono = self._now()
             rows = conn.execute(
