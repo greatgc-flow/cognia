@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 
+import pytest
+
 from cognia.retrieval import catalog, context
 
 
@@ -266,3 +268,124 @@ def test_context_empty_requirements():
     )
 
     assert result.gaps == ()
+
+
+@dataclass
+class _RevocablePolicy:
+    epoch: int = 1
+
+    def allows(self, ref: str) -> bool:
+        return self.epoch == 1
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_mfx16_revocation_during_fetch_discards_entire_context(strict):
+    policy = _RevocablePolicy()
+
+    class RevokingShard(_Shard):
+        def fetch(self, generation, partition, leaf):
+            policy.epoch += 1
+            return (
+                {"id": "packed", "members": (("rule", 1),)},
+                {"id": "omitted", "members": (("rule", 101),)},
+            )
+
+    reader = _reader(RevokingShard(), received=(("P1", "fts"),))
+    result = reader.build(
+        seed_leaves=("leaf-1",), policy=policy, strict=strict, max_leaves=2, max_tokens=100,
+    )
+
+    assert policy.epoch == 2
+    assert result == context.ContextResult(_PRIOR, "OK", ())
+
+
+def test_mfx18_packed_groups_isolate_adapter_and_prior_reads():
+    group = {"id": "original", "members": (("rule", 3),)}
+    reader = _reader(_Shard(groups={(_PRIOR, "P1", "leaf-1"): (group,)}))
+    first = _build(reader)
+    first.groups[0]["id"] = "edited"
+    second = _build(reader)
+    assert second.groups[0]["id"] == group["id"] == "original"
+    group["members"] = ()
+    assert second.groups[0]["members"] == (("rule", 3),)
+
+
+def test_x22_strict_expansion_is_equivalent_across_owner_permutations():
+    shard = _Shard(groups={
+        (_PRIOR, partition, leaf): ({"id": leaf, "members": ((leaf, 1),)},)
+        for partition, leaves in _OWNERS for leaf in leaves
+    })
+
+    def build(owners):
+        return _reader(shard, owners=owners).build(
+            seed_leaves=(), policy=_LEAF_POLICY, strict=True, max_leaves=2, max_tokens=1,
+        )
+
+    result = build(_OWNERS)
+    assert result == build(_OWNERS[::-1])
+    assert result.groups[0]["id"] == "leaf-1"
+    assert result.omitted_group_ids == ("leaf-2",)
+
+
+@pytest.mark.parametrize("change", ["root", "policy", "epoch", "depth", "reader", "unknown", "invalid"])
+def test_x23_invalid_cursor_rejected_before_lineage_access(change):
+    lineage = _Lineage({"root": ({"ref": "a"}, {"ref": "b"})})
+    reader = _reader(lineage=lineage)
+    policy = _RevocablePolicy()
+    cursor = reader.trace("root", policy=policy, max_nodes=1)["next_cursor"]
+    assert cursor
+    lineage.visits.clear()
+    if change == "reader":
+        reader = _reader(lineage=lineage)
+    elif change == "policy":
+        policy = _RevocablePolicy()
+    elif change == "epoch":
+        policy.epoch += 1
+    elif change == "unknown":
+        cursor = ("a" if cursor[0] != "a" else "b") + cursor[1:]
+    elif change == "invalid":
+        cursor = ""
+
+    with pytest.raises(ValueError, match="Invalid trace cursor"):
+        reader.trace(
+            "other" if change == "root" else "root", policy=policy, max_nodes=1,
+            cursor=cursor, max_depth=2 if change == "depth" else 8,
+        )
+    assert lineage.visits == []
+
+
+def test_mfx16_unfiltered_adapter_cannot_expose_or_expand_denied_refs():
+    class UnfilteredLineage(_Lineage):
+        def neighbors(self, ref, policy):
+            self.visits.append(ref)
+            return self.edges.get(ref, ())
+
+    lineage = UnfilteredLineage({
+        "root": ({"ref": "private"}, {"ref": "public"}),
+        "private": ({"ref": "indirect"},),
+    })
+    policy = _Policy(1, frozenset({"root", "public", "indirect"}))
+    page = _reader(lineage=lineage).trace("root", policy=policy, max_nodes=10)
+    assert page == {"refs": ("public",), "next_cursor": None, "depth_limited": False}
+    assert lineage.visits == ["root", "public"]
+
+
+def test_x23_candidate_lineage_changes_leave_prior_reads_and_cursor_pinned():
+    by_generation = {
+        _PRIOR: _Lineage({"root": ({"ref": "a"}, {"ref": "prior"})}),
+        _CANDIDATE: _Lineage({"root": ({"ref": "a"}, {"ref": "prior"})}),
+    }
+    prior = _reader(generation=_PRIOR, lineage=by_generation[_PRIOR])
+    candidate = _reader(generation=_CANDIDATE, lineage=by_generation[_CANDIDATE])
+    policy = _Policy(1, frozenset({"root", "a", "prior", "candidate"}))
+    before = prior.trace("root", policy=policy, max_nodes=10)
+    first = prior.trace("root", policy=policy, max_nodes=1)
+    assert first["refs"] == ("a",) and first["next_cursor"]
+
+    by_generation[_CANDIDATE].edges["root"] = ({"ref": "a"}, {"ref": "candidate"})
+    assert candidate.trace("root", policy=policy, max_nodes=10)["refs"] == ("a", "candidate")
+    resumed = prior.trace("root", policy=policy, max_nodes=10, cursor=first["next_cursor"])
+    assert resumed["refs"] == ("prior",)
+    assert resumed["next_cursor"] is None
+    assert prior.trace("root", policy=policy, max_nodes=10) == before
+    assert before["refs"] == ("a", "prior")

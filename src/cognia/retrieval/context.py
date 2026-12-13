@@ -96,9 +96,21 @@ class ContextReader:
         max_leaves: int,
         max_tokens: int,
     ) -> ContextResult:
-        """Read eligible shards within the leaf budget and pack whole groups."""
+        """Read eligible shards within the leaf budget and pack whole groups.
+
+        Like trace(), discard the entire result if the policy epoch changes.
+        Return the pinned generation with OK and no groups, gaps or omissions,
+        just as when no leaves are authorized.
+        """
         if max_leaves < 0 or max_tokens < 0:
             raise ValueError("Context budgets must be nonnegative")
+
+        epoch = policy.epoch
+
+        def publish(result: ContextResult) -> ContextResult:
+            if policy.epoch != epoch:
+                return ContextResult(self._pin.generation, "OK", ())
+            return result
 
         eligible = {
             leaf: partition
@@ -107,7 +119,7 @@ class ContextReader:
         }
         route = dict.fromkeys(leaf for leaf in seed_leaves if leaf in eligible)
         if strict:
-            route.update(dict.fromkeys(eligible))
+            route.update(dict.fromkeys(sorted(eligible)))
         selected = tuple(route)[:max_leaves]
         eligible_partitions = set(eligible.values())
         catalog_gaps = tuple(gap for gap in self._pin.gaps if gap[0] in eligible_partitions)
@@ -121,7 +133,9 @@ class ContextReader:
             if partition in missing_receipts:
                 continue
             try:
-                groups = tuple(self._fetch(self._pin.generation, partition, leaf))
+                groups = tuple(
+                    group.copy() for group in self._fetch(self._pin.generation, partition, leaf)
+                )
             except TimeoutError:
                 missing.add(partition)
             else:
@@ -131,7 +145,9 @@ class ContextReader:
         uncovered_placements = {gap for gap in catalog_gaps if gap[0] not in missing}
         gaps = tuple(sorted(coverage_gaps | uncovered_placements, key=lambda gap: (gap[0], gap[1] or "")))
         if strict and gaps:
-            return ContextResult(self._pin.generation, "FAILED", gaps, error_code="INCOMPLETE_COVERAGE")
+            return publish(ContextResult(
+                self._pin.generation, "FAILED", gaps, error_code="INCOMPLETE_COVERAGE",
+            ))
 
         packed: list[ContextGroup] = []
         omitted: list[str] = []
@@ -146,10 +162,10 @@ class ContextReader:
                 continue
             packed.append(group)
             used_tokens += group_tokens
-        return ContextResult(
+        return publish(ContextResult(
             self._pin.generation, "PARTIAL" if gaps else "OK", gaps,
             tuple(packed), used_tokens, tuple(omitted),
-        )
+        ))
 
     def trace(
         self,
