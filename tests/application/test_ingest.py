@@ -136,8 +136,32 @@ def test_ingest_rejects_redirected_root_before_resolution(
         capture(link, "source.txt", "redirected")
 
 
+def assert_guard_rejects(guard: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = guard.parent / "source.txt"
+    source.write_bytes(RAW)
+    assert source.is_file()
+    probes: list[Path] = []
+    lstat = Path.lstat
+
+    def checked_lstat(path: Path):
+        if path == source:
+            pytest.fail("Source probed before authorization")
+        probes.append(path)
+        return lstat(path)
+
+    # The public error deliberately hides which managed path failed.
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", checked_lstat)
+        with pytest.raises(NotFound, match=r"^Source not found\.$"):
+            capture(guard.parent, source.name, "guard")
+    assert guard in probes
+    assert source.read_bytes() == RAW
+
+
 @pytest.mark.parametrize("case", ["missing", "empty", "oversized", "linked", "directory"])
-def test_ingest_rejects_invalid_marker(root: Path, case: str, no_source_or_store: None) -> None:
+def test_ingest_rejects_invalid_marker(
+    root: Path, case: str, no_source_or_store: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     directory = root / "candidate"
     directory.mkdir()
     marker = directory / ".cognia-root"
@@ -147,30 +171,34 @@ def test_ingest_rejects_invalid_marker(root: Path, case: str, no_source_or_store
         marker.mkdir()
     elif case != "missing":
         marker.write_bytes(b"" if case == "empty" else b"x" * 4097)
-    with pytest.raises(NotFound):
-        capture(directory, "source.txt", "marker")
+    assert_guard_rejects(marker, monkeypatch)
 
 
 @pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
-@pytest.mark.parametrize("variant", ["direct", "case", "hardlink", "unsafe-store", "redirect"])
+def test_ingest_rejects_unsafe_store_before_source_probe(
+    root: Path, suffix: str, no_source_or_store: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = root / ("capture.sqlite" + suffix)
+    state.mkdir()
+    assert_guard_rejects(state, monkeypatch)
+
+
+@pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
+@pytest.mark.parametrize("variant", ["direct", "case", "hardlink", "redirect"])
 def test_ingest_excludes_capture_state_before_read(
     root: Path, suffix: str, variant: str, no_source_or_store: None,
 ) -> None:
     state = root / ("capture.sqlite" + suffix)
     name = state.name
-    if variant == "unsafe-store":
-        state.mkdir()
-        name = "source.txt"
-    else:
-        state.write_bytes(b"synthetic state")
-        if variant == "case":
-            name = name.upper()
-        elif variant == "hardlink":
-            name = "alias.txt"
-            (root / name).hardlink_to(state)
-        elif variant == "redirect":
-            redirect_directory(root / "alias", root)
-            name = "alias/" + name
+    state.write_bytes(b"synthetic state")
+    if variant == "case":
+        name = name.upper()
+    elif variant == "hardlink":
+        name = "alias.txt"
+        (root / name).hardlink_to(state)
+    elif variant == "redirect":
+        redirect_directory(root / "alias", root)
+        name = "alias/" + name
     with pytest.raises(NotFound):
         capture(root, name, "reserved")
 
@@ -204,6 +232,10 @@ if not Path(cognia.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve(
 from cognia.application import ingest
 from cognia.contracts.ports import AuthorityContext
 
+if sys.argv[2:] == ['withhold-ready']:
+    print('STARTED', file=sys.stderr, flush=True)
+    sys.stdin.buffer.read(1)
+    raise RuntimeError('Unexpected input during timeout test')
 print('READY', file=sys.stderr, flush=True)
 request = json.load(sys.stdin)
 context = request['context']
@@ -218,7 +250,7 @@ if receipt.result['status'] != 'OK':
 """
 
 
-def wait_for_ready(child: subprocess.Popen[bytes], timeout: float) -> None:
+def wait_for_ready(child: subprocess.Popen[bytes], timeout: float, expected: bytes = b"READY") -> None:
     stderr = child.stderr
     assert stderr is not None
     lines: list[bytes] = []
@@ -232,7 +264,7 @@ def wait_for_ready(child: subprocess.Popen[bytes], timeout: float) -> None:
         reader.join(timeout)
         if reader.is_alive():
             raise subprocess.TimeoutExpired(child.args, timeout)
-        if not lines or lines[0].strip() != b"READY":
+        if not lines or lines[0].strip() != expected:
             raise RuntimeError(f"Capture child did not acknowledge startup: {lines!r}")
     except BaseException:
         child.kill()
@@ -241,15 +273,22 @@ def wait_for_ready(child: subprocess.Popen[bytes], timeout: float) -> None:
         raise
 
 
+def capture_child(*args: str) -> subprocess.Popen[bytes]:
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+    env["PYTHONPATH"] = str(WORKTREE_SRC)
+    return subprocess.Popen(
+        [INTERPRETER, "-B", "-c", _CAPTURE_CHILD, str(WORKTREE_SRC), *args],
+        env=env, stdin=subprocess.PIPE, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, shell=False,
+    )
+
+
 def test_mfx14_startup_timeout_reaps_child() -> None:
-    with subprocess.Popen(
-        [INTERPRETER, "-B", "-c", "import time; time.sleep(10)"],
-        stdin=subprocess.PIPE, stderr=subprocess.PIPE, shell=False,
-    ) as child:
+    with capture_child("withhold-ready") as child:
         try:
+            wait_for_ready(child, timeout=20, expected=b"STARTED")
             with pytest.raises(subprocess.TimeoutExpired):
                 wait_for_ready(child, timeout=0.1)
-            assert child.poll() is not None
+            assert child.returncode is not None
         finally:
             if child.poll() is None:
                 child.kill()
@@ -263,18 +302,13 @@ def test_mfx14_capture(root: Path) -> None:  # X03, X21, supporting capture repl
         "context": vars(CTX), "root": str(root), "root_id": ROOT_ID,
         "path": "source.txt", "key": "replay",
     }).encode()
-    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
-    env["PYTHONPATH"] = str(WORKTREE_SRC)
-    with subprocess.Popen(
-        [INTERPRETER, "-B", "-c", _CAPTURE_CHILD, str(WORKTREE_SRC)],
-        env=env, stdin=subprocess.PIPE, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, shell=False,
-    ) as child:
+    with capture_child() as child:
         wait_for_ready(child, timeout=20)
         try:
             _, stderr = child.communicate(request, timeout=20)
         except subprocess.TimeoutExpired:
             child.kill()
-            child.communicate()
+            child.communicate(timeout=5)
             raise
         if child.returncode != 0:
             raise RuntimeError(f"Capture child exited with {child.returncode}: {stderr!r}")
@@ -517,6 +551,7 @@ def test_mfx32_ingest(projection: Projection) -> None:  # X31
     parent_dispatches = [dispatcher.dispatch_next() for _ in parents]
     group = receipt_root / sha256(task.id.encode()).hexdigest()
     swaps = []
+    publication_calls = 0
 
     def completed(item: TaskSpec) -> bool:
         directory = receipt_root / sha256(item.id.encode()).hexdigest()
@@ -535,6 +570,8 @@ def test_mfx32_ingest(projection: Projection) -> None:  # X31
         return ranges
 
     def publish():
+        nonlocal publication_calls
+        publication_calls += 1
         result = ingest.publish_captured_evidence(
             CTX, event, batch.source, store=store, publisher=projection.publisher,
             lease=projection.leases.claim(event.target, DEADLINE), parser_fp=PARSER,
@@ -558,7 +595,16 @@ def test_mfx32_ingest(projection: Projection) -> None:  # X31
     after = (len(list(group.glob("*.batch"))), (group / "complete").is_file())
 
     assert (parent_dispatches, before, after, attempts) == (["a", "b", "c"], (2, False), (3, True), [0, 1, 2, 1])
+    # Keep the successful child receipts intact while withholding one parent completion.
+    assert all(completed(item) for item in (*parents, task))
+    pointer = projection.publisher.current(CTX)
+    blocked = ingest.publish_after_join(
+        (*parents, task), completed=lambda item: item.id != "b" and completed(item), publish=publish,
+    )
+    assert blocked is None
+    assert (publication_calls, projection.publisher.current(CTX)) == (0, pointer)
     result = attempt_publication()
+    assert publication_calls == 1
     assert result is not None and result.swapped
     generation = projection.publisher.current(CTX)
     assert swaps == [generation] == [result.generation]
