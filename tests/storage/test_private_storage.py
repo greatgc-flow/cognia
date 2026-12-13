@@ -12,6 +12,53 @@ from cognia.contracts.ports import NotFound
 from cognia.storage import publish
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_m2_publication_fixture_uses_authorized_root(tmp_path, monkeypatch, request, override):
+    expected = Path(__file__).resolve().parents[2] / ".tmp-private"
+    if override:
+        expected = tmp_path / "override"
+        monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(expected))
+    else:
+        monkeypatch.delenv("COGNIA_TEST_PRIVATE_ROOT", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "profile")
+    checked = []
+
+    def stop_before_write(path, *, ancestor=False, **kwargs):
+        if path in expected.parents and path != expected.parent:
+            return True
+        checked.append(path)
+        return False
+
+    monkeypatch.setattr(publish, "_private", stop_before_write)
+    with pytest.raises(pytest.skip.Exception, match="private fixture root"):
+        request.getfixturevalue("publication_root")
+    assert checked == [expected.parent]
+    assert not (tmp_path / "profile").exists()
+
+
+def test_m2_fixture_preserves_override_and_siblings(tmp_path, monkeypatch, request):
+    base = tmp_path / "override"
+    sibling = base / "existing"
+    sibling.mkdir(parents=True)
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(base))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "profile")
+
+    def private(path, *, ancestor=False, **kwargs):
+        return ancestor or path.is_relative_to(base)
+
+    monkeypatch.setattr(publish, "_private", private)
+
+    def verify_cleanup():
+        assert list(base.iterdir()) == [sibling]
+
+    request.addfinalizer(verify_cleanup)
+    try:
+        root = request.getfixturevalue("publication_root")
+    except pytest.skip.Exception:
+        pytest.fail("Qualified override rejected")
+    assert root.is_dir() and root.parent.parent == base
+
+
 @pytest.mark.parametrize("entry", [
     "ancestor", "root", "publication.sqlite", "publication.sqlite-journal",
     "publication.sqlite-wal", "publication.sqlite-shm", "unknown",
