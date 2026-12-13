@@ -143,7 +143,7 @@
     const message = "Run " + next.job_id + " · " + next.state.replaceAll("_", " ");
     if (label.textContent !== message) label.textContent = message;
     if (changed && !jobId) {
-      if (!viewedRun?.fromHistory || viewedRun.id === next.job_id) {
+      if (!viewedRun?.fromHistory) {
         loadResults(next.job_id, viewedRun?.fromHistory);
       }
       loadHistory();
