@@ -7,7 +7,7 @@ from hashlib import sha256
 
 
 _Step = tuple[int, str, tuple[str, ...]]
-_TRANSACTION_CONTROL = frozenset({"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"})
+_TRANSACTION_CONTROL = frozenset({sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT})
 
 # The W1-A inline schema is the version-zero baseline.
 MIGRATIONS: tuple[_Step, ...] = ()
@@ -34,6 +34,29 @@ def _pending_steps(conn: sqlite3.Connection, steps: Sequence[_Step]) -> Sequence
     return steps[len(applied):]
 
 
+def _execute_step_statement(conn: sqlite3.Connection, statement: str) -> None:
+    """Run one registered statement; SQLite denies transaction control at prepare time."""
+    denied: list[int] = []
+
+    def authorize(action: int, *_: object) -> int:
+        if action in _TRANSACTION_CONTROL:
+            denied.append(action)
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(authorize)
+    try:
+        conn.execute(statement)
+    except sqlite3.DatabaseError:
+        if denied:
+            raise ValueError("NON_ATOMIC") from None
+        raise
+    finally:
+        conn.set_authorizer(None)
+    if not conn.in_transaction:
+        raise ValueError("NON_ATOMIC")
+
+
 def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
     """Apply pending steps atomically on an idle connection and return the version.
 
@@ -54,19 +77,9 @@ def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
             "CREATE TABLE IF NOT EXISTS schema_migration "
             "(version INTEGER PRIMARY KEY, digest TEXT NOT NULL)"
         )
-        pending = _pending_steps(conn, steps)
-        if any(
-            statement.split(None, 1)[0].upper().rstrip(";") in _TRANSACTION_CONTROL
-            for _, _, statements in pending
-            for statement in statements
-            if statement.strip()
-        ):
-            raise ValueError("NON_ATOMIC")
-        for version, digest, statements in pending:
+        for version, digest, statements in _pending_steps(conn, steps):
             for statement in statements:
-                conn.execute(statement)
-                if not conn.in_transaction:
-                    raise ValueError("NON_ATOMIC")
+                _execute_step_statement(conn, statement)
             conn.execute(
                 "INSERT INTO schema_migration (version, digest) VALUES (?, ?)",
                 (version, digest),
