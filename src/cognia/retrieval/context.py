@@ -54,14 +54,17 @@ class _TraceState:
     max_depth: int
     # A parent may have unscanned edges when the page reaches its budget.
     frontier: tuple[tuple[str, int, int], ...]
-    seen: frozenset[str]
+    # First discovery emits the ref. A shorter path can reopen its subtree.
+    best_depth: dict[str, int]
 
 
 class ContextReader:
     """Read a single F3 catalog generation through shard and lineage adapters.
 
     The shard supplies already authorized groups for each requested leaf.
-    Bind the lineage adapter to the same generation with stable edge ordering.
+    The lineage adapter supplies an indexed sequence of authorized edges
+    in stable order for the pinned generation and policy epoch. Offsets and
+    edge budgets apply to this view, so denied edges cannot affect paging.
     Trace cursors are local to this reader, root, policy instance, and epoch.
     """
 
@@ -71,7 +74,7 @@ class ContextReader:
         pin: CatalogVerification,
         required: Iterable[tuple[str, str]],
         fetch: Callable[[str, str, str], Iterable[ContextGroup]],
-        neighbors: Callable[[str], Sequence[TraceEdge]],
+        neighbors: Callable[[str, Policy], Sequence[TraceEdge]],
     ) -> None:
         self._pin = pin
         self._required_partitions = frozenset(partition for partition, _ in required)
@@ -163,7 +166,7 @@ class ContextReader:
             raise ValueError("Trace budgets must be positive")
         epoch = policy.epoch
         if cursor is None:
-            state = _TraceState(root, policy, epoch, max_depth, ((root, 0, 0),), frozenset({root}))
+            state = _TraceState(root, policy, epoch, max_depth, ((root, 0, 0),), {root: 0})
         else:
             with self._cursor_lock:
                 state = self._cursors.get(cursor)
@@ -172,11 +175,12 @@ class ContextReader:
                 or state.epoch != epoch or state.max_depth != max_depth
             ):
                 raise ValueError("Invalid trace cursor")
+        empty: TracePage = {"refs": (), "next_cursor": None, "depth_limited": False}
         if not policy.allows(root):
-            return {"refs": (), "next_cursor": None, "depth_limited": False}
+            return empty
 
         frontier = list(state.frontier)
-        seen = set(state.seen)
+        best_depth = state.best_depth.copy()
         refs: list[str] = []
         loaded: dict[str, Sequence[TraceEdge]] = {}
         scanned = 0
@@ -189,17 +193,21 @@ class ContextReader:
                 if len(loaded) == max_nodes:
                     frontier.append((parent, depth, offset))
                     break
-                loaded[parent] = self._neighbors(parent)
+                loaded[parent] = self._neighbors(parent, policy)
             edges = loaded[parent]
             child = None
             while offset < len(edges) and scanned < max_edges:
                 ref = edges[offset]["ref"]
                 scanned += 1
                 offset += 1
-                if ref in seen or not policy.allows(ref):
+                previous = best_depth.get(ref)
+                if previous is not None and previous <= depth + 1:
                     continue
-                seen.add(ref)
-                refs.append(ref)
+                if not policy.allows(ref):
+                    continue
+                best_depth[ref] = depth + 1
+                if previous is None:
+                    refs.append(ref)
                 child = ref
                 break
             if offset < len(edges):
@@ -211,8 +219,11 @@ class ContextReader:
                     depth_limited = True
 
         if policy.epoch != epoch or not policy.allows(root):
-            return {"refs": (), "next_cursor": None, "depth_limited": False}
+            return empty
         visible = tuple(ref for ref in refs if policy.allows(ref))
+        # Even the final visibility checks may have crossed an epoch boundary.
+        if policy.epoch != epoch:
+            return empty
         next_cursor = None
         if frontier:
             next_cursor = token_urlsafe(24)
@@ -220,6 +231,6 @@ class ContextReader:
                 if len(self._cursors) == _MAX_TRACE_CURSORS:
                     self._cursors.pop(next(iter(self._cursors)))
                 self._cursors[next_cursor] = _TraceState(
-                    root, policy, epoch, max_depth, tuple(frontier), frozenset(seen),
+                    root, policy, epoch, max_depth, tuple(frontier), best_depth,
                 )
         return {"refs": visible, "next_cursor": next_cursor, "depth_limited": depth_limited}

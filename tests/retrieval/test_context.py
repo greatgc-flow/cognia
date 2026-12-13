@@ -41,9 +41,9 @@ class _Lineage:
     edges: dict
     visits: list[str] = field(default_factory=list)
 
-    def neighbors(self, ref: str) -> tuple:
+    def neighbors(self, ref: str, policy: context.Policy) -> tuple:
         self.visits.append(ref)
-        return self.edges.get(ref, ())
+        return tuple(edge for edge in self.edges.get(ref, ()) if policy.allows(edge["ref"]))
 
 
 def _reader(
@@ -157,6 +157,59 @@ def test_mfx16_trace():
     assert (set(visible["refs"]), filtered, filtered["refs"]) == (
         {"public-source", "restricted-source"}, control, ("public-source",),
     )
+
+
+def test_mfx16_denied_edges_at_limit_match_empty_page():
+    policy = _Policy(1, frozenset({"root"}))
+    hidden = _Lineage({"root": ({"ref": "private-1"}, {"ref": "private-2"})})
+    control = _reader().trace("root", policy=policy, max_nodes=2, max_edges=1)
+
+    page = _reader(lineage=hidden).trace("root", policy=policy, max_nodes=2, max_edges=1)
+
+    assert page == control == {"refs": (), "next_cursor": None, "depth_limited": False}
+
+
+def test_mfx16_epoch_change_during_final_filter_discards_entire_page():
+    class ChangingPolicy:
+        epoch = 1
+        saw_first = False
+        final_filter = False
+
+        def allows(self, ref: str) -> bool:
+            if ref == "root" and self.saw_first:
+                self.final_filter = True
+            elif ref == "first":
+                self.saw_first = True
+                if self.final_filter:
+                    self.epoch += 1
+            return True
+
+    policy = ChangingPolicy()
+    lineage = _Lineage({"root": ({"ref": "first"}, {"ref": "second"})})
+    page = _reader(lineage=lineage).trace("root", policy=policy, max_nodes=1, max_depth=1)
+
+    assert policy.epoch == 2
+    assert page == {"refs": (), "next_cursor": None, "depth_limited": False}
+
+
+def test_x23_shorter_path_reaches_y_across_pages():
+    lineage = _Lineage({
+        "root": ({"ref": "A"}, {"ref": "X"}),
+        "A": ({"ref": "X"},),
+        "X": ({"ref": "Y"},),
+    })
+    reader = _reader(lineage=lineage)
+    policy = _Policy(1, frozenset({"root", "A", "X", "Y"}))
+    cursor = None
+    refs = []
+    for _ in range(6):
+        page = reader.trace("root", policy=policy, max_nodes=1, max_depth=2, cursor=cursor)
+        refs.extend(page["refs"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    assert (sorted(refs), cursor) == (["A", "X", "Y"], None)
 
 
 def test_context_catalog_lookup():
