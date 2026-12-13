@@ -298,6 +298,7 @@ def test_publish_poison(lab: Lab) -> None:
 
 def test_publish_migration_preserves_v4_state(lab: Lab) -> None:
     with closing(sqlite3.connect(lab.root / "publication.sqlite", isolation_level=None)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
         migrate(conn, MIGRATIONS[:4])
         conn.execute("INSERT INTO namespace_policy VALUES (?, ?)", (CTX.namespace, CTX.policy_epoch))
         before = conn.execute("SELECT version, digest FROM schema_migration ORDER BY version").fetchall()
@@ -425,3 +426,38 @@ def test_publish_write_refuses_replaced_directory(lab: Lab, tmp_path: Path, monk
             unlink(path)
 
     assert (len(replaced), list(outside.iterdir())) == (1, [])
+
+
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+def test_publish_rejects_sidecar_link_installed_after_validation(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str,
+) -> None:
+    outside = tmp_path / "outside-db-file"
+    outside.write_bytes(b"untouched")
+    probe = tmp_path / "hard-link-probe"
+    try:
+        os.link(outside, probe)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Hard links unavailable on this OS/account: {exc}")
+    probe.unlink()
+
+    connect = sqlite3.connect
+    installed = []
+
+    def install_after_check(database, *args, **kwargs):
+        if not installed and (database == ":memory:" or "lexical.sqlite?" in str(database)):
+            for generation in (lab.root / "projections").glob("*"):
+                path = generation / f"lexical.sqlite{suffix}"
+                os.link(outside, path)
+                installed.append(path)
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", install_after_check)
+    event, evidence = inputs(1)
+    refused = False
+    try:
+        lab.open().stage(CTX, event, evidence)
+    except NotFound:
+        refused = True
+
+    assert (len(installed), refused, outside.read_bytes()) == (1, True, b"untouched")
