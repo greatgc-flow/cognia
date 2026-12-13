@@ -12,6 +12,11 @@ REVIEWER = "reviewer"
 FAKE_SIGNATURE = b"fixture-signature"
 PARENTS = {"A": None, "B": "A"}
 
+
+class TimestampText(str):
+    pass
+
+
 BASE_VECTOR = (
     b'{"author_id":"author","changes":[{"op":"UPDATE","payload_digest":"'
     + b"a" * 64
@@ -220,6 +225,8 @@ def test_review_naive_now():
     "2026-12-13T03:01:00+00:00",
     "2026-02-30T03:01:00Z",
     "2026-12-13T03:01:00Z\n",
+    pytest.param("2026-12-13T24:00:00Z", id="hour-24"),
+    pytest.param(TimestampText("2026-12-13T03:00:00Z"), id="str-subclass"),
 ])
 def test_review_noncanonical_expiry(expires_at: str):
     with pytest.raises(ValueError) as exc:
@@ -294,6 +301,58 @@ def test_review_noncanonical_payload(invalid: object):
     with pytest.raises(ValueError) as exc:
         _validate(change, _approval())
     assert exc.value.args[0] == "NONCANONICAL"
+
+
+@pytest.mark.parametrize("invalid", [
+    pytest.param({"text": "\ud800"}, id="value"),
+    pytest.param({"\ud800": "text"}, id="key"),
+])
+def test_review_lone_surrogate(invalid: dict[str, str]):
+    change = {**_change(), "changes": [invalid]}
+    with pytest.raises(ValueError) as exc:
+        _validate(change, _approval())
+    assert exc.value.args[0] == "NONCANONICAL"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    pytest.param("changes", "x", id="changes-string"),
+    pytest.param("expected_revisions", {"K1": -1}, id="negative-revision"),
+    pytest.param("expected_revisions", {"K1": True}, id="boolean-revision"),
+    pytest.param("namespace", "", id="empty-namespace"),
+])
+def test_review_noncanonical_change_shape(field: str, value: object):
+    change = {**_change(), field: value}
+    with pytest.raises(ValueError) as exc:
+        _validate(change, _approval())
+    assert exc.value.args[0] == "NONCANONICAL"
+
+
+@pytest.mark.parametrize(("field", "code"), [
+    ("policy_epoch", "NONCANONICAL"),
+    ("decision", "NOT_APPROVED"),
+])
+def test_review_missing_approval_field(field: str, code: str):
+    approval = _approval()
+    verify = _verifier(approval)
+    del approval[field]
+    with pytest.raises(ValueError) as exc:
+        _validate(_change(), approval, verify=verify)
+    assert exc.value.args[0] == code
+
+
+def test_review_text_signature():
+    approval = {**_approval(), "signature": FAKE_SIGNATURE.decode("ascii")}
+    with pytest.raises(ValueError) as exc:
+        _validate(_change(), approval)
+    assert exc.value.args[0] == "INVALID_SIGNATURE"
+
+
+def test_review_missing_author():
+    change = _change()
+    del change["author_id"]
+    with pytest.raises(ValueError) as exc:
+        _validate(change, _approval())
+    assert exc.value.args[0] == "APPROVAL_MISMATCH"
 
 
 def test_review_truthy_verifier():
