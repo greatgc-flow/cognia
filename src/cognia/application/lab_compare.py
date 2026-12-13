@@ -10,16 +10,15 @@ from threading import Lock
 from typing import Literal, TypedDict
 from uuid import uuid4
 
-from pydantic import ValidationError
-
 from cognia.application import reports
 from cognia.contracts.lab import (
-    ArtifactRegistry, CancelToken, CaseResult, Engine, ErrorInfo, Frozen, InstalledArtifact,
+    ArtifactRegistry, CancelToken, CaseResult, Engine, ErrorInfo, InstalledArtifact,
     JobKind, JobReceipt, JobState, JobStore, LabError, LoadedModel, ModelProfile, PinnedRepo,
     PlannedFile, ResourceRequest, RunSpec, SampleManifest, canonical_digest,
 )
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.artifacts.store import BlobStore
+from cognia.lab.experiments.manifest import manifest_bytes, read_manifest
 from cognia.lab.experiments.runner import ExperimentRunner
 from cognia.lab.experiments.spec import freeze_run
 from cognia.runtime.jobs import SQLiteJobStore
@@ -139,7 +138,7 @@ class LabCompare:
             raise _error("OFFLINE", "compare", "The smoke suite requires --offline.")
         source = self._manifest_path(manifest)
         target = self._manifest_path(export_manifest)
-        supplied = _read_manifest(source) if source is not None else None
+        supplied = read_manifest(source) if source is not None else None
         if not fake:
             raise _error("UNPINNED", "compare", "The live smoke suite has no approved local pins.")
         spec, pins, profile, limits = _fake_smoke(task, self._store.root)
@@ -149,8 +148,11 @@ class LabCompare:
         if supplied is not None and supplied != frozen:
             raise _error("INTEGRITY_FAILED", "manifest", "The manifest differs from the resolved smoke pins.")
         digest = sha256(frozen).hexdigest()
-        if target is not None and target.exists():
-            raise _error("CONFLICT", "manifest", "The manifest export already exists.")
+        if target is not None:
+            if target.exists():
+                raise _error("CONFLICT", "manifest", "The manifest export already exists.")
+            if not target.parent.is_dir():
+                raise _error("BAD_REQUEST", "manifest", "The manifest export parent must be an existing directory.")
         receipt = self._compare(
             spec, pins, profiles, _evaluate_smoke, f"{digest}:{uuid4().hex}", ResourceRequest(),
             manifest_digest=digest,
@@ -184,7 +186,7 @@ def _smoke_manifest(
 ) -> bytes:
     dataset = spec.dataset
     _, model, artifact = profile
-    return _canonical({
+    return manifest_bytes({
         "manifest_version": 1,
         "spec_digest": request["spec_digest"],
         "pins_digest": request["pins_digest"],
@@ -201,54 +203,6 @@ def _smoke_manifest(
         "device": pins["device"],
         "limits": limits,
     })
-
-
-# TODO: use Q4's shared manifest parser when it lands.
-class _ManifestDataset(Frozen):
-    id: str
-    config: str
-    split: str
-    sample_digest: str
-
-
-class _ManifestProfile(Frozen):
-    profile_id: str
-    asset_sha256: str
-    revision: str
-
-
-class _Manifest(Frozen):
-    manifest_version: Literal[1]
-    spec_digest: str
-    pins_digest: str
-    dataset: _ManifestDataset
-    cases: list[str]
-    profiles: list[_ManifestProfile]
-    evaluator: str
-    device: str
-    limits: dict[str, int]
-
-
-def _canonical(value: object) -> bytes:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
-    ).encode("utf-8")
-
-
-def _read_manifest(path: Path) -> bytes:
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        raise _error("NOT_FOUND", "manifest", "The manifest was not found.") from None
-    except OSError:
-        raise _error("BAD_REQUEST", "manifest", "The manifest could not be read.") from None
-    try:
-        manifest = _Manifest.model_validate_json(raw, strict=True)
-        if _canonical(manifest.model_dump(mode="json")) == raw:
-            return raw
-    except (ValidationError, ValueError):
-        pass
-    raise _error("BAD_REQUEST", "manifest", "The manifest must be canonical JSON with the frozen fields.")
 
 
 def _write_manifest(path: Path, data: bytes) -> None:
@@ -301,7 +255,7 @@ def _fake_smoke(
     pins = {
         "revision": revision, "tokenizer": "smoke-v1", "pooling": "none", "prefix": "",
         "chunk": "whole-case", "prompt": spec.prompt_version, "evaluator": spec.evaluator,
-        "code": "smoke-v1", "device": "cpu", "limits": _canonical(limits).decode("utf-8"),
+        "code": "smoke-v1", "device": "cpu", "limits": json.dumps(limits, sort_keys=True, separators=(",", ":")),
     }
     return spec, pins, (_SmokeEngine(), profile, artifact), limits
 

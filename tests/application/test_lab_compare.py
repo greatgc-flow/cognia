@@ -11,6 +11,7 @@ from cognia.contracts.lab import (
     CaseResult,
     Engine,
     InstalledArtifact,
+    LabError,
     LoadedModel,
     ModelProfile,
     PinnedRepo,
@@ -155,3 +156,17 @@ def test_ui21_model(lab_dependencies):
         first.job_id != changed.job_id,
         jobs.request(first.job_id)["pins_digest"] != jobs.request(changed.job_id)["pins_digest"],
     ) == (True, True)
+
+
+def test_ui22_rejects_missing_export_parent_before_submitting(lab_dependencies):
+    from cognia.application.lab_compare import LabCompare
+
+    _, registry, runner, root = lab_dependencies
+    jobs = Mock()
+    lab = LabCompare(jobs=jobs, registry=registry, runner=runner, data_root=root)
+
+    with pytest.raises(LabError) as error:
+        lab.smoke(task="retrieval", offline=True, fake=True, manifest=None,
+                  export_manifest=root / "missing" / "smoke.json")
+
+    assert (error.value.info.code, jobs.submit.call_count) == ("BAD_REQUEST", 0)
