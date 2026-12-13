@@ -246,6 +246,14 @@ class EvidenceWorkflow:
         result = publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
         if not result.missing or result.orphans or not result.lexical_schema_valid:
             return result
+        # Inventory failures return before the publisher reaches its CAS guard.
+        try:
+            with self.leases.guard(lease):
+                pass
+        except ValueError as exc:
+            if str(exc) in {"STALE_FENCE", "COMMITTED", "DEADLINE"}:
+                return result
+            raise
         publisher.repair(ctx, event, evidence, only=result.missing, lease=claim("repair"))
         return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
 
