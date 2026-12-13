@@ -6,7 +6,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from queue import Empty, Queue
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 from time import monotonic
 
 import pytest
@@ -96,13 +96,31 @@ def _enqueue(
     )
 
 
-def test_mfx32_join(tmp_path):
+def _receipts(tmp_path) -> tuple[list[bytes], int]:
+    directory = tmp_path / "receipts"
+    batches = sorted(path.read_bytes() for path in directory.glob("*/*.batch"))
+    return batches, len(list(directory.glob("*/complete")))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError("batch stalled"),
+        RuntimeError("handler failed"),
+        KeyError("handler lookup failed"),
+        ValueError("COMMITTED"),
+        ValueError("STALE_FENCE"),
+        subprocess.TimeoutExpired("worker", 5),
+    ],
+    ids=["timeout", "runtime", "key", "value-committed", "value-stale", "reap-timeout"],
+)
+def test_mfx32_join(tmp_path, failure):
     calls: Counter[bytes] = Counter()
 
     def run_batch(_handler: str, payload: bytes) -> bytes:
         calls[payload] += 1
         if payload == b"2" and calls[payload] == 1:
-            raise TimeoutError("transient batch failure")
+            raise failure
         return payload
 
     clock = Clock()
@@ -110,13 +128,131 @@ def test_mfx32_join(tmp_path):
     _enqueue(dispatcher, "scatter", batches={1: b"1", 2: b"2", 3: b"3"}, required=3)
     dispatcher.dispatch_next()
     first_attempt = calls.copy()
+    first_receipts = _receipts(tmp_path)
     clock.elapsed += 4.0
     dispatcher.dispatch_next()
 
-    assert (first_attempt, calls - first_attempt) == (
+    assert (first_attempt, calls - first_attempt, first_receipts, _receipts(tmp_path)) == (
         Counter({b"1": 1, b"2": 1, b"3": 1}),
         Counter({b"2": 1}),
+        ([b"1", b"3"], 0),
+        ([b"1", b"2", b"3"], 1),
     )
+
+
+def test_mfx32_rejects_incomplete_join(tmp_path):
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload)
+
+    with pytest.raises(LabError) as error:
+        _enqueue(dispatcher, "incomplete", required=2)
+
+    assert (error.value.info.code, dispatcher.dispatch_next(), _receipts(tmp_path)) == (
+        "UNSUPPORTED", None, ([], 0),
+    )
+
+
+def test_dispatch_rejects_naive_deadline(tmp_path):
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload)
+
+    with pytest.raises(LabError) as error:
+        _enqueue(dispatcher, "naive", deadline=DEADLINE.replace(tzinfo=None))
+
+    assert error.value.info.code == "UNSUPPORTED"
+
+
+def test_dispatch_signals_deadline(tmp_path):
+    clock = Clock()
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload, clock=clock)
+    _enqueue(dispatcher, "expired", deadline=clock.utc())
+
+    with pytest.raises(LabError) as error:
+        dispatcher.dispatch_next()
+
+    assert (error.value.info.code, dispatcher.dispatch_next(), _receipts(tmp_path)) == (
+        "STALE_FENCE", None, ([], 0),
+    )
+
+
+def test_dispatch_signals_retry_exhausted(tmp_path):
+    def run_batch(_handler: str, _payload: bytes) -> bytes:
+        raise TimeoutError("each attempt failed")
+
+    clock = Clock()
+    dispatcher = _dispatcher(tmp_path, run_batch, clock=clock)
+    _enqueue(dispatcher, "exhausted")
+    dispatcher.dispatch_next()
+    clock.elapsed += 1
+    dispatcher.dispatch_next()
+    clock.elapsed += 2
+
+    with pytest.raises(LabError) as error:
+        dispatcher.dispatch_next()
+
+    assert (error.value.info.code, dispatcher.dispatch_next(), _receipts(tmp_path)) == (
+        "STALE_FENCE", None, ([], 0),
+    )
+
+
+def test_dispatch_signals_deadline_during_retry_backoff(tmp_path):
+    def run_batch(_handler: str, _payload: bytes) -> bytes:
+        raise TimeoutError("batch failed")
+
+    clock = Clock()
+    dispatcher = _dispatcher(tmp_path, run_batch, clock=clock)
+    _enqueue(dispatcher, "expired-retry", deadline=clock.utc() + timedelta(seconds=2))
+    dispatcher.dispatch_next()
+    clock.elapsed += 3
+
+    with pytest.raises(LabError) as error:
+        dispatcher.dispatch_next()
+
+    assert (error.value.info.code, dispatcher.dispatch_next(), _receipts(tmp_path)) == (
+        "STALE_FENCE", None, ([], 0),
+    )
+
+
+def test_at11_cancel_fences_late_receipt(tmp_path):
+    started = Event()
+    release = Event()
+
+    def run_batch(_handler: str, payload: bytes) -> bytes:
+        started.set()
+        if not release.wait(timeout=5):
+            pytest.fail("test never released the worker")
+        return payload
+
+    dispatcher = _dispatcher(tmp_path, run_batch)
+    _enqueue(dispatcher, "late")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        active = executor.submit(dispatcher.dispatch_next)
+        try:
+            if not started.wait(timeout=5):
+                active.result(timeout=0)
+                pytest.fail("the batch worker never started")
+            dispatcher.cancel("late")
+        finally:
+            release.set()
+        with pytest.raises(LabError) as error:
+            active.result(timeout=5)
+
+    assert (error.value.info.code, dispatcher.dispatch_next(), _receipts(tmp_path)) == (
+        "STALE_FENCE", None, ([], 0),
+    )
+
+
+def test_mfx35_cancelled_replay_releases_queue_capacity(tmp_path):
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload)
+    _enqueue(dispatcher, "cancelled")
+    dispatcher.cancel("cancelled")
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload)
+
+    with pytest.raises(LabError) as error:
+        _enqueue(dispatcher, "cancelled")
+        dispatcher.dispatch_next()
+    for index in range(256):
+        _enqueue(dispatcher, f"replacement-{index}")
+
+    assert (error.value.info.code, _receipts(tmp_path)) == ("STALE_FENCE", ([], 0))
 
 
 def _rejection(tmp_path, *, major: int = 1, network: bool = False) -> tuple[str | None, int]:
@@ -189,34 +325,70 @@ def test_at42_foreground(tmp_path):
 
 
 def test_at42_aging(tmp_path):
-    clock = Clock()
-    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload, clock=clock)
-    _enqueue(dispatcher, "oldest-bulk")
-    clock.elapsed += 1.0
-    for index in range(8):
-        _enqueue(dispatcher, f"foreground-{index}", foreground=True)
+    started = Event()
+    release = Event()
+
+    def run_batch(_handler: str, payload: bytes) -> bytes:
+        if payload == b"bulk-active":
+            started.set()
+            if not release.wait(timeout=10):
+                pytest.fail("test never released the bulk slot")
+        return payload
+
+    dispatcher = _dispatcher(tmp_path, run_batch)
+    _enqueue(dispatcher, "bulk-active")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        active = executor.submit(dispatcher.dispatch_next)
+        try:
+            if not started.wait(timeout=5):
+                active.result(timeout=0)
+                pytest.fail("the bulk worker never started")
+            _enqueue(dispatcher, "oldest-bulk")
+            for index in range(7):
+                _enqueue(dispatcher, f"foreground-{index}", foreground=True)
+                dispatcher.dispatch_next()
+        finally:
+            release.set()
+        active.result(timeout=5)
+
+    # Foreground has the weight on this turn. The overdue bulk job must win
+    # now that the bulk slot is available again.
+    _enqueue(dispatcher, "foreground-7", foreground=True)
+    assert dispatcher.dispatch_next() == "oldest-bulk"
+
+
+def test_at42_foreground_amid_aged_backlog(tmp_path):
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload)
+    for index in range(16):
         _enqueue(dispatcher, f"bulk-{index}")
+    for _ in range(8):
+        dispatcher.dispatch_next()
 
-    dispatched = [dispatcher.dispatch_next() for _ in range(8)]
-
-    assert "oldest-bulk" in dispatched
+    _enqueue(dispatcher, "fresh-foreground", foreground=True)
+    assert "fresh-foreground" in [dispatcher.dispatch_next() for _ in range(2)]
 
 
 @pytest.mark.parametrize("workers", [1, 2, 4, 8])
 def test_at11_workers(tmp_path, workers):
     calls: Queue[bytes] = Queue()
+    admitted = Barrier(workers, timeout=10)
 
     def run_batch(_handler: str, payload: bytes) -> bytes:
+        admitted.wait()
         calls.put(payload)
         return payload
 
     dispatcher = _dispatcher(tmp_path, run_batch, workers=workers)
-    partitions = {index: f"partition-{index}".encode() for index in range(1, 2 * workers + 1)}
-    _enqueue(dispatcher, "scatter", batches=partitions, required=len(partitions), foreground=True)
-    dispatcher.dispatch_next()
+    partitions = [f"partition-{index}".encode() for index in range(workers)]
+    for index, payload in enumerate(partitions):
+        _enqueue(dispatcher, f"scatter-{index}", batches={1: payload}, foreground=True)
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        dispatches = [executor.submit(dispatcher.dispatch_next) for _ in partitions]
+        for dispatch in dispatches:
+            dispatch.result(timeout=15)
 
     observed = Counter(calls.get_nowait() for _ in range(calls.qsize()))
-    assert observed == Counter(partitions.values())
+    assert (observed, _receipts(tmp_path)) == (Counter(partitions), (sorted(partitions), workers))
 
 
 _WINDOWS_WORKER = f"""

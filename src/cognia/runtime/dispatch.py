@@ -3,7 +3,8 @@
 import hashlib
 import os
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,8 +24,10 @@ _REAP_TIMEOUT = 5.0
 _HEARTBEAT_SECONDS = 15.0
 _BULK_CAP = 256
 _AGING_DISPATCHES = 7
-_LEASE_END = frozenset({"COMMITTED", "DEADLINE", "RETRY_EXHAUSTED"})
-_LEASE_REASONS = _LEASE_END | {"STALE_FENCE", "NAIVE_CLOCK", "REENTRANT"}
+_WEIGHT_CYCLE = 4
+_LEASE_REASONS = frozenset({
+    "COMMITTED", "DEADLINE", "RETRY_EXHAUSTED", "STALE_FENCE", "NAIVE_CLOCK", "REENTRANT",
+})
 
 
 def _error(code: str, message: str, *, retryable: bool = False) -> LabError:
@@ -33,6 +36,24 @@ def _error(code: str, message: str, *, retryable: bool = False) -> LabError:
 
 def _stale() -> LabError:
     return _error("STALE_FENCE", "The task no longer has a valid dispatch lease.")
+
+
+def _lease_error(reason: str) -> LabError:
+    if reason == "DEADLINE":
+        return _error("STALE_FENCE", "The dispatch deadline has expired.")
+    if reason == "RETRY_EXHAUSTED":
+        return _error("STALE_FENCE", "The task has exhausted its dispatch attempts.")
+    return _stale()
+
+
+@contextmanager
+def _lease_errors() -> Iterator[None]:
+    try:
+        yield
+    except ValueError as error:
+        if str(error) in _LEASE_REASONS:
+            raise _lease_error(str(error)) from None
+        raise
 
 
 def _digest(data: bytes) -> str:
@@ -97,10 +118,12 @@ class Dispatcher:
         self._run_batch = run_batch
         self._admission = ResourceAdmission(caps)
         self._slots = min(8, max(1, caps.cpu_logical - 1))
+        # Constrained hosts share the sole slot and schedule foreground through weighting.
         self._bulk_slots = max(1, self._slots - 1)
         self._queued: dict[str, _Job] = {}
         self._active: dict[str, _Job] = {}
         self._turn = 0
+        self._last_promotion = -_WEIGHT_CYCLE
         self._lock = RLock()
 
     def enqueue(
@@ -123,13 +146,15 @@ class Dispatcher:
             if not executable.is_absolute() or (os.name == "nt" and executable.suffix.lower() != ".exe"):
                 raise _error("UNSUPPORTED", "The registered worker requires an absolute executable path.")
         if deadline.utcoffset() is None:
-            raise _stale()
+            raise _error("UNSUPPORTED", "The dispatch deadline requires a time zone.")
         request = dict(batches)
         if task.required_batches < 0 or any(
             type(index) is not int or not isinstance(payload, bytes) or len(payload) > _IPC_LIMIT
             for index, payload in request.items()
         ):
             raise _error("UNSUPPORTED", "The batch request exceeds the supported input bounds.")
+        if len(request) < task.required_batches:
+            raise _error("UNSUPPORTED", "Dispatch requires the full batch set at enqueue.")
 
         receipt_dir = self._receipt_dir(task.id)
         keys = {
@@ -169,49 +194,63 @@ class Dispatcher:
         if claimed is None:
             return None
         job, lease = claimed
-        task_id = job.task.id
-        requeue = False
+        retry = False
         try:
-            if not self._run_batches(job, lease):
-                self._leases.retry(lease)
-                requeue = True
-            return task_id
-        except ValueError as error:
-            if str(error) in _LEASE_END:
-                return task_id
-            if str(error) in _LEASE_REASONS:
-                raise _stale() from None
-            raise
+            retry = not self._run_batches(job, lease)
         finally:
-            with self._lock:
-                self._active.pop(task_id)
-                self._admission.release(task_id)
-                if requeue and not job.cancelled.is_set():
+            self._finish_attempt(job, lease, retry)
+        return job.task.id
+
+    def _finish_attempt(self, job: _Job, lease: Lease, retry: bool) -> None:
+        task_id = job.task.id
+        # Keep retry and queue insertion together so recover cannot consume
+        # the ready notification while the retry is still being inserted.
+        with self._lock:
+            try:
+                if retry:
+                    with _lease_errors():
+                        self._leases.retry(lease)
                     job.waiting = True
                     self._queued[task_id] = job
+            finally:
+                self._active.pop(task_id)
+                self._admission.release(task_id)
+
+    @contextmanager
+    def _guard(self, lease: Lease) -> Iterator[None]:
+        with ExitStack() as stack:
+            with _lease_errors():
+                stack.enter_context(self._leases.guard(lease))
+            yield
 
     def _run_batches(self, job: _Job, lease: Lease) -> bool:
         for index in sorted(job.batches):
             path = job.batch_paths[index]
             if path.is_file():
                 continue
-            lease = self._leases.heartbeat(lease)
+            with _lease_errors():
+                lease = self._leases.heartbeat(lease)
             payload = job.batches[index]
             try:
                 if self._run_batch is None:
                     output = self._launch(job, lease, payload)
                 else:
                     output = self._run_batch(job.task.handler, payload)
-                if not isinstance(output, bytes) or len(output) > _IPC_LIMIT:
-                    continue
-                with self._leases.guard(lease):
+            except LabError:
+                raise
+            except Exception:
+                continue
+            if not isinstance(output, bytes) or len(output) > _IPC_LIMIT:
+                continue
+            try:
+                with self._guard(lease):
                     _persist(path, output)
-            except (OSError, _WorkerFailure):
+            except OSError:
                 continue
         try:
             # Hold the dispatcher lock through the guarded join so cancel and
             # completion have a single ordering.
-            with self._lock, self._leases.guard(lease):
+            with self._lock, self._guard(lease):
                 if not all(path.is_file() for path in job.batch_paths.values()):
                     return False
                 _persist(job.completion, job.fingerprint)
@@ -223,12 +262,8 @@ class Dispatcher:
         with self._lock:
             if (self._receipt_dir(task_id) / "complete").is_file():
                 raise _stale()
-            try:
+            with _lease_errors():
                 self._leases.cancel(task_id)
-            except ValueError as error:
-                if str(error) in _LEASE_REASONS:
-                    raise _stale() from None
-                raise
             self._queued.pop(task_id, None)
             active = self._active.get(task_id)
             if active is not None:
@@ -237,10 +272,16 @@ class Dispatcher:
     def _receipt_dir(self, task_id: str) -> Path:
         return self._receipts / _digest(task_id.encode())
 
+    def _can_promote(self, job: _Job) -> bool:
+        return (
+            self._turn - self._last_promotion >= _WEIGHT_CYCLE
+            and self._turn - job.queued_at >= _AGING_DISPATCHES
+        )
+
     def _priority(self, job: _Job) -> tuple[bool, bool, int]:
-        aged = self._turn - job.queued_at >= _AGING_DISPATCHES
-        prefer_foreground = self._turn % 4 != 3
-        return not aged, not (aged or job.foreground == prefer_foreground), job.queued_at
+        promote = self._can_promote(job)
+        prefer_foreground = self._turn % _WEIGHT_CYCLE != _WEIGHT_CYCLE - 1
+        return not promote, not (promote or job.foreground == prefer_foreground), job.queued_at
 
     def _claim_next(self) -> tuple[_Job, Lease] | None:
         with self._lock:
@@ -249,18 +290,12 @@ class Dispatcher:
             for task_id, job in tuple(self._queued.items()):
                 if job.complete():
                     self._queued.pop(task_id)
-            try:
+            with _lease_errors():
                 ready = set(self._leases.recover())
-            except ValueError as error:
-                if str(error) in _LEASE_REASONS:
-                    raise _stale() from None
-                raise
             for task_id in ready.intersection(self._queued):
                 self._queued[task_id].waiting = False
             active_bulk = sum(not item.foreground for item in self._active.values())
             for job in sorted(self._queued.values(), key=self._priority):
-                if job.waiting or len(job.batches) < job.task.required_batches:
-                    continue
                 if not job.foreground and active_bulk >= self._bulk_slots:
                     continue
                 task_id = job.task.id
@@ -272,22 +307,27 @@ class Dispatcher:
                     if decision.error is not None:
                         raise LabError(decision.error)
                     raise _error("UNSUPPORTED", "The worker cannot meet the resource request.")
+                lease = None
                 try:
                     lease = self._leases.claim(task_id, job.deadline)
-                except BaseException as error:
-                    self._admission.release(task_id)
-                    if isinstance(error, ValueError):
-                        reason = str(error)
-                        if reason in _LEASE_END:
-                            self._queued.pop(task_id)
-                            continue
-                        if reason == "STALE_FENCE":
-                            # A replay can arrive while a previous attempt is in durable backoff.
-                            job.waiting = True
-                            continue
-                        if reason in _LEASE_REASONS:
-                            raise _stale() from None
+                except ValueError as error:
+                    reason = str(error)
+                    if reason == "STALE_FENCE" and job.waiting:
+                        # Only a retry scheduled by this dispatcher can wait here.
+                        # Claim still reports terminal outcomes after recovery.
+                        continue
+                    if reason == "COMMITTED":
+                        self._queued.pop(task_id)
+                        continue
+                    if reason in _LEASE_REASONS:
+                        self._queued.pop(task_id)
+                        raise _lease_error(reason) from None
                     raise
+                finally:
+                    if lease is None:
+                        self._admission.release(task_id)
+                if self._can_promote(job):
+                    self._last_promotion = self._turn
                 self._turn += 1
                 self._queued.pop(task_id)
                 self._active[task_id] = job
@@ -373,7 +413,8 @@ class Dispatcher:
                     raise _WorkerFailure()
                 return bytes(output)
             if now >= heartbeat_at:
-                lease = self._leases.heartbeat(lease)
+                with _lease_errors():
+                    lease = self._leases.heartbeat(lease)
                 heartbeat_at = now + _HEARTBEAT_SECONDS
             job.cancelled.wait(min(0.05, expires - now))
 
