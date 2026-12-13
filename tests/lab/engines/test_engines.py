@@ -350,6 +350,7 @@ def runtime_package(entries):
     return payload, release
 
 
+@pytest.mark.usefixtures("runtime_install_scratch")
 def test_ui04_runtime_install_is_verified_atomic_and_idempotent(tmp_path):
     from cognia.lab.engines.llamacpp_dist import install_runtime
 
