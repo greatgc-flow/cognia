@@ -10,23 +10,27 @@ import pytest
 
 from cognia.contracts.ports import NotFound
 from cognia.storage import publish
-from cognia.storage._ownership import _trusted_acl
 
 
 @pytest.mark.parametrize("entry", [
     "ancestor", "root", "publication.sqlite", "publication.sqlite-journal",
     "publication.sqlite-wal", "publication.sqlite-shm", "unknown",
+    "higher-replaceable", "higher-unavailable", "higher-indeterminate",
 ])
 def test_m2_unqualified_namespace_never_opens_sqlite(tmp_path, monkeypatch, entry):
-    root = tmp_path / "registered"
-    root.mkdir()
-    target = {"ancestor": tmp_path, "root": root, "unknown": root}.get(entry, root / entry)
+    root = tmp_path / "private" / "registered"
+    root.mkdir(parents=True)
+    target = {"ancestor": root.parent, "root": root, "unknown": root}.get(entry, root / entry)
+    if entry.startswith("higher-"):
+        target = tmp_path
     if target.parent == root:
         target.touch()
 
-    def private(path, *, directory):
-        if path == target and entry == "unknown":
+    def private(path, *, directory, **kwargs):
+        if path == target and entry in ("unknown", "higher-unavailable"):
             raise PermissionError("ACL unavailable")
+        if path == target and entry == "higher-indeterminate":
+            return None
         return path != target
 
     monkeypatch.setattr(publish, "_private", private, raising=False)
@@ -37,13 +41,32 @@ def test_m2_unqualified_namespace_never_opens_sqlite(tmp_path, monkeypatch, entr
     connect.assert_not_called()
 
 
+def test_m2_foreign_writable_marker_rejected_before_read(tmp_path, monkeypatch):
+    from cognia.contracts.ports import AuthorityContext
+
+    ctx = AuthorityContext("owner", "fixture", ("lab",), None, "owner", 7)
+    marker = tmp_path / ".cognia-root"
+    marker.write_bytes(b"registered")
+    publisher = publish.Publisher(
+        registered_roots={(ctx.namespace, "lab"): tmp_path}, root_id="lab",
+        lease_guard=Mock(), current_epoch=Mock(), visible_refs=Mock(),
+        visibility_guard=Mock(), now=Mock(),
+    )
+    monkeypatch.setattr(publish, "_private", lambda path, **kwargs: path != marker, raising=False)
+    opened = Mock(wraps=publish._file)
+    monkeypatch.setattr(publish, "_file", opened)
+    with pytest.raises(NotFound):
+        publisher.current(ctx)
+    opened.assert_not_called()
+
+
 def test_m2_native_sidecars_and_independent_commits(tmp_path, monkeypatch):
     root = tmp_path / "registered"
     root.mkdir()
     path = root / "publication.sqlite"
     checked = set()
 
-    def private(candidate, *, directory):
+    def private(candidate, *, directory, **kwargs):
         checked.add(candidate)
         return True
 
@@ -67,10 +90,32 @@ def test_m2_native_sidecars_and_independent_commits(tmp_path, monkeypatch):
         assert reader.execute("SELECT id FROM events ORDER BY id").fetchall() == [(i,) for i in range(200)]
 
 
+def test_m2_overlapping_writers_preserve_both_commits(publication_root):
+    path = publication_root / "publication.sqlite"
+    with publish._connect(path) as first:
+        assert first.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        first.execute("CREATE TABLE events(id INTEGER PRIMARY KEY)")
+        with publish._connect(path, create=False) as second:
+            second.execute("PRAGMA busy_timeout=0")
+            first.execute("BEGIN IMMEDIATE")
+            first.execute("INSERT INTO events VALUES (1)")
+            second.execute("BEGIN DEFERRED")
+            with pytest.raises(sqlite3.OperationalError) as busy:
+                second.execute("INSERT INTO events VALUES (2)")
+            assert busy.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            assert first.in_transaction and second.in_transaction
+            # Release only after contention is observed. Retry in the same transaction.
+            first.commit()
+            second.execute("INSERT INTO events VALUES (2)")
+            second.commit()
+    with publish._connect(path, create=False) as reader:
+        assert reader.execute("SELECT id FROM events ORDER BY id").fetchall() == [(1,), (2,)]
+
+
 def test_m2_rejects_insecure_projections_before_generation_creation(tmp_path, monkeypatch):
     projections = tmp_path / "projections"
     projections.mkdir()
-    monkeypatch.setattr(publish, "_private", lambda path, *, directory: path != projections)
+    monkeypatch.setattr(publish, "_private", lambda path, **kwargs: path != projections)
     with pytest.raises(NotFound):
         publish.Publisher._staged(tmp_path, "generation", create=True)
     assert list(projections.iterdir()) == []
@@ -93,12 +138,27 @@ def test_m2_posix_writable_directory_is_unqualified(tmp_path: Path, mode):
 
 @pytest.mark.parametrize("mask", [2, 4, 0x40, 0x10000, 0x40000, 0x80000, 0x40000000, 0x10000000])
 def test_m2_foreign_mutation_rights_rejected_even_when_inherited(mask):
+    from cognia.storage._ownership import _trusted_acl
+
     assert not _trusted_acl("service", {"service"}, [(0, 0x10, mask, "other")])
 
 
 def test_m2_acl_requires_known_owner_and_safe_inheritance():
+    from cognia.storage._ownership import _trusted_acl
+
     trusted = {"service"}
     assert _trusted_acl("service", trusted, [(0, 0, 0x1F01FF, "service"), (0, 0, 0x120089, "other")])
     assert not _trusted_acl("other", trusted, [])
     assert not _trusted_acl("service", trusted, [(0, 0x09, 2, "other")])
     assert not _trusted_acl("service", trusted, [(99, 0, 0, "other")])
+
+
+def test_m2_shared_ancestor_must_protect_existing_entries_and_itself():
+    from cognia.storage._ownership import _trusted_acl
+
+    def qualifies(mask):
+        return _trusted_acl("service", {"service"}, [(0, 0, mask, "other")], ancestor=True)
+
+    assert qualifies(0x1200AF)  # read and create siblings
+    for mask in (0x40, 0x10000, 0x40000, 0x80000, 0x10000000, 0x40000000):
+        assert not qualifies(mask)

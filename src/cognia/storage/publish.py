@@ -239,9 +239,9 @@ def _file(path: Path, *, writable: bool = True, create: bool = False) -> Iterato
             yield stream
 
 
-def _qualify(path: Path, *, directory: bool) -> None:
+def _qualify(path: Path, *, directory: bool, ancestor: bool = False) -> None:
     try:
-        if not _private(path, directory=directory):
+        if _private(path, directory=directory, ancestor=ancestor) is not True:
             raise NotFound("Publication path unavailable")
     except OSError as exc:
         raise NotFound("Publication path unavailable") from exc
@@ -252,19 +252,14 @@ def _qualify_tree(directory: Path, *, root: Path | None = None) -> None:
     for path in (*reversed(directory.parents), directory):
         _managed(path, directory=True)
 
-    # On Windows require a continuous private chain through the registered
-    # root's parent. Extend it until the first shared ancestor. Directory
-    # handles still deny delete sharing across the full path during SQLite use.
-    boundary = (root or directory).parent if os.name == "nt" else Path(directory.anchor)
+    # Require private storage through the registered root's parent. Every
+    # higher ancestor must protect the next entry, all the way to the anchor.
+    boundary = (root or directory).parent
+    ancestor = False
     for path in (directory, *directory.parents):
-        _qualify(path, directory=True)
+        _qualify(path, directory=True, ancestor=ancestor)
         if path == boundary:
-            break
-    for ancestor in boundary.parents:
-        try:
-            _qualify(ancestor, directory=True)
-        except NotFound:
-            break
+            ancestor = True
 
 
 @contextmanager
@@ -377,7 +372,9 @@ class Publisher:
         root = Path(os.path.abspath(configured))
         try:
             _qualify_tree(root)
-            with _file(root / _MARKER, writable=False) as marker_file:
+            marker_path = _managed(root / _MARKER)
+            _qualify(marker_path, directory=False)
+            with _file(marker_path, writable=False) as marker_file:
                 marker = marker_file.read(4097)
         except OSError as exc:
             raise NotFound("Publication unavailable") from exc

@@ -80,20 +80,9 @@ class Lab:
         )
 
 
-def _private_root(tmp_path: Path) -> Path:
-    # The shared Windows temp hierarchy grants Authenticated Users Modify.
-    parent = tmp_path
-    if os.name == "nt":
-        parent = tmp_path / "private"
-        parent.mkdir(mode=0o700)
-    root = parent / "registered"
-    root.mkdir()
-    return root
-
-
 @pytest.fixture
-def lab(tmp_path: Path) -> Lab:
-    root = _private_root(tmp_path)
+def lab(publication_root: Path) -> Lab:
+    root = publication_root
     marker = b"synthetic lab root\n"
     (root / ".cognia-root").write_bytes(marker)
     roots = RegisteredRoots({(CTX.namespace, ROOT_ID): root})

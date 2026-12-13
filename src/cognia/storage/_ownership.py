@@ -8,11 +8,16 @@ from pathlib import Path
 
 def _trusted_acl(
     owner: str, trusted: set[str], entries: Iterable[tuple[int, int, int, str]],
+    *, ancestor: bool = False,
 ) -> bool:
     if owner not in trusted:
         return False
     # Read, execute, read attributes/EA, READ_CONTROL, SYNCHRONIZE and generic equivalents.
-    read_only = 0xA01200A9
+    allowed = 0xA01200A9
+    if ancestor:
+        # Above the private parent, new siblings are harmless. Never grant
+        # DELETE_CHILD, DELETE, attribute changes or security descriptor writes.
+        allowed |= 0x06
     for kind, flags, mask, sid in entries:
         if kind not in (0, 1):
             return False
@@ -23,12 +28,16 @@ def _trusted_acl(
         # CREATOR OWNER on children denotes their creator in this protected directory.
         if sid == "S-1-3-0" and flags & 8:
             continue
-        if mask & ~read_only:
+        # Each existing descendant is checked separately. Only within the
+        # private subtree must grants for future children also be safe.
+        if ancestor and flags & 8:
+            continue
+        if mask & ~allowed:
             return False
     return True
 
 
-def _windows_private(path: Path) -> bool:
+def _windows_private(path: Path, *, ancestor: bool) -> bool:
     import ctypes as c
     from ctypes import wintypes as w
 
@@ -86,14 +95,14 @@ def _windows_private(path: Path) -> bool:
                 return False
             mask = w.DWORD.from_address(ace.value + 4).value
             entries.append((kind, flags, mask, sid_string(ace.value + 8)))
-        return _trusted_acl(sid_string(owner.value), trusted, entries)
+        return _trusted_acl(sid_string(owner.value), trusted, entries, ancestor=ancestor)
     finally:
         kernel.LocalFree(descriptor)
 
 
-def _private(path: Path, *, directory: bool) -> bool:
+def _private(path: Path, *, directory: bool, ancestor: bool = False) -> bool:
     if os.name == "nt":
-        return _windows_private(path)
+        return _windows_private(path, ancestor=ancestor)
     if os.name != "posix":
         return False
     info = path.lstat()
