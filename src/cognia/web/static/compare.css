@@ -1,0 +1,74 @@
+:root {
+  color-scheme: light dark;
+  font: 1rem/1.5 system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-inline-size: 56rem;
+  margin: auto;
+  padding: 1.5rem;
+}
+
+section {
+  margin-block: 1rem;
+  padding: 1.25rem;
+  border: 1px solid GrayText;
+  border-radius: .5rem;
+}
+
+h1, h2 {
+  margin-block: 0 .75rem;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .75rem;
+  margin-block-end: .75rem;
+}
+
+[hidden] {
+  display: none;
+}
+
+label {
+  display: grid;
+  gap: .25rem;
+  min-inline-size: 0;
+}
+
+button, input, select {
+  min-block-size: 2.5rem;
+  padding-inline: .65rem;
+  font: inherit;
+}
+
+:focus-visible {
+  outline: .15rem solid Highlight;
+  outline-offset: .15rem;
+}
+
+pre {
+  max-block-size: 16rem;
+  overflow: auto;
+  padding: .75rem;
+  border: 1px solid GrayText;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+[role="status"]:empty, [role="alert"]:empty {
+  margin: 0;
+}

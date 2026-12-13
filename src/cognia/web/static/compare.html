@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Compare runs · Cognia</title>
+  <link rel="stylesheet" href="/static/compare.css">
+  <script src="/static/compare.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Compare runs</h1>
+  <form id="compare-form">
+    <section aria-labelledby="dataset-heading">
+      <h2 id="dataset-heading">Dataset</h2>
+      <div class="fields">
+        <label for="dataset">Dataset repository
+          <input id="dataset" placeholder="owner/dataset" required maxlength="200">
+        </label>
+        <label for="revision">Dataset revision
+          <input id="revision" value="main" required maxlength="200">
+        </label>
+        <label for="config">Configuration
+          <input id="config" placeholder="Default" maxlength="200">
+        </label>
+        <label for="split">Split
+          <input id="split" value="test" required maxlength="200">
+        </label>
+      </div>
+      <button id="preview" type="button" disabled>Preview dataset</button>
+      <p id="preview-state" role="status"></p>
+      <pre id="preview-rows" aria-label="Preview rows" hidden></pre>
+    </section>
+
+    <section aria-labelledby="mapping-heading">
+      <h2 id="mapping-heading">Column mapping</h2>
+      <div class="fields">
+        <label for="mapping">Query column
+          <select id="mapping" required disabled>
+            <option value="">Choose a column</option>
+          </select>
+        </label>
+        <label for="oracle">Expected result column
+          <select id="oracle" disabled>
+            <option value="">None</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section aria-labelledby="compare-heading">
+      <h2 id="compare-heading">Comparison</h2>
+      <div class="fields">
+        <label for="profiles">Profile IDs, separated by commas
+          <input id="profiles" required>
+        </label>
+        <label for="mode">Setup mode
+          <select id="mode">
+            <option value="basic">Basic</option>
+            <option value="advanced">Advanced</option>
+          </select>
+        </label>
+      </div>
+      <fieldset id="advanced" class="fields" hidden disabled>
+        <legend>Advanced settings</legend>
+        <label for="seed">Seed
+          <input id="seed" type="number" step="1" value="7" required>
+        </label>
+        <label for="prompt">Prompt version
+          <input id="prompt" value="retrieval-v1" required>
+        </label>
+        <label for="evaluator">Evaluator
+          <input id="evaluator" value="recall" required>
+        </label>
+        <label for="tokens">Maximum output tokens
+          <input id="tokens" type="number" min="1" step="1" value="32" required>
+        </label>
+        <label for="budget">Time limit in seconds
+          <input id="budget" type="number" min="1" step="1">
+        </label>
+        <label for="axis">Comparison axis
+          <input id="axis">
+        </label>
+      </fieldset>
+      <div class="actions">
+        <button id="start" type="submit" disabled>Start comparison</button>
+        <button id="cancel" type="button" disabled>Cancel run</button>
+      </div>
+      <p id="run-state" role="status"></p>
+      <p id="error" role="alert"></p>
+    </section>
+  </form>
+</main>
+</body>
+</html>
