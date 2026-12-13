@@ -1,0 +1,318 @@
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Thread
+from typing import TextIO
+
+import pytest
+
+
+TASK = "task-1"
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+DEADLINE = START + timedelta(minutes=5)
+SRC = Path(__file__).resolve().parents[2] / "src"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.elapsed = 0.0
+
+    def advance(self, seconds: float) -> None:
+        self.elapsed += seconds
+
+    def utc(self) -> datetime:
+        return START + timedelta(seconds=self.elapsed)
+
+    def monotonic(self) -> float:
+        return self.elapsed
+
+
+def _open_store(db: Path, clock: Clock, committed: Callable[[str], bool] = lambda _: False):
+    from cognia.runtime.leases import LeaseStore
+
+    return LeaseStore(db, clock.utc, clock.monotonic, committed, lambda: 0.0)
+
+
+def test_mfx13_late(tmp_path):
+    clock = Clock()
+    store = _open_store(tmp_path / "tasks.db", clock)
+    old = store.claim(TASK, DEADLINE)
+    clock.advance(60)
+    store.recover()
+    current = store.claim(TASK, DEADLINE)
+    # Use the current timing and epoch so only the previous fence can cause rejection.
+    late = replace(current, fence=old.fence)
+    with store.guard(current):
+        pass
+
+    with pytest.raises(ValueError) as exc:
+        with store.guard(late):
+            pass
+
+    assert exc.value.args[0] == "STALE_FENCE"
+
+
+def test_lease_heartbeat(tmp_path):
+    clock = Clock()
+    store = _open_store(tmp_path / "tasks.db", clock)
+    lease = store.claim(TASK, DEADLINE)
+    clock.advance(15)
+
+    renewed = store.heartbeat(lease)
+
+    assert (renewed.fence, renewed.expires_utc) == (lease.fence, START + timedelta(seconds=75))
+
+
+def test_lease_expiry(tmp_path):
+    clock = Clock()
+    store = _open_store(tmp_path / "tasks.db", clock)
+    lease = store.claim(TASK, DEADLINE)
+    clock.advance(59)
+    with store.guard(lease):
+        pass
+    clock.advance(1)
+
+    with pytest.raises(ValueError) as exc:
+        with store.guard(lease):
+            pass
+
+    assert exc.value.args[0] == "STALE_FENCE"
+
+
+def test_lease_retry(tmp_path):
+    clock = Clock()
+    store = _open_store(tmp_path / "tasks.db", clock)
+    lease = store.claim(TASK, DEADLINE)
+    for _ in range(2):
+        clock.advance(store.retry(lease))
+        lease = store.claim(TASK, DEADLINE)
+
+    with pytest.raises(ValueError) as exc:
+        store.retry(lease)
+
+    assert exc.value.args[0] == "RETRY_EXHAUSTED"
+
+
+def test_lease_backoff(tmp_path):
+    store = _open_store(tmp_path / "tasks.db", Clock())
+    lease = store.claim(TASK, DEADLINE)
+
+    assert store.retry(lease) == 1.0
+
+
+def test_lease_cancel(tmp_path):
+    store = _open_store(tmp_path / "tasks.db", Clock())
+    lease = store.claim(TASK, DEADLINE)
+    store.cancel(TASK)
+
+    with pytest.raises(ValueError) as exc:
+        with store.guard(lease):
+            pass
+
+    assert exc.value.args[0] == "STALE_FENCE"
+
+
+def test_lease_restart(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    old_store = _open_store(db, clock)
+    old_lease = old_store.claim(TASK, DEADLINE)
+    restarted = _open_store(db, clock)
+    with pytest.raises(ValueError) as stale_store:
+        with old_store.guard(old_lease):
+            pass
+
+    restarted.recover()
+    current = restarted.claim(TASK, DEADLINE)
+    # Keep the new fence and change only the epoch to isolate epoch validation.
+    old_epoch = replace(current, epoch=old_lease.epoch)
+
+    with pytest.raises(ValueError) as stale_epoch:
+        with restarted.guard(old_epoch):
+            pass
+
+    assert (stale_epoch.value.args[0], stale_store.value.args[0]) == ("STALE_FENCE", "STALE_FENCE")
+
+
+def test_lease_receipt(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    receipts: set[str] = set()
+    store = _open_store(db, clock, receipts.__contains__)
+    lease = store.claim(TASK, DEADLINE)
+    with store.guard(lease):
+        receipts.add(TASK)
+
+    restarted = _open_store(db, clock, receipts.__contains__)
+
+    assert restarted.recover() == ()
+
+
+_WORKER = r"""
+import cognia
+from pathlib import Path
+import sys
+
+assert Path(cognia.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve())
+print("import-ok", flush=True)
+
+from datetime import datetime, timedelta
+from cognia.runtime.leases import LeaseStore
+
+db, task, start_text, deadline_text = sys.argv[2:]
+start = datetime.fromisoformat(start_text)
+elapsed = 0.0
+store = LeaseStore(
+    Path(db), lambda: start + timedelta(seconds=elapsed), lambda: elapsed,
+    lambda _: False, lambda: 0.0,
+)
+lease = store.claim(task, datetime.fromisoformat(deadline_text))
+elapsed = 15.0
+lease = store.heartbeat(lease)
+with store.guard(lease):
+    print(f"guard-ok {lease.fence}", file=sys.stderr, flush=True)
+    sys.stdin.read()
+"""
+
+
+def _worker_line(stream: TextIO) -> str:
+    lines: Queue[str] = Queue()
+    Thread(target=lambda: lines.put(stream.readline().strip()), daemon=True).start()
+    try:
+        return lines.get(timeout=15)
+    except Empty as exc:
+        raise RuntimeError("Timed out waiting for the lease worker") from exc
+
+
+@pytest.mark.live
+@pytest.mark.skipif(sys.platform != "win32", reason="Exercises Windows process termination")
+def test_lease_windows_kill(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    env = {
+        key: os.environ[key]
+        for key in ("SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP")
+        if key in os.environ
+    }
+    env["PYTHONPATH"] = SRC.as_posix()
+    with subprocess.Popen(
+        [sys.executable, "-c", _WORKER, str(SRC), str(db), TASK, START.isoformat(), DEADLINE.isoformat()],
+        cwd=SRC.parent,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as worker:
+        try:
+            if worker.stdout is None or worker.stderr is None:
+                raise RuntimeError("Lease worker pipes unavailable")
+            if _worker_line(worker.stdout) != "import-ok":
+                _, error = worker.communicate(timeout=15)
+                pytest.fail(f"Lease worker did not acknowledge the worktree import: {error}")
+            message = _worker_line(worker.stderr)
+            status, _, fence_text = message.partition(" ")
+            if status != "guard-ok":
+                _, error = worker.communicate(timeout=15)
+                pytest.fail(f"Lease worker did not acknowledge entry into the guard: {message}\n{error}")
+            old_fence = int(fence_text)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+            worker.wait(timeout=15)
+
+    clock.advance(15)
+    restarted = _open_store(db, clock)
+    recovered = (restarted.recover(), restarted.recover())
+    reclaimed = restarted.claim(TASK, DEADLINE)
+
+    assert recovered == ((TASK,), ()) and reclaimed.fence > old_fence
+
+
+def test_lease_deadline(tmp_path):
+    clock = Clock()
+    store = _open_store(tmp_path / "tasks.db", clock)
+    lease = store.claim(TASK, START + timedelta(seconds=30))
+    clock.advance(31)
+
+    with pytest.raises(ValueError) as exc:
+        store.heartbeat(lease)
+
+    assert exc.value.args[0] == "DEADLINE"
+
+
+def test_lease_guard(tmp_path):
+    receipts: set[str] = set()
+    store = _open_store(tmp_path / "tasks.db", Clock(), receipts.__contains__)
+    lease = store.claim(TASK, DEADLINE)
+    cancelling = Event()
+    cancelled = Event()
+
+    def cancel() -> None:
+        cancelling.set()
+        try:
+            store.cancel(TASK)
+        finally:
+            cancelled.set()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with store.guard(lease):
+            cancellation = executor.submit(cancel)
+            if not cancelling.wait(timeout=5):
+                pytest.fail("Cancellation thread did not start")
+            finished_under_guard = cancelled.wait(timeout=0.2)
+            receipts.add(TASK)
+
+        with pytest.raises(ValueError) as exc:
+            cancellation.result(timeout=5)
+
+    assert (finished_under_guard, exc.value.args[0]) == (False, "COMMITTED")
+
+
+@pytest.mark.parametrize("operation", ("heartbeat", "retry", "cancel", "guard"))
+def test_lease_guard_reentry(tmp_path, operation):
+    store = _open_store(tmp_path / "tasks.db", Clock())
+    lease = store.claim(TASK, DEADLINE)
+    outcome: Future[None] = Future()
+
+    def reenter() -> None:
+        try:
+            with store.guard(lease):
+                if operation == "guard":
+                    with store.guard(lease):
+                        pass
+                elif operation == "cancel":
+                    store.cancel(TASK)
+                else:
+                    getattr(store, operation)(lease)
+        except BaseException as exc:
+            outcome.set_exception(exc)
+        else:
+            outcome.set_result(None)
+
+    # Bound the test even when a regression deadlocks the owner thread.
+    Thread(target=reenter, daemon=True).start()
+    with pytest.raises(ValueError) as exc:
+        outcome.result(timeout=2)
+
+    assert exc.value.args[0] == "REENTRANT"
+
+
+def test_lease_naive_clock(tmp_path):
+    from cognia.runtime.leases import LeaseStore
+
+    store = LeaseStore(
+        tmp_path / "tasks.db", lambda: START.replace(tzinfo=None), Clock().monotonic,
+        lambda _: False, lambda: 0.0,
+    )
+
+    with pytest.raises(ValueError) as exc:
+        store.claim(TASK, DEADLINE)
+
+    assert exc.value.args[0] == "NAIVE_CLOCK"
