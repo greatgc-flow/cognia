@@ -5,14 +5,33 @@ import argparse
 import json
 import os
 import sys
+from importlib import import_module
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from cognia.application.lab_compare import LabCompare, open_lab_compare
-from cognia.application.lab_service import LabService
 from cognia.application.redact import redact, redact_info, redact_json
-from cognia.application.wiring import build_service
 from cognia.contracts.lab import JobState, LabError
-from cognia.web.server import serve
+
+if TYPE_CHECKING:
+    from cognia.application.lab_compare import LabCompare, open_lab_compare
+    from cognia.application.lab_service import LabService
+    from cognia.application.wiring import build_service
+    from cognia.web.server import serve
+
+
+_LEGACY_DISPATCH = {
+    "open_lab_compare": "cognia.application.lab_compare",
+    "build_service": "cognia.application.wiring",
+    "serve": "cognia.web.server",
+}
+
+
+def __getattr__(name: str):
+    # Preserve existing access to the dispatch functions without importing their
+    # adapters when the console starts on the evidence path.
+    if name not in _LEGACY_DISPATCH:
+        raise AttributeError(name)
+    return getattr(import_module(_LEGACY_DISPATCH[name]), name)
 
 
 def _service(args) -> LabService:
@@ -142,12 +161,22 @@ def make_parser() -> argparse.ArgumentParser:
     prune = commands.add_parser("prune", help="preview artifact removal candidates")
     prune.add_argument("--in-use", nargs="*", metavar="ARTIFACT_ID", help="complete active artifact list, if known")
     prune.set_defaults(fn=_cmd_prune_preview)
+    from cognia.cli import evidence
+
+    evidence.register(sub.add_parser("kb", help="work with knowledge-base evidence"))
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = make_parser().parse_args(argv)
     try:
+        if args.cmd == "kb":
+            from cognia.cli import evidence
+
+            return evidence.run(args)
+        for name in _LEGACY_DISPATCH:
+            if name not in globals():
+                globals()[name] = __getattr__(name)
         if args.cmd == "lab":
             return args.fn(open_lab_compare(Path(args.data_root)), args)
         svc = _service(args)

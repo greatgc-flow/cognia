@@ -1,0 +1,147 @@
+"""Translate knowledge-base console arguments to frozen CKS envelopes."""
+from __future__ import annotations
+
+import json
+import sys
+from argparse import ArgumentParser, Namespace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from cognia.contracts import cks
+
+
+def register(parser: ArgumentParser) -> None:
+    parser.add_argument("--namespace", default="local")
+    parser.add_argument("--scope-id", action="append", dest="scope_ids")
+    commands = parser.add_subparsers(required=True)
+
+    init = commands.add_parser("init", help="return a local stub initialization receipt")
+    init.set_defaults(operation="init")
+    commands.add_parser("doctor").set_defaults(operation="doctor")
+
+    ingest = commands.add_parser("ingest")
+    ingest.set_defaults(operation="capture")
+    ingest.add_argument("--root-id", required=True)
+    ingest.add_argument("--relative-path", required=True)
+    ingest.add_argument("--idempotency-key", required=True)
+
+    job = commands.add_parser("job")
+    status = job.add_subparsers(required=True).add_parser("status")
+    status.set_defaults(operation="status")
+    status.add_argument("job_id")
+
+    search = commands.add_parser("search")
+    search.set_defaults(operation="search")
+    search.add_argument("query")
+    search.add_argument("--mode", choices=("exact", "fts"), default="fts")
+    search.add_argument("--strict", action="store_true")
+
+    trace = commands.add_parser("trace")
+    trace.set_defaults(operation="trace")
+    trace.add_argument("ref_id")
+    trace.add_argument("--kind", required=True, choices=(
+        "source_version", "span", "chunk", "atom", "knowledge", "wiki", "index_unit",
+    ))
+    trace.add_argument("--revision", type=int, default=1)
+
+
+def _payload(args: Namespace) -> dict:
+    if args.operation == "capture":
+        return {"root_id": args.root_id, "relative_path": args.relative_path}
+    if args.operation == "status":
+        return {"job_id": args.job_id}
+    if args.operation == "search":
+        return {
+            "query": args.query, "mode": "lexical" if args.mode == "fts" else "exact",
+            "strict": args.strict, "views": ["evidence"], "top_k": 20,
+        }
+    if args.operation == "trace":
+        return {
+            "ref": {
+                "namespace": args.namespace, "kind": args.kind,
+                "id": args.ref_id, "revision": args.revision,
+            },
+            "direction": "ancestors",
+            "edge_types": ["parsed_from", "chunk_of", "extracted_from", "represents",
+                           "derived_from", "renders", "indexes"],
+            "max_depth": 3,
+            "max_nodes": 200,
+        }
+    return {}
+
+
+def _request(args: Namespace, request_id: str) -> dict:
+    deadline = datetime.now(UTC) + timedelta(seconds=30)
+    request = {
+        "version": "1.0", "request_id": request_id, "trace_id": uuid4().hex,
+        "namespace": args.namespace, "scope_ids": args.scope_ids or ["local"],
+        "snapshot": "latest", "deadline_at": deadline.isoformat().replace("+00:00", "Z"),
+        "budget": {"max_items": 200, "max_bytes": 1048576, "max_tokens": 2000, "max_fanout": 8},
+        "payload": _payload(args),
+    }
+    if args.operation == "capture":
+        request["idempotency_key"] = args.idempotency_key
+    return request
+
+
+def _result(request_id: str, status: str, data: dict | None, error: dict | None) -> dict:
+    return {
+        "version": "1.1", "request_id": request_id, "status": status,
+        "snapshot": None, "data": data, "warnings": [],
+        "usage": {"wall_ms": 0, "tokens_measured": None}, "error": error,
+    }
+
+
+def _failure(request_id: str, code: str, message: str, *, retryable: bool = False) -> dict:
+    return _result(request_id, "FAILED", None, {
+        "code": code, "retryable": retryable, "safe_message": message,
+    })
+
+
+class _UnconfiguredFacade:
+    def init(self, request_id: str) -> dict:
+        return _result(request_id, "OK", {"initialized": True}, None)
+
+    def dispatch(self, operation: str, request: dict) -> dict:
+        return _failure(
+            request["request_id"], "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
+        )
+
+
+def open_evidence(root: Path) -> _UnconfiguredFacade:
+    """Open the D6 facade seam for a data root without touching storage."""
+    return _UnconfiguredFacade()
+
+
+def _dispatch(args: Namespace, request_id: str) -> dict:
+    operation = args.operation
+    root = Path(args.data_root)
+    if operation == "init":
+        result = open_evidence(root).init(request_id)
+        cks.validate("envelope.result", result)
+        return result
+
+    request = _request(args, request_id)
+    try:
+        cks.validate_request(operation, request)
+    except cks.ContractViolation:
+        return _failure(request_id, "INVALID_REQUEST", "Invalid evidence request.")
+
+    result = open_evidence(root).dispatch(operation, request)
+    cks.validate_result(operation, result)
+    return result
+
+
+def run(args: Namespace) -> int:
+    request_id = uuid4().hex
+    try:
+        result = _dispatch(args, request_id)
+        line = json.dumps(result, allow_nan=False)
+    except Exception:
+        print("error PERMANENT_FAILURE: Evidence dispatch failed.", file=sys.stderr)
+        result = _failure(request_id, "PERMANENT_FAILURE", "Evidence dispatch failed.")
+        line = json.dumps(result)
+
+    print(line)
+    return 1 if result["status"] in ("FAILED", "CANCELLED") else 0
