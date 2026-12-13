@@ -23,7 +23,8 @@ from cognia.runtime.dispatch import Dispatcher
 from cognia.runtime.dispatch_identity import ExecutionIdentity, execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
-from cognia.storage.publish import OutboxEvent, Publisher
+from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher
 from cognia.storage.registered_roots import RegisteredRoots
 
 
@@ -534,6 +535,73 @@ def test_mfx23_ingest(projection: Projection, monkeypatch: pytest.MonkeyPatch) -
 
 
 HANDLERS = {"evidence": HandlerSpec("bytes", "bytes")}
+
+
+def test_imp17_commit_and_publish_repair_missing_unit_under_distinct_leases(projection: Projection):
+    batch, views, template, _ = prepare(projection)
+    source = batch.source
+
+    def connect():
+        return sqlite3.connect(projection.root / "capture.sqlite", isolation_level=None)
+
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+    expected = {f"source_version:{source['id']}": source["revision"]}
+    changes = [{"op": "set_text", "text": "claim", "target": {
+        "namespace": CTX.namespace, "kind": "knowledge_rev", "id": "claim", "revision": 1,
+    }}]
+    body = dict(author_id=CTX.actor_ref, namespace=CTX.namespace, changes=changes, expected_revisions=expected)
+    digest = sha256(b"cognia.review.v1\n" + canonical(body)).hexdigest()
+    with closing(connect()) as db:
+        migrate(db, MIGRATIONS)
+        db.execute("INSERT INTO namespace_policy(namespace, policy_epoch) VALUES (?, ?)",
+                   (CTX.namespace, CTX.policy_epoch))
+        db.execute("""
+            INSERT INTO proposal(namespace, proposal_id, base_rev, policy_epoch, read_set_json,
+                                 ops_json, digest, state, author, review_scope)
+            VALUES (?, ?, 0, ?, ?, ?, ?, 'PENDING_REVIEW', ?, 'lab')
+        """, (CTX.namespace, template.target, CTX.policy_epoch, json.dumps(expected), json.dumps(changes),
+              digest, CTX.actor_ref))
+        db.execute("""
+            INSERT INTO approval(namespace, approval_id, revision, proposal_id, proposal_digest,
+                                 reviewer, policy_epoch, decision, expires_at, signature)
+            VALUES (?, 'approval', 1, ?, ?, 'reviewer', ?, 'APPROVE', '2099-01-01T00:00:00Z', ?)
+        """, (CTX.namespace, template.target, digest, CTX.policy_epoch, b"fixture"))
+
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    receipt = workflow.commit(
+        CTX, template.target, "approval", 1, "commit-key", connect=connect, canonicalize=canonical,
+        verify=lambda signer, _, signature: signer == "reviewer" and signature == b"fixture",
+        now=projection.clock.utc,
+    )
+    with closing(connect()) as db:
+        [row] = db.execute("SELECT namespace, canonical_rev, event_type, target, digest FROM canonical_outbox")
+    assert tuple(row) == (CTX.namespace, 1, "CANONICAL_COMMITTED", template.target, digest)
+    # Supply the independent T3 projection binding without changing the stored commit receipt.
+    publication = dict(template.receipt.result["data"]["publication"], proposal_digest=digest)
+    data = dict(receipt.result["data"], publication=publication)
+    event = OutboxEvent(*row, StoredResult(receipt.request_digest, dict(receipt.result, data=data)))
+    evidence = EvidenceReceipt(batch, RAW, UNIT_IDS, views, {k: sha256(v).hexdigest() for k, v in views.items()})
+    staged = projection.publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        db.execute("DELETE FROM lexical_fts WHERE rowid IN (SELECT row_id FROM lexical_units WHERE unit_id='ascii')")
+        assert set(LexicalIndex(db).verify(staged.generation, batch, UNIT_IDS)) == {"ascii"}
+
+    result = workflow.publish_staged(CTX, event, evidence, publisher=projection.publisher, expected=None)
+    assert result.swapped and projection.publisher.current(CTX) == staged.generation
+    with closing(sqlite3.connect(staged.lexical_path)) as db:
+        assert not LexicalIndex(db).verify(staged.generation, batch, UNIT_IDS)
+
+
+def test_imp17_repair_without_lease_rejected(projection: Projection):
+    batch, views, event, _ = prepare(projection)
+    evidence = EvidenceReceipt(batch, RAW, UNIT_IDS, views, {k: sha256(v).hexdigest() for k, v in views.items()})
+    projection.publisher.stage(CTX, event, evidence)
+    with pytest.raises(TypeError, match="lease"):
+        projection.publisher.repair(CTX, event, evidence, only={"ascii"})
+    with pytest.raises(ValueError, match="STALE_FENCE"):
+        projection.publisher.repair(CTX, event, evidence, only={"ascii"}, lease=None)
 
 
 def test_imp17_workflow_enqueues_bound_stages_only(tmp_path):

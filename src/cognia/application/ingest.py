@@ -2,8 +2,11 @@
 
 import json
 import os
+import sqlite3
 import stat
 from collections.abc import Callable, Mapping, Sequence, Set
+from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -11,6 +14,7 @@ from uuid import uuid4
 
 from cognia.compiler.spans import parse_spans
 from cognia.contracts.ports import (
+    ApprovalVerifier,
     AuthorityContext,
     CaptureContext,
     CaptureEvent,
@@ -24,8 +28,10 @@ from cognia.contracts.ports import (
     TaskSpec,
 )
 from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, validate_task_identity
+from cognia.runtime.leases import LeaseStore
 from cognia.runtime.workflow import compile_plan
 from cognia.storage.capture import SQLiteCaptureStore
+from cognia.storage.commit import apply_commit
 from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher, PublishResult
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -159,8 +165,8 @@ def enqueue_workflow(
 ) -> None:
     """Validate the whole plan before enqueueing.
 
-    Key identities by execution task ID. For bound tasks the enqueue callback
-    must forward the identity keyword to Dispatcher.enqueue.
+    Key identities by execution task ID. Queued workers must forward the
+    identity keyword to Dispatcher.enqueue. Inline owners claim the bound ID.
     """
     order = compile_plan(tasks, handlers, origin=origin, seen=seen, depth=depth, max_depth=max_depth)
     if not order:
@@ -186,6 +192,62 @@ def enqueue_workflow(
         else:
             bound = bind_task(identity, task.handler, task.parents, task.required_batches)
             enqueue(bound, definitions[task_id], identity=identity)
+
+
+@dataclass(frozen=True)
+class EvidenceWorkflow:
+    """Run owner effects inline, claiming each stage only when its inputs are durable."""
+
+    leases: LeaseStore
+    deadline: datetime
+
+    def _claim(self, identity: ExecutionIdentity) -> Lease:
+        task = bind_task(identity, identity.stage, required_batches=0)
+        claimed: list[Lease] = []
+
+        def claim(item: TaskSpec, batches: Mapping[int, bytes], *, identity: ExecutionIdentity) -> None:
+            validate_task_identity(item, identity)
+            claimed.append(self.leases.claim(item.id, self.deadline))
+
+        enqueue_workflow(
+            [task], {task.handler: HandlerSpec("bytes", "bytes")}, {task.id: {}},
+            identities={task.id: identity}, enqueue=claim, origin=task.id, seen=set(), depth=0, max_depth=0,
+        )
+        lease, = claimed
+        return lease
+
+    def commit(
+        self, ctx: AuthorityContext, proposal_id: str, approval_id: str, approval_rev: int, key: str,
+        *, connect: Callable[[], sqlite3.Connection], verify: ApprovalVerifier,
+        canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
+    ) -> StoredResult:
+        request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
+        digest = sha256(canonicalize(request)).hexdigest()
+        lease = self._claim(ExecutionIdentity(ctx.namespace, "commit", proposal_id, input_digest=digest))
+        return apply_commit(
+            ctx, proposal_id, approval_id, approval_rev, key, digest, lease, guard=self.leases,
+            connect=connect, verify=verify, canonicalize=canonicalize, now=now,
+        )
+
+    def publish_staged(
+        self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
+        *, publisher: Publisher, expected: str | None,
+    ) -> PublishResult:
+        """Consume a trusted outbox event and retry the original CAS once after targeted repair."""
+        if event.namespace != ctx.namespace:
+            raise ValueError("INVALID_IDENTITY")
+
+        def claim(stage: str) -> Lease:
+            return self._claim(ExecutionIdentity(
+                event.namespace, stage, event.target, revision=event.canonical_rev, input_digest=event.digest,
+            ))
+
+        lease = claim("publish")
+        result = publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
+        if not result.missing or result.orphans or not result.lexical_schema_valid:
+            return result
+        publisher.repair(ctx, event, evidence, only=result.missing, lease=claim("repair"))
+        return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
 
 
 def publish_after_join(

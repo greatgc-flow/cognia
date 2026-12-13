@@ -441,7 +441,7 @@ class Publisher:
     ) -> None:
         root = self._root(ctx, writer=True)
         _expected_units(ctx, event, evidence)
-        if not _matches_event_lease(ctx, event, lease, "repair"):
+        if lease is None or not _matches_event_lease(ctx, event, lease, "repair"):
             raise ValueError("STALE_FENCE")
         if not self._allowed(ctx, (evidence.batch.source,)):
             raise NotFound("Publication unavailable")
