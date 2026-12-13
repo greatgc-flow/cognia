@@ -2,7 +2,7 @@
 
 ## Now
 
-Check the cx phase 1 verdict for D5 `d5-compare-live` (`_pkg/briefs/w5-d5-compare-live.p1.*`). Then run `w5_p2.sh d5-compare-live` and obtain R=2 review from ag and one more independent reviewer selected by PACE.
+D5 lane/d5-compare-live eb30777 committed (cx p2: red 5 / green 5 focused; NOT_RUN full suite, history/rankings/export/cancel oracles, browser, live). Next: R=2 review (rev_brief.sh d5-compare-live w5-d5-compare-live.md '<evidence>' 2, ag_rev.sh + second reviewer by PACE), then merge to dev. Owner pending: ratify past dev merges (audit High 1), X-ASSETS, browser slot, D2/D4/Q4, A4/A5 PROVISIONAL.
 
 Blockers — Owner gates remain X-ASSETS pins, a manual browser slot, authorization for D2/D4/Q4 changes, and A4/A5 PROVISIONAL confirmations. The peerhub 0.43.0 upgrade is BLOCKED by active asks in session e4b and this session.
 
