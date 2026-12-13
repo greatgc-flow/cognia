@@ -12,51 +12,171 @@ from cognia.contracts.ports import NotFound
 from cognia.storage import publish
 
 
-@pytest.mark.parametrize("override", [False, True])
-def test_m2_publication_fixture_uses_authorized_root(tmp_path, monkeypatch, request, override):
-    expected = Path(__file__).resolve().parents[2] / ".tmp-private"
-    if override:
-        expected = tmp_path / "override"
-        monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(expected))
-    else:
-        monkeypatch.delenv("COGNIA_TEST_PRIVATE_ROOT", raising=False)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "profile")
-    checked = []
-
-    def stop_before_write(path, *, ancestor=False, **kwargs):
-        if path in expected.parents and path != expected.parent:
-            return True
-        checked.append(path)
-        return False
-
-    monkeypatch.setattr(publish, "_private", stop_before_write)
-    with pytest.raises(pytest.skip.Exception, match="private fixture root"):
-        request.getfixturevalue("publication_root")
-    assert checked == [expected.parent]
-    assert not (tmp_path / "profile").exists()
-
-
-def test_m2_fixture_preserves_override_and_siblings(tmp_path, monkeypatch, request):
-    base = tmp_path / "override"
-    sibling = base / "existing"
-    sibling.mkdir(parents=True)
-    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(base))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "profile")
-
-    def private(path, *, ancestor=False, **kwargs):
-        return ancestor or path.is_relative_to(base)
-
+@pytest.mark.parametrize("case", ["empty", "relative", "traversal", "profile", "alias", "acl"])
+def test_m2_fixture_rejects_before_mutation(monkeypatch, request, case):
+    if os.name != "nt" and case == "acl":
+        pytest.skip("Windows override ACL")
+    base = Path("D:/Engram2/workspace/_pkg/tmp") if os.name == "nt" else Path("/private")
+    profile = base / "profile"
+    overrides = {
+        "empty": "", "relative": "relative", "traversal": str(base / ".." / "storage"),
+        "profile": str(profile / "private"),
+    }
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", overrides.get(case, str(base)))
+    monkeypatch.setattr(Path, "home", lambda: profile)
+    monkeypatch.setattr(publish, "_managed", Mock())
+    if case == "alias":
+        monkeypatch.setattr(Path, "resolve", lambda self, **kw: profile)
+    mkdir = Mock(side_effect=AssertionError("unexpected creation"))
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    private = Mock(return_value=False)
     monkeypatch.setattr(publish, "_private", private)
-
-    def verify_cleanup():
-        assert list(base.iterdir()) == [sibling]
-
-    request.addfinalizer(verify_cleanup)
     try:
-        root = request.getfixturevalue("publication_root")
+        with pytest.raises(NotFound if case == "acl" else ValueError):
+            request.getfixturevalue("publication_root")
     except pytest.skip.Exception:
-        pytest.fail("Qualified override rejected")
-    assert root.is_dir() and root.parent.parent == base
+        pytest.fail("Configured root rejection skipped")
+    mkdir.assert_not_called()
+    if case == "acl":
+        private.assert_called_once()
+    else:
+        private.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows workspace boundary")
+def test_m2_fixture_rejects_outside_pkg(monkeypatch, request):
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", "D:/Engram2/workspace/other")
+    mkdir = Mock(side_effect=AssertionError("unexpected creation"))
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    monkeypatch.setattr(publish, "_managed", Mock(side_effect=AssertionError("unexpected probe")))
+    with pytest.raises(ValueError):
+        request.getfixturevalue("publication_root")
+    mkdir.assert_not_called()
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_m2_fixture_preserves_override_and_siblings(monkeypatch, reject):
+    import shutil
+    from . import conftest
+
+    base = Path("D:/Engram2/workspace/_pkg/tmp/private") if os.name == "nt" else Path("/private")
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(base))
+    monkeypatch.setattr(Path, "resolve", lambda self, **kw: self)
+    monkeypatch.setattr(publish, "_managed", Mock())
+    monkeypatch.setattr(publish, "_private", lambda path, **kw: not (reject and path.name == "registered"))
+    identity = Path(__file__).parent.stat()
+    monkeypatch.setattr(Path, "lstat", lambda self: identity)
+    created = []
+    monkeypatch.setattr(Path, "mkdir", lambda self, **kw: created.append(self))
+    remove = Mock()
+    monkeypatch.setattr(shutil, "rmtree", remove)
+
+    if os.name == "nt":
+        assert conftest._private_base() == base
+    if reject:
+        with pytest.raises(NotFound):
+            with conftest._fixture_cycle(base):
+                pytest.fail("qualification accepted")
+    else:
+        with conftest._fixture_cycle(base) as registered:
+            assert registered == created[1]
+    parent, root = created
+    assert parent.parent == base and parent.name.startswith(".cognia-test-")
+    assert root == parent / "registered"
+    remove.assert_called_once_with(parent)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows profile boundary")
+def test_m2_fixture_default_and_local_override(monkeypatch):
+    from . import conftest
+
+    home = Path("C:/synthetic")
+    local = home / "AppData/Local"
+    base = local / "cognia-tests"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(Path, "resolve", lambda self, **kw: self)
+    monkeypatch.setattr(publish, "_managed", Mock())
+    monkeypatch.setattr(publish, "_private", Mock(return_value=True))
+    monkeypatch.delenv("COGNIA_TEST_PRIVATE_ROOT", raising=False)
+    monkeypatch.setattr(Path, "mkdir", Mock())
+    try:
+        assert conftest._private_base() == base
+    except pytest.skip.Exception:
+        pytest.fail("Default root skipped")
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(base / "custom"))
+    assert conftest._private_base() == base / "custom"
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(local / "other"))
+    with pytest.raises(ValueError):
+        conftest._private_base()
+
+
+def test_m2_fixture_cycle_leaves_no_residue(publication_root):
+    from . import conftest
+
+    run = publication_root.parent.parent
+    assert run.name.startswith("run-")
+    before = set(run.iterdir())
+    with conftest._fixture_cycle(run) as root:
+        (root / "payload").write_bytes(b"fixture")
+    assert not root.parent.exists()
+    assert set(run.iterdir()) == before
+
+
+def test_m2_fixture_session_refuses_residue(monkeypatch):
+    from . import conftest
+
+    base = Path("synthetic")
+    identity = Path(__file__).stat()
+    monkeypatch.setattr(Path, "mkdir", Mock())
+    monkeypatch.setattr(Path, "lstat", lambda self: identity)
+    monkeypatch.setattr(Path, "resolve", lambda self, **kw: self)
+    monkeypatch.setattr(publish, "_qualify_tree", Mock())
+    remove = Mock(side_effect=OSError("not empty"))
+    monkeypatch.setattr(Path, "rmdir", remove)
+    monkeypatch.setattr(conftest, "_run_lock", lambda path: closing(Mock()))
+    with pytest.raises(OSError, match="not empty"):
+        with conftest._run_directory(base) as run:
+            assert run.parent == base and run.name.startswith("run-")
+    remove.assert_called_once()
+
+
+def test_m2_fixture_stale_only_old_owned_runs(monkeypatch):
+    from . import conftest
+
+    base = Path("synthetic")
+    runs = [base / ("run-" + c * 32) for c in "abcxd"]
+    old, recent, foreign, unrelated, active = runs
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter(runs))
+    monkeypatch.setattr(Path, "lstat", lambda self: Mock(
+        st_mode=0o40700, st_file_attributes=0, st_mtime=1 if self == recent else 0))
+    monkeypatch.setattr(conftest, "_owned", lambda path: path != foreign)
+    monkeypatch.setattr(conftest, "_active", lambda path: path == active)
+    remove = Mock()
+    monkeypatch.setattr(conftest, "_cleanup", remove)
+    assert conftest._prune_stale(base, now=86401) == 1
+    assert remove.call_args.args[:2] == (base, old)
+    remove.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["outside", "replaced", "owned"])
+def test_m2_fixture_cleanup_checks_location_and_identity(monkeypatch, case):
+    import shutil
+    from . import conftest
+
+    # Use existing identities as stand-ins. No real deletion is permitted.
+    parent = Path(__file__).resolve().parent
+    base = parent.parent.parent if case == "outside" else parent.parent
+    created = base.stat() if case == "replaced" else parent.stat()
+    remove = Mock()
+    monkeypatch.setattr(shutil, "rmtree", remove)
+    if case == "owned":
+        conftest._cleanup(base, parent, created)
+        remove.assert_called_once_with(parent)
+    else:
+        with pytest.raises(RuntimeError, match="Refusing cleanup"):
+            conftest._cleanup(base, parent, created)
+        remove.assert_not_called()
 
 
 @pytest.mark.parametrize("entry", [
