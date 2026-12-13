@@ -1,8 +1,14 @@
 """Validate review preconditions before any repository mutation."""
 
+import re
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from hashlib import sha256
+
+
+_UTC_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", re.ASCII
+)
 
 
 def _check_acyclic(parents: Mapping[str, str | None]) -> None:
@@ -14,8 +20,36 @@ def _check_acyclic(parents: Mapping[str, str | None]) -> None:
             if current in path:
                 raise ValueError("CYCLE")
             path.add(current)
-            current = parents.get(current)
+            try:
+                current = parents[current]
+            except KeyError:
+                raise ValueError("UNKNOWN_PARENT") from None
         visited.update(path)
+
+
+def _check_canonical(value: object) -> None:
+    if value is None or type(value) in (str, bool, int):
+        return
+    if type(value) is list:
+        for item in value:
+            _check_canonical(item)
+    elif type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError("NONCANONICAL")
+            _check_canonical(item)
+    else:
+        raise ValueError("NONCANONICAL")
+
+
+def _canonical_bytes(
+    payload: dict[str, object], canonicalize: Callable[[object], bytes]
+) -> bytes:
+    try:
+        _check_canonical(payload)
+    except RecursionError:
+        raise ValueError("NONCANONICAL") from None
+    return canonicalize(payload)
 
 
 def _review_digest(canonical_bytes: bytes) -> bytes:
@@ -23,13 +57,17 @@ def _review_digest(canonical_bytes: bytes) -> bytes:
 
 
 def _check_expiry(expires_at: object, now: datetime) -> None:
-    if not isinstance(expires_at, str) or not expires_at.endswith("Z"):
-        raise ValueError("EXPIRED")
+    if (
+        now.utcoffset() is None
+        or not isinstance(expires_at, str)
+        or _UTC_TIMESTAMP.fullmatch(expires_at) is None
+    ):
+        raise ValueError("NONCANONICAL")
     try:
         expiry = datetime.fromisoformat(expires_at)
     except ValueError:
-        raise ValueError("EXPIRED") from None
-    if expiry.utcoffset() is None or now.utcoffset() is None or now >= expiry:
+        raise ValueError("NONCANONICAL") from None
+    if now >= expiry:
         raise ValueError("EXPIRED")
 
 
@@ -42,22 +80,26 @@ def validate_review(
     canonicalize: Callable[[object], bytes],
     verify: Callable[[str, bytes, bytes], bool],
 ) -> str:
-    """Return the hex digest after validating the graph and trusted review metadata."""
+    """Return the hex proposal digest after review validation.
+
+    The caller supplies the authoritative post-change parent graph and revocation
+    state. The verifier must resolve signer IDs by exact string match.
+    """
     _check_acyclic(parents)
     try:
         payload = {
+            "author_id": change["author_id"],
             "namespace": change["namespace"],
             "changes": change["changes"],
             "expected_revisions": change["expected_revisions"],
         }
     except KeyError:
         raise ValueError("APPROVAL_MISMATCH") from None
-    digest = _review_digest(canonicalize(payload))
-    digest_hex = digest.hex()
+    digest_hex = _review_digest(_canonical_bytes(payload, canonicalize)).hex()
     if approval.get("proposal_digest") != digest_hex:
         raise ValueError("APPROVAL_MISMATCH")
 
-    author = change.get("author_id")
+    author = payload["author_id"]
     signer = approval.get("reviewer_id")
     if (
         not isinstance(author, str)
@@ -68,9 +110,30 @@ def validate_review(
         raise ValueError("INVALID_SIGNATURE")
     if signer == author:
         raise ValueError("SELF_REVIEW")
-    _check_expiry(approval.get("expires_at"), now)
+    decision = approval.get("decision")
+    if decision != "APPROVE":
+        raise ValueError("NOT_APPROVED")
+    if approval.get("revoked_at") is not None:
+        raise ValueError("REVOKED")
+    expires_at = approval.get("expires_at")
+    _check_expiry(expires_at, now)
+    if "policy_epoch" not in approval:
+        raise ValueError("NONCANONICAL")
 
+    approval_payload = {
+        "proposal_digest": digest_hex,
+        "reviewer_id": signer,
+        "decision": decision,
+        "expires_at": expires_at,
+        "policy_epoch": approval["policy_epoch"],
+    }
+    approval_digest = sha256(
+        b"cognia.approval.v1\n" + _canonical_bytes(approval_payload, canonicalize)
+    ).digest()
     signature = approval.get("signature")
-    if not isinstance(signature, bytes) or not verify(signer, digest, signature):
+    if (
+        not isinstance(signature, bytes)
+        or verify(signer, approval_digest, signature) is not True
+    ):
         raise ValueError("INVALID_SIGNATURE")
     return digest_hex
