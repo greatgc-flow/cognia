@@ -16,10 +16,11 @@ import pytest
 from cognia.application import ingest
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.lab import HostCapabilities, ResourceRequest
-from cognia.contracts.ports import AuthorityContext, HandlerSpec, NotFound, RefV1, StoredResult, TaskSpec
+from cognia.contracts.ports import AuthorityContext, HandlerSpec, Lease, NotFound, RefV1, StoredResult, TaskSpec
 from cognia.domain.anchors import make_anchor, resolve_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch import Dispatcher
+from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.publish import OutboxEvent, Publisher
@@ -408,6 +409,12 @@ class Projection:
     leases: LeaseStore
     publisher: Publisher
 
+    def claim_publish(self, event: OutboxEvent) -> Lease:
+        task = execution_task_id(
+            CTX.namespace, "publish", event.target, revision=event.canonical_rev, input_digest=event.digest,
+        )
+        return self.leases.claim(task, DEADLINE)
+
 
 @pytest.fixture
 def projection(root: Path) -> Projection:
@@ -458,7 +465,7 @@ def prepare(projection: Projection):
 def test_mfx02_trace(projection: Projection) -> None:  # AT02, AT26
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
-    lease = projection.leases.claim(event.target, DEADLINE)
+    lease = projection.claim_publish(event)
     publish_evidence(CTX, event, batch.source, store=store, publisher=projection.publisher, lease=lease,
                      parser_fp=PARSER, parse=lambda _: RANGES, unit_ids=UNIT_IDS, views=views)
 
@@ -476,10 +483,10 @@ def test_mfx02_trace(projection: Projection) -> None:  # AT02, AT26
 def test_mfx13_capture(projection: Projection) -> None:  # AT11, X02
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
-    stale = projection.leases.claim(event.target, DEADLINE)
+    stale = projection.claim_publish(event)
     projection.clock.elapsed = (stale.expires_utc - NOW).total_seconds() + 1
     projection.leases.recover()
-    fresh = projection.leases.claim(event.target, DEADLINE)
+    fresh = projection.claim_publish(event)
     arguments = dict(store=store, publisher=projection.publisher, parser_fp=PARSER, parse=lambda _: RANGES,
                      unit_ids=UNIT_IDS, views=views)
 
@@ -496,7 +503,7 @@ def test_mfx23_ingest(projection: Projection, monkeypatch: pytest.MonkeyPatch) -
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
     publisher = projection.publisher
-    lease = projection.leases.claim(event.target, DEADLINE)
+    lease = projection.claim_publish(event)
     stage = publisher.stage
 
     def drop_indexed_unit(*args, **kwargs):
@@ -611,7 +618,7 @@ def test_mfx32_ingest(projection: Projection) -> None:  # X31
         publication_calls += 1
         result = ingest.publish_captured_evidence(
             CTX, event, batch.source, store=store, publisher=projection.publisher,
-            lease=projection.leases.claim(event.target, DEADLINE), parser_fp=PARSER,
+            lease=projection.claim_publish(event), parser_fp=PARSER,
             parse=joined_ranges, unit_ids=UNIT_IDS, views=views,
         )
         if result.swapped:
