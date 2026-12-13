@@ -12,6 +12,7 @@ from queue import Empty, Queue
 from tempfile import gettempdir
 from threading import Thread
 from time import monotonic
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -106,7 +107,8 @@ def _receipt(db, receipt_id, *, namespace="fixture", actor="actor-1", operation=
     )
 
 
-def test_mfx10_digest_fk(db):
+@pytest.mark.parametrize("replacement", ["insert", "update"])
+def test_mfx10_digest_fk(db, replacement):
     from cognia.storage import authority
 
     migrate(db, _steps(authority))
@@ -131,14 +133,82 @@ def test_mfx10_digest_fk(db):
             "UPDATE approval SET proposal_id = 'proposal-2', proposal_digest = ? WHERE approval_id = 'approval-1'",
             (_D2,),
         )
+    with pytest.raises(sqlite3.IntegrityError) as replaced_proposal:
+        if replacement == "insert":
+            db.execute(
+                "INSERT OR REPLACE INTO proposal SELECT namespace, proposal_id, base_rev, policy_epoch, "
+                "read_set_json, ?, digest, state, author, review_scope FROM proposal WHERE proposal_id = 'proposal-1'",
+                (json.dumps(["D2"]),),
+            )
+        else:
+            db.execute(
+                "UPDATE OR REPLACE proposal SET proposal_id = 'proposal-1', digest = ? "
+                "WHERE proposal_id = 'proposal-2'",
+                (_D1,),
+            )
 
-    actual = _rows(db, "SELECT proposal_id, proposal_digest FROM approval")
+    actual = _rows(
+        db, "SELECT p.proposal_id, p.digest, p.ops_json FROM approval AS a JOIN proposal AS p "
+        "ON (a.namespace, a.proposal_id, a.proposal_digest) = (p.namespace, p.proposal_id, p.digest)",
+    )
     assert (
         unchanged_digest.value.sqlite_errorcode, changed_payload.value.sqlite_errorcode,
-        rebound.value.sqlite_errorcode, replaced_binding.value.sqlite_errorcode, actual,
+        rebound.value.sqlite_errorcode, replaced_binding.value.sqlite_errorcode,
+        replaced_proposal.value.sqlite_errorcode, actual,
     ) == (
         sqlite3.SQLITE_CONSTRAINT_TRIGGER, sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY,
-        sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY, sqlite3.SQLITE_CONSTRAINT_TRIGGER, [("proposal-1", _D1)],
+        sqlite3.SQLITE_CONSTRAINT_TRIGGER, sqlite3.SQLITE_CONSTRAINT_TRIGGER,
+        sqlite3.SQLITE_CONSTRAINT_TRIGGER, [("proposal-1", _D1, json.dumps(["D1"]))],
+    )
+
+
+@pytest.mark.parametrize("statement, params", [
+    (
+        "INSERT OR REPLACE INTO approval SELECT namespace, approval_id, revision, 'proposal-2', ?, "
+        "reviewer, policy_epoch, decision, expires_at, NULL FROM approval",
+        (_D2,),
+    ),
+    (
+        "INSERT OR REPLACE INTO approval SELECT namespace, 'approval-2', revision, proposal_id, proposal_digest, "
+        "reviewer, policy_epoch, decision, expires_at, NULL FROM approval",
+        (),
+    ),
+    ("DELETE FROM approval", ()),
+], ids=["replace-by-id", "replace-by-review", "delete"])
+def test_mfx10_approval_history(db, statement, params):
+    from cognia.storage import authority
+
+    migrate(db, _steps(authority))
+    _proposal(db, "proposal-1", _D1, "D1")
+    _proposal(db, "proposal-2", _D2, "D2")
+    _approval(db, "approval-1", "proposal-1", _D1)
+    db.execute("UPDATE approval SET revoked_at = '2029-01-01T00:00:00Z'")
+    before = _rows(db, "SELECT * FROM approval")
+    with pytest.raises(sqlite3.IntegrityError) as exc:
+        db.execute(statement, params)
+
+    assert (exc.value.sqlite_errorcode, _rows(db, "SELECT * FROM approval")) == (
+        sqlite3.SQLITE_CONSTRAINT_TRIGGER, before,
+    )
+
+
+def test_mfx10_revocation_cannot_be_cleared_or_redated(db):
+    from cognia.storage import authority
+
+    migrate(db, _steps(authority))
+    _proposal(db, "proposal-1", _D1, "D1")
+    _approval(db, "approval-1", "proposal-1", _D1)
+    revoked_at = "2029-01-01T00:00:00Z"
+    db.execute("UPDATE approval SET revoked_at = ?", (revoked_at,))
+
+    with pytest.raises(sqlite3.IntegrityError) as cleared:
+        db.execute("UPDATE approval SET revoked_at = NULL")
+    with pytest.raises(sqlite3.IntegrityError) as redated:
+        db.execute("UPDATE approval SET revoked_at = '2029-01-02T00:00:00Z'")
+
+    assert (cleared.value.sqlite_errorcode, redated.value.sqlite_errorcode,
+            _rows(db, "SELECT revoked_at FROM approval")) == (
+        sqlite3.SQLITE_CONSTRAINT_TRIGGER, sqlite3.SQLITE_CONSTRAINT_TRIGGER, [(revoked_at,)],
     )
 
 
@@ -184,6 +254,17 @@ def test_x30_worker(db, legacy_path):
     assert (exc.value.args[0], opened, revisions) == ("DENIED", [], [(1,)])
 
 
+def test_authority_writer_requires_explicit_transaction_end(db, legacy_path):
+    from cognia.storage import authority
+
+    migrate(db, _steps(authority))
+    with pytest.raises(RuntimeError, match="unfinished transaction"):
+        with authority.canonical_writer(role="owner", connect=lambda: sqlite3.connect(legacy_path)) as owner:
+            _revision(owner, 1)
+
+    assert _rows(db, "SELECT revision FROM canonical_revision") == []
+
+
 def test_mfx15_replay(db):
     from cognia.storage import authority
 
@@ -207,12 +288,26 @@ def test_mfx15_replay(db):
         authority.lookup_receipt(db, _CTX, "patch", "idem-1", _D2)
     with pytest.raises(ValueError) as capture_conflict:
         authority.lookup_receipt(db, _CTX, "capture", "idem-1", _D2)
+    with pytest.raises(sqlite3.IntegrityError) as replaced:
+        db.execute(
+            "INSERT OR REPLACE INTO receipt SELECT namespace, 'receipt-replacement', actor, operation, "
+            "idempotency_key, ?, result_json FROM receipt",
+            (_D2,),
+        )
+    with pytest.raises(sqlite3.IntegrityError) as overwritten:
+        db.execute("UPDATE receipt SET request_digest = ?", (_D2,))
+    with pytest.raises(sqlite3.IntegrityError) as deleted:
+        db.execute("DELETE FROM receipt")
 
     after = tuple(_rows(db, query) for query in queries)
-    assert (replay, legacy_replay, canonical_conflict.value.args[0], capture_conflict.value.args[0], after) == (
+    assert (
+        replay, legacy_replay, canonical_conflict.value.args[0], capture_conflict.value.args[0],
+        replaced.value.sqlite_errorcode, overwritten.value.sqlite_errorcode, deleted.value.sqlite_errorcode, after,
+    ) == (
         StoredResult(_D1, {"request_id": "receipt-patch"}),
         StoredResult(legacy_digest, json.loads(legacy_result)),
-        "CONFLICT", "CONFLICT", before,
+        "CONFLICT", "CONFLICT", sqlite3.SQLITE_CONSTRAINT_TRIGGER,
+        sqlite3.SQLITE_CONSTRAINT_TRIGGER, sqlite3.SQLITE_CONSTRAINT_TRIGGER, before,
     )
 
 
@@ -273,7 +368,7 @@ def test_authority_upgrade(db):
     steps = _steps(authority)
     version = migrate(db, steps)
 
-    assert (version, _rows(db, _OUTBOX), _checks(db)) == (1, before, ([(1,)], [], [("ok",)]))
+    assert (version, len(before), _rows(db, _OUTBOX), _checks(db)) == (1, 2, before, ([(1,)], [], [("ok",)]))
 
 
 def test_authority_outbox(db):
@@ -339,6 +434,18 @@ def _wait_for_signal(process, expected, deadline):
         pytest.fail(f"Expected migration child signal {expected!r}, received {signal!r}")
 
 
+def _wait_for_upgrade_exit(process, deadline):
+    process.wait(timeout=max(1, deadline - monotonic()))
+
+
+def test_authority_upgrade_reaps_child_after_deadline():
+    process = Mock(spec=subprocess.Popen)
+
+    _wait_for_upgrade_exit(process, monotonic())
+
+    process.wait.assert_called_once_with(timeout=1)
+
+
 @pytest.mark.live
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows NTFS")
 def test_authority_windows_upgrade(db, legacy_path):
@@ -396,12 +503,12 @@ def test_authority_windows_upgrade(db, legacy_path):
             if process.poll() is None:
                 process.kill()
         for process in processes:
-            process.wait(timeout=max(0, deadline - monotonic()))
+            _wait_for_upgrade_exit(process, deadline)
             for stream in (process.stdin, process.stdout, process.stderr):
                 stream.close()
 
     db.execute("PRAGMA foreign_keys = ON")
     ledger = _rows(db, "SELECT version, digest FROM schema_migration ORDER BY version")
-    assert (outcomes, ledger, _rows(db, _OUTBOX), _checks(db)) == (
-        [(0, "1", ""), (0, "1", "")], [(1, step[1])], before, ([(1,)], [], [("ok",)]),
+    assert (outcomes, ledger, len(before), _rows(db, _OUTBOX), _checks(db)) == (
+        [(0, "1", ""), (0, "1", "")], [(1, step[1])], 2, before, ([(1,)], [], [("ok",)]),
     )

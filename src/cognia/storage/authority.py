@@ -9,6 +9,7 @@ from hashlib import sha256
 from cognia.contracts.ports import CaptureContext, StoredResult
 
 
+# The exact SQL text forms part of the migration checksum.
 _STATEMENTS = (
     """
     CREATE TABLE proposal (
@@ -26,6 +27,26 @@ _STATEMENTS = (
         UNIQUE (namespace, digest),
         UNIQUE (namespace, proposal_id, digest)
     )
+    """,
+    # Check both unique keys before SQLite can resolve a duplicate with REPLACE.
+    """
+    CREATE TRIGGER proposal_insert_requires_new_key
+    BEFORE INSERT ON proposal
+    WHEN EXISTS (
+        SELECT 1 FROM proposal
+        WHERE namespace = NEW.namespace AND (proposal_id = NEW.proposal_id OR digest = NEW.digest)
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'proposal already exists');
+    END
+    """,
+    """
+    CREATE TRIGGER proposal_identity_immutable
+    BEFORE UPDATE OF namespace, proposal_id ON proposal
+    WHEN NEW.namespace <> OLD.namespace OR NEW.proposal_id <> OLD.proposal_id
+    BEGIN
+        SELECT RAISE(ABORT, 'proposal identity is immutable');
+    END
     """,
     """
     CREATE TRIGGER proposal_body_requires_new_digest
@@ -57,11 +78,40 @@ _STATEMENTS = (
     CREATE INDEX approval_proposal ON approval (namespace, proposal_id, proposal_digest)
     """,
     """
+    CREATE TRIGGER approval_insert_requires_new_key
+    BEFORE INSERT ON approval
+    WHEN EXISTS (
+        SELECT 1 FROM approval
+        WHERE namespace = NEW.namespace AND revision = NEW.revision AND (
+            approval_id = NEW.approval_id
+            OR (proposal_digest = NEW.proposal_digest AND reviewer = NEW.reviewer)
+        )
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'approval already exists');
+    END
+    """,
+    """
     CREATE TRIGGER approval_binding_immutable
-    BEFORE UPDATE OF namespace, approval_id, revision, proposal_digest, reviewer,
+    BEFORE UPDATE OF namespace, approval_id, revision, proposal_id, proposal_digest, reviewer,
         policy_epoch, decision, expires_at ON approval
     BEGIN
         SELECT RAISE(ABORT, 'approval binding is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER approval_revocation_immutable
+    BEFORE UPDATE OF revoked_at ON approval
+    WHEN OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS NOT OLD.revoked_at
+    BEGIN
+        SELECT RAISE(ABORT, 'approval revocation is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER approval_delete_denied
+    BEFORE DELETE ON approval
+    BEGIN
+        SELECT RAISE(ABORT, 'approval history is immutable');
     END
     """,
     """
@@ -121,6 +171,34 @@ _STATEMENTS = (
     )
     """,
     """
+    CREATE TRIGGER receipt_insert_requires_new_key
+    BEFORE INSERT ON receipt
+    WHEN EXISTS (
+        SELECT 1 FROM receipt
+        WHERE namespace = NEW.namespace AND (
+            receipt_id = NEW.receipt_id
+            OR (actor = NEW.actor AND operation = NEW.operation AND idempotency_key = NEW.idempotency_key)
+        )
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'receipt already exists');
+    END
+    """,
+    """
+    CREATE TRIGGER receipt_update_denied
+    BEFORE UPDATE ON receipt
+    BEGIN
+        SELECT RAISE(ABORT, 'receipt history is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER receipt_delete_denied
+    BEFORE DELETE ON receipt
+    BEGIN
+        SELECT RAISE(ABORT, 'receipt history is immutable');
+    END
+    """,
+    """
     CREATE TABLE canonical_outbox (
         event_id INTEGER PRIMARY KEY,
         namespace TEXT NOT NULL,
@@ -168,17 +246,22 @@ def lookup_receipt(
 def canonical_writer(
     *, role: str, connect: Callable[[], sqlite3.Connection],
 ) -> Iterator[sqlite3.Connection]:
-    """Open an owner connection for the caller's transaction.
+    """Open an idle owner connection and require the caller to end its transaction.
 
-    The owner-side adapter supplies an authenticated role and a fresh connection
-    factory. Keep the factory, database path, and yielded connection inside the owner.
+    The owner service supplies the authenticated role from trusted context. Worker
+    input cannot choose it. The owner retains the factory, path and connection and
+    gives workers only staging inputs. Closing rolls back any pending transaction.
     """
     if role != "owner":
         raise ValueError("DENIED")
     with closing(connect()) as conn:
+        if conn.in_transaction:
+            raise RuntimeError("Canonical authority requires an idle connection.")
         conn.execute("PRAGMA foreign_keys = ON")
         enabled = conn.execute("PRAGMA foreign_keys").fetchone()
         if enabled is None or enabled[0] != 1:
             raise RuntimeError("Canonical authority requires SQLite foreign keys.")
         conn.execute("PRAGMA synchronous = FULL")
         yield conn
+        if conn.in_transaction:
+            raise RuntimeError("Canonical writer exited with an unfinished transaction.")
