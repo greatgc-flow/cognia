@@ -10,7 +10,7 @@ body {
 }
 
 main {
-  max-inline-size: 56rem;
+  max-inline-size: 72rem;
   margin: auto;
   padding: 1.5rem;
 }
@@ -67,6 +67,31 @@ pre {
   display: flex;
   flex-wrap: wrap;
   gap: .5rem;
+}
+
+.rankings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .75rem;
+  overflow-wrap: anywhere;
+}
+
+.rankings > article {
+  border: 1px solid GrayText;
+  padding: .75rem;
+}
+
+#cases li {
+  margin-block: .4rem;
+  overflow-wrap: anywhere;
+}
+
+#feedback-form {
+  max-inline-size: 18rem;
+}
+
+#feedback-submit {
+  margin-block-start: .5rem;
 }
 
 [role="status"]:empty, [role="alert"]:empty {

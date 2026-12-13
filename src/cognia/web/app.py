@@ -12,24 +12,30 @@ import itertools
 import json
 import logging
 import re
+from collections.abc import Callable
+from html import escape
 from pathlib import Path
-from typing import Iterator
+from typing import Annotated, Iterator
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
+from fastapi import Path as ApiPath
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from cognia.application.compare_live import CompareLive, ReportFormat, Vote
 from cognia.application.lab_service import DISK_RESERVE, LabService
 from cognia.application.models import PlanSelection
 from cognia.application.redact import redact_json
-from cognia.contracts.lab import ChatMessage, ErrorInfo, GenerateEvent, LabError, SamplingParams
+from cognia.contracts.lab import ERROR_CODES, ChatMessage, ErrorInfo, GenerateEvent, LabError, SamplingParams
+from cognia.web.compare import _PreviewBody, _compare_error, build_compare_router
 
 log = logging.getLogger("cognia.web")
 STATIC_DIR = Path(__file__).parent / "static"
 _ASSETS = {"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; charset=utf-8"}
+_COMPARE_ASSETS = {"compare.js": "text/javascript; charset=utf-8", "compare.css": "text/css; charset=utf-8"}
 MAX_BODY = 1 << 20
 COOKIE = "cognia_session"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -42,6 +48,13 @@ _STATUS = {
     "UNSUPPORTED": 422, "ENGINE_MISSING": 422, "MISSING_ARTIFACT": 422, "INTEGRITY_FAILED": 422,
     "UNSAFE_PATH": 400, "INTERNAL": 500,
 }
+_COMPARE_STATUS = {
+    "DUPLICATE_CASE": 400, "INVALID_MAPPING": 400, "SPLIT_MISSING": 404,
+    "CANCELLED": 409, "SAMPLE_MISMATCH": 409, "UNPINNED": 422,
+    "UNSUPPORTED_FORMAT": 422, "INTERRUPTED": 503,
+}
+_EXPORT_TYPES = {"jsonl": "application/x-ndjson", "csv": "text/csv", "html": "text/html"}
+_RunPath = Annotated[str, ApiPath(min_length=1, max_length=200)]
 
 
 class _Body(BaseModel):
@@ -72,6 +85,12 @@ class ChatBody(_Body):
     messages: list[ChatMessage] = Field(max_length=200)
     params: SamplingParams | None = None
     idempotency_key: str | None = Field(None, max_length=128)
+
+
+class _FeedbackBody(_Body):
+    run_id: Annotated[str, Field(min_length=1, max_length=200)]
+    case_id: Annotated[str, Field(min_length=1, max_length=1024)]
+    vote: Vote
 
 
 def _error(code: str, stage: str, message: str, status: int | None = None, action: str | None = None,
@@ -133,7 +152,9 @@ class _LimitBody:
         await self.app(scope, replay, send)
 
 
-def create_app(service: LabService, *, session_token: str, port: int | None = None) -> FastAPI:
+def create_app(
+    service: LabService, *, session_token: str, port: int | None = None, compare: CompareLive | None = None,
+) -> FastAPI:
     app = FastAPI(title="Cognia", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(_LimitBody)
     csrf_token = hmac.new(session_token.encode(), b"cognia-csrf-v1", hashlib.sha256).hexdigest()
@@ -177,8 +198,12 @@ def create_app(service: LabService, *, session_token: str, port: int | None = No
             return headers(_error("INTERNAL", "request", "Unexpected internal error."))
 
     @app.exception_handler(LabError)
-    async def _lab(_: Request, exc: LabError):
-        return _error(exc.info.code, exc.info.stage, exc.info.message, None, exc.info.action, exc.info.retryable)
+    async def _lab(request: Request, exc: LabError):
+        info = exc.info
+        in_compare = request.url.path.startswith("/api/compare/")
+        status = _COMPARE_STATUS.get(info.code) if in_compare else None
+        retryable = info.retryable and not (in_compare and info.code == "CANCELLED")
+        return _error(info.code, info.stage, info.message, status, info.action, retryable)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
@@ -190,18 +215,26 @@ def create_app(service: LabService, *, session_token: str, port: int | None = No
         return _error(code, "request", "Not found." if exc.status_code == 404 else "Request refused.", exc.status_code)
 
     # ---- static (explicit allowlist; no directory serving) ----------------------------
-    def asset(name: str) -> Response:
-        return Response((STATIC_DIR / name).read_bytes(), media_type=_ASSETS.get(name, "text/html; charset=utf-8"))
+    assets = _ASSETS if compare is None else {**_ASSETS, **_COMPARE_ASSETS}
 
-    @app.get("/")
-    def index() -> Response:
-        resp = Response((STATIC_DIR / "index.html").read_bytes(), media_type="text/html; charset=utf-8")
+    def asset(name: str) -> Response:
+        content = (STATIC_DIR / name).read_bytes()
+        if name == "index.html" and compare is not None:
+            content = content.replace(b" hidden data-compare-link", b"")
+        return Response(content, media_type=assets.get(name, "text/html; charset=utf-8"))
+
+    def page(name: str) -> Response:
+        resp = asset(name)
         resp.set_cookie(COOKIE, session_token, httponly=True, samesite="strict", path="/")
         return resp
 
+    @app.get("/")
+    def index() -> Response:
+        return page("index.html")
+
     @app.get("/static/{name}")
     def static(name: str) -> Response:
-        if name not in _ASSETS:
+        if name not in assets:
             raise StarletteHTTPException(404)
         return asset(name)
 
@@ -209,6 +242,9 @@ def create_app(service: LabService, *, session_token: str, port: int | None = No
     @app.get("/api/session")
     def session():
         return _ok({"csrf": csrf_token})
+
+    if compare is not None:
+        _mount_compare(app, compare, page)
 
     @app.get("/api/doctor")
     def doctor():
@@ -286,3 +322,59 @@ def create_app(service: LabService, *, session_token: str, port: int | None = No
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
     return app
+
+
+def _mount_compare(app: FastAPI, compare: CompareLive, page: Callable[[str], Response]) -> None:
+    def start(spec: dict) -> dict:
+        if spec["network_policy"] != "offline":
+            raise _compare_error("start", "OFFLINE")
+        return compare.start(spec)
+
+    app.include_router(build_compare_router(compare.preview, start, compare.status, compare.cancel))
+
+    @app.get("/compare")
+    def compare_page():
+        return page("compare.html")
+
+    @app.post("/api/compare/preview.html")
+    def preview_html(body: _PreviewBody):
+        if body.repo.kind != "dataset" or (body.seed is None) != (body.field_map is None):
+            raise _compare_error("preview", "BAD_REQUEST")
+        try:
+            preview = compare.preview(body.model_dump(mode="json"))
+        except ValueError as exc:
+            code = exc.args[0] if exc.args else None
+            if isinstance(code, str) and code in ERROR_CODES:
+                raise _compare_error("preview", code) from None
+            raise
+        rows = json.dumps(redact_json(preview)["rows"], indent=2, ensure_ascii=False)
+        return HTMLResponse(f'<!doctype html><html lang="en"><meta charset="utf-8">'
+                            f'<title>Dataset preview</title><pre>{escape(rows)}</pre></html>')
+
+    @app.get("/api/compare/history")
+    def history(job_id: Annotated[str | None, Query(min_length=1, max_length=200)] = None):
+        return _ok(compare.history(job_id))
+
+    @app.get("/api/compare/rankings/{job_id}")
+    def rankings(job_id: _RunPath):
+        return _ok(compare.rankings(job_id))
+
+    @app.get("/api/compare/evidence/{job_id}")
+    def evidence(job_id: _RunPath, case_id: Annotated[str, Query(min_length=1, max_length=1024)]):
+        raw = compare.evidence(job_id, case_id)
+        original_text = raw.get("text")
+        safe = redact_json(raw)
+        if safe.get("text") != original_text:
+            safe.update(byte_start=None, byte_end=None)
+        return JSONResponse(safe)
+
+    @app.get("/api/compare/export/{job_id}")
+    def export(job_id: _RunPath, format: ReportFormat = "jsonl"):
+        report = compare.export(job_id, format)
+        return Response(report, media_type=_EXPORT_TYPES[format], headers={
+            "Content-Disposition": f'attachment; filename="comparison.{format}"',
+        })
+
+    @app.post("/api/compare/feedback")
+    def feedback(body: _FeedbackBody):
+        return _ok(compare.feedback(body.model_dump(mode="json")))

@@ -6,6 +6,7 @@ import socket
 import threading
 import webbrowser
 
+from cognia.application.compare_live import CompareLive
 from cognia.application.lab_service import LabService
 
 LOOPBACK = "127.0.0.1"
@@ -25,14 +26,17 @@ def pick_port(port: int) -> int:
         return s.getsockname()[1]
 
 
-def serve(service: LabService, *, port: int = 8765, open_browser: bool = True, host: str = LOOPBACK) -> None:
+def serve(
+    service: LabService, *, port: int = 8765, open_browser: bool = True, host: str = LOOPBACK,
+    compare: CompareLive | None = None,
+) -> None:
     import uvicorn
 
     from cognia.web.app import create_app
 
     validate_bind_host(host)
     port = pick_port(port)
-    app = create_app(service, session_token=secrets.token_urlsafe(32), port=port)
+    app = create_app(service, session_token=secrets.token_urlsafe(32), port=port, compare=compare)
     url = f"http://{LOOPBACK}:{port}/"
     print(f"Cognia WebUI: {url}", flush=True)
     if open_browser:

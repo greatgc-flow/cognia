@@ -10,6 +10,7 @@
 </head>
 <body>
 <main>
+  <a href="/">Cognia</a>
   <h1>Compare runs</h1>
   <form id="compare-form">
     <section aria-labelledby="dataset-heading">
@@ -91,6 +92,39 @@
       <p id="error" role="alert"></p>
     </section>
   </form>
+  <section aria-labelledby="history-heading">
+    <h2 id="history-heading">Run history</h2>
+    <label for="history">Run
+      <select id="history" disabled><option value="">Choose a run</option></select>
+    </label>
+    <p id="history-state" role="status"></p>
+  </section>
+  <section id="results" aria-labelledby="results-heading" hidden>
+    <h2 id="results-heading">Results</h2>
+    <p id="result-run"></p>
+    <p id="result-state" role="status"></p>
+    <a id="export" hidden>Export case ledger (JSONL)</a>
+    <h3>Rankings</h3>
+    <div id="rankings" class="rankings"></div>
+    <h3>Cases</h3>
+    <ul id="cases"></ul>
+    <div id="evidence-panel" hidden>
+      <h3 id="evidence-heading">Source evidence</h3>
+      <p id="evidence-state" role="status"></p>
+      <pre id="evidence" role="region" aria-labelledby="evidence-heading" tabindex="0"></pre>
+      <form id="feedback-form" hidden>
+        <label for="vote">Lab feedback
+          <select id="vote">
+            <option value="accept">Accept</option>
+            <option value="reject">Reject</option>
+            <option value="uncertain">Uncertain</option>
+          </select>
+        </label>
+        <button id="feedback-submit" type="submit">Append feedback</button>
+        <p id="feedback-state" role="status"></p>
+      </form>
+    </div>
+  </section>
 </main>
 </body>
 </html>
