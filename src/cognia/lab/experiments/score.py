@@ -7,8 +7,13 @@ from collections.abc import Set as AbstractSet
 from contextlib import closing
 
 
-def _unit_vector(vector: Sequence[float], dimensions: int) -> tuple[float, ...]:
-    if not dimensions or len(vector) != dimensions:
+def _unit_vector(vector: Sequence[float], dimensions: int | None = None) -> tuple[float, ...]:
+    if isinstance(vector, (str, bytes, bool)):
+        raise ValueError("INVALID_VECTOR")
+    size = len(vector)
+    if not size or (dimensions is not None and size != dimensions):
+        raise ValueError("INVALID_VECTOR")
+    if any(isinstance(value, bool) for value in vector):
         raise ValueError("INVALID_VECTOR")
     try:
         values = tuple(map(float, vector))
@@ -72,6 +77,22 @@ def _ndcg_at_ten(ranking: Sequence[str], positive: Mapping[str, int]) -> float |
     return dcg / ideal_dcg
 
 
+def _slot_accuracy(slots: Mapping[str, tuple[str, str]]) -> float | None:
+    if not slots:
+        return None
+    matches = 0
+    for slot in slots.values():
+        if (
+            not isinstance(slot, tuple)
+            or len(slot) != 2
+            or not all(isinstance(value, str) for value in slot)
+        ):
+            raise ValueError("INVALID_SLOT")
+        expected, actual = slot
+        matches += expected == actual
+    return matches / len(slots)
+
+
 def score(
     pool: Mapping[str, str],
     query: str,
@@ -84,8 +105,13 @@ def score(
 ) -> dict[str, object]:
     """Return rankings, hybrid retrieval metrics, slot accuracy and qrel count.
 
-    Each slot contains an expected and predicted string. Each qrel labels one
-    query-document pair, with positive grades denoting relevance.
+    Literal matches use a case-sensitive substring of document text. Recall and
+    nDCG score the hybrid ranking only. nDCG uses gain 2^g - 1 for grade g.
+    Both retrieval metrics are None when there are no positive qrels. Each qrel
+    labels one query-document pair.
+
+    Each slot contains an expected and predicted string. Slot accuracy is None
+    when no slots are supplied.
     """
     if (
         pool.keys() != expected_ids
@@ -94,18 +120,19 @@ def score(
     ):
         raise ValueError("POOL_MISMATCH")
 
-    unit_query = _unit_vector(query_vector, len(query_vector))
+    unit_query = _unit_vector(query_vector)
     unit_vectors = (
         (doc_id, _unit_vector(vector, len(unit_query))) for doc_id, vector in vectors.items()
     )
     cosine_scores = {
-        doc_id: math.fsum(left * right for left, right in zip(unit_query, vector, strict=True))
+        doc_id: max(
+            -1.0,
+            min(1.0, math.fsum(left * right for left, right in zip(unit_query, vector, strict=True))),
+        )
         for doc_id, vector in unit_vectors
     }
     cosine = sorted(cosine_scores, key=lambda doc_id: (-cosine_scores[doc_id], doc_id))
-    exact = sorted(
-        doc_id for doc_id, body in pool.items() if query and (query == doc_id or query in body)
-    )
+    exact = sorted(doc_id for doc_id, body in pool.items() if query and query in body)
     fts5 = _fts_ranking(pool, query)
     hybrid = _hybrid_ranking(exact, fts5, cosine)
 
@@ -116,9 +143,6 @@ def score(
         )
         for k in (1, 2, 20)
     }
-    slot_accuracy = (
-        sum(expected == actual for expected, actual in slots.values()) / len(slots) if slots else None
-    )
     return {
         "exact": exact,
         "fts5": fts5,
@@ -127,6 +151,6 @@ def score(
         "hybrid": hybrid,
         **recalls,
         "ndcg@10": _ndcg_at_ten(hybrid, positive),
-        "slot_accuracy": slot_accuracy,
+        "slot_accuracy": _slot_accuracy(slots),
         "labeled_pairs": len(qrels),
     }
