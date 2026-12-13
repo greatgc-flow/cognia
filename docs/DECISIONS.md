@@ -53,3 +53,4 @@ CONFIRMED by owner 2026-12-13 (was PROVISIONAL 2026-12-12): lead accepts the A1 
 - 2026-12-12: register created; Q0 approved; G0 M-O01/M-O05 approved; M-O03/M-O04/M-O06 bounded risk accepted; stack approved.
 - 2026-12-12: DTO-01..08 PROVISIONAL per A1 candidate (owner pre-authorized during absence).
 - 2026-12-13: owner confirmed DTO-01..08 and the A1 freeze entries (merged A1 at dev 29899ae incl. d843d1e): 18 error codes, typed correction anchors rejecting path-like ids, verified receipts, MFX10 application effects oracle. Deferred by owner: Playwright browser harness (browser-less tests + manual records until D5/U1), cuda12 runtime pin (backlog).
+- A5 (PROVISIONAL, pending owner): reads fail closed while any external deny-ledger partition intersecting the effective scopes of the reader has an unapplied revocation.

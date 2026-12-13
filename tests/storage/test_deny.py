@@ -20,7 +20,7 @@ from cognia.storage.commit import read_overlay
 from cognia.storage.migrations import MIGRATIONS, migrate
 
 
-_SRC = Path("D:/Engram2/workspace/cognia/.worktrees/a5-deny/src")
+_SRC = Path(__file__).resolve().parents[2] / "src"
 _PYTHON = Path("D:/Engram2/workspace/cognia/.venv/Scripts/python.exe")
 _CTX = AuthorityContext("owner-a", "synthetic", ("scope-a",), None, "owner", 7)
 _SOURCE = RefV1(namespace=_CTX.namespace, kind="source_version", id="source-a", revision=1)
@@ -31,9 +31,9 @@ _RAW = b"synthetic source under retention"
 class FakeLedger:
     """The external head advances separately from application to SQLite."""
 
-    def __init__(self, ctx=_CTX):
+    def __init__(self, ctx=_CTX, *, partitions=()):
         self._events = {}
-        self._heads = {(ctx.namespace, ctx.effective_scope_ids): 0}
+        self._heads = {(ctx.namespace, scopes): 0 for scopes in (ctx.effective_scope_ids, *partitions)}
 
     def append(self, entry):
         key = (entry.namespace, entry.scope_ids)
@@ -48,6 +48,14 @@ class FakeLedger:
     def event_at(self, namespace, scope_ids, checkpoint):
         return self._events.get((namespace, scope_ids, checkpoint))
 
+    def intersecting_checkpoints(self, namespace, scope_ids):
+        if not any(ns == namespace for ns, _ in self._heads):
+            return None
+        return {
+            scopes: head for (ns, scopes), head in self._heads.items()
+            if ns == namespace and set(scopes).intersection(scope_ids)
+        }
+
 
 def _connect(path):
     conn = sqlite3.connect(path, isolation_level=None)
@@ -59,7 +67,7 @@ def _connect(path):
 def _seed(path):
     SQLiteCaptureStore(path)
     with closing(_connect(path)) as conn:
-        migrate(conn, (*MIGRATIONS, deny.deny_migration(len(MIGRATIONS) + 1)))
+        migrate(conn, MIGRATIONS)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("INSERT INTO namespace_policy VALUES (?, ?)", (_CTX.namespace, _CTX.policy_epoch))
         partition = (_CTX.namespace, '["scope-a"]')
@@ -104,14 +112,13 @@ def connect(tmp_path):
     def open_connection():
         return _connect(path)
 
-    # Keep A5 API lookup in each test's call phase.
     return path, open_connection
 
 
-def _revocation(ledger, *, hold=False):
+def _revocation(ledger, *, hold=False, checkpoint=1, target=_SOURCE, scopes=_CTX.effective_scope_ids):
     entry = deny.DenyEvent(
-        event_id="revoke-a", namespace=_CTX.namespace, scope_ids=_CTX.effective_scope_ids,
-        checkpoint=1, target_ref=_SOURCE, hold=hold,
+        event_id=f"revoke-{scopes[0]}-{checkpoint}", namespace=_CTX.namespace, scope_ids=scopes,
+        checkpoint=checkpoint, target_ref=target, hold=hold,
     )
     ledger.append(entry)
     return entry
@@ -172,7 +179,18 @@ def test_mfx37_hold(connect):
             "WHERE v.namespace = ? AND v.source_id = ? AND v.revision = ?",
             (_CTX.namespace, _SOURCE["id"], _SOURCE["revision"]),
         ).fetchone()
-    assert (retained, _pending_intents(path)) == ((_RAW,), 1)
+        held = conn.execute("SELECT held FROM deny_event").fetchone()
+    assert (retained, held, _pending_intents(path)) == ((_RAW,), (1,), 1)
+
+
+def test_deny_changed_hold_replay_conflicts(connect):
+    path, open_connection = connect
+    _seed(path)
+    ledger = FakeLedger()
+    entry = _revocation(ledger, hold=True)
+    deny.apply_revocation(_CTX, entry, ledger=ledger, connect=open_connection)
+    with pytest.raises(ValueError, match="^CONFLICT$"):
+        deny.apply_revocation(_fresh_context(), replace(entry, hold=False), ledger=ledger, connect=open_connection)
 
 
 def test_deny_epoch(connect):
@@ -196,6 +214,185 @@ def test_deny_ledger(connect):
     cached = deny.filter_visible(_CTX, refs, ledger=FakeLedger(), connect=open_connection)
     visible = deny.filter_visible(_CTX, cached, ledger=None, connect=open_connection)
     assert (len(cached), len(visible)) == (6, 0)
+
+
+@pytest.mark.parametrize("effect,old_revision", [("upsert", 1), ("remove", 1), ("upsert", 99)])
+def test_deny_obsolete_target_advances_without_wedging(connect, effect, old_revision):
+    path, open_connection = connect
+    _seed(path)
+    with closing(open_connection()) as conn:
+        conn.execute("INSERT INTO canonical_revision (namespace, revision) VALUES (?, 2)", (_CTX.namespace,))
+        conn.execute("INSERT INTO commit_overlay VALUES (?, 2, 'knowledge_rev', 'knowledge-a', 2, ?, 'scope-a')",
+                     (_CTX.namespace, effect))
+    ledger = FakeLedger()
+    old = RefV1(namespace=_CTX.namespace, kind="knowledge_rev", id="knowledge-a", revision=old_revision)
+    absent = RefV1(namespace=_CTX.namespace, kind="knowledge_rev", id="missing", revision=1)
+    first = _revocation(ledger, target=old)
+    second = _revocation(ledger, target=absent, checkpoint=2)
+    deny.apply_revocation(_CTX, first, ledger=ledger, connect=open_connection)
+    deny.apply_revocation(_fresh_context(), second, ledger=ledger, connect=open_connection)
+    ctx = replace(_CTX, policy_epoch=_CTX.policy_epoch + 2)
+    refs = read_overlay(ctx, 0, connect=open_connection)
+    visible = deny.filter_visible(ctx, refs, ledger=ledger, connect=open_connection)
+    with closing(open_connection()) as conn:
+        applied_without_target = conn.execute(
+            "SELECT count(*) FROM deny_event WHERE target_matched = 0",
+        ).fetchone()[0]
+    assert ({ref["id"] for ref in visible}, _pending_intents(path), applied_without_target) == (
+        {"atom-a", "span-a", "span-b"}, 2, 2,
+    )
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE deny_event SET held = 0",
+    "DELETE FROM deny_event",
+    "INSERT OR REPLACE INTO deny_event SELECT * FROM deny_event",
+    "INSERT OR REPLACE INTO deny_event SELECT namespace, 'replacement', scope_ids, checkpoint, "
+    "target_kind, target_id, target_rev, held, policy_epoch, target_matched FROM deny_event",
+    "UPDATE deny_suppression SET ref_id = ref_id || '-replacement'",
+    "DELETE FROM deny_suppression",
+    "INSERT OR REPLACE INTO deny_suppression SELECT * FROM deny_suppression",
+    "UPDATE purge_intent SET state = 'pending'",
+    "DELETE FROM purge_intent",
+    "INSERT OR REPLACE INTO purge_intent SELECT * FROM purge_intent",
+])
+def test_deny_history_rejects_mutation(connect, statement):
+    path, open_connection = connect
+    _seed(path)
+    ledger = FakeLedger()
+    deny.apply_revocation(_CTX, _revocation(ledger, hold=True), ledger=ledger, connect=open_connection)
+    with closing(open_connection()) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("PRAGMA recursive_triggers = OFF")
+        with pytest.raises(sqlite3.IntegrityError, match=r"history (is immutable|already exists)"):
+            conn.execute(statement)
+
+
+def test_deny_unapplied_intersecting_partition_gates_cached_read(connect):
+    path, open_connection = connect
+    _seed(path)
+    reader = replace(_CTX, effective_scope_ids=("scope-a", "scope-b"))
+    ledger = FakeLedger(reader, partitions=(("scope-a",), ("scope-c",)))
+    refs = read_overlay(reader, 0, connect=open_connection)
+    cached = deny.filter_visible(reader, refs, ledger=ledger, connect=open_connection)
+    _revocation(ledger, scopes=("scope-c",))
+    disjoint = deny.filter_visible(reader, cached, ledger=ledger, connect=open_connection)
+    _revocation(ledger)
+    intersecting = deny.filter_visible(reader, cached, ledger=ledger, connect=open_connection)
+    assert (len(cached), len(disjoint), len(intersecting)) == (6, 6, 0)
+
+
+def test_deny_omitted_applied_partition_gates_read(connect):
+    path, open_connection = connect
+    _seed(path)
+    reader = replace(_fresh_context(), effective_scope_ids=("scope-a", "scope-b"))
+    ledger = FakeLedger(reader, partitions=(("scope-a",),))
+    deny.apply_revocation(_CTX, _revocation(ledger), ledger=ledger, connect=open_connection)
+    stale = FakeLedger(reader)
+    assert deny.filter_visible(reader, (_CONTROL,), ledger=stale, connect=open_connection) == ()
+
+
+@pytest.mark.parametrize("malformed", [True, False])
+def test_deny_malformed_or_raising_ledger_fails_closed(connect, malformed):
+    path, open_connection = connect
+    _seed(path)
+
+    class BrokenLedger(FakeLedger):
+        def current_checkpoint(self, namespace, scope_ids):
+            if malformed:
+                return True
+            raise OSError("fake ledger unavailable")
+
+        def intersecting_checkpoints(self, namespace, scope_ids):
+            if malformed:
+                return {scope_ids: True}
+            raise OSError("fake ledger unavailable")
+
+    ledger = BrokenLedger()
+    entry = _revocation(ledger)
+    with pytest.raises(ValueError, match="^DENIED$"):
+        deny.apply_revocation(_CTX, entry, ledger=ledger, connect=open_connection)
+    assert deny.filter_visible(_CTX, (_CONTROL,), ledger=ledger, connect=open_connection) == ()
+
+
+def test_deny_drains_ahead_ledger_in_order(connect):
+    path, open_connection = connect
+    _seed(path)
+    ledger = FakeLedger()
+    first = _revocation(ledger)
+    second = _revocation(ledger, checkpoint=2)
+    with pytest.raises(ValueError, match="^CONFLICT$"):
+        deny.apply_revocation(_CTX, second, ledger=ledger, connect=open_connection)
+    receipt = deny.apply_revocation(_CTX, first, ledger=ledger, connect=open_connection)
+    behind = deny.filter_visible(_fresh_context(), (_CONTROL,), ledger=ledger, connect=open_connection)
+    deny.apply_revocation(_fresh_context(), second, ledger=ledger, connect=open_connection)
+    caught_up = deny.filter_visible(
+        replace(_CTX, policy_epoch=_CTX.policy_epoch + 2), (_CONTROL,), ledger=ledger, connect=open_connection,
+    )
+    assert (receipt.checkpoint, behind, caught_up) == (1, (), (_CONTROL,))
+
+
+def test_deny_intent_failure_rolls_back_and_chains_conflict(connect):
+    path, open_connection = connect
+    _seed(path)
+    with closing(open_connection()) as conn:
+        conn.execute("CREATE TRIGGER reject_intent BEFORE INSERT ON purge_intent "
+                     "BEGIN SELECT RAISE(ABORT, 'synthetic intent failure'); END")
+    ledger = FakeLedger()
+    entry = _revocation(ledger)
+    with pytest.raises(ValueError, match="^CONFLICT$") as failure:
+        deny.apply_revocation(_CTX, entry, ledger=ledger, connect=open_connection)
+    with closing(open_connection()) as conn:
+        state = conn.execute(
+            "SELECT policy_epoch, (SELECT count(*) FROM deny_event), "
+            "(SELECT count(*) FROM deny_suppression), (SELECT count(*) FROM purge_intent) FROM namespace_policy"
+        ).fetchone()
+    assert (isinstance(failure.value.__cause__, sqlite3.IntegrityError), state) == (
+        True, (_CTX.policy_epoch, 0, 0, 0),
+    )
+
+
+def test_deny_writer_busy_chains_timeout(connect):
+    path, open_connection = connect
+    _seed(path)
+    ledger = FakeLedger()
+    entry = _revocation(ledger)
+
+    def impatient_connection():
+        conn = open_connection()
+        conn.execute("PRAGMA busy_timeout = 0")
+        return conn
+
+    with closing(open_connection()) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        with pytest.raises(ValueError, match="^TIMEOUT$") as failure:
+            deny.apply_revocation(_CTX, entry, ledger=ledger, connect=impatient_connection)
+    assert failure.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_BUSY
+
+
+def test_deny_ledger_io_does_not_hold_writer_lock(connect):
+    path, open_connection = connect
+    _seed(path)
+
+    def assert_writer_available():
+        with closing(open_connection()) as conn:
+            conn.execute("PRAGMA busy_timeout = 0")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("ROLLBACK")
+
+    class ProbingLedger(FakeLedger):
+        def current_checkpoint(self, namespace, scope_ids):
+            assert_writer_available()
+            return super().current_checkpoint(namespace, scope_ids)
+
+        def event_at(self, namespace, scope_ids, checkpoint):
+            assert_writer_available()
+            return super().event_at(namespace, scope_ids, checkpoint)
+
+    ledger = ProbingLedger()
+    entry = _revocation(ledger)
+    receipt = deny.apply_revocation(_CTX, entry, ledger=ledger, connect=open_connection)
+    assert receipt.checkpoint == 1
 
 
 def _require_ntfs(path):
@@ -226,7 +423,7 @@ import cognia
 
 try:
     assert Path(cognia.__file__).resolve().is_relative_to(
-        Path("D:/Engram2/workspace/cognia/.worktrees/a5-deny/src").resolve()
+        Path(sys.argv[1]).resolve().parents[2] / "src"
     )
 except AssertionError:
     print("BAD_IMPORT_ROOT", file=sys.stderr, flush=True)

@@ -7,6 +7,7 @@ from hashlib import sha256
 
 from cognia.storage.authority import authority_migration, authority_proposal_guards_migration
 from cognia.storage.commit import commit_migration
+from cognia.storage.deny import deny_migration
 
 
 _Step = tuple[int, str, tuple[str, ...]]
@@ -17,6 +18,7 @@ MIGRATIONS: tuple[_Step, ...] = (
     authority_migration(1),
     authority_proposal_guards_migration(2),
     commit_migration(3),
+    deny_migration(4),
 )
 
 
