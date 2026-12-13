@@ -126,3 +126,12 @@ def test_ui09_missing(tmp_path):
         preview(DatasetGateway([TRAIN]), REPO, "en", "missing", approved=False, resolve=resolve)
 
     assert exc.value.info.code == "SPLIT_MISSING"
+
+
+def test_ui09_empty_split():
+    from cognia.application.comparison import pin_sample
+
+    with pytest.raises(LabError) as exc:
+        pin_sample(REPO, "en", "train", 23, [(TRAIN, [])], FIELD_MAP, n=1)
+
+    assert exc.value.info.code == "SPLIT_MISSING"

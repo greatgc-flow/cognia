@@ -60,7 +60,7 @@ def pin_sample(
     """Pin original rows supplied by the dataset gateway for the selected split."""
     key = ("default" if config is None else config, split)
     selected = [(path, rows) for path, rows in sources if _classify(path) == key]
-    if not selected:
+    if not any(rows for _, rows in selected):
         raise _error("sample", "SPLIT_MISSING", _MISSING_SPLIT)
     try:
         return build_sample(repo, config, split, seed, selected, field_map, n=n)
