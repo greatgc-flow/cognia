@@ -2,12 +2,15 @@
 
 ## Now
 
-Waves 1-3 merged (wave 3: Q3, D3 ag; A2b, B6 R=2 ag + fable + fable delta); dev ff832c7 full 1112 passed / 2 skipped, pushed. Status + KST schedule: `_pkg/plan/STATUS_SCHEDULE_20261213.md`. A3 caller obligations go to A4 (author_id == authenticated submitter; policy_epoch == current).
-Now (background cx asks from the previous session; outputs in `_pkg/briefs/`, each .log ends with EXIT=): (1) Q4 `lane/q4-baseline`, D4 `lane/d4-lab-cli` phase 2 (`w4-<suffix>.p2.out.md`) -> lead verifies green (`w2_red.sh`) + commit -> `rev_brief.sh` + ag review (`ag_rev.sh`) -> merge. Manifest format frozen in the w4 blocks. (2) A4 `lane/a4-commit` phase 1 (`w4-a4-commit.p1.out.md`; R=2; design PROVISIONAL in `a4-design.out.md`, owner to confirm identity binding, signer/policy custody, canonical encoding, publication baseline) -> red -> `w4_p2.sh`. (3) F1 `lane/f1-batch-reader` phase 1 (`w4-f1-batch-reader.p1.out.md`). (4) Follow-up minors on merged lanes a2b-authority, b6-dispatch (`fix2-<lane>.out.md`) -> green -> commit -> re-merge. (5) `lane/tmp-basetemp`: central fix so pytest tmp_path works in the cx sandbox (`tmp-basetemp.out.md`) -> verify full suite -> merge. Then wave 5 blocks (draft like `w4-blocks.md`). Owner decisions with dates: STATUS_SCHEDULE section 4. Lead: delegate only, minimal tokens, parallel; peers run red/green.
+Now: (1) Owner confirms the A4 PROVISIONAL decisions (identity binding, signer/policy custody, canonical encoding, publication baseline; seams in `src/cognia/storage/commit.py`) and the `_COMMITTABLE_STATES` vocabulary (`PENDING_REVIEW`, `COMMIT_READY`). (2) Draft wave 5 blocks like `_pkg/briefs/w4-blocks.md`. (3) Live/X-ASSETS runs for Q4/D4 pending owner pins.
+
+Deferred: B6 backoff-vs-cancel and waiting-job claims need a B5 API change. A4 source-scope partition (owner answer on W1-A source identity), compensation inversion and removal-delta coverage gate any compensation surface. F1/Q4 pyright NOT_RUN.
+
+Lead decisions: tmp-basetemp ag Major (scope) rejected as lead-authorized. A4 migration numbering frozen: 1 authority, 2 proposal guards, 3 commit.
 
 ## State (max 5 lines)
 
-- `dev` 91955da 2026-12-13: waves 1-2 merged, hatchling dev dep (1064 passed / 2 skipped), lean AGENTS.md; lab ERROR_CODES += DUPLICATE_CASE, SAMPLE_MISMATCH, UNPINNED, UNSUPPORTED_FORMAT, INVALID_MAPPING, SPLIT_MISSING (lead decision 5354262; HTTP status rows deferred to surface wiring). Deferred: B4 duplicate-parent and over-supplied required_batches semantics; D1b read_preview ERROR status vs LabError and private `_classify` import; A2 `migrate` needs a dedicated connection (authorizer replaced; lead decision, no readback API).
+- `dev` 7f5ad79 2026-12-13: waves 1-4 merged. Wave 4: Q4 `q4-baseline`, D4 `d4-lab-cli` (uses Q4 shared manifest), F1 `f1-batch-reader`, A4 `a4-commit` R=2. Wave 3 follow-ups: `a2b-authority` migration 2 registered, `b6-dispatch` minors, `tmp-basetemp` sandbox-safe `tmp_path` fallback so cx runs the full suite (1163 passed / 2 skipped / 11 deselected). The cx sandbox cannot create `git index.lock`. The lead commits/merges and cx edits/tests only. Review-class asks are read-only (no temp dir). Run tests with `--class implement --writable`.
 - Owner 2026-12-13: confirmed DTO-01..08 + A1 freeze (DECISIONS 4b49c7e, 18 codes); deferred Playwright and cuda12 pin; approved peerhub 0.43.0 upgrade when no asks run (blocked so far by another session's ask).
 - Env fixed 2026-12-13 (owner approved): Users:RX on the venv base interpreter (cx can run tests; verify on Q3 phase 2), stale mdflow editable removed from `_sys/env/venv`, 17 merged worktrees and lane branches removed. 2 symlink tests skip without Windows Developer Mode.
 - Open: E0 F5 (capture signature pins) optional; ~/.gemini/GEMINI.md "Keep identical in" comment still names D:/Engram1 paths (codex/claude global copies absent under D:/Engram2/.engram).
@@ -39,5 +42,6 @@ Now (background cx asks from the previous session; outputs in `_pkg/briefs/`, ea
 ## Session log
 
 - 2026-12-12 lead: baseline docs on main; approvals recorded; venv (.venv, Python 3.12.16, torch 2.11+cu128 CUDA OK); lab contracts frozen; 6 lanes dispatched; B3 merged; AGENTS.md gained owner file/document discipline and peer onboarding (GEMINI.md, CLAUDE.md pointers).
+- 2026-12-13 lead: wave 3 follow-ups and wave 4 merged on `dev` 7f5ad79.
 
 Resume: Cognia lead, read D:/Engram2/workspace/cognia/docs/HANDOFF.md Now/State/Next; review wave 1 lanes (see Now). Old resume: `cd D:/Engram2/workspace/cognia` (branch dev) and read docs/HANDOFF.md Now/Next; check peers with `peerhub diag running`.
