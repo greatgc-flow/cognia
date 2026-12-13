@@ -84,10 +84,10 @@ def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def _matches_publish_lease(ctx: AuthorityContext, event: OutboxEvent, lease: Lease) -> bool:
+def _matches_event_lease(ctx: AuthorityContext, event: OutboxEvent, lease: Lease, stage: str) -> bool:
     try:
         expected = execution_task_id(
-            ctx.namespace, "publish", event.target, revision=event.canonical_rev, input_digest=event.digest,
+            ctx.namespace, stage, event.target, revision=event.canonical_rev, input_digest=event.digest,
         )
     except ValueError:
         return False
@@ -436,17 +436,25 @@ class Publisher:
         _sync_stage(root, staged)
         return staged
 
-    def repair(self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt, *, only: Set[str]) -> None:
+    def repair(
+        self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt, *, only: Set[str], lease: Lease,
+    ) -> None:
         root = self._root(ctx, writer=True)
         _expected_units(ctx, event, evidence)
+        if not _matches_event_lease(ctx, event, lease, "repair"):
+            raise ValueError("STALE_FENCE")
         if not self._allowed(ctx, (evidence.batch.source,)):
             raise NotFound("Publication unavailable")
         staged = self._staged(root, _event_key(event))
-        with _connect(staged.lexical_path, create=False) as db, db:
+        # Match publish's lexical reservation order and commit inside both guards.
+        with _connect(staged.lexical_path, create=False) as db:
             db.execute("BEGIN IMMEDIATE")
-            if self._published(root, ctx.namespace, staged.generation):
-                raise ValueError("Published generation is immutable")
-            LexicalIndex(db).stage(staged.generation, evidence.batch, evidence.raw, evidence.unit_ids, only=only)
+            with self._guard.guard(lease), self._visibility_guard(), db:
+                if not self._allowed(ctx, (evidence.batch.source,)):
+                    raise NotFound("Publication unavailable")
+                if self._published(root, ctx.namespace, staged.generation):
+                    raise ValueError("Published generation is immutable")
+                LexicalIndex(db).stage(staged.generation, evidence.batch, evidence.raw, evidence.unit_ids, only=only)
 
     def publish(
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
@@ -456,7 +464,7 @@ class Publisher:
         units = _expected_units(ctx, event, evidence)
         generation = _event_key(event)
         result = PublishResult(generation)
-        if not _matches_publish_lease(ctx, event, lease) or ctx.policy_epoch != self._epoch():
+        if not _matches_event_lease(ctx, event, lease, "publish") or ctx.policy_epoch != self._epoch():
             return result
         staged = self._staged(root, generation)
         if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, generation):
@@ -561,7 +569,7 @@ class Publisher:
             if event.namespace != ctx.namespace or ctx.policy_epoch != self._epoch():
                 raise NotFound("Publication unavailable")
             generation = _event_key(event)
-            if not _matches_publish_lease(ctx, event, lease):
+            if not _matches_event_lease(ctx, event, lease, "publish"):
                 results.append(PublishResult(generation))
                 continue
             with _connect(root / _STATE, create=False) as conn:

@@ -20,7 +20,7 @@ from cognia.contracts.ports import AuthorityContext, HandlerSpec, Lease, NotFoun
 from cognia.domain.anchors import make_anchor, resolve_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch import Dispatcher
-from cognia.runtime.dispatch_identity import execution_task_id
+from cognia.runtime.dispatch_identity import ExecutionIdentity, execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.publish import OutboxEvent, Publisher
@@ -534,6 +534,30 @@ def test_mfx23_ingest(projection: Projection, monkeypatch: pytest.MonkeyPatch) -
 
 
 HANDLERS = {"evidence": HandlerSpec("bytes", "bytes")}
+
+
+def test_imp17_workflow_enqueues_bound_stages_only(tmp_path):
+    stages = ("commit", "publish", "repair")
+    handlers = {stage: HandlerSpec("bytes", "bytes") for stage in stages}
+    identities = [ExecutionIdentity(CTX.namespace, stage, "proposal", input_digest="digest",
+                                    revision=None if stage == "commit" else 2) for stage in stages]
+    tasks = [TaskSpec(item.task_id(), item.stage, (), 0) for item in identities]
+    leases = LeaseStore(tmp_path / "tasks.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    dispatcher = Dispatcher(leases, LabProbe(), tmp_path / "receipts",
+                            {key: (spec, 1, ()) for key, spec in handlers.items()}, run_batch=lambda _, b: b)
+
+    def enqueue(task, batches, *, identity=None):
+        dispatcher.enqueue(task, 1, batches, ResourceRequest(), DEADLINE, identity=identity)
+
+    def schedule(**kwargs):
+        ingest.enqueue_workflow(tasks, handlers, {task.id: {} for task in tasks}, enqueue=enqueue,
+                                origin="source", seen=set(), depth=0, max_depth=1, **kwargs)
+
+    with pytest.raises(ValueError, match="INVALID_IDENTITY"):
+        schedule()
+    assert dispatcher.dispatch_next() is None
+    schedule(identities={item.task_id(): item for item in identities})
+    assert {dispatcher.dispatch_next() for _ in tasks} == {item.task_id() for item in identities}
 
 
 @dataclass(frozen=True)

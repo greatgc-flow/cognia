@@ -170,7 +170,24 @@ def test_mfx23_repair(lab: Lab) -> None:  # X18
 
     before = publisher.publish(CTX, event, evidence, expected=None, lease=lease)
     pointer = publisher.current(CTX)
-    publisher.repair(CTX, event, evidence, only=before.missing)
+    def claim_repair(namespace):
+        task = execution_task_id(namespace, "repair", event.target, revision=event.canonical_rev,
+                                 input_digest=event.digest)
+        return lab.leases.claim(task, DEADLINE)
+
+    def reject_repair(foreign):
+        with pytest.raises(ValueError, match="STALE_FENCE"):
+            publisher.repair(CTX, event, evidence, only=before.missing, lease=foreign)
+        with closing(sqlite3.connect(staged.lexical_path)) as db:
+            assert LexicalIndex(db).verify(staged.generation, evidence.batch, evidence.unit_ids) == {"second"}
+
+    reject_repair(lease)
+    reject_repair(claim_repair("foreign"))
+    repair = claim_repair(CTX.namespace)
+    publisher.repair(CTX, event, evidence, only=before.missing, lease=repair)
+    lab.leases.cancel(repair.task)
+    with pytest.raises(ValueError, match="STALE_FENCE"):
+        publisher.repair(CTX, event, evidence, only=before.missing, lease=repair)
     after = publisher.publish(CTX, event, evidence, expected=None, lease=lease)
     with closing(sqlite3.connect(staged.lexical_path)) as db:
         unrelated_gaps = LexicalIndex(db).verify("unrelated", evidence.batch, evidence.unit_ids)

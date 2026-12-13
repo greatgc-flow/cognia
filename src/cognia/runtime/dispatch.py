@@ -20,7 +20,7 @@ from time import monotonic
 from cognia.contracts.lab import ErrorInfo, HostProbe, LabError, ResourceRequest
 from cognia.contracts.ports import HandlerSpec, Lease, TaskSpec
 from cognia.runtime.admission import ResourceAdmission, Verdict
-from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, execution_task_id
+from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, execution_task_id, validate_task_identity
 from cognia.runtime.leases import LeaseStore
 
 
@@ -152,8 +152,10 @@ class Dispatcher:
     ) -> None:
         if not isinstance(task.id, str) or not task.id:
             raise _error("UNSUPPORTED", "Dispatch requires a non-empty task ID.")
-        if identity is not None and task.id != identity.task_id():
-            raise _error("UNSUPPORTED", "Task ID does not match execution identity.")
+        try:
+            validate_task_identity(task, identity)
+        except ValueError:
+            raise _error("UNSUPPORTED", "Missing or mismatched execution identity.") from None
         handler = self._handlers.get(task.handler)
         if handler is None or contract_major != handler[1]:
             raise _error("UNSUPPORTED", "No registered handler supports this contract major.")
@@ -175,11 +177,13 @@ class Dispatcher:
             raise _error("UNSUPPORTED", "Dispatch requires the full batch set at enqueue.")
 
         receipt_dir = self._receipt_dir(task.id)
+        # Preserve the persisted pre-IMP-17 tuple format for legacy tasks.
+        prefix = (task.id,) if identity is not None else ()
         keys = {
-            index: _digest(repr((task.id, task.handler, handler, index, _digest(payload))).encode())
+            index: _digest(repr((*prefix, task.handler, handler, index, _digest(payload))).encode())
             for index, payload in request.items()
         }
-        fingerprint = _digest(repr((task.id, task.required_batches, sorted(keys.items()))).encode()).encode()
+        fingerprint = _digest(repr((*prefix, task.required_batches, sorted(keys.items()))).encode()).encode()
         paths = {index: receipt_dir / f"{key}.batch" for index, key in keys.items()}
         with self._lock:
             existing = self._queued.get(task.id) or self._active.get(task.id)

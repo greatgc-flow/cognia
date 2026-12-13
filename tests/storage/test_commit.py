@@ -93,7 +93,7 @@ class _Lane:
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    def scheduler(self, *, observe_commits=True):
+    def scheduler(self, *, observe_commits=True, elapsed=lambda: 0.0):
         def committed(task):
             if not observe_commits:
                 return False
@@ -108,7 +108,8 @@ class _Lane:
                 for ns, proposal_id, request_digest in rows
             )
 
-        return LeaseStore(self.root / "tasks.sqlite3", lambda: _CLOCK, lambda: 1.0, committed, lambda: 0.0)
+        return LeaseStore(self.root / "tasks.sqlite3", lambda: _CLOCK + timedelta(seconds=elapsed()),
+                          lambda: 1.0 + elapsed(), committed, lambda: 0.0)
 
     def rows(self, sql, params=()):
         with closing(self.connect()) as conn:
@@ -569,28 +570,30 @@ def test_imp17_commit_rejects_foreign_stage_and_namespace_leases(commit_path, fo
 
 def test_imp17_commit_preserves_business_identity_and_mfx13_mfx14(commit_path):
     lane, _, _ = _stage_pair(commit_path)
-    scheduler = lane.scheduler()
+    elapsed = 0.0
+    scheduler = lane.scheduler(elapsed=lambda: elapsed)
     req_digest = _request_digest("left")
     stale_commit = scheduler.claim(
         execution_task_id(_NS, "commit", "left", input_digest=req_digest), _CLOCK + timedelta(minutes=5),
     )
+    elapsed = (stale_commit.expires_utc - _CLOCK).total_seconds() + 1
     publish_lease = scheduler.claim(
         execution_task_id(_NS, "publish", "left", revision=2, input_digest=req_digest), _CLOCK + timedelta(minutes=5),
     )
     repair_lease = scheduler.claim(
         execution_task_id(_NS, "repair", "left", revision=2, input_digest=req_digest), _CLOCK + timedelta(minutes=5),
     )
-    scheduler.cancel(stale_commit.task)
+    assert scheduler.recover() == (stale_commit.task,)
+    fresh_commit = _claim(scheduler, "left")
+    assert fresh_commit.fence > stale_commit.fence
     before = lane.effects()
     late_outcome = _apply_outcome(lane, "left", "imp17-key", stale_commit, scheduler)
-
-    # Fresh scheduler DB for the new commit attempt while publish/repair leases remain independent.
-    fresh_scheduler = LeaseStore(
-        commit_path / "tasks-fresh.sqlite3", lambda: _CLOCK, lambda: 1.0, lambda _: False, lambda: 0.0,
-    )
-    fresh_commit = _claim(fresh_scheduler, "left")
-    first = lane.apply("left", "imp17-key", fresh_commit, fresh_scheduler)
-    replay = lane.apply("left", "imp17-key", fresh_commit, fresh_scheduler)
+    assert (late_outcome, lane.effects()) == ("CANCELLED", before)
+    first = lane.apply("left", "imp17-key", fresh_commit, scheduler)
+    committed = lane.effects()
+    replay = lane.apply("left", "imp17-key", fresh_commit, scheduler)
+    assert lane.effects() == committed != before
+    assert len(lane.receipts()) == 1
 
     with scheduler.guard(publish_lease):
         publish_guarded = True
@@ -603,6 +606,6 @@ def test_imp17_commit_preserves_business_identity_and_mfx13_mfx14(commit_path):
     audit_rows = lane.rows(
         "SELECT proposal_id FROM commit_audit WHERE namespace = ?", (_NS,),
     )
-    assert (late_outcome, lane.effects() != before, first == replay, outbox_rows, audit_rows, publish_guarded, repair_guarded) == (
-        "CANCELLED", True, True, [(2, "left")], [("left",)], True, True,
+    assert (first == replay, outbox_rows, audit_rows, publish_guarded, repair_guarded) == (
+        True, [(2, "left")], [("left",)], True, True,
     )

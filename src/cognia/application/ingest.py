@@ -23,6 +23,7 @@ from cognia.contracts.ports import (
     StoredResult,
     TaskSpec,
 )
+from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, validate_task_identity
 from cognia.runtime.workflow import compile_plan
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher, PublishResult
@@ -149,13 +150,18 @@ def enqueue_workflow(
     handlers: Mapping[str, HandlerSpec],
     batches: Mapping[str, Mapping[int, bytes]],
     *,
-    enqueue: Callable[[TaskSpec, Mapping[int, bytes]], None],
+    enqueue: Callable[..., None],
+    identities: Mapping[str, ExecutionIdentity] | None = None,
     origin: str,
     seen: Set[str],
     depth: int,
     max_depth: int,
 ) -> None:
-    """Validate the plan and all batch definitions before the first enqueue."""
+    """Validate the whole plan before enqueueing.
+
+    Key identities by execution task ID. For bound tasks the enqueue callback
+    must forward the identity keyword to Dispatcher.enqueue.
+    """
     order = compile_plan(tasks, handlers, origin=origin, seen=seen, depth=depth, max_depth=max_depth)
     if not order:
         return
@@ -169,8 +175,17 @@ def enqueue_workflow(
     ):
         raise ValueError("INVALID_JOIN")
 
+    bindings = dict(identities or {})
+    for task in tasks:
+        validate_task_identity(task, bindings.get(task.id))
     for task_id in order:
-        enqueue(by_id[task_id], definitions[task_id])
+        task = by_id[task_id]
+        identity = bindings.get(task_id)
+        if identity is None:
+            enqueue(task, definitions[task_id])
+        else:
+            bound = bind_task(identity, task.handler, task.parents, task.required_batches)
+            enqueue(bound, definitions[task_id], identity=identity)
 
 
 def publish_after_join(

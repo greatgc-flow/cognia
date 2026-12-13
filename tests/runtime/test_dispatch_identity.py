@@ -1,5 +1,6 @@
 """IMP-17 tests for separating scheduler execution identity from business proposal identity."""
 
+import hashlib
 import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -57,10 +58,45 @@ def _dispatcher(tmp_path, run_batch, *, clock: _Clock | None = None, workers: in
         leases,
         _Probe(workers),
         receipts,
-        {"stage": (HandlerSpec("Batch", "Batch"), 1, ())},
+        {name: (HandlerSpec("Batch", "Batch"), 1, ()) for name in ("stage", "commit", "publish", "repair")},
         run_batch=run_batch,
     )
     return dispatcher, leases, receipts
+
+
+@pytest.mark.parametrize("stage", ["commit", "publish", "repair"])
+@pytest.mark.parametrize("case", ["raw", "omitted", "generic", "wrong-stage"])
+def test_imp17_requires_stage_identity(tmp_path, stage, case):
+    dispatcher, _, _ = _dispatcher(tmp_path, lambda _, payload: payload)
+    identity = ExecutionIdentity("ns", stage, "proposal", revision=2)
+    task = bind_task(identity, stage)
+    options = {}
+    if case == "raw":
+        task = TaskSpec("proposal", stage, (), 1)
+    elif case == "generic":
+        task = bind_task(identity, "stage")
+    elif case == "wrong-stage":
+        options["identity"] = ExecutionIdentity("ns", "other", "proposal", revision=2)
+        task = bind_task(options["identity"], stage)
+    with pytest.raises(LabError, match="UNSUPPORTED"):
+        dispatcher.enqueue(task, 1, {0: b"x"}, ResourceRequest(), DEADLINE, **options)
+
+
+def test_imp17_legacy_receipt_replays_after_restart(tmp_path) -> None:
+    task = TaskSpec("legacy", "stage", (), 1)
+    handler = (HandlerSpec("Batch", "Batch"), 1, ())
+    payload = b"legacy-input"
+    receipt = tmp_path / "receipts" / hashlib.sha256(task.id.encode()).hexdigest()
+    receipt.mkdir(parents=True)
+    # Pre-IMP-17 persisted format, independent of the current dispatcher.
+    batch = (task.handler, handler, 1, hashlib.sha256(payload).hexdigest())
+    key = hashlib.sha256(repr(batch).encode()).hexdigest()
+    fingerprint = hashlib.sha256(repr((1, [(1, key)])).encode()).hexdigest()
+    (receipt / f"{key}.batch").write_bytes(b"done")
+    (receipt / "complete").write_text(fingerprint)
+    restarted, _, _ = _dispatcher(tmp_path, lambda *_: pytest.fail("re-executed"))
+    restarted.enqueue(task, 1, {1: payload}, ResourceRequest(), DEADLINE)
+    assert restarted.dispatch_next() is None
 
 
 def test_imp17_deterministic_execution_identity_separates_stages_namespaces_and_revisions() -> None:

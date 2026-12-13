@@ -9,6 +9,7 @@ from cognia.contracts.ports import TaskSpec
 
 
 _STAGE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_BOUND_STAGES = frozenset({"commit", "publish", "repair"})
 
 
 def _validate_identity(
@@ -90,3 +91,19 @@ def bind_task(
 ) -> TaskSpec:
     """Build a TaskSpec whose scheduler id is bound to the given execution identity."""
     return TaskSpec(identity.task_id(), handler, parents, required_batches)
+
+
+def validate_task_identity(task: TaskSpec, identity: ExecutionIdentity | None) -> None:
+    """Check both named stage handlers and bound IDs routed to generic handlers."""
+    if identity is None:
+        if task.handler in _BOUND_STAGES or any(
+            task.id.startswith(f"exec:v1:{stage}:") for stage in _BOUND_STAGES
+        ):
+            raise ValueError("INVALID_IDENTITY")
+        return
+    if (
+        not isinstance(identity, ExecutionIdentity)
+        or (task.handler in _BOUND_STAGES and identity.stage != task.handler)
+        or identity.task_id() != task.id
+    ):
+        raise ValueError("INVALID_IDENTITY")
