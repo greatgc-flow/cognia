@@ -214,10 +214,49 @@ _STATEMENTS = (
 )
 
 
+_PROPOSAL_GUARD_STATEMENTS = (
+    """
+    CREATE INDEX canonical_revision_proposal ON canonical_revision (namespace, proposal_id)
+    """,
+    """
+    CREATE TRIGGER proposal_referenced_delete_denied
+    BEFORE DELETE ON proposal
+    WHEN EXISTS (
+        SELECT 1 FROM approval WHERE namespace = OLD.namespace AND proposal_id = OLD.proposal_id
+    ) OR EXISTS (
+        SELECT 1 FROM canonical_revision WHERE namespace = OLD.namespace AND proposal_id = OLD.proposal_id
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'proposal is referenced by authority history');
+    END
+    """,
+    """
+    CREATE TRIGGER proposal_digest_collision_denied
+    BEFORE UPDATE OF digest ON proposal
+    WHEN EXISTS (
+        SELECT 1 FROM proposal
+        WHERE namespace = NEW.namespace AND digest = NEW.digest AND proposal_id <> OLD.proposal_id
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'proposal digest already exists');
+    END
+    """,
+)
+
+
+def _migration(version: int, statements: tuple[str, ...]) -> tuple[int, str, tuple[str, ...]]:
+    encoded = json.dumps(statements, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return version, sha256(encoded).hexdigest(), statements
+
+
 def authority_migration(version: int) -> tuple[int, str, tuple[str, ...]]:
     """Return the additive schema step for use on the dedicated startup connection."""
-    encoded = json.dumps(_STATEMENTS, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return version, sha256(encoded).hexdigest(), _STATEMENTS
+    return _migration(version, _STATEMENTS)
+
+
+def authority_proposal_guards_migration(version: int) -> tuple[int, str, tuple[str, ...]]:
+    """Return the follow-up step that protects existing proposal references and digests."""
+    return _migration(version, _PROPOSAL_GUARD_STATEMENTS)
 
 
 def lookup_receipt(
@@ -227,7 +266,12 @@ def lookup_receipt(
     key: str,
     request_digest: str,
 ) -> StoredResult | None:
-    """Read the scoped receipt, rejecting a reused key bound to different input."""
+    """Read the scoped receipt, rejecting a reused key bound to different input.
+
+    A4 must look up the receipt before inserting within the same owner write
+    transaction. Duplicate canonical receipt inserts raise SQLITE_CONSTRAINT_TRIGGER
+    even with INSERT OR IGNORE or ON CONFLICT DO NOTHING.
+    """
     table = "capture_receipt" if operation == "capture" else "receipt"
     row = conn.execute(
         f"SELECT request_digest, result_json FROM {table} "
