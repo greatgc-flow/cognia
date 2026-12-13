@@ -1,0 +1,3 @@
+Candidate SHA: 2222222222222222222222222222222222222222
+Red oracle: MFX14 fails because the synthetic capture loses the commit
+1 failed in 0.10s
