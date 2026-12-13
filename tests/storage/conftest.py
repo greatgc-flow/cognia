@@ -2,7 +2,6 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 import time
 import warnings
 from contextlib import contextmanager
@@ -28,9 +27,12 @@ def _private_base() -> Path:
                 or any(part.endswith((" ", ".")) or ":" in part for part in base.parts[1:])):
             raise ValueError("Invalid Windows COGNIA_TEST_PRIVATE_ROOT")
     else:
-        if raw is not None:
-            raise ValueError("COGNIA_TEST_PRIVATE_ROOT requires a Windows allowlisted path")
-        base = Path(tempfile.gettempdir()) / f"cognia-tests-{os.geteuid()}"
+        if raw is None:
+            pytest.skip("Set COGNIA_TEST_PRIVATE_ROOT inside _pkg for POSIX storage tests")
+        pkg = Path(__file__).resolve().parents[3] / "_pkg"
+        base = Path(raw)
+        if ".." in base.parts or pkg not in base.parents:
+            raise ValueError("COGNIA_TEST_PRIVATE_ROOT must be inside _pkg")
 
     for path in reversed(base.parents):
         publish._managed(path, directory=True)

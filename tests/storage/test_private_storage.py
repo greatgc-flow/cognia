@@ -111,6 +111,39 @@ def test_m2_fixture_default_and_local_override(monkeypatch):
         conftest._private_base()
 
 
+@pytest.mark.parametrize("case", ["unset", "outside", "inside", "redirected"])
+def test_m2_posix_fixture_requires_private_root_inside_pkg(monkeypatch, case):
+    import tempfile
+    from types import SimpleNamespace
+    from . import conftest
+
+    workspace = Path(__file__).resolve().anchor
+    repo = Path(workspace) / "workspace" / "cognia"
+    pkg = repo.parent / "_pkg"
+    base = (repo if case == "outside" else pkg) / "private"
+    monkeypatch.setattr(conftest, "__file__", str(repo / "tests/storage/conftest.py"))
+    monkeypatch.setattr(conftest, "os", SimpleNamespace(name="posix", environ=os.environ))
+    monkeypatch.setattr(tempfile, "gettempdir", Mock(side_effect=AssertionError("temp discovery")))
+    monkeypatch.setattr(Path, "resolve", lambda self, **kw:
+                        repo if case == "redirected" and self == base else self)
+    monkeypatch.setattr(publish, "_managed", Mock())
+    qualify = Mock()
+    monkeypatch.setattr(publish, "_qualify", qualify)
+    if case == "unset":
+        monkeypatch.delenv("COGNIA_TEST_PRIVATE_ROOT", raising=False)
+        with pytest.raises(pytest.skip.Exception, match="COGNIA_TEST_PRIVATE_ROOT"):
+            conftest._private_base()
+        return
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(base))
+    if case == "inside":
+        assert conftest._private_base() == base
+        qualify.assert_called_with(base, directory=True)
+    else:
+        with pytest.raises(ValueError):
+            conftest._private_base()
+        qualify.assert_not_called()
+
+
 def test_m2_fixture_cycle_leaves_no_residue(publication_root):
     from . import conftest
 
@@ -165,6 +198,33 @@ def test_m2_fixture_reports_stale_runs_without_cleanup(monkeypatch, request):
             pass
     cleanup.assert_not_called()
     assert str(old) in str(reports[0].message)
+
+
+def test_m2_stale_warning_excludes_recent_foreign_unrelated_and_active(publication_root, monkeypatch):
+    import time
+    from . import conftest
+
+    base = publication_root
+    old, recent, foreign, active = [base / ("run-" + digit * 32) for digit in "abcd"]
+    unrelated = base / "unrelated"
+    entries = {old, recent, foreign, active, unrelated}
+    for path in entries:
+        path.mkdir(mode=0o700)
+        (path / "payload").write_bytes(b"preserve")
+    now = time.time() + 172800
+    os.utime(recent, (now, now))
+    monkeypatch.setattr(conftest, "_owned", lambda path: path != foreign)
+    with conftest._run_lock(active):
+        identities = {path: path.lstat() for path in entries}
+        with pytest.warns(pytest.PytestWarning) as reports:
+            conftest._report_stale(base, now=now)
+        assert [str(report.message) for report in reports] == [
+            f"1 stale private storage runs preserved: {old}"
+        ]
+        assert (active / ".cognia-lock").exists()
+        for path, identity in identities.items():
+            assert os.path.samestat(identity, path.lstat())
+            assert (path / "payload").read_bytes() == b"preserve"
 
 
 def test_m2_fixture_reports_and_preserves_old_unmarked_run(monkeypatch, request):
