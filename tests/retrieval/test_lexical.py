@@ -122,7 +122,7 @@ class StagedContent:
 
     def verify(
         self, normalize: Callable[[str], str] = normalize_fixture,
-    ) -> dict[str, frozenset[lexical.ContentCorruption]]:
+    ) -> dict[lexical.FindingKey, frozenset[lexical.ContentCorruption]]:
         return self.index.verify_content(
             STAGED, self.batch, self.raw, self.unit_ids, normalize=normalize,
         )
@@ -168,6 +168,60 @@ def test_mfx23_rejects_wrong_anchor(db: sqlite3.Connection, staged_content: Stag
     assert staged_content.verify() == {"target": frozenset({"anchor"})}
 
 
+@pytest.mark.parametrize("damage", ["deep", "oversized", "boolean", "malformed"])
+def test_mfx23_reports_anchor_corruption(damage: str) -> None:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        index = lexical.LexicalIndex(connection)
+        batch, raw, ids = span_fixture(("target", "a"), ("control", "b"))
+        index.stage(STAGED, batch, raw, ids)
+        if damage == "boolean":
+            connection.execute("""
+                UPDATE lexical_units SET anchor = replace(anchor, ': 0', ': false')
+                WHERE unit_id = 'target'
+            """)
+            stored_anchor, = connection.execute(
+                "SELECT anchor FROM lexical_units WHERE unit_id = 'target'"
+            ).fetchone()
+            assert ": false" in stored_anchor
+        else:
+            stored = {
+                "deep": "[" * 10000 + "]" * 10000,
+                "oversized": "9" * 10000,
+                "malformed": "{",
+            }[damage]
+            connection.execute("UPDATE lexical_units SET anchor = ? WHERE unit_id = 'target'", (stored,))
+
+        assert index.verify_content(STAGED, batch, raw, ids, normalize=str) == {
+            "target": frozenset({"anchor"}),
+        }
+
+
+def test_mfx23_separates_unlinked_row_from_literal_unit_id() -> None:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        index = lexical.LexicalIndex(connection)
+        batch, raw, ids = span_fixture(("fts-row:9001", "a"))
+        index.stage(STAGED, batch, raw, ids)
+        connection.execute("UPDATE lexical_fts SET body = 'wrong'")
+        connection.execute("INSERT INTO lexical_fts (rowid, body, compact) VALUES (9001, 'b', 'b')")
+
+        assert index.verify_content(STAGED, batch, raw, ids, normalize=str) == {
+            "fts-row:9001": frozenset({"body"}),
+            ("fts-row", 9001): frozenset({"orphan"}),
+        }
+
+
+def test_mfx23_reports_absent_inventory_despite_other_generation() -> None:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        index = lexical.LexicalIndex(connection)
+        batch, raw, ids = span_fixture(("target", "a"), ("control", "b"))
+        index.stage(STAGED, batch, raw, ids, only={"control"})
+        index.stage(OTHER, batch, raw, ids, only={"target"})
+
+        assert index.verify_content(STAGED, batch, raw, ids, normalize=str) == {
+            "target": frozenset({"missing"}),
+        }
+
+
 def test_mfx23_rejects_missing_fts_row(db: sqlite3.Connection, staged_content: StagedContent) -> None:
     db.execute("DELETE FROM lexical_fts WHERE rowid = ?", (staged_content.target_row,))
 
@@ -208,7 +262,7 @@ def test_mfx23_rejects_orphan_rows(db: sqlite3.Connection, staged_content: Stage
 
     assert staged_content.verify() == {
         "orphan": frozenset({"orphan"}),
-        "fts-row:9001": frozenset({"orphan"}),
+        ("fts-row", 9001): frozenset({"orphan"}),
     }
 
 

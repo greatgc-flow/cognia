@@ -14,6 +14,7 @@ from cognia.domain.anchors import Anchor, resolve_anchor
 
 _KOREAN_SPACING = re.compile(r"(?<=[가-힣])\s+(?=[가-힣])")
 ContentCorruption = Literal["body", "compact", "anchor", "missing", "duplicate", "orphan"]
+FindingKey = str | tuple[Literal["fts-row"], int]
 
 
 @dataclass(frozen=True)
@@ -39,9 +40,12 @@ def _expected_units(batch: SpanBatch, unit_ids: Mapping[int, str]) -> dict[str, 
 
 def _anchor_matches(stored: str, expected: Anchor) -> bool:
     try:
-        return json.loads(stored) == expected
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        decoded = json.loads(stored)
+        # Sorted JSON distinguishes booleans from offsets while ignoring key order.
+        normalized = json.dumps(decoded, sort_keys=True)
+    except (ValueError, RecursionError):
         return False
+    return normalized == json.dumps(expected, sort_keys=True)
 
 
 def _match_expression(query: str) -> str | None:
@@ -140,10 +144,10 @@ class LexicalIndex:
         unit_ids: Mapping[int, str],
         *,
         normalize: Callable[[str], str],
-    ) -> dict[str, frozenset[ContentCorruption]]:
-        """Report corruption categories by affected unit or unlinked FTS row."""
+    ) -> dict[FindingKey, frozenset[ContentCorruption]]:
+        """Key findings by unit ID or ("fts-row", rowid) for unlinked rows."""
         expected = _expected_units(batch, unit_ids)
-        issues: defaultdict[str, set[ContentCorruption]] = defaultdict(set)
+        issues: defaultdict[FindingKey, set[ContentCorruption]] = defaultdict(set)
         seen: set[str] = set()
         staged = self._db.execute("""
             SELECT u.unit_id, u.anchor, f.rowid, f.body, f.compact
@@ -176,7 +180,7 @@ class LexicalIndex:
             SELECT f.rowid FROM lexical_fts AS f LEFT JOIN lexical_units AS u ON u.row_id = f.rowid
             WHERE u.row_id IS NULL
         """):
-            issues[f"fts-row:{row_id}"].add("orphan")
+            issues[("fts-row", row_id)].add("orphan")
         return {key: frozenset(categories) for key, categories in issues.items()}
 
     def verify_and_publish(
