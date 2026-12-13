@@ -2,11 +2,11 @@
 
 ## Now
 
-Wave 1 implemented and lead-verified green on 4 lanes (committed, NOT yet reviewed/merged): Q1 `lane/q1-spec` bfd35ec, D1b `lane/d1b-comparison` a230f62, A2 `lane/a2-migrations` e359045 (live windows_lock 1 passed), B4 `lane/b4-workflow` 19171ee. Red 7/7/7/10 failed as expected; lane suites 909/909/909/912 passed. Next: one independent review each (ag inline no-tools; ag G-7D ~2% so use fable for the rest), fix, merge each `--no-ff` into dev, full suite, push; then wave 2 (Q2, D2, A3, B5) with the same 2-phase flow (`_pkg/briefs/w1-*.md` show the brief pattern). D1b proposes lab error codes UNSUPPORTED_FORMAT, INVALID_MAPPING, SPLIT_MISSING (lead decides).
+Wave 1 merged into dev (Q1 ag; B4, D1b fable; A2 R=2 fable + ag, lead fixes re-reviewed by cx). Wave 2 in flight, worktrees off dev: Q2 `lane/q2-score` committed, fable approve (minors pending); B5 `lane/b5-leases` and D2 `lane/d2-compare` in cx phase 2; A3 `lane/a3-review` in cx phase 1. Per-lane flow: `_pkg/tools/w2_dispatch.sh WP suffix` (phase 1) -> `w2_red.sh` (lead red) -> `w2_p2.sh` (phase 2) -> lead green + commit -> `rev_brief.sh` + one review -> fix -> merge `--no-ff` -> full suite -> push. Resume: read this, then the newest `_pkg/briefs/w2-*.out.md`.
 
 ## State (max 5 lines)
 
-- `dev` 20f23ad pushed 2026-12-13: E0 merged (ports TaskSpec/HandlerSpec/Lease, packaged CKS root lookup, W1-A upgrade fixture; ag approve + fable approve after delta); full suite 902 passed, 3 skipped, 4 deselected (live). Earlier today A1, QW1, W1-A merged.
+- `dev` bb962f5 2026-12-13: wave 1 merged; lab ERROR_CODES += DUPLICATE_CASE, SAMPLE_MISMATCH, UNPINNED, UNSUPPORTED_FORMAT, INVALID_MAPPING, SPLIT_MISSING (lead decision 5354262; HTTP status rows deferred to surface wiring). Deferred: B4 duplicate-parent and over-supplied required_batches semantics; D1b read_preview ERROR status vs LabError and private `_classify` import; A2 `migrate` needs a dedicated connection (authorizer replaced; lead decision, no readback API).
 - Owner 2026-12-13: confirmed DTO-01..08 + A1 freeze (DECISIONS 4b49c7e, 18 codes); deferred Playwright and cuda12 pin; approved peerhub 0.43.0 upgrade when no asks run (blocked so far by another session's ask).
 - cx cannot run the project venv: sandbox cannot read the base interpreter (`_sys/env/python-versions/3.12/pbs-...`, owner-only ACL). A Users:RX grant needs owner approval (auto mode blocked it); peerhub issue #1044. Until then the lead runs every red/green.
 - Open: hatchling not in the dev group, so the real wheel build test skips (simulated wheel-layout test covers lookup); E0 F5 (capture signature pins) optional.
