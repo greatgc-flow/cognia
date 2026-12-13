@@ -1,15 +1,18 @@
+import json
+import os
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 
 import pytest
 
 from cognia.compiler.spans import PrimarySpan, SpanBatch
-from cognia.contracts.ports import AuthorityContext, Lease, RefV1, StoredResult
+from cognia.contracts.ports import AuthorityContext, Lease, NotFound, RefV1, StoredResult
 from cognia.domain.anchors import make_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.leases import LeaseStore
@@ -41,6 +44,16 @@ class Lab:
     applied_checkpoint: int = 0
     ledger_checkpoint: int = 0
     before_guard_exit: Callable[[], None] | None = None
+    ledger_guard: Lock = field(default_factory=Lock)
+
+    def advance_ledger(self) -> None:
+        with self.ledger_guard:
+            self.ledger_checkpoint += 1
+
+    @contextmanager
+    def freeze_visibility(self) -> Iterator[None]:
+        with self.ledger_guard:
+            yield
 
     def visible(self, ctx: AuthorityContext, refs: tuple[RefV1, ...]) -> tuple[RefV1, ...]:
         # Synthetic A5 seam for a single intersecting ledger partition.
@@ -62,6 +75,7 @@ class Lab:
             lease_guard=self,
             current_epoch=lambda: self.epoch,
             visible_refs=self.visible,
+            visibility_guard=self.freeze_visibility,
             now=lambda: NOW,
         )
 
@@ -79,37 +93,42 @@ def lab(tmp_path: Path) -> Lab:
     return Lab(root, leases)
 
 
-def inputs(revision: int, *, poison: bool = False):
-    proposal = f"proposal-{revision}"
+def inputs(revision: int, *, poison: bool = False, source_id: str = "S1", pending: bool = False):
+    proposal = f"proposal-{source_id}-{revision}"
+    source: RefV1 = {"namespace": CTX.namespace, "kind": "source_version", "id": source_id, "revision": revision}
+    first = f"revision {revision}\n".encode()
+    raw = first + b"second unit\n"
+    if pending:
+        spans = [PrimarySpan(0, len(raw), sha256(raw).hexdigest(), "pending", None)]
+        unit_ids = {}
+    else:
+        spans = []
+        for start, end in ((0, len(first)), (len(first), len(raw))):
+            anchor = make_anchor(source, raw, start, end, PARSER)
+            spans.append(PrimarySpan(start, end, anchor["quote_hash"], "text", anchor))
+        unit_ids = {0: "first", len(first): "second"}
+    wiki = f"# Revision {revision}\n".encode()
+    dense = f"synthetic dense view {revision}\n".encode()
+    hashes = {"wiki.md": sha256(wiki).hexdigest(), "dense.bin": sha256(dense).hexdigest()}
+    digest = sha256(proposal.encode()).hexdigest()
+    lexical = json.dumps({"raw_hash": sha256(raw).hexdigest(), "parser_fp": PARSER,
+                          "units": sorted(unit_ids.items()), "spans": [
+                              [s.start_byte, s.end_byte, s.quote_hash, s.disposition, s.anchor] for s in spans
+                          ]}, sort_keys=True, separators=(",", ":"))
     t3 = StoredResult(
         sha256(f"apply {proposal}".encode()).hexdigest(),
         {"status": "OK", "data": {"canonical_rev": revision, "receipt_ref": {
-            "namespace": CTX.namespace, "kind": "receipt", "id": f"receipt-{revision}", "revision": 1,
-        }}},
+            "namespace": CTX.namespace, "kind": "receipt", "id": f"receipt-{source_id}-{revision}", "revision": 1,
+        }, "publication": {"target": proposal, "proposal_digest": digest, "source": source.copy(),
+                           "hashes": {**hashes, "lexical": sha256(lexical.encode()).hexdigest()}}}},
     )
-    event = publish.OutboxEvent(
-        namespace=CTX.namespace,
-        canonical_rev=revision,
-        event_type="CANONICAL_COMMITTED",
-        target=proposal,
-        digest=sha256(proposal.encode()).hexdigest(),
-        receipt=t3,
-    )
-    source: RefV1 = {"namespace": CTX.namespace, "kind": "source_version", "id": "S1", "revision": revision}
-    first = f"revision {revision}\n".encode()
-    raw = first + b"second unit\n"
-    spans = []
-    for start, end in ((0, len(first)), (len(first), len(raw))):
-        anchor = make_anchor(source, raw, start, end, PARSER)
-        spans.append(PrimarySpan(start, end, anchor["quote_hash"], "text", anchor))
-    wiki = f"# Revision {revision}\n".encode()
-    dense = f"synthetic dense view {revision}\n".encode()
+    event = publish.OutboxEvent(CTX.namespace, revision, "CANONICAL_COMMITTED", proposal, digest, t3)
     evidence = publish.EvidenceReceipt(
         batch=SpanBatch(source, PARSER, tuple(spans), {}),
         raw=raw,
-        unit_ids={0: "first", len(first): "second"},
+        unit_ids=unit_ids,
         files={"wiki.md": wiki, "dense.bin": dense},
-        hashes={"wiki.md": sha256(wiki).hexdigest(), "dense.bin": sha256(b"bad" if poison else dense).hexdigest()},
+        hashes=hashes | ({"dense.bin": sha256(b"bad").hexdigest()} if poison else {}),
     )
     return event, evidence
 
@@ -253,7 +272,7 @@ def test_publish_pin(lab: Lab) -> None:  # AT27, X20
         publisher.publish(CTX, event, evidence, expected=prior, lease=lab.leases.claim(event.target, DEADLINE))
         active = lab.open().current(CTX)
         old = publisher.read_pinned(CTX, pin, "wiki.md")
-        lab.ledger_checkpoint = 1
+        lab.advance_ledger()
         blocked = publisher.read_pinned(CTX, pin, "wiki.md")
 
     assert (active, old, blocked) == (staged.generation, b"# Revision 1\n", None)
@@ -295,3 +314,114 @@ def test_publish_migration_preserves_v4_state(lab: Lab) -> None:
     assert (after[:-1], after[-1][0], policy, violations) == (
         before, 5, [(CTX.namespace, CTX.policy_epoch)], [],
     )
+
+
+def test_publish_rejects_receipt_and_evidence_from_another_event(lab: Lab) -> None:
+    publisher = lab.open()
+    event, evidence = inputs(1)
+    other_event, other_evidence = inputs(1, source_id="S2")
+    publisher.stage(CTX, other_event, other_evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    body = b"different but self-consistent projection"
+    changed_view = replace(evidence, files={**evidence.files, "wiki.md": body},
+                           hashes={**evidence.hashes, "wiki.md": sha256(body).hexdigest()})
+    rejected = []
+    for candidate, receipt in (
+        (event, other_evidence), (replace(event, receipt=other_event.receipt), other_evidence), (event, changed_view),
+    ):
+        try:
+            publisher.stage(CTX, candidate, receipt)
+            rejected.append(not publisher.publish(CTX, candidate, receipt, expected=None, lease=lease).swapped)
+        except ValueError:
+            rejected.append(True)
+    pointer = publisher.current(CTX)
+    publisher.stage(CTX, event, evidence)
+    valid = publisher.publish(CTX, event, evidence, expected=None, lease=lease)
+
+    assert (rejected, pointer, valid.swapped) == ([True, True, True], None, True)
+
+
+def test_publish_rechecks_a5_checkpoint_after_hook(lab: Lab) -> None:
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    publisher.stage(CTX, event, evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+
+    result = publisher.publish(CTX, event, evidence, expected=prior, lease=lease, before_cas=lab.advance_ledger)
+
+    assert (lab.epoch, lab.ledger_checkpoint, result.swapped, publisher.current(CTX)) == (CTX.policy_epoch, 1, False, prior)
+
+
+def test_publish_stale_or_cancelled_lease_cannot_quarantine(lab: Lab) -> None:
+    publisher = lab.open()
+    event, valid = inputs(1)
+    _, invalid = inputs(1, poison=True)
+    fresh = lab.leases.claim(event.target, DEADLINE)
+    stale = replace(fresh, fence=fresh.fence - 1)
+    cancelled_event, cancelled_evidence = inputs(2, poison=True)
+    cancelled = lab.leases.claim(cancelled_event.target, DEADLINE)
+    lab.leases.cancel(cancelled.task)
+
+    publisher.process(CTX, [(event, invalid, stale), (cancelled_event, cancelled_evidence, cancelled)])
+    replay, = publisher.process(CTX, [(event, valid, fresh)])
+
+    assert (publisher.quarantined(CTX), replay.swapped, publisher.current(CTX)) == ((), True, replay.generation)
+
+
+def test_publish_empty_inventory_requires_lexical_schema(lab: Lab) -> None:
+    publisher = lab.open()
+    event, evidence = inputs(1, pending=True)
+    staged = publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        db.execute("DROP TABLE lexical_fts")
+        db.execute("DROP TABLE lexical_units")
+
+    result = publisher.publish(CTX, event, evidence, expected=None, lease=lab.leases.claim(event.target, DEADLINE))
+
+    assert (result.swapped, publisher.current(CTX)) == (False, None)
+
+
+def test_publish_write_refuses_replaced_directory(lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    publisher = lab.open()
+    event, evidence = inputs(1)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    probe = tmp_path / "junction-probe"
+    if os.name == "nt":
+        from _winapi import CreateJunction
+
+        def link(path: Path) -> None:
+            CreateJunction(str(outside), str(path))
+
+        unlink = Path.rmdir
+    else:
+        def link(path: Path) -> None:
+            path.symlink_to(outside, target_is_directory=True)
+
+        unlink = Path.unlink
+    try:
+        link(probe)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Directory links unavailable on this OS/account: {exc}")
+    unlink(probe)
+    original = publish._managed
+    replaced = []
+
+    def replace_after_check(path: Path, *, directory: bool = False) -> Path:
+        checked = original(path, directory=directory)
+        if directory and path.parent.name == "projections" and not replaced:
+            link(path)
+            replaced.append(path)
+        return checked
+
+    monkeypatch.setattr(publish, "_managed", replace_after_check)
+    try:
+        publisher.stage(CTX, event, evidence)
+    except NotFound:
+        pass
+    finally:
+        for path in replaced:
+            unlink(path)
+
+    assert (len(replaced), list(outside.iterdir())) == (1, [])

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from hashlib import file_digest, sha256
 from pathlib import Path
+from typing import BinaryIO, ContextManager
 from uuid import uuid4
 
 from cognia.compiler.spans import SpanBatch
@@ -60,6 +61,7 @@ class PublishResult:
     swapped: bool = False
     missing: frozenset[str] = field(default_factory=frozenset)
     orphans: frozenset[str] = field(default_factory=frozenset)
+    lexical_schema_valid: bool = True
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,16 @@ def _event_key(event: OutboxEvent) -> str:
     return sha256(_json(identity).encode()).hexdigest()
 
 
+def _lexical_receipt(evidence: EvidenceReceipt) -> str:
+    batch = evidence.batch
+    inventory = {
+        "raw_hash": sha256(evidence.raw).hexdigest(), "parser_fp": batch.parser_fp,
+        "units": sorted(evidence.unit_ids.items()),
+        "spans": [[s.start_byte, s.end_byte, s.quote_hash, s.disposition, s.anchor] for s in batch.primary],
+    }
+    return sha256(_json(inventory).encode()).hexdigest()
+
+
 def _expected_units(ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt) -> frozenset[str]:
     result = event.receipt.result
     data = result.get("data")
@@ -96,7 +108,8 @@ def _expected_units(ctx: AuthorityContext, event: OutboxEvent, evidence: Evidenc
             or not _digest(event.receipt.request_digest) or result.get("status") != "OK"
             or not isinstance(ref, dict) or ref.get("namespace") != ctx.namespace
             or ref.get("kind") != "receipt" or not ref.get("id") or ref.get("revision") != 1
-            or data.get("canonical_rev") != event.canonical_rev or evidence.batch.source["namespace"] != ctx.namespace):
+            or type(data.get("canonical_rev")) is not int or data["canonical_rev"] != event.canonical_rev
+            or evidence.batch.source["namespace"] != ctx.namespace):
         raise _InvalidEvidence("Invalid T3 publication input")
     if (evidence.files.keys() != _VIEWS or evidence.hashes.keys() != _VIEWS
             or any(sha256(body).hexdigest() != evidence.hashes[name] for name, body in evidence.files.items())):
@@ -112,6 +125,12 @@ def _expected_units(ctx: AuthorityContext, event: OutboxEvent, evidence: Evidenc
         if (anchor is None or anchor["source"] != evidence.batch.source or anchor["start_byte"] != span.start_byte
                 or anchor["end_byte"] != span.end_byte or anchor["quote_hash"] != span.quote_hash):
             raise _InvalidEvidence("Invalid lexical lineage")
+    # The trusted T3 adapter supplies this synthetic binding independently of the projection worker.
+    if data.get("publication") != {
+        "target": event.target, "proposal_digest": event.digest, "source": evidence.batch.source,
+        "hashes": {**evidence.hashes, "lexical": _lexical_receipt(evidence)},
+    }:
+        raise _InvalidEvidence("Evidence does not match T3 publication binding")
     return units
 
 
@@ -128,31 +147,114 @@ def _managed(path: Path, *, directory: bool = False) -> Path:
     return path
 
 
-def _connect(path: Path, *, create: bool = True) -> sqlite3.Connection:
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        _managed(path.with_name(path.name + suffix))
-    target = path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
-    conn = sqlite3.connect(target, uri=True, isolation_level=None)
+@contextmanager
+def _windows_handle(
+    path: Path, *, directory: bool = False, access: int = 0, create: bool = False,
+) -> Iterator[int]:
+    import ctypes
+    from ctypes import wintypes
+    from _winapi import CloseHandle, CreateFile, DuplicateHandle, GetCurrentProcess
+
+    open_existing, open_always = 3, 4
+    open_reparse_point, backup_semantics = 0x00200000, 0x02000000
+    share_read, share_write = 1, 2
+    flags = open_reparse_point | (backup_semantics if directory else 0)
+    share = share_read if directory else share_read | share_write
+    # Omitting FILE_SHARE_DELETE keeps every opened pathname component in place.
+    handle = CreateFile(str(path), access, share, 0, open_always if create else open_existing, flags, 0)
     try:
+        attributes = (wintypes.DWORD * 2)()
+        query = ctypes.WinDLL("kernel32", use_last_error=True).GetFileInformationByHandleEx
+        query.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        query.restype = wintypes.BOOL
+        file_attribute_tag_info = 9
+        if not query(handle, file_attribute_tag_info, ctypes.byref(attributes), ctypes.sizeof(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if (attributes[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or bool(attributes[0] & stat.FILE_ATTRIBUTE_DIRECTORY) != directory):
+            raise NotFound("Publication path unavailable")
+        if access:
+            process = GetCurrentProcess()
+            duplicate_same_access = 2
+            yield DuplicateHandle(process, handle, process, 0, False, duplicate_same_access)
+        else:
+            yield handle
+    finally:
+        CloseHandle(handle)
+
+
+@contextmanager
+def _directory(path: Path) -> Iterator[int | None]:
+    """Keep each component open without traversing links or reparse points."""
+    with ExitStack() as stack:
+        if os.name == "nt":
+            current = Path(path.anchor)
+            stack.enter_context(_windows_handle(current, directory=True))
+            for part in path.parts[1:]:
+                current /= part
+                stack.enter_context(_windows_handle(current, directory=True))
+            yield None
+        else:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            fd = os.open(path.anchor, flags)
+            stack.callback(os.close, fd)
+            for part in path.parts[1:]:
+                try:
+                    fd = os.open(part, flags, dir_fd=fd)
+                except NotADirectoryError as exc:
+                    raise NotFound("Publication path unavailable") from exc
+                stack.callback(os.close, fd)
+            yield fd
+
+
+@contextmanager
+def _file(path: Path, *, writable: bool = True, create: bool = False) -> Iterator[BinaryIO]:
+    with _directory(path.parent) as parent:
+        mode = os.O_RDWR if writable else os.O_RDONLY
+        if os.name == "nt":
+            from msvcrt import open_osfhandle
+            from _winapi import CloseHandle
+
+            generic_read, generic_write = 0x80000000, 0x40000000
+            access = generic_read | generic_write if writable else generic_read
+            with _windows_handle(path, access=access, create=create) as handle:
+                try:
+                    fd = open_osfhandle(handle, mode | os.O_BINARY)
+                except OSError:
+                    CloseHandle(handle)
+                    raise
+        else:
+            flags = mode | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(path.name, flags | (os.O_CREAT if create else 0), 0o600, dir_fd=parent)
+        with os.fdopen(fd, "r+b" if writable else "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise NotFound("Publication path unavailable")
+            yield stream
+
+
+@contextmanager
+def _connect(path: Path, *, create: bool = True) -> Iterator[sqlite3.Connection]:
+    with _directory(path.parent), ExitStack() as stack:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            _managed(path.with_name(path.name + suffix))
+        if os.name == "nt":
+            stack.enter_context(_windows_handle(path, create=create))
+        target = path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
+        conn = stack.enter_context(closing(sqlite3.connect(target, uri=True, isolation_level=None)))
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")
-    except sqlite3.Error:
-        conn.close()
-        raise
-    return conn
+        yield conn
 
 
 def _sync_directory(path: Path) -> None:
     if os.name != "nt":
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
+        with _directory(path) as fd:
             os.fsync(fd)
-        finally:
-            os.close(fd)
 
 
 def _hash_file(path: Path) -> str:
-    with _managed(path).open("r+b") as stream:
+    with _file(path) as stream:
         os.fsync(stream.fileno())
         return file_digest(stream, "sha256").hexdigest()
 
@@ -166,11 +268,12 @@ def _sync_stage(root: Path, staged: StagedGeneration) -> None:
 def _inventory(
     db: sqlite3.Connection, generation: str, evidence: EvidenceReceipt, units: frozenset[str],
 ) -> PublishResult:
-    tables = db.execute("""
-        SELECT count(*) FROM sqlite_schema WHERE name IN ('lexical_units', 'lexical_fts') AND type = 'table'
-    """).fetchone()[0]
-    if tables != 2:
-        return PublishResult(generation, missing=units)
+    tables = dict(db.execute("""
+        SELECT name, type FROM pragma_table_list
+        WHERE schema = 'main' AND name IN ('lexical_units', 'lexical_fts')
+    """))
+    if tables != {"lexical_units": "table", "lexical_fts": "virtual"}:
+        return PublishResult(generation, missing=units, lexical_schema_valid=False)
     missing = LexicalIndex(db).verify(generation, evidence.batch, evidence.unit_ids)
     staged_units = {row[0] for row in db.execute(
         "SELECT unit_id FROM lexical_units WHERE generation = ?", (generation,),
@@ -203,12 +306,18 @@ def _active(conn: sqlite3.Connection, namespace: str) -> tuple[str, int] | None:
 
 
 class Publisher:
-    """Stage a synthetic projection and publish its pointer under the scheduler guard."""
+    """Stage a synthetic projection and publish its pointer under the scheduler guard.
+
+    Visibility and policy writers must take visibility_guard before changing the
+    state observed by visible_refs or current_epoch. Acquire it after the lease
+    guard and before the publication writer transaction when locks are combined.
+    """
 
     def __init__(
         self, *, registered_roots: Mapping[tuple[str, str], Path], root_id: str,
         lease_guard: LeaseGuardPort, current_epoch: Callable[[], int],
         visible_refs: Callable[[AuthorityContext, tuple[RefV1, ...]], tuple[RefV1, ...]],
+        visibility_guard: Callable[[], ContextManager[None]],
         now: Callable[[], datetime],
     ) -> None:
         self._roots = dict(registered_roots)
@@ -216,6 +325,7 @@ class Publisher:
         self._guard = lease_guard
         self._epoch = current_epoch
         self._visible = visible_refs
+        self._visibility_guard = visibility_guard
         self._now = now
         self._pins: dict[str, _Pin] = {}
 
@@ -225,15 +335,19 @@ class Publisher:
         configured = self._roots.get((ctx.namespace, self._root_id))
         if configured is None:
             raise NotFound("Publication unavailable")
-        root = _managed(configured, directory=True).resolve(strict=True)
-        marker = RegisteredRoots({(ctx.namespace, self._root_id): root}).read(ctx, self._root_id, _MARKER, 4097)
+        root = Path(os.path.abspath(configured))
+        try:
+            with _file(root / _MARKER, writable=False) as marker_file:
+                marker = marker_file.read(4097)
+        except OSError as exc:
+            raise NotFound("Publication unavailable") from exc
         if not marker or len(marker) > 4096:
             raise NotFound("Publication unavailable")
         return root
 
     @staticmethod
     def _initialize(root: Path) -> None:
-        with closing(_connect(root / _STATE)) as conn:
+        with _connect(root / _STATE) as conn:
             migrate(conn, MIGRATIONS)
             if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise RuntimeError("Publication requires SQLite WAL mode")
@@ -243,17 +357,31 @@ class Publisher:
 
     @staticmethod
     def _staged(root: Path, generation: str, *, create: bool = False) -> StagedGeneration:
-        projections = _managed(root / _PROJECTIONS, directory=True)
-        if create:
-            projections.mkdir(exist_ok=True)
-        directory = _managed(projections / generation, directory=True)
-        if create:
-            directory.mkdir(exist_ok=True)
+        directory = root / _PROJECTIONS / generation
+        for path in (directory.parent, directory):
+            with _directory(path.parent) as parent:
+                _managed(path, directory=True)
+                if create:
+                    try:
+                        if parent is None:
+                            path.mkdir()
+                        else:
+                            os.mkdir(path.name, dir_fd=parent)
+                    except FileExistsError:
+                        pass
+                # Verify the opened directory even when another writer just created it.
+                try:
+                    with _directory(path):
+                        pass
+                except FileNotFoundError:
+                    if create:
+                        raise
+                    break
         return StagedGeneration(generation, directory / _LEXICAL)
 
     @staticmethod
     def _published(root: Path, namespace: str, generation: str) -> bool:
-        with closing(_connect(root / _STATE, create=False)) as conn:
+        with _connect(root / _STATE, create=False) as conn:
             return conn.execute("""
                 SELECT 1 FROM publication_generation WHERE namespace = ? AND generation = ?
             """, (namespace, generation)).fetchone() is not None
@@ -262,7 +390,7 @@ class Publisher:
         root = self._root(ctx)
         if ctx.policy_epoch != self._epoch() or not _managed(root / _STATE).is_file():
             return None
-        with closing(_connect(root / _STATE, create=False)) as conn:
+        with _connect(root / _STATE, create=False) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'publication_pointer'").fetchone():
                 return None
             pointer = _active(conn, ctx.namespace)
@@ -278,7 +406,7 @@ class Publisher:
             raise NotFound("Publication unavailable")
         self._initialize(root)
         staged = self._staged(root, _event_key(event), create=True)
-        with closing(_connect(staged.lexical_path)) as db, db:
+        with _connect(staged.lexical_path) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, staged.generation):
                 return staged
@@ -289,7 +417,8 @@ class Publisher:
             if after_lexical_stage is not None:
                 after_lexical_stage()
             for name, body in evidence.files.items():
-                with _managed(staged.lexical_path.with_name(name)).open("wb") as stream:
+                with _file(staged.lexical_path.with_name(name), create=True) as stream:
+                    stream.truncate()
                     stream.write(body)
                     stream.flush()
                     os.fsync(stream.fileno())
@@ -302,7 +431,7 @@ class Publisher:
         if not self._allowed(ctx, (evidence.batch.source,)):
             raise NotFound("Publication unavailable")
         staged = self._staged(root, _event_key(event))
-        with closing(_connect(staged.lexical_path, create=False)) as db, db:
+        with _connect(staged.lexical_path, create=False) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, staged.generation):
                 raise ValueError("Published generation is immutable")
@@ -322,46 +451,56 @@ class Publisher:
         if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, generation):
             return result
         # A SQLite writer reservation keeps stage and repair off this generation until CAS completes.
-        with closing(_connect(staged.lexical_path, create=False)) as db, db:
+        with _connect(staged.lexical_path, create=False) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, generation):
                 return result
             inventory = _inventory(db, generation, evidence, units)
-            if inventory.missing or inventory.orphans:
+            if not inventory.lexical_schema_valid or inventory.missing or inventory.orphans:
                 return inventory
             manifest = _manifest(root, staged, evidence)
-            if manifest is None or not self._allowed(ctx, (evidence.batch.source,)):
+            if manifest is None:
                 return result
             if before_cas is not None:
                 before_cas()
-            swapped = self._swap(root, ctx, event, generation, manifest, expected, lease)
+            swapped = self._swap(root, ctx, event, (evidence.batch.source,), generation, manifest, expected, lease)
         return PublishResult(generation, swapped=swapped)
 
-    def _swap(
-        self, root: Path, ctx: AuthorityContext, event: OutboxEvent, generation: str, manifest: str,
-        expected: str | None, lease: Lease,
-    ) -> bool:
+    @contextmanager
+    def _fenced_writer(self, root: Path, lease: Lease) -> Iterator[sqlite3.Connection | None]:
         with ExitStack() as stack:
             try:
                 stack.enter_context(self._guard.guard(lease))
             except ValueError as exc:
                 if str(exc) in _LEASE_REJECTIONS:
-                    return False
+                    yield None
+                    return
                 raise
-            with closing(_connect(root / _STATE, create=False)) as conn, conn:
+            # Ledger publishers use the same guard. Hold it through the authority commit.
+            stack.enter_context(self._visibility_guard())
+            with _connect(root / _STATE, create=False) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
-                active = _active(conn, ctx.namespace)
-                pointer, revision = active if active is not None else (None, 0)
-                if pointer != expected or event.canonical_rev <= revision or ctx.policy_epoch != self._epoch():
-                    return False
-                conn.execute("INSERT INTO publication_generation VALUES (?, ?, ?, ?, ?, ?, ?)", (
-                    ctx.namespace, generation, event.canonical_rev, ctx.policy_epoch, lease.epoch, lease.fence, manifest,
-                ))
-                conn.execute("""
-                    INSERT INTO publication_pointer (namespace, generation) VALUES (?, ?)
-                    ON CONFLICT (namespace) DO UPDATE SET generation = excluded.generation
-                """, (ctx.namespace, generation))
-            return True
+                yield conn
+
+    def _swap(
+        self, root: Path, ctx: AuthorityContext, event: OutboxEvent, refs: tuple[RefV1, ...],
+        generation: str, manifest: str, expected: str | None, lease: Lease,
+    ) -> bool:
+        with self._fenced_writer(root, lease) as conn:
+            if conn is None:
+                return False
+            active = _active(conn, ctx.namespace)
+            pointer, revision = active if active is not None else (None, 0)
+            if pointer != expected or event.canonical_rev <= revision or not self._allowed(ctx, refs):
+                return False
+            conn.execute("INSERT INTO publication_generation VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                ctx.namespace, generation, event.canonical_rev, ctx.policy_epoch, lease.epoch, lease.fence, manifest,
+            ))
+            conn.execute("""
+                INSERT INTO publication_pointer (namespace, generation) VALUES (?, ?)
+                ON CONFLICT (namespace) DO UPDATE SET generation = excluded.generation
+            """, (ctx.namespace, generation))
+        return True
 
     @contextmanager
     def pin(self, ctx: AuthorityContext, generation: str | None) -> Iterator[str]:
@@ -380,7 +519,7 @@ class Publisher:
                 or ctx.policy_epoch != self._epoch() or name not in _VIEWS):
             return None
         root = self._root(ctx)
-        with closing(_connect(root / _STATE, create=False)) as conn:
+        with _connect(root / _STATE, create=False) as conn:
             manifest, = conn.execute("""
                 SELECT manifest FROM publication_generation WHERE namespace = ? AND generation = ?
             """, (ctx.namespace, pin.generation)).fetchone()
@@ -414,7 +553,7 @@ class Publisher:
             if lease.task != event.target:
                 results.append(PublishResult(generation))
                 continue
-            with closing(_connect(root / _STATE, create=False)) as conn:
+            with _connect(root / _STATE, create=False) as conn:
                 quarantined = conn.execute("""
                     SELECT 1 FROM publication_quarantine WHERE namespace = ? AND event_key = ?
                 """, (ctx.namespace, generation)).fetchone()
@@ -425,10 +564,11 @@ class Publisher:
             try:
                 self.stage(ctx, event, evidence)
             except _InvalidEvidence:
-                with closing(_connect(root / _STATE, create=False)) as conn:
-                    conn.execute("INSERT OR IGNORE INTO publication_quarantine VALUES (?, ?, ?)", (
-                        ctx.namespace, generation, event.canonical_rev,
-                    ))
+                with self._fenced_writer(root, lease) as conn:
+                    if conn is not None and ctx.policy_epoch == self._epoch():
+                        conn.execute("INSERT OR IGNORE INTO publication_quarantine VALUES (?, ?, ?)", (
+                            ctx.namespace, generation, event.canonical_rev,
+                        ))
                 results.append(PublishResult(generation))
                 continue
             results.append(self.publish(ctx, event, evidence, expected=expected, lease=lease))
@@ -438,7 +578,7 @@ class Publisher:
         root = self._root(ctx, writer=True)
         if ctx.policy_epoch != self._epoch() or not _managed(root / _STATE).is_file():
             return ()
-        with closing(_connect(root / _STATE, create=False)) as conn:
+        with _connect(root / _STATE, create=False) as conn:
             return tuple(row[0] for row in conn.execute("""
                 SELECT canonical_rev FROM publication_quarantine WHERE namespace = ? ORDER BY canonical_rev
             """, (ctx.namespace,)))
