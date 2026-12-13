@@ -2,7 +2,11 @@
 
 ## Now
 
-Now: (1) Owner confirms the A4 PROVISIONAL decisions (identity binding, signer/policy custody, canonical encoding, publication baseline; seams in `src/cognia/storage/commit.py`) and the `_COMMITTABLE_STATES` vocabulary (`PENDING_REVIEW`, `COMMIT_READY`). (2) Draft wave 5 blocks like `_pkg/briefs/w4-blocks.md`. (3) Live/X-ASSETS runs for Q4/D4 pending owner pins.
+Now: (1) Owner confirms the A4 PROVISIONAL decisions (identity binding, signer/policy custody, canonical encoding, publication baseline; seams in `src/cognia/storage/commit.py`), the `_COMMITTABLE_STATES` vocabulary (`PENDING_REVIEW`, `COMMIT_READY`), the A5 scope-gating rule, source-scope partition, X-ASSETS pins, X-POLICY (retention/hold/key custody), and the gold dataset owner/adjudicator. (2) Follow-up minors: A5 needs a pinning test for `filter_visible` raising TIMEOUT/CONFLICT on read failure and a `DenyLedgerView` docstring covering empty mapping DENIED and trusted partition-set completeness. C2 needs explicit errors in place of asserts and negative-path tests. F2 needs INVALID_REQUEST negative tests. (3) Draft wave 6 blocks after the D5 decision.
+
+D5 `d5-compare-live` has yet to start. OWNER_GATE: X-ASSETS pins and a manual browser slot (Playwright deferred). The lead must first freeze four-arm CLI/UI composition and lab HTTP mappings, including CANCELLED.
+
+Wave 5 blocks: `_pkg/briefs/w5-*.block.txt`. Dispatcher: `_pkg/tools/w5_dispatch.sh`; phase 2: `w5_p2.sh` (cx runs red itself).
 
 Deferred: B6 backoff-vs-cancel and waiting-job claims need a B5 API change. A4 source-scope partition (owner answer on W1-A source identity), compensation inversion and removal-delta coverage gate any compensation surface. F1/Q4 pyright NOT_RUN.
 
@@ -10,7 +14,7 @@ Lead decisions: tmp-basetemp ag Major (scope) rejected as lead-authorized. A4 mi
 
 ## State (max 5 lines)
 
-- `dev` 7f5ad79 2026-12-13: waves 1-4 merged. Wave 4: Q4 `q4-baseline`, D4 `d4-lab-cli` (uses Q4 shared manifest), F1 `f1-batch-reader`, A4 `a4-commit` R=2. Wave 3 follow-ups: `a2b-authority` migration 2 registered, `b6-dispatch` minors, `tmp-basetemp` sandbox-safe `tmp_path` fallback so cx runs the full suite (1163 passed / 2 skipped / 11 deselected). The cx sandbox cannot create `git index.lock`. The lead commits/merges and cx edits/tests only. Review-class asks are read-only (no temp dir). Run tests with `--class implement --writable`.
+- `dev` 155c3cd 2026-12-13: waves 1-4 and part of wave 5 merged. Wave 5: C2 `c2-spans`, F2 `f2-fusion` (ag approve), A5 `a5-deny` (R=2; migration 4 registered and frozen; fail-closed intersecting-partition gating PROVISIONAL in DECISIONS). Full non-live suite: 1200 passed / 0 failed / 2 skipped / 12 deselected. The cx sandbox cannot create `git index.lock`. The lead commits/merges and cx edits/tests only. Review-class asks are read-only (no temp dir). Run tests with `--class implement --writable`.
 - Owner 2026-12-13: confirmed DTO-01..08 + A1 freeze (DECISIONS 4b49c7e, 18 codes); deferred Playwright and cuda12 pin; approved peerhub 0.43.0 upgrade when no asks run (blocked so far by another session's ask).
 - Env fixed 2026-12-13 (owner approved): Users:RX on the venv base interpreter (cx can run tests; verify on Q3 phase 2), stale mdflow editable removed from `_sys/env/venv`, 17 merged worktrees and lane branches removed. 2 symlink tests skip without Windows Developer Mode.
 - Open: E0 F5 (capture signature pins) optional; ~/.gemini/GEMINI.md "Keep identical in" comment still names D:/Engram1 paths (codex/claude global copies absent under D:/Engram2/.engram).
@@ -43,5 +47,6 @@ Lead decisions: tmp-basetemp ag Major (scope) rejected as lead-authorized. A4 mi
 
 - 2026-12-12 lead: baseline docs on main; approvals recorded; venv (.venv, Python 3.12.16, torch 2.11+cu128 CUDA OK); lab contracts frozen; 6 lanes dispatched; B3 merged; AGENTS.md gained owner file/document discipline and peer onboarding (GEMINI.md, CLAUDE.md pointers).
 - 2026-12-13 lead: wave 3 follow-ups and wave 4 merged on `dev` 7f5ad79.
+- 2026-12-13 lead: C2, F2 and A5 merged on `dev` 155c3cd. D5 remains at OWNER_GATE.
 
 Resume: Cognia lead, read D:/Engram2/workspace/cognia/docs/HANDOFF.md Now/State/Next; review wave 1 lanes (see Now). Old resume: `cd D:/Engram2/workspace/cognia` (branch dev) and read docs/HANDOFF.md Now/Next; check peers with `peerhub diag running`.
