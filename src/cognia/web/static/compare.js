@@ -24,6 +24,9 @@
   let receipt;
   let jobId = new URLSearchParams(location.hash.slice(1)).get("run");
   let timer;
+  let historyRequest = 0;
+  let viewedRun;
+  let viewedCase;
 
   class RequestError extends Error {
     constructor(status, message) {
@@ -131,6 +134,7 @@
         (jobId && next.job_id !== jobId)) {
       throw new Error("The comparison service returned an invalid run receipt.");
     }
+    const changed = next.job_id !== receipt?.job_id || next.state !== receipt?.state;
     receipt = next;
     jobId = cancellable.has(next.state) || next.state === "CANCEL_REQUESTED" ? next.job_id : null;
     const runHash = "#" + new URLSearchParams({ run: next.job_id });
@@ -138,6 +142,159 @@
     const label = byId("run-state");
     const message = "Run " + next.job_id + " · " + next.state.replaceAll("_", " ");
     if (label.textContent !== message) label.textContent = message;
+    if (changed && !jobId) {
+      if (!viewedRun?.fromHistory) {
+        loadResults(next.job_id, viewedRun?.fromHistory);
+      }
+      loadHistory();
+    }
+  }
+
+  async function loadHistory() {
+    const revision = ++historyRequest;
+    const select = byId("history");
+    const notice = byId("history-state");
+    try {
+      const { runs } = await request(api + "/history");
+      if (revision !== historyRequest) return;
+      select.replaceChildren(new Option("Choose a run", ""));
+      for (const run of runs) {
+        select.add(new Option(run.job_id + " · " + run.state, run.job_id));
+      }
+      if (viewedRun && runs.some((run) => run.job_id === viewedRun.id)) select.value = viewedRun.id;
+      select.disabled = runs.length === 0;
+      notice.textContent = runs.length ? "" : "No runs yet.";
+    } catch (failure) {
+      if (revision === historyRequest) notice.textContent = failure.message;
+    }
+  }
+
+  function renderRankings(arms) {
+    const panels = byId("rankings");
+    for (const arm of arms) {
+      const panel = document.createElement("article");
+      const heading = document.createElement("h4");
+      heading.textContent = arm.arm_id;
+      const list = document.createElement("ol");
+      for (const row of arm.rows) {
+        const item = document.createElement("li");
+        const details = [row.label ?? row.case_id, row.score ?? row.reason];
+        item.textContent = details.filter((value) => value != null).join(" · ");
+        list.append(item);
+      }
+      panel.append(heading, list);
+      panels.append(panel);
+    }
+  }
+
+  function renderCases(run, cases) {
+    const list = byId("cases");
+    for (const row of cases) {
+      const item = document.createElement("li");
+      const evidence = document.createElement("button");
+      evidence.type = "button";
+      evidence.textContent = [row.case_id, row.profile_id, row.status].filter(Boolean).join(" · ");
+      evidence.addEventListener("click", () => loadEvidence(run, row.case_id));
+      item.append(evidence);
+      if (row.reason) item.append(document.createTextNode(" " + row.reason));
+      list.append(item);
+    }
+  }
+
+  async function loadResults(id, fromHistory = false) {
+    const run = { id, fromHistory };
+    viewedRun = run;
+    viewedCase = undefined;
+    byId("results").hidden = false;
+    byId("evidence-panel").hidden = true;
+    byId("result-run").textContent = id;
+    byId("result-state").textContent = "Loading results…";
+    byId("rankings").replaceChildren();
+    byId("cases").replaceChildren();
+    const download = byId("export");
+    download.hidden = true;
+    const pathId = encodeURIComponent(id);
+    const query = new URLSearchParams({ job_id: id });
+    const [history, rankings] = await Promise.allSettled([
+      request(api + "/history?" + query), request(api + "/rankings/" + pathId),
+    ]);
+    if (viewedRun !== run) return;
+    const messages = [];
+    if (history.status === "fulfilled" && Array.isArray(history.value.cases)) {
+      renderCases(run, history.value.cases);
+      if (history.value.partial === true) messages.push("Partial run.");
+      download.href = api + "/export/" + pathId;
+      download.hidden = false;
+    } else {
+      messages.push("Case history is unavailable.");
+    }
+    if (rankings.status === "fulfilled" && Array.isArray(rankings.value.arms)) {
+      renderRankings(rankings.value.arms);
+    } else {
+      messages.push("Rankings are unavailable.");
+    }
+    byId("result-state").textContent = messages.join(" ");
+  }
+
+  function renderEvidence({ text, byte_start: start, byte_end: end }) {
+    const source = byId("evidence");
+    source.textContent = text ?? "";
+    if (typeof text !== "string" || !Number.isInteger(start) || !Number.isInteger(end)) return;
+    const bytes = new TextEncoder().encode(text);
+    if (start < 0 || end <= start || end > bytes.length) return;
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    try {
+      const mark = document.createElement("mark");
+      mark.textContent = decoder.decode(bytes.subarray(start, end));
+      source.replaceChildren(
+        document.createTextNode(decoder.decode(bytes.subarray(0, start))),
+        mark,
+        document.createTextNode(decoder.decode(bytes.subarray(end))),
+      );
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+
+  async function loadEvidence(run, caseId) {
+    const selection = { run, caseId };
+    viewedCase = selection;
+    byId("evidence-panel").hidden = false;
+    byId("evidence-heading").textContent = "Source evidence · " + caseId;
+    byId("evidence-state").textContent = "Loading evidence…";
+    byId("evidence").textContent = "";
+    byId("feedback-state").textContent = "";
+    byId("feedback-submit").disabled = false;
+    byId("feedback-form").hidden = false;
+    try {
+      const query = new URLSearchParams({ case_id: caseId });
+      const data = await request(api + "/evidence/" + encodeURIComponent(run.id) + "?" + query);
+      if (viewedCase !== selection) return;
+      renderEvidence(data);
+      byId("evidence-state").textContent = data.reason ?? "";
+    } catch (failure) {
+      if (viewedCase === selection) byId("evidence-state").textContent = failure.message;
+    }
+  }
+
+  async function submitFeedback(event) {
+    event.preventDefault();
+    const selected = viewedCase;
+    const button = byId("feedback-submit");
+    const notice = byId("feedback-state");
+    if (!csrf || !selected || button.disabled) return;
+    button.disabled = true;
+    notice.textContent = "";
+    try {
+      await request(api + "/feedback", {
+        run_id: selected.run.id, case_id: selected.caseId, vote: byId("vote").value,
+      });
+      if (viewedCase === selected) notice.textContent = "Feedback appended.";
+    } catch (failure) {
+      if (viewedCase === selected) notice.textContent = failure.message;
+    } finally {
+      if (viewedCase === selected) button.disabled = false;
+    }
   }
 
   function scheduleStatus() {
@@ -215,11 +372,17 @@
       act(async () => showReceipt(await request(api + "/cancel", { job_id: jobId })));
     }
   });
+  byId("history").addEventListener("change", (event) => {
+    if (event.target.value) loadResults(event.target.value, true);
+    else if (receipt) loadResults(receipt.job_id);
+  });
+  byId("feedback-form").addEventListener("submit", submitFeedback);
 
   request("/api/session").then((session) => {
     csrf = session.csrf;
     renderControls();
     if (jobId) refreshStatus();
+    loadHistory();
   }).catch((failure) => {
     error.textContent = failure.message;
   });
