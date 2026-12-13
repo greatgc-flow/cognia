@@ -4,6 +4,7 @@ import shutil
 import stat
 import tempfile
 import time
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -117,8 +118,8 @@ def _active(run: Path) -> bool:
     return False
 
 
-def _prune_stale(base: Path, *, now: float) -> int:
-    count = 0
+def _report_stale(base: Path, *, now: float) -> None:
+    stale = []
     for path in base.iterdir():
         if not re.fullmatch(r"run-[0-9a-f]{32}", path.name):
             continue
@@ -128,12 +129,15 @@ def _prune_stale(base: Path, *, now: float) -> int:
                     or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
                     or now - info.st_mtime <= 86400 or not _owned(path) or _active(path)):
                 continue
-            _cleanup(base, path, info)
-            count += 1
+            # Same-user ownership does not establish session ownership.
+            stale.append(str(path))
         except FileNotFoundError:
             if path.exists():
                 raise
-    return count
+    if stale:
+        warnings.warn(pytest.PytestWarning(
+            f"{len(stale)} stale private storage runs preserved: {', '.join(sorted(stale))}"
+        ), stacklevel=2)
 
 
 @contextmanager
@@ -167,10 +171,7 @@ def _fixture_cycle(base: Path):
 @pytest.fixture(scope="session")
 def _publication_run(request):
     base = _private_base()
-    removed = _prune_stale(base, now=time.time())
-    reporter = request.config.pluginmanager.get_plugin("terminalreporter")
-    if reporter is not None:
-        reporter.write_line(f"Removed {removed} stale private storage runs")
+    _report_stale(base, now=time.time())
     with _run_directory(base) as run:
         yield run
 

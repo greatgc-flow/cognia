@@ -141,22 +141,55 @@ def test_m2_fixture_session_refuses_residue(monkeypatch):
     remove.assert_called_once()
 
 
-def test_m2_fixture_stale_only_old_owned_runs(monkeypatch):
+def test_m2_fixture_reports_stale_runs_without_cleanup(monkeypatch, request):
+    from contextlib import contextmanager, nullcontext
     from . import conftest
 
     base = Path("synthetic")
-    runs = [base / ("run-" + c * 32) for c in "abcxd"]
-    old, recent, foreign, unrelated, active = runs
-    monkeypatch.setattr(Path, "iterdir", lambda self: iter(runs))
-    monkeypatch.setattr(Path, "lstat", lambda self: Mock(
-        st_mode=0o40700, st_file_attributes=0, st_mtime=1 if self == recent else 0))
-    monkeypatch.setattr(conftest, "_owned", lambda path: path != foreign)
-    monkeypatch.setattr(conftest, "_active", lambda path: path == active)
-    remove = Mock()
-    monkeypatch.setattr(conftest, "_cleanup", remove)
-    assert conftest._prune_stale(base, now=86401) == 1
-    assert remove.call_args.args[:2] == (base, old)
-    remove.assert_called_once()
+    old = base / ("run-" + "b" * 32)
+    identity = Path(__file__).parent.lstat()
+    monkeypatch.setattr(conftest, "_private_base", lambda: base)
+    monkeypatch.setattr(conftest, "_run_directory", lambda path: nullcontext())
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter([old]))
+    monkeypatch.setattr(Path, "lstat", lambda self: identity)
+    clock = Mock()
+    clock.time.return_value = identity.st_mtime + 172800
+    monkeypatch.setattr(conftest, "time", clock)
+    monkeypatch.setattr(conftest, "_owned", lambda path: True)
+    monkeypatch.setattr(conftest, "_active", lambda path: False)
+    cleanup = Mock()
+    monkeypatch.setattr(conftest, "_cleanup", cleanup)
+    session = contextmanager(conftest._publication_run.__wrapped__)
+    with pytest.warns(pytest.PytestWarning, match="1 stale") as reports:
+        with session(request):
+            pass
+    cleanup.assert_not_called()
+    assert str(old) in str(reports[0].message)
+
+
+def test_m2_fixture_reports_and_preserves_old_unmarked_run(monkeypatch, request):
+    import time
+    from contextlib import contextmanager
+    from . import conftest
+
+    with conftest._fixture_cycle(conftest._private_base()) as base:
+        old = base / ("run-" + "a" * 32)
+        old.mkdir(mode=0o700)
+        payload = old / "payload"
+        payload.write_bytes(b"preserve")
+        past = time.time() - 172800
+        os.utime(old, (past, past))
+        identity = old.lstat()
+        monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(base))
+        session = contextmanager(conftest._publication_run.__wrapped__)
+        with pytest.warns(pytest.PytestWarning, match="1 stale") as reports:
+            with session(request) as run:
+                assert run.parent == base
+                assert old.is_dir()
+        assert str(old) in str(reports[0].message)
+        assert os.path.samestat(identity, old.lstat())
+        assert payload.read_bytes() == b"preserve"
+        assert list(base.iterdir()) == [old]
 
 
 @pytest.mark.parametrize("case", ["outside", "replaced", "owned"])
