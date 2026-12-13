@@ -17,6 +17,7 @@ from cognia.compiler.spans import SpanBatch
 from cognia.contracts.ports import AuthorityContext, Lease, LeaseGuardPort, NotFound, RefV1, StoredResult
 from cognia.domain.anchors import InvalidAnchor
 from cognia.retrieval.lexical import LexicalIndex
+from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -81,6 +82,16 @@ def _digest(value: object) -> bool:
 
 def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _matches_publish_lease(ctx: AuthorityContext, event: OutboxEvent, lease: Lease) -> bool:
+    try:
+        expected = execution_task_id(
+            ctx.namespace, "publish", event.target, revision=event.canonical_rev, input_digest=event.digest,
+        )
+    except ValueError:
+        return False
+    return lease.task == expected
 
 
 def _event_key(event: OutboxEvent) -> str:
@@ -445,7 +456,7 @@ class Publisher:
         units = _expected_units(ctx, event, evidence)
         generation = _event_key(event)
         result = PublishResult(generation)
-        if lease.task != event.target or ctx.policy_epoch != self._epoch():
+        if not _matches_publish_lease(ctx, event, lease) or ctx.policy_epoch != self._epoch():
             return result
         staged = self._staged(root, generation)
         if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, generation):
@@ -550,7 +561,7 @@ class Publisher:
             if event.namespace != ctx.namespace or ctx.policy_epoch != self._epoch():
                 raise NotFound("Publication unavailable")
             generation = _event_key(event)
-            if lease.task != event.target:
+            if not _matches_publish_lease(ctx, event, lease):
                 results.append(PublishResult(generation))
                 continue
             with _connect(root / _STATE, create=False) as conn:

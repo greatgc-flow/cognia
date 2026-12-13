@@ -20,6 +20,7 @@ from time import monotonic
 from cognia.contracts.lab import ErrorInfo, HostProbe, LabError, ResourceRequest
 from cognia.contracts.ports import HandlerSpec, Lease, TaskSpec
 from cognia.runtime.admission import ResourceAdmission, Verdict
+from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, execution_task_id
 from cognia.runtime.leases import LeaseStore
 
 
@@ -147,7 +148,12 @@ class Dispatcher:
         deadline: datetime,
         *,
         foreground: bool = False,
+        identity: ExecutionIdentity | None = None,
     ) -> None:
+        if not isinstance(task.id, str) or not task.id:
+            raise _error("UNSUPPORTED", "Dispatch requires a non-empty task ID.")
+        if identity is not None and task.id != identity.task_id():
+            raise _error("UNSUPPORTED", "Task ID does not match execution identity.")
         handler = self._handlers.get(task.handler)
         if handler is None or contract_major != handler[1]:
             raise _error("UNSUPPORTED", "No registered handler supports this contract major.")
@@ -170,10 +176,10 @@ class Dispatcher:
 
         receipt_dir = self._receipt_dir(task.id)
         keys = {
-            index: _digest(repr((task.handler, handler, index, _digest(payload))).encode())
+            index: _digest(repr((task.id, task.handler, handler, index, _digest(payload))).encode())
             for index, payload in request.items()
         }
-        fingerprint = _digest(repr((task.required_batches, sorted(keys.items()))).encode()).encode()
+        fingerprint = _digest(repr((task.id, task.required_batches, sorted(keys.items()))).encode()).encode()
         paths = {index: receipt_dir / f"{key}.batch" for index, key in keys.items()}
         with self._lock:
             existing = self._queued.get(task.id) or self._active.get(task.id)

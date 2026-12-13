@@ -13,6 +13,7 @@ from cognia.contracts.ports import (
     ApprovalVerifier, AuthorityContext, Lease, LeaseGuardPort, RefV1, StoredResult,
 )
 from cognia.domain.review import validate_review
+from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage.authority import _migration, canonical_writer, lookup_receipt
 from cognia.storage.capture import _scope
 
@@ -126,9 +127,14 @@ def commit_migration(version: int) -> tuple[int, str, tuple[str, ...]]:
     ))
 
 
-def _bind_owner_task(ctx: AuthorityContext, proposal_id: str, lease: Lease) -> None:
-    # The owner currently uses the proposal ID as the scheduler task ID.
-    if ctx.role != "owner" or not ctx.actor_ref or lease.task != proposal_id:
+def _bind_owner_task(ctx: AuthorityContext, proposal_id: str, request_digest: str, lease: Lease) -> None:
+    if ctx.role != "owner" or not ctx.actor_ref:
+        raise ValueError("DENIED")
+    try:
+        expected = execution_task_id(ctx.namespace, "commit", proposal_id, input_digest=request_digest)
+    except ValueError:
+        raise ValueError("DENIED") from None
+    if lease.task != expected:
         raise ValueError("DENIED")
 
 
@@ -388,7 +394,7 @@ def apply_commit(
     canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
 ) -> StoredResult:
     """Apply the exact signed proposal under the scheduler guard and owner CAS."""
-    _bind_owner_task(ctx, proposal_id, lease)
+    _bind_owner_task(ctx, proposal_id, request_digest, lease)
     if not key or type(approval_rev) is not int or approval_rev < 1:
         raise ValueError("APPROVAL_MISMATCH")
     request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
