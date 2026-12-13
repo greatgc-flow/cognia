@@ -193,3 +193,25 @@ def test_migration_rejects_ledger_gap(db):
     with pytest.raises(ValueError) as exc:
         migrate(db, (first, second))
     assert exc.value.args[0] == "SCHEMA_GAP"
+
+
+def test_migration_rejects_commit_before_any_pending_step(db):
+    from cognia.storage.migrations import migrate
+
+    with pytest.raises(ValueError) as exc:
+        migrate(db, (_step(1, "CREATE TABLE migration_early (id INTEGER)"), _step(2, "COMMIT")))
+
+    tables = db.execute("SELECT name FROM sqlite_master WHERE name = 'migration_early'").fetchall()
+    assert (exc.value.args[0], tables) == ("NON_ATOMIC", [])
+
+
+def test_migration_keeps_caller_transaction(db):
+    from cognia.storage.migrations import migrate
+
+    db.execute("CREATE TABLE caller_rows (id INTEGER)")
+    db.execute("BEGIN")
+    db.execute("INSERT INTO caller_rows VALUES (1)")
+    with pytest.raises(ValueError) as exc:
+        migrate(db, ())
+
+    assert (exc.value.args[0], db.in_transaction) == ("IN_TRANSACTION", True)

@@ -7,6 +7,7 @@ from hashlib import sha256
 
 
 _Step = tuple[int, str, tuple[str, ...]]
+_TRANSACTION_CONTROL = frozenset({"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"})
 
 # The W1-A inline schema is the version-zero baseline.
 MIGRATIONS: tuple[_Step, ...] = ()
@@ -44,6 +45,8 @@ def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
     Each digest hashes the compact UTF-8 JSON array of ordered SQL statements.
     The runner owns the transaction boundaries for the registered SQL.
     """
+    if conn.in_transaction:
+        raise ValueError("IN_TRANSACTION")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -51,7 +54,15 @@ def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
             "CREATE TABLE IF NOT EXISTS schema_migration "
             "(version INTEGER PRIMARY KEY, digest TEXT NOT NULL)"
         )
-        for version, digest, statements in _pending_steps(conn, steps):
+        pending = _pending_steps(conn, steps)
+        if any(
+            statement.split(None, 1)[0].upper().rstrip(";") in _TRANSACTION_CONTROL
+            for _, _, statements in pending
+            for statement in statements
+            if statement.strip()
+        ):
+            raise ValueError("NON_ATOMIC")
+        for version, digest, statements in pending:
             for statement in statements:
                 conn.execute(statement)
                 if not conn.in_transaction:
