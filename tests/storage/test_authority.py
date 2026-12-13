@@ -426,7 +426,7 @@ def test_authority_upgrade(db):
     registered = _rows(db, "SELECT version FROM schema_migration ORDER BY version")
 
     assert (version, registered, len(before), _rows(db, _OUTBOX), _checks(db)) == (
-        3, [(1,), (2,), (3,)], 2, before, ([(1,)], [], [("ok",)]),
+        4, [(1,), (2,), (3,), (4,)], 2, before, ([(1,)], [], [("ok",)]),
     )
 
 
