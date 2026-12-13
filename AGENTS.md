@@ -44,7 +44,7 @@ Review independently against the supplied scope and revision. Report severity, f
 - One canonical file per purpose (`docs/HANDOFF.md` state, `docs/DECISIONS.md` decisions, this file rules). No duplicate plans, reviews, summaries, handoffs, policy or status files; a new agent, session, date or name is no reason to copy or delete.
 - Never alter protected originals (`docs/design/package/`), fixed records, required history or provenance; work on linked derived copies.
 - One writer per file per working copy; parallel work only in separate worktrees, integrated by the lead.
-- Temporaries only in `D:/Engram2/workspace/_pkg/` or the worktree `VERDICT.md`. Before moving or deleting anything, check unsaved or unsynced work, references, active tasks and retention; flag uncertain items and continue safe work.
+- Temporaries only in `D:/Engram2/workspace/_pkg/` or the worktree `VERDICT.md`. Exception (owner 2026-12-13): private-storage (M2) test fixtures under `%LOCALAPPDATA%\cognia-tests\`, created per run and removed by the tests. Before moving or deleting anything, check unsaved or unsynced work, references, active tasks and retention; flag uncertain items and continue safe work.
 - Change generated outputs through their sources; Git status or being generated never justifies deletion. Preserve release snapshots.
 - Legal material (when relevant): keep evidence originals and fixed submitted/signed records; label working, redacted and converted copies; keep source identifiers.
 

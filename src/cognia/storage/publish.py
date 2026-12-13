@@ -18,6 +18,7 @@ from cognia.contracts.ports import AuthorityContext, Lease, LeaseGuardPort, NotF
 from cognia.domain.anchors import InvalidAnchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch_identity import execution_task_id
+from cognia.storage._ownership import _private
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -147,15 +148,20 @@ def _expected_units(ctx: AuthorityContext, event: OutboxEvent, evidence: Evidenc
 
 def _managed(path: Path, *, directory: bool = False) -> Path:
     """Reject aliases at service-managed components before opening them."""
+    _managed_exists(path, directory=directory)
+    return path
+
+
+def _managed_exists(path: Path, *, directory: bool = False) -> bool:
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return path
+        return False
     is_type = stat.S_ISDIR if directory else stat.S_ISREG
     if (not is_type(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or not directory and info.st_nlink != 1):
         raise NotFound("Publication path unavailable")
-    return path
+    return True
 
 
 @contextmanager
@@ -244,11 +250,39 @@ def _file(path: Path, *, writable: bool = True, create: bool = False) -> Iterato
             yield stream
 
 
+def _qualify(path: Path, *, directory: bool, ancestor: bool = False) -> None:
+    try:
+        if _private(path, directory=directory, ancestor=ancestor) is not True:
+            raise NotFound("Publication path unavailable")
+    except OSError as exc:
+        raise NotFound("Publication path unavailable") from exc
+
+
+def _qualify_tree(directory: Path, *, root: Path | None = None) -> None:
+    # Reject aliases all the way from the anchor, including above the ACL boundary.
+    for path in (*reversed(directory.parents), directory):
+        _managed(path, directory=True)
+
+    # Require private storage through the registered root's parent. Every
+    # higher ancestor must protect the next entry, all the way to the anchor.
+    boundary = (root or directory).parent
+    ancestor = False
+    for path in (directory, *directory.parents):
+        _qualify(path, directory=True, ancestor=ancestor)
+        if path == boundary:
+            ancestor = True
+
+
 @contextmanager
-def _connect(path: Path, *, create: bool = True) -> Iterator[sqlite3.Connection]:
+def _connect(
+    path: Path, *, create: bool = True, root: Path | None = None,
+) -> Iterator[sqlite3.Connection]:
     with _directory(path.parent), ExitStack() as stack:
+        _qualify_tree(path.parent, root=root)
         for suffix in ("", "-wal", "-shm", "-journal"):
-            _managed(path.with_name(path.name + suffix))
+            candidate = path.with_name(path.name + suffix)
+            if _managed_exists(candidate):
+                _qualify(candidate, directory=False)
         if os.name == "nt":
             stack.enter_context(_windows_handle(path, create=create))
         target = path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
@@ -348,7 +382,10 @@ class Publisher:
             raise NotFound("Publication unavailable")
         root = Path(os.path.abspath(configured))
         try:
-            with _file(root / _MARKER, writable=False) as marker_file:
+            _qualify_tree(root)
+            marker_path = _managed(root / _MARKER)
+            _qualify(marker_path, directory=False)
+            with _file(marker_path, writable=False) as marker_file:
                 marker = marker_file.read(4097)
         except OSError as exc:
             raise NotFound("Publication unavailable") from exc
@@ -383,7 +420,7 @@ class Publisher:
                 # Verify the opened directory even when another writer just created it.
                 try:
                     with _directory(path):
-                        pass
+                        _qualify(path, directory=True)
                 except FileNotFoundError:
                     if create:
                         raise
@@ -417,7 +454,7 @@ class Publisher:
             raise NotFound("Publication unavailable")
         self._initialize(root)
         staged = self._staged(root, _event_key(event), create=True)
-        with _connect(staged.lexical_path) as db, db:
+        with _connect(staged.lexical_path, root=root) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, staged.generation):
                 return staged
@@ -447,7 +484,7 @@ class Publisher:
             raise NotFound("Publication unavailable")
         staged = self._staged(root, _event_key(event))
         # Match publish's lexical reservation order and commit inside both guards.
-        with _connect(staged.lexical_path, create=False) as db:
+        with _connect(staged.lexical_path, root=root, create=False) as db:
             db.execute("BEGIN IMMEDIATE")
             with self._guard.guard(lease), self._visibility_guard(), db:
                 if not self._allowed(ctx, (evidence.batch.source,)):
@@ -470,7 +507,7 @@ class Publisher:
         if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, generation):
             return result
         # A SQLite writer reservation keeps stage and repair off this generation until CAS completes.
-        with _connect(staged.lexical_path, create=False) as db, db:
+        with _connect(staged.lexical_path, root=root, create=False) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, generation):
                 return result

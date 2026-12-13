@@ -82,9 +82,8 @@ class Lab:
 
 
 @pytest.fixture
-def lab(tmp_path: Path) -> Lab:
-    root = tmp_path / "registered"
-    root.mkdir()
+def lab(publication_root: Path) -> Lab:
+    root = publication_root
     marker = b"synthetic lab root\n"
     (root / ".cognia-root").write_bytes(marker)
     roots = RegisteredRoots({(CTX.namespace, ROOT_ID): root})

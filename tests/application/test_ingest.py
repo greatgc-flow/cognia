@@ -27,6 +27,8 @@ from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher
 from cognia.storage.registered_roots import RegisteredRoots
 
+from ..storage.conftest import _publication_run as _publication_run, publication_root as publication_root
+
 
 CTX = AuthorityContext("owner", "synthetic-ingest", ("lab",), None, "owner", 7)
 ROOT_ID = "lab-files"
@@ -44,6 +46,10 @@ WORKTREE_SRC = Path(__file__).resolve().parents[2] / "src"
 def root(tmp_path: Path) -> Path:
     registered = tmp_path / "registered"
     registered.mkdir()
+    return mark_registered(registered)
+
+
+def mark_registered(registered: Path) -> Path:
     marker = b"synthetic ingest root\n"
     (registered / ".cognia-root").write_bytes(marker)
     if RegisteredRoots(roots(registered)).read(CTX, ROOT_ID, ".cognia-root", len(marker) + 1) != marker:
@@ -418,7 +424,8 @@ class Projection:
 
 
 @pytest.fixture
-def projection(root: Path) -> Projection:
+def projection(publication_root: Path) -> Projection:
+    root = mark_registered(publication_root)
     clock = Clock()
     visibility = Visibility()
     leases = LeaseStore(root / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.0)
