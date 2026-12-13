@@ -54,3 +54,22 @@ CONFIRMED by owner 2026-12-13 (was PROVISIONAL 2026-12-12): lead accepts the A1 
 - 2026-12-12: DTO-01..08 PROVISIONAL per A1 candidate (owner pre-authorized during absence).
 - 2026-12-13: owner confirmed DTO-01..08 and the A1 freeze entries (merged A1 at dev 29899ae incl. d843d1e): 18 error codes, typed correction anchors rejecting path-like ids, verified receipts, MFX10 application effects oracle. Deferred by owner: Playwright browser harness (browser-less tests + manual records until D5/U1), cuda12 runtime pin (backlog).
 - A5 (PROVISIONAL, pending owner): reads fail closed while any external deny-ledger partition intersecting the effective scopes of the reader has an unapplied revocation.
+
+## D5 compare composition and lab HTTP mapping - LEAD DECISION (PROVISIONAL), 2026-12-13
+
+- CLI and guarded Web share one durable offline compare job. Its parent receipt links four singleton Q4 jobs run serially in this order over the same frozen cases: `lexical` (lexical baseline), `e5-small` (multilingual-e5-small), `bge-m3` (BGE-M3), and `llm-extract` (QW1 local extraction).
+- Arm cancel stops only the targeted arm. Job cancel closes dispatch, cancels pending arms and signals the active arm. Both preserve committed evidence and report partial coverage when required outputs are missing.
+- Successful lab status and cancel receipts return HTTP 200, including receipts in CANCEL_REQUESTED or CANCELLED state. A CANCELLED error is non-retryable. CKS envelopes and mappings stay unchanged, including the DTO-07 provisional HTTP 409 for CANCELLED errors.
+
+| Lab error | HTTP |
+|---|---|
+| DUPLICATE_CASE | 400 |
+| INVALID_MAPPING | 400 |
+| SPLIT_MISSING | 404 |
+| CANCELLED | 409 (PROVISIONAL) |
+| SAMPLE_MISMATCH | 409 |
+| UNPINNED | 422 |
+| UNSUPPORTED_FORMAT | 422 |
+| INTERRUPTED | 503 |
+
+- Owner gates OPEN: approved X-ASSETS pins, a manual browser slot, and authorization for D2/D4/Q4 changes. Playwright remains deferred.
