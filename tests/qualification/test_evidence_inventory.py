@@ -133,3 +133,126 @@ def test_cli_maps_plan_rows_and_keeps_unbound_evidence_unqualified(monkeypatch, 
     assert ("unbound_green_evidence", "evidence-gap") in findings
     assert ("missing_red_evidence", "evidence-gap") not in findings
     assert ("missing_disposition", "evidence-gap") not in findings
+
+
+@pytest.fixture
+def inventory_cli(tmp_path, monkeypatch, capsys, request):
+    first, second = getattr(request, "param", ("A4", "A5"))
+    plan = tmp_path / "PLAN_DETAILED.md"
+    plan.write_text(
+        f"|1 · **{first}** · E|—|||14||1|\n|2 · **{second}** · E|IMP-12|||14||1|\n",
+        encoding="utf-8",
+    )
+    graph = tmp_path / "IMPROVE_PLAN.r3.md.out.md"
+    graph.write_text(
+        f"### IMP-12 — Test\n**R=1**\n### 7.2 Explicit predecessor graph\n| IMP-12 | {first} |\n",
+        encoding="utf-8",
+    )
+    merges = []
+    for digit, tag in enumerate((first.lower(), second.lower(), "imp12"), 1):
+        sha = str(digit) * 40
+        merges.append(f"{'a' * 40}\t{'b' * 40} {sha}\tMerge lane/{tag}-work\n")
+        binding = f"Candidate SHA: {sha}\n"
+        (tmp_path / f"rev-{tag}-work.out.md").write_text(
+            binding + "VERDICT approve\nReviewer: r\nImplementer: i\nDisposition: MFX14 PASS\n",
+            encoding="utf-8",
+        )
+        (tmp_path / f"{tag}-work.red.log").write_text(
+            binding + "Red oracle: missing capture\n1 failed in 0.10s\n", encoding="utf-8",
+        )
+        (tmp_path / f"{tag}-work.green.log").write_text(
+            binding + "1 passed in 0.10s\n", encoding="utf-8",
+        )
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(
+        command, 0, "".join(merges),
+    ))
+
+    def run():
+        evidence_inventory.main(["--plan", str(plan), "--briefs", str(tmp_path), "--repo", str(tmp_path)])
+        return json.loads(capsys.readouterr().out)
+
+    return run
+
+
+@pytest.mark.parametrize("inventory_cli", [("A4", "A5"), ("E2a", "E2a-F")], indirect=True)
+def test_cli_attributes_suffixed_package_separately(inventory_cli):
+    report = inventory_cli()
+    expected = ("E2a", "E2a-F", "IMP-12") if "E2a" in report["packages"] else ("A4", "A5", "IMP-12")
+    assert set(report["packages"]) == set(expected)
+    for digit, name in enumerate(expected, 1):
+        state = report["packages"][name]
+        assert state["candidate_sha"] == str(digit) * 40
+        assert len(state["evidence_files"]) == 3
+        assert state["qualification"] == "PASS"
+    assert report["findings"] == []
+
+
+def test_cli_skip_blocks_qualification_and_predecessor_acceptance(tmp_path, inventory_cli):
+    (tmp_path / "imp12-work.green.log").write_text(
+        "Candidate SHA: 3333333\n1 passed, 1 skipped in 0.10s\n", encoding="utf-8",
+    )
+    report = inventory_cli()
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert report["packages"]["A5"]["qualification"] == "FAIL"
+    assert any(f["code"] == "unattributed_skip" for f in report["findings"])
+    assert any(f.get("predecessor") == "IMP-12" for f in report["findings"])
+
+
+@pytest.mark.parametrize("order", ["aaa", "zzz"])
+@pytest.mark.parametrize("border", ["", "===="])
+def test_cli_preserves_bound_green_failure_in_both_orders(tmp_path, inventory_cli, order, border):
+    log = tmp_path / f"imp12-{order}.green.log"
+    log.write_text(f"Candidate SHA: 3333333\n{border} 1 failed, 1 passed in 0.10s {border}\n", encoding="utf-8")
+    report = inventory_cli()
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert any(f["code"] == "failed_green_evidence" and f["file"] == log.name
+               for f in report["findings"])
+
+
+@pytest.mark.parametrize("heading", ["", "### Renamed graph", "### 7.2 Explicit predecessor graph OLD"])
+def test_cli_requires_predecessor_graph(tmp_path, inventory_cli, capsys, heading):
+    graph = tmp_path / "IMPROVE_PLAN.r3.md.out.md"
+    graph.write_text(f"### IMP-12 — Test\n**R=1**\n{heading}\n| IMP-12 | A4 |\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        inventory_cli()
+    assert error.value.code == 2
+    assert "predecessor graph" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("row", ["| IMP-12 | pending |", "| IMP-13 | A4 |"])
+def test_cli_rejects_unresolved_dependency_condition(tmp_path, inventory_cli, row):
+    graph = tmp_path / "IMPROVE_PLAN.r3.md.out.md"
+    graph.write_text(
+        f"### IMP-12 — Test\n**R=1**\n### IMP-13 — Extra\n**R=1**\n"
+        f"### 7.2 Explicit predecessor graph\n{row}\n", encoding="utf-8",
+    )
+    report = inventory_cli()
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert any(f["package"] == "IMP-12" and f["code"] == "unresolved_dependency_condition"
+               and f["classification"] == "evidence-gap"
+               for f in report["findings"])
+
+
+@pytest.mark.parametrize("citation", [
+    "approve `abcdef0..2222222`", "approve candidate 2222222",
+    "approve\nCandidate SHA: 2222222\nCandidate SHA: 3333333",
+])
+def test_cli_rejects_contradictory_review_sha(tmp_path, inventory_cli, citation):
+    review = tmp_path / "rev-imp12-work.out.md"
+    review.write_text(review.read_text(encoding="utf-8").replace("approve", citation),
+                      encoding="utf-8")
+    report = inventory_cli()
+    assert report["packages"]["IMP-12"]["review"] == "REVIEW_PENDING"
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert any(f["code"] == "contradictory_candidate_sha" and f["file"] == review.name
+               for f in report["findings"])
+
+
+def test_cli_classifies_each_unmatched_file(tmp_path, inventory_cli):
+    files = {"unknown.green.log", "rev-unknown.out.md"}
+    for name in files:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    report = inventory_cli()
+    assert set(report["unmatched_evidence_files"]) == files
+    assert {f["file"] for f in report["findings"]
+            if f["code"] == "unmatched_evidence_file" and f["classification"] == "evidence-gap"} == files

@@ -20,7 +20,10 @@ VERDICT = re.compile(
 def reconcile(evidence):
     """Inventory normalized plan, merge and receipt records."""
     packages = {}
-    findings = []
+    findings = list(evidence.get("findings", []))
+    parser_codes = defaultdict(set)
+    for finding in findings:
+        parser_codes[finding["package"]].add(finding["code"])
     predecessors = {}
     merges = {record["package"]: record for record in evidence["dev_merges"]}
     receipts = {record["package"]: record for record in evidence["receipts"]}
@@ -54,7 +57,7 @@ def reconcile(evidence):
         red = receipt.get("red", {})
         if red.get("status") != "FAIL" or not red.get("expected_failure", "").strip():
             add_finding(name, "missing_red_evidence")
-        if receipt.get("green", {}).get("status") != "PASS":
+        if receipt.get("green", {}).get("status") != "PASS" and "failed_green_evidence" not in parser_codes.get(name, ()):
             add_finding(name, "missing_green_evidence")
 
         reviews = {}
@@ -91,9 +94,9 @@ def reconcile(evidence):
                 add_finding(name, "unqualified_disposition", id=test_id, status=status)
         for test_id in sorted(set(package["required_test_ids"]) - counts.keys()):
             add_finding(name, "missing_disposition", id=test_id)
-        state["qualification"] = "FAIL" if len(findings) > before else "PASS"
+        state["qualification"] = "FAIL" if name in parser_codes or len(findings) > before else "PASS"
 
-    accepted = set(evidence.get("accepted_predecessors", []))
+    accepted = set(evidence.get("accepted_predecessors", [])).difference(parser_codes)
     remaining = set(predecessors)
     while True:
         ready = {
@@ -142,20 +145,40 @@ def read_plan(original, improvements):
     if len(by_name) != len(packages) or not improvement_rows or len(packages) == len(improvement_rows):
         raise ValueError("Missing or duplicate package rows in the plan inputs")
 
-    graph = improvements.partition("### 7.2 Explicit predecessor graph")[2].partition("### ")[0]
-    for consumer, condition in re.findall(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", graph, re.M):
+    heading = re.search(r"^### 7\.2 Explicit predecessor graph[ \t]*$", improvements, re.M)
+    if not heading:
+        raise ValueError("Missing explicit predecessor graph")
+    graph = re.split(r"^#{1,3} ", improvements[heading.end():], maxsplit=1, flags=re.M)[0]
+    for consumer, condition in re.findall(r"^\|[ \t]*([^|\n]+?)[ \t]*\|[ \t]*([^|\n]*?)[ \t]*\|", graph, re.M):
         package = by_name.get(consumer)
         if package is None:
             continue
         package["dependency_condition"] = condition
         expanded = re.sub(r"IMP-\d+(?:[,/]\d+)+", lambda match: re.sub(r"[,/]", " IMP-", match[0]), condition)
         references = re.findall(rf"\b(?:X-[A-Z-]+|{PACKAGE_ID})\b", expanded)
+        if not references and condition.casefold() not in {"none", "—", "-"}:
+            package["unresolved_condition"] = True
         dependencies = set(references)
         dependencies.update(package["predecessors"])
         if consumer == "E2" and "E2a-F" in dependencies:
             dependencies.discard("E2a")
         package["predecessors"] = sorted(dependencies)
+    if not any("dependency_condition" in by_name[name] for name, _ in improvement_rows):
+        raise ValueError("Empty explicit predecessor graph")
+    for name, _ in improvement_rows:
+        if "dependency_condition" not in by_name[name]:
+            by_name[name]["unresolved_condition"] = True
     return packages
+
+
+def package_tags(names):
+    """Prefer complete registered IDs over shorter prefixes, including compact lane aliases."""
+    aliases = {}
+    for name in names:
+        aliases[name.lower()] = name
+        aliases[name.lower().replace("-", "")] = name
+    tags = "|".join(re.escape(tag) for tag in sorted(aliases, key=len, reverse=True))
+    return aliases, tags
 
 
 def read_dev(repo, package_ids):
@@ -164,14 +187,13 @@ def read_dev(repo, package_ids):
          "--format=%H%x09%P%x09%s", "dev", "--"],
         check=True, capture_output=True, encoding="utf-8", errors="replace",
     )
-    lanes = {name.lower().replace("-", ""): name for name in package_ids}
-    lanes["w1a"] = "W1-A"
+    lanes, tags = package_tags([*package_ids, "W1-A"])
     merges = {}
     for line in result.stdout.splitlines():
         merge_sha, parents, subject = line.split("\t", 2)
-        tag = re.match(r"merge(?::\s*|\s+lane[/ ])(imp-?\d+|[a-z]+\d+[a-z]?)(?=\W|$)", subject, re.I)
+        tag = re.match(rf"merge(?::\s*|\s+lane[/ ])({tags})(?=\W|$)", subject, re.I)
         if tag:
-            name = lanes.get(tag[1].lower().replace("-", ""))
+            name = lanes.get(tag[1].lower())
             if name and name not in merges:
                 merges[name] = {
                     "package": name, "sha": parents.split()[1], "merge_sha": merge_sha,
@@ -181,7 +203,7 @@ def read_dev(repo, package_ids):
 
 
 def read_briefs(briefs, packages, merges):
-    aliases = {name.replace("-", "").lower(): name for name in {p["id"] for p in packages} | merges.keys()}
+    aliases, tags = package_tags({p["id"] for p in packages} | merges.keys())
     receipts = {}
     findings = []
     unmatched = []
@@ -190,10 +212,17 @@ def read_briefs(briefs, packages, merges):
     if not paths:
         raise ValueError(f"No review or test evidence files in {briefs}")
     for path in sorted(paths):
-        tag = re.match(r"(?:rev-)?(?:w\d+-)?(imp-?\d+|[a-z]+\d+[a-z]?)(?=[.\-])", path.name, re.I)
-        name = aliases.get(tag[1].replace("-", "").lower()) if tag else None
+        tag = re.match(rf"(?:rev-)?(?:w\d+-)?({tags})(?=[.\-])", path.name, re.I)
+        name = aliases.get(tag[1].lower()) if tag else None
+
+        def file_gap(code):
+            findings.append({
+                "package": name, "code": code, "classification": "evidence-gap", "file": path.name,
+            })
+
         if name is None:
             unmatched.append(path.name)
+            file_gap("unmatched_evidence_file")
             continue
 
         merge = merges.get(name, {})
@@ -204,18 +233,23 @@ def read_briefs(briefs, packages, merges):
         })
         receipt["evidence_files"].append(path.name)
         content = path.read_text(encoding="utf-8-sig", errors="replace")
-        fields = dict(re.findall(
+        entries = re.findall(
             r"^(Candidate SHA|Reviewer|Implementer|Red oracle|Provisional|Integration):[ \t]*(\S[^\r\n]*)",
             content, re.M,
-        ))
-        prefix = fields.get("Candidate SHA", "").strip()
+        )
+        fields = dict(entries)
+        prefixes = [value.strip().lower() for key, value in entries if key == "Candidate SHA"]
         if path.name.startswith("rev-"):
             verdict = VERDICT.search(content)
             if not verdict:
-                findings.append({"package": name, "code": "unreadable_review_verdict", "classification": "evidence-gap", "file": path.name})
+                file_gap("unreadable_review_verdict")
                 continue
-            cited_sha = re.search(rf"`(?:{SHA}\.{{2,3}})?({SHA})`", verdict[0], re.I)
-            prefix = prefix or (cited_sha[1] if cited_sha else "")
+            # In a review range only the right endpoint identifies the candidate.
+            prefixes.extend(re.findall(rf"\b(?:{SHA}\.{{2,3}})?({SHA})\b", verdict[0].lower()))
+        prefix = max(prefixes, key=len, default="")
+        if any(not prefix.startswith(value) for value in prefixes):
+            file_gap("contradictory_candidate_sha")
+            continue
         bound = bool(candidate and re.fullmatch(SHA, prefix, re.I) and candidate.startswith(prefix.lower()))
         if bound:
             if fields.get("Implementer"):
@@ -232,16 +266,20 @@ def read_briefs(briefs, packages, merges):
 
         stage = "red" if path.name.endswith(".red.log") else "green"
         summary = next((line for line in reversed(content.splitlines())
-                        if re.search(r"\bin \d+\.\d+s\s*$", line)), "")
+                        if re.search(r"\bin \d+\.\d+s[ =\t]*$", line)), "")
         if not bound:
             code = f"unbound_{stage}_evidence" if not prefix else "stale_sha"
-            findings.append({"package": name, "code": code, "classification": "evidence-gap", "file": path.name})
+            file_gap(code)
         elif stage == "red" and re.search(r"\b[1-9]\d* failed\b", summary) and fields.get("Red oracle"):
             receipt["red"] = {"status": "FAIL", "expected_failure": fields["Red oracle"]}
-        elif stage == "green" and re.search(r"\b[1-9]\d* passed\b", summary) and not re.search(r"\b[1-9]\d* (?:failed|errors?)\b", summary):
-            receipt["green"] = {"status": "PASS"}
+        elif stage == "green":
+            if re.search(r"\b[1-9]\d* (?:failed|errors?)\b", summary):
+                receipt["green"] = {"status": "FAIL"}
+                file_gap("failed_green_evidence")
+            elif re.search(r"\b[1-9]\d* passed\b", summary):
+                receipt.setdefault("green", {"status": "PASS"})
         if re.search(r"\b[1-9]\d* skipped\b", summary):
-            findings.append({"package": name, "code": "unattributed_skip", "classification": "evidence-gap", "file": path.name})
+            file_gap("unattributed_skip")
 
     for name, implementers in implementer_claims.items():
         if len(implementers) == 1:
@@ -281,9 +319,13 @@ def main(argv=None):
         receipts, findings, unmatched = read_briefs(args.briefs, packages, merges)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"Evidence inventory input error: {error}\n")
-    report = reconcile({"packages": packages, "dev_merges": merges.values(), "receipts": receipts.values()})
+    for package in packages:
+        if package.get("unresolved_condition"):
+            findings.append({"package": package["id"], "code": "unresolved_dependency_condition",
+                             "classification": "evidence-gap", "file": improvement_path.name})
+    report = reconcile({"packages": packages, "dev_merges": merges.values(),
+                        "receipts": receipts.values(), "findings": findings})
     report["counts"] = dict(Counter(package["source"] for package in packages))
-    report["findings"].extend(findings)
     report["unmatched_evidence_files"] = unmatched
     for package in packages:
         name = package["id"]
