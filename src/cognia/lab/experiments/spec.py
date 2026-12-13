@@ -32,6 +32,8 @@ def freeze_run(
     companion = dict(pins)
     if not _REQUIRED_PINS.issubset(companion):
         raise _error("UNPINNED", "Required companion pins are missing.")
+    if any(not isinstance(companion[name], str) for name in _REQUIRED_PINS):
+        raise _error("UNPINNED", "Required companion pins must be strings.")
     if any(not companion[name].strip() for name in _REQUIRED_PINS if name != "prefix"):
         raise _error("UNPINNED", "Required companion pins must have resolved values.")
     if not _REVISION.fullmatch(companion["revision"]):

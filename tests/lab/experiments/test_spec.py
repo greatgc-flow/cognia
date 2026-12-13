@@ -85,6 +85,13 @@ def test_ui21_pin(pins: dict[str, str]) -> None:
     assert exc.value.info.code == "UNPINNED"
 
 
+def test_ui21_pin_non_string(pins: dict[str, str]) -> None:
+    spec = _make_spec()
+    with pytest.raises(LabError) as exc:
+        experiment_spec.freeze_run(spec, {**pins, "prefix": None}, spec.dataset.row_ids)
+    assert exc.value.info.code == "UNPINNED"
+
+
 def test_ui10_denominator(pins: dict[str, str]) -> None:
     spec = _make_spec()
     first, second, third = spec.dataset.row_ids
