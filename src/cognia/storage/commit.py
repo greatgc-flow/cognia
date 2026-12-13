@@ -118,6 +118,7 @@ def _append_only(table: str, key: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def commit_migration(version: int) -> tuple[int, str, tuple[str, ...]]:
+    # Migration 3 SQL is frozen, including the generated trigger text and its order.
     return _migration(version, (
         *_SCHEMA,
         *_append_only("commit_audit", ("namespace", "canonical_rev")),
@@ -161,7 +162,11 @@ def _sqlite_errors() -> Iterator[None]:
         yield
     except sqlite3.Error as exc:
         code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
-        raise ValueError("TIMEOUT" if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else "CONFLICT") from None
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise ValueError("TIMEOUT") from exc
+        if isinstance(exc, sqlite3.IntegrityError) or code == sqlite3.SQLITE_CONSTRAINT:
+            raise ValueError("CONFLICT") from exc
+        raise
 
 
 @contextmanager

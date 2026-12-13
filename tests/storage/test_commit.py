@@ -384,6 +384,14 @@ def test_t3_atomic_effects(commit_path, monkeypatch, failure):
     assert (outcome, lane.effects()) == ("CONFLICT" if failure == "constraint" else "TIMEOUT", before)
 
 
+def test_t3_propagates_missing_migration_error(commit_path):
+    lane = _baseline(commit_path, legacy=True)
+    scheduler = lane.scheduler(observe_commits=False)
+    lease = _claim(scheduler, "left")
+    with pytest.raises(sqlite3.OperationalError, match="no such table: namespace_policy"):
+        lane.apply("left", "left", lease, scheduler)
+
+
 @pytest.mark.parametrize("statement", [
     "UPDATE namespace_policy SET policy_epoch = 1",
     "DELETE FROM namespace_policy",
