@@ -92,7 +92,8 @@ def scan_exact_dense(
     allocating each batch. It must release its batch before producing another.
     """
     if (
-        type(dimension) is not int or dimension < 1
+        type(profile_id) is not str or not profile_id
+        or type(dimension) is not int or dimension < 1
         or type(limit) is not int or limit < 0
         or type(max_batch_bytes) is not int or max_batch_bytes < 1
         or not isinstance(query, Sequence) or isinstance(query, (str, bytes, bytearray))

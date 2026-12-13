@@ -5,6 +5,9 @@ from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from typing import Any
+
+import pytest
 
 from cognia.retrieval import exact_dense
 
@@ -97,6 +100,18 @@ def test_dense_zero():
     errors = (_error_code(zero, _rows(_QUERY)), _error_code(_QUERY, _rows(zero)))
 
     assert errors == ("INVALID_REQUEST",) * 2
+
+
+@pytest.mark.parametrize("profile_id", ["", None, 17])
+def test_dense_rejects_invalid_profile_before_reading(profile_id: Any):
+    def unexpected_read(*args):
+        pytest.fail("The reader was called with an invalid profile ID.")
+
+    with pytest.raises(ValueError, match="^INVALID_REQUEST$"):
+        exact_dense.scan_exact_dense(
+            _QUERY, profile_id=profile_id, dimension=2, authorized_ids=_AUTHORIZED,
+            read_batches=unexpected_read, limit=2,
+        )
 
 
 def test_dense_nan():
