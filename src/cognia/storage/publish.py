@@ -1,6 +1,5 @@
 """Durable publication of verified projection generations."""
 
-import errno
 import json
 import os
 import sqlite3
@@ -29,7 +28,6 @@ _LEXICAL = "lexical.sqlite"
 _VIEWS = frozenset({"wiki.md", "dense.bin"})
 _PIN_TTL = timedelta(minutes=1)
 _LEASE_REJECTIONS = frozenset({"STALE_FENCE", "COMMITTED", "DEADLINE"})
-_SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 
 
 @dataclass(frozen=True)
@@ -151,20 +149,19 @@ def _managed(path: Path, *, directory: bool = False) -> Path:
 
 @contextmanager
 def _windows_handle(
-    path: Path, *, directory: bool = False, access: int = 0, create: bool = False, exclusive: bool = False,
+    path: Path, *, directory: bool = False, access: int = 0, create: bool = False,
 ) -> Iterator[int]:
     import ctypes
     from ctypes import wintypes
     from _winapi import CloseHandle, CreateFile, DuplicateHandle, GetCurrentProcess
 
-    create_new, open_existing, open_always = 1, 3, 4
+    open_existing, open_always = 3, 4
     open_reparse_point, backup_semantics = 0x00200000, 0x02000000
     share_read, share_write = 1, 2
     flags = open_reparse_point | (backup_semantics if directory else 0)
     share = share_read if directory else share_read | share_write
     # Omitting FILE_SHARE_DELETE keeps every opened pathname component in place.
-    disposition = create_new if exclusive else open_always if create else open_existing
-    handle = CreateFile(str(path), access, share, 0, disposition, flags, 0)
+    handle = CreateFile(str(path), access, share, 0, open_always if create else open_existing, flags, 0)
     try:
         attributes = (wintypes.DWORD * 2)()
         query = ctypes.WinDLL("kernel32", use_last_error=True).GetFileInformationByHandleEx
@@ -211,163 +208,43 @@ def _directory(path: Path) -> Iterator[int | None]:
 
 
 @contextmanager
-def _file_at(
-    path: Path, parent: int | None, *, writable: bool = True, create: bool = False, exclusive: bool = False,
-) -> Iterator[BinaryIO]:
-    mode = os.O_RDWR if writable else os.O_RDONLY
-    if parent is None:
-        from msvcrt import open_osfhandle
-        from _winapi import CloseHandle
-
-        generic_read, generic_write, delete = 0x80000000, 0x40000000, 0x00010000
-        access = generic_read | (generic_write if writable else 0) | (delete if exclusive else 0)
-        with _windows_handle(path, access=access, create=create, exclusive=exclusive) as handle:
-            try:
-                fd = open_osfhandle(handle, mode | os.O_BINARY)
-            except OSError:
-                CloseHandle(handle)
-                raise
-    else:
-        flags = mode | os.O_NOFOLLOW | os.O_NONBLOCK
-        if create or exclusive:
-            flags |= os.O_CREAT
-        if exclusive:
-            flags |= os.O_EXCL
-        try:
-            fd = os.open(path.name, flags, 0o600, dir_fd=parent)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise NotFound("Publication path unavailable") from exc
-            raise
-    with os.fdopen(fd, "r+b" if writable else "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise NotFound("Publication path unavailable")
-        yield stream
-
-
-@contextmanager
 def _file(path: Path, *, writable: bool = True, create: bool = False) -> Iterator[BinaryIO]:
-    with _directory(path.parent) as parent, _file_at(path, parent, writable=writable, create=create) as stream:
-        yield stream
+    with _directory(path.parent) as parent:
+        mode = os.O_RDWR if writable else os.O_RDONLY
+        if os.name == "nt":
+            from msvcrt import open_osfhandle
+            from _winapi import CloseHandle
 
-
-@contextmanager
-def _database_lock(path: Path, parent: int | None) -> Iterator[None]:
-    lock = path.with_name(path.name + ".lock")
-    with _file_at(lock, parent, create=True) as stream:
-        if parent is None:
-            from msvcrt import LK_LOCK, LK_UNLCK, locking
-
-            locking(stream.fileno(), LK_LOCK, 1)
-        else:
-            from fcntl import LOCK_EX, LOCK_UN, flock
-
-            flock(stream.fileno(), LOCK_EX)
-        try:
-            yield
-        finally:
-            if parent is None:
-                locking(stream.fileno(), LK_UNLCK, 1)
-            else:
-                flock(stream.fileno(), LOCK_UN)
-
-
-def _reject_sidecars(path: Path, parent: int | None) -> None:
-    for suffix in _SQLITE_SIDECARS:
-        sidecar = path.with_name(path.name + suffix)
-        try:
-            with _file_at(sidecar, parent, writable=False):
-                raise NotFound("Publication SQLite sidecars require recovery before opening")
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise NotFound("Publication SQLite sidecar unavailable") from exc
-
-
-def _replace_open_file(stream: BinaryIO, destination: Path) -> None:
-    import ctypes
-    from ctypes import wintypes
-    from msvcrt import get_osfhandle
-
-    class RenameInfo(ctypes.Structure):
-        _fields_ = [("flags", wintypes.DWORD), ("root", wintypes.HANDLE),
-                    ("name_length", wintypes.DWORD), ("name", wintypes.WCHAR * 1)]
-
-    name = str(destination).encode("utf-16-le")
-    buffer = ctypes.create_string_buffer(max(ctypes.sizeof(RenameInfo), RenameInfo.name.offset + len(name) + 2))
-    info = RenameInfo.from_buffer(buffer)
-    info.flags = 1  # ReplaceIfExists
-    info.name_length = len(name)
-    ctypes.memmove(ctypes.addressof(buffer) + RenameInfo.name.offset, name, len(name))
-    rename = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
-    rename.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
-    rename.restype = wintypes.BOOL
-    if not rename(get_osfhandle(stream.fileno()), 3, buffer, ctypes.sizeof(buffer)):
-        raise ctypes.WinError(ctypes.get_last_error())
-
-
-def _save_database(path: Path, parent: int | None, image: bytes) -> None:
-    temporary = path.with_name(f".{path.name}-{uuid4().hex}.tmp")
-    created = False
-    try:
-        with _file_at(temporary, parent, exclusive=True) as stream:
-            created = True
-            stream.write(image)
-            stream.flush()
-            os.fsync(stream.fileno())
-            if parent is None:
-                _replace_open_file(stream, path)
-            else:
-                os.replace(temporary.name, path.name, src_dir_fd=parent, dst_dir_fd=parent)
-            created = False
-            if parent is not None:
-                os.fsync(parent)
-    finally:
-        if created:
-            try:
-                if parent is None:
-                    temporary.unlink()
-                else:
-                    os.unlink(temporary.name, dir_fd=parent)
-            except FileNotFoundError:
-                pass
-
-
-@contextmanager
-def _connect(path: Path, *, create: bool = True, writable: bool = False) -> Iterator[sqlite3.Connection]:
-    """Open an anchored standalone image without letting SQLite resolve filesystem paths."""
-    with _directory(path.parent) as parent, _database_lock(path, parent):
-        _reject_sidecars(path, parent)
-        with ExitStack() as files:
-            try:
-                main = files.enter_context(_file_at(path, parent, writable=False))
-            except FileNotFoundError:
-                if not create:
+            generic_read, generic_write = 0x80000000, 0x40000000
+            access = generic_read | generic_write if writable else generic_read
+            with _windows_handle(path, access=access, create=create) as handle:
+                try:
+                    fd = open_osfhandle(handle, mode | os.O_BINARY)
+                except OSError:
+                    CloseHandle(handle)
                     raise
-                original = b""
-            else:
-                original = main.read()
-            with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
-                _reject_sidecars(path, parent)
-                image = original
-                # A clean, checkpointed legacy WAL image can be opened in rollback mode.
-                if image.startswith(b"SQLite format 3\x00") and image[18:20] == b"\x02\x02":
-                    image = image[:18] + b"\x01\x01" + image[20:]
-                if image:
-                    conn.deserialize(image)
-                conn.execute("PRAGMA foreign_keys=ON")
-                conn.execute("PRAGMA temp_store=MEMORY")
-                conn.execute("PRAGMA journal_mode=MEMORY")
-                if not writable:
-                    conn.execute("PRAGMA query_only=ON")
-                yield conn
-                if writable:
-                    _reject_sidecars(path, parent)
-                    committed = conn.serialize()
-                    if committed != original:
-                        files.close()  # Windows needs the destination handle closed for replacement.
-                        _save_database(path, parent, committed)
+        else:
+            flags = mode | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(path.name, flags | (os.O_CREAT if create else 0), 0o600, dir_fd=parent)
+        with os.fdopen(fd, "r+b" if writable else "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise NotFound("Publication path unavailable")
+            yield stream
+
+
+@contextmanager
+def _connect(path: Path, *, create: bool = True) -> Iterator[sqlite3.Connection]:
+    with _directory(path.parent), ExitStack() as stack:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            _managed(path.with_name(path.name + suffix))
+        if os.name == "nt":
+            stack.enter_context(_windows_handle(path, create=create))
+        target = path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
+        conn = stack.enter_context(closing(sqlite3.connect(target, uri=True, isolation_level=None)))
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA synchronous=FULL")
+        yield conn
 
 
 def _sync_directory(path: Path) -> None:
@@ -470,8 +347,10 @@ class Publisher:
 
     @staticmethod
     def _initialize(root: Path) -> None:
-        with _connect(root / _STATE, writable=True) as conn:
+        with _connect(root / _STATE) as conn:
             migrate(conn, MIGRATIONS)
+            if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise RuntimeError("Publication requires SQLite WAL mode")
 
     def _allowed(self, ctx: AuthorityContext, refs: tuple[RefV1, ...]) -> bool:
         return ctx.policy_epoch == self._epoch() and self._visible(ctx, refs) == refs
@@ -527,7 +406,7 @@ class Publisher:
             raise NotFound("Publication unavailable")
         self._initialize(root)
         staged = self._staged(root, _event_key(event), create=True)
-        with _connect(staged.lexical_path, writable=True) as db, db:
+        with _connect(staged.lexical_path) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, staged.generation):
                 return staged
@@ -552,7 +431,7 @@ class Publisher:
         if not self._allowed(ctx, (evidence.batch.source,)):
             raise NotFound("Publication unavailable")
         staged = self._staged(root, _event_key(event))
-        with _connect(staged.lexical_path, create=False, writable=True) as db, db:
+        with _connect(staged.lexical_path, create=False) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, staged.generation):
                 raise ValueError("Published generation is immutable")
@@ -571,8 +450,9 @@ class Publisher:
         staged = self._staged(root, generation)
         if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, generation):
             return result
-        # Keep the image lock through CAS so stage and repair cannot change the verified generation.
-        with _connect(staged.lexical_path, create=False) as db:
+        # A SQLite writer reservation keeps stage and repair off this generation until CAS completes.
+        with _connect(staged.lexical_path, create=False) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, generation):
                 return result
             inventory = _inventory(db, generation, evidence, units)
@@ -598,7 +478,7 @@ class Publisher:
                 raise
             # Ledger publishers use the same guard. Hold it through the authority commit.
             stack.enter_context(self._visibility_guard())
-            with _connect(root / _STATE, create=False, writable=True) as conn, conn:
+            with _connect(root / _STATE, create=False) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
                 yield conn
 
