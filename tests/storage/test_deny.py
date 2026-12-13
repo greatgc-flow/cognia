@@ -370,6 +370,28 @@ def test_deny_writer_busy_chains_timeout(connect):
     assert failure.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_BUSY
 
 
+@pytest.mark.parametrize(("error_type", "sqlite_code", "expected"), [
+    (sqlite3.OperationalError, sqlite3.SQLITE_BUSY, "TIMEOUT"),
+    (sqlite3.IntegrityError, sqlite3.SQLITE_CONSTRAINT, "CONFLICT"),
+])
+def test_deny_filter_visible_propagates_coded_sqlite_read_failure(error_type, sqlite_code, expected):
+    read_error = error_type("synthetic SQLite read failure")
+    read_error.sqlite_errorcode = sqlite_code
+
+    class FailingReader(sqlite3.Connection):
+        def execute(self, sql, parameters=(), /):
+            if sql.startswith("SELECT"):
+                raise read_error
+            return super().execute(sql, parameters)
+
+    def open_connection():
+        return sqlite3.connect(":memory:", factory=FailingReader)
+
+    with pytest.raises(ValueError, match=f"^{expected}$") as failure:
+        deny.filter_visible(_CTX, (_CONTROL,), ledger=FakeLedger(), connect=open_connection)
+    assert failure.value.__cause__ is read_error
+
+
 def test_deny_ledger_io_does_not_hold_writer_lock(connect):
     path, open_connection = connect
     _seed(path)

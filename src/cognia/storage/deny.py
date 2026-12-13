@@ -23,7 +23,12 @@ class DenyEvent:
 
 
 class DenyLedgerView(Protocol):
-    """Independent, monotonic heads and immutable entries within a namespace."""
+    """Independent, monotonic heads and immutable entries within a namespace.
+
+    The caller must supply a ledger that reports every intersecting partition,
+    including partitions at checkpoint zero. The visibility gate trusts that
+    partition set to be complete. An empty mapping is treated as DENIED.
+    """
 
     def intersecting_checkpoints(
         self, namespace: str, scope_ids: tuple[str, ...],
@@ -335,6 +340,7 @@ def filter_visible(
     ctx: AuthorityContext, refs: Iterable[RefV1], *, ledger: DenyLedgerView | None,
     connect: Callable[[], sqlite3.Connection],
 ) -> tuple[RefV1, ...]:
+    """Return visible refs, raising TIMEOUT or CONFLICT for SQLite lock or constraint errors."""
     if ledger is None or not ctx.actor_ref or not ctx.effective_scope_ids or not _integer(ctx.policy_epoch, 0):
         return ()
     namespace = ctx.namespace
