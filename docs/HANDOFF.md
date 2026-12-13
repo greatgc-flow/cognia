@@ -13,9 +13,8 @@ Current SHA — `dev` `3b1d60e` (pushed 2026-12-13).
 - Wave 7 — F3 `f3-catalog` merged `3b1d60e` (ag approve `fb64eb4`, R=1; low evidence-gaps carried to F4: direct lookup/immutability asserts, `result.gaps` format; info: empty-requirement partitions). Lead-run full non-live on `3b1d60e`: 1,286 passed, 2 skipped. E1 WIP: lead red 8 AttributeError; cx green 9; lead-run full non-live on lane 1 failed (test_authority_upgrade v4), 1,290 passed. NOT_RUN: NTFS process-death, review. Plan/blocks: `_pkg/briefs/plan-w7.out.md`, `w7-E1.block.txt`.
 - Wave 6 — C3 `c3-lexical` (`ab1dbea`, ag approve `24cc739`, R=1, orphan-row follow-up integration-pending E1) and D6 `d6-evidence-cli` (`25916b0`, ag approve `d4e74cf` + fix1 delta `0f2a97f`). Lead-run full non-live suite on `25916b0`: 1,282 passed, 2 skipped, 12 live deselected. NOT_RUN: live, pyright, browser.
 - Environment/upstream — In the cx sandbox, pytest dirs created with mode `0o700` (Python 3.12 Windows ACL, OWNER RIGHTS only) can be unlistable. Do not set `--basetemp` or `PYTEST_ADDOPTS`. The lead runs tests outside the sandbox if setup errors recur.
-- D5 merged after review and the owner-directed fix. Browser/JS and four-arm parity (X-ASSETS) remain NOT_RUN.
 - Owner Outcome-Driven Working Instructions adopted (`docs/WORKING-INSTRUCTIONS.md`, `0867874`, AGENTS.md hard rule). Process audit complete. The session grant covers reviewed lane merges to `dev` and push. A merge to `main` requires owner approval. PROVISIONAL safety decisions on dev are restricted to synthetic use.
-- Merged lane worktrees and branches were removed. `.worktrees/tmp-basetemp` remains after a “Filename too long” error.
+- D5 merged after review and the owner-directed fix (browser/JS and four-arm parity NOT_RUN). Merged lane worktrees and branches were removed; `.worktrees/tmp-basetemp` remains after a “Filename too long” error.
 
 ## Owner approvals (2026-12-12, valid while owner away ~8h)
 
