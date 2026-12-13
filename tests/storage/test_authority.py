@@ -422,11 +422,16 @@ def test_authority_unique(db, prefix, suffix):
 
 def test_authority_upgrade(db):
     before = _rows(db, _OUTBOX)
-    version = migrate(db, MIGRATIONS)
-    registered = _rows(db, "SELECT version FROM schema_migration ORDER BY version")
+    legacy_version = migrate(db, MIGRATIONS[:4])
+    ledger_query = "SELECT version, digest FROM schema_migration ORDER BY version"
+    legacy_ledger = _rows(db, ledger_query)
 
-    assert (version, registered, len(before), _rows(db, _OUTBOX), _checks(db)) == (
-        4, [(1,), (2,), (3,), (4,)], 2, before, ([(1,)], [], [("ok",)]),
+    version = migrate(db, MIGRATIONS)
+    registered = _rows(db, ledger_query)
+    expected = [(number, step[1]) for number, step in enumerate(MIGRATIONS, 1)]
+
+    assert (legacy_version, legacy_ledger, version, registered, len(before), _rows(db, _OUTBOX), _checks(db)) == (
+        4, expected[:4], 5, expected, 2, before, ([(1,)], [], [("ok",)]),
     )
 
 
