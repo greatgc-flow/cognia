@@ -67,6 +67,8 @@ def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
 
     Each digest hashes the compact UTF-8 JSON array of ordered SQL statements.
     The runner owns the transaction boundaries for the registered SQL.
+    Run it on a dedicated startup connection: it installs a temporary SQLite
+    authorizer per statement and clears any authorizer the caller installed.
     """
     if conn.in_transaction:
         raise ValueError("IN_TRANSACTION")
