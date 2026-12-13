@@ -1,4 +1,4 @@
-"""`cognia` command line. Thin: every command calls LabService use cases only."""
+"""Cognia command line for the local application use cases."""
 from __future__ import annotations
 
 import argparse
@@ -7,10 +7,11 @@ import os
 import sys
 from pathlib import Path
 
+from cognia.application.lab_compare import LabCompare, open_lab_compare
 from cognia.application.lab_service import LabService
 from cognia.application.redact import redact, redact_info, redact_json
 from cognia.application.wiring import build_service
-from cognia.contracts.lab import LabError
+from cognia.contracts.lab import JobState, LabError
 from cognia.web.server import serve
 
 
@@ -74,6 +75,29 @@ def _cmd_web(svc: LabService, args) -> int:
     return 0
 
 
+def _cmd_compare(lab: LabCompare, args) -> int:
+    receipt = lab.smoke(
+        task=args.task, offline=args.offline, fake=args.fake,
+        manifest=args.manifest, export_manifest=args.export_manifest,
+    )
+    if args.json:
+        _print_json(receipt)
+    else:
+        _print(f"{receipt.job_id}  {receipt.state.value}")
+    return 0 if receipt.state == JobState.SUCCEEDED else 1
+
+
+def _cmd_report(lab: LabCompare, args) -> int:
+    sys.stdout.write(lab.report(args.job_id, args.format))
+    return 0
+
+
+def _cmd_prune_preview(lab: LabCompare, args) -> int:
+    in_use = None if args.in_use is None else frozenset(args.in_use)
+    _print(json.dumps(lab.prune_preview(in_use=in_use)))
+    return 0
+
+
 def make_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="cognia")
     p.add_argument("--data-root", default=os.environ.get("COGNIA_HOME", str(Path.home() / ".cognia")))
@@ -96,12 +120,36 @@ def make_parser() -> argparse.ArgumentParser:
     w.add_argument("--no-browser", action="store_true")
     w.add_argument("--install-runtime", action="store_true", help="install the pinned llama.cpp runtime before serving")
     w.add_argument("--runtime-archives", type=Path, help="read pinned ZIPs from this directory with --install-runtime")
+
+    lab = sub.add_parser("lab", help="run local comparisons and view evidence")
+    commands = lab.add_subparsers(dest="lab_command", required=True)
+    for name, task in (("search", "retrieval"), ("extract", "extraction"), ("compare", "retrieval")):
+        comparison = commands.add_parser(name)
+        comparison.set_defaults(fn=_cmd_compare, task=task)
+        if name == "compare":
+            comparison.add_argument("--task", choices=("retrieval", "extraction"), default=task)
+        comparison.add_argument("--suite", choices=("smoke",), default="smoke")
+        comparison.add_argument("--offline", action="store_true")
+        comparison.add_argument("--fake", action="store_true", help="use deterministic synthetic inputs")
+        comparison.add_argument("--json", action="store_true")
+        comparison.add_argument("--manifest", type=Path, help="replay a manifest inside the data root")
+        comparison.add_argument("--export-manifest", type=Path, help="export to a new file inside the data root")
+
+    report = commands.add_parser("report")
+    report.add_argument("job_id")
+    report.add_argument("--format", choices=("jsonl", "csv", "html"), default="jsonl")
+    report.set_defaults(fn=_cmd_report)
+    prune = commands.add_parser("prune", help="preview artifact removal candidates")
+    prune.add_argument("--in-use", nargs="*", metavar="ARTIFACT_ID", help="complete active artifact list, if known")
+    prune.set_defaults(fn=_cmd_prune_preview)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = make_parser().parse_args(argv)
     try:
+        if args.cmd == "lab":
+            return args.fn(open_lab_compare(Path(args.data_root)), args)
         svc = _service(args)
         return args.fn(svc, args)
     except LabError as e:
