@@ -48,6 +48,8 @@ CONFIRMED by owner 2026-12-13 (was PROVISIONAL 2026-12-12): lead accepts the A1 
 - DTO-08 kb_propose maps only to patch/correct staging; kb_evidence maps to trace; restore requires verify_only and returns activated=false.
 - Timestamps UTC `Z`; standard JSON Schema regex semantics; context max_tokens <= 32768; contracts/ force-included in the wheel; generator moves under `tools/`; ports go to `src/cognia/contracts/ports.py`.
 
+LEAD DECISION (PROVISIONAL, 2026-12-13): D6 `cognia kb init` returns a stub-local receipt validated against the frozen generic A1 envelope (A1 defines no init operation); finalize or remove when the contract is locked. Owner confirmation pending.
+
 ## Change log
 
 - 2026-12-12: register created; Q0 approved; G0 M-O01/M-O05 approved; M-O03/M-O04/M-O06 bounded risk accepted; stack approved.
