@@ -1,0 +1,61 @@
+"""Validate the inventory for a proposed gold manifest."""
+
+from collections.abc import Mapping
+from typing import TypeGuard
+
+
+def _has_text(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _has_text_fields(value: object, *fields: str) -> bool:
+    return isinstance(value, Mapping) and all(_has_text(value.get(field)) for field in fields)
+
+
+def validate_gold_manifest(manifest: Mapping[str, object]) -> list[dict[str, str]]:
+    """Return structured errors for a decoded manifest and its declared inventory."""
+    errors: list[dict[str, str]] = []
+
+    if not _has_text(manifest.get("adjudicator_id")):
+        errors.append({"code": "missing_adjudicator_identity"})
+
+    denominators = manifest.get("denominators")
+    if not isinstance(denominators, Mapping) or not denominators or any(
+        not _has_text_fields(definition, "population", "abstentions")
+        for definition in denominators.values()
+    ):
+        errors.append({"code": "undefined_denominator"})
+
+    starters = manifest.get("starter_case_ids")
+    if not isinstance(starters, list) or not all(_has_text(case_id) for case_id in starters):
+        errors.append({"code": "invalid_starter_inventory"})
+        starters = []
+    starter_case_ids = set(starters)
+
+    cases = manifest.get("cases")
+    if not isinstance(cases, list) or not cases:
+        errors.append({"code": "invalid_case_inventory"})
+        return errors
+
+    family_splits: dict[str, str] = {}
+    for case in cases:
+        if not isinstance(case, Mapping):
+            errors.append({"code": "invalid_case_inventory"})
+            continue
+
+        if not _has_text_fields(case.get("provenance"), "source_id", "revision"):
+            errors.append({"code": "missing_provenance"})
+
+        case_id = case.get("case_id")
+        family_id = case.get("family_id")
+        split = case.get("split")
+        if not (_has_text(case_id) and _has_text(family_id) and _has_text(split)):
+            errors.append({"code": "invalid_case_inventory"})
+            continue
+
+        if case_id in starter_case_ids:
+            errors.append({"code": "starter_contamination"})
+        if family_splits.setdefault(family_id, split) != split:
+            errors.append({"code": "overlapping_families"})
+
+    return errors
