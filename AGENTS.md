@@ -4,6 +4,8 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 
 ## Hard rules
 
+- Owner rule: follow `docs/WORKING-INSTRUCTIONS.md` (COMMON + CASE A; CASE C for data/sync/external operations). Keep PASS, FAIL, NOT_RUN and review-pending distinct; classify every finding (regression, pre-existing, follow-up, integration-pending, evidence-gap, environment/upstream, enhancement, duplicate).
+
 - Strict TDD: implementer runs red before coding, checks the expected cause, implements minimally, runs green, refactors and reruns. Stop on unexpected failures or setup errors. Explain test changes after red and rerun red for new behavior.
 - Preserve requirement/test IDs (R, AT, X, I, G, C, O, MFX, UI, DTO, M-O). Name tests after their oracle, e.g. `test_ui02_rejects_malicious_url`.
 - Edit only the paths your brief assigns. `docs/design/package/`, `docs/DECISIONS.md` and `src/cognia/contracts/` belong to the lead: propose contract changes in your reply.
