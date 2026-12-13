@@ -18,7 +18,7 @@ from uuid import uuid4
 import pytest
 
 from cognia.contracts.ports import CaptureContext, StoredResult
-from cognia.storage.migrations import migrate
+from cognia.storage.migrations import MIGRATIONS, migrate
 
 
 _WORKTREE = Path("D:/Engram2/workspace/cognia/.worktrees/a2b-authority")
@@ -212,6 +212,59 @@ def test_mfx10_revocation_cannot_be_cleared_or_redated(db):
     )
 
 
+@pytest.mark.parametrize("reference", ["approval", "revision"])
+def test_mfx10_rejects_deferred_delete_of_referenced_proposal(db, reference):
+    from cognia.storage import authority
+
+    migrate(db, _steps(authority))
+    _proposal(db, "proposal-1", _D1, "D1")
+    _proposal(db, "draft", _D2, "D2")
+    if reference == "approval":
+        _approval(db, "approval-1", "proposal-1", _D1)
+    else:
+        _revision(db, 1, "proposal-1")
+
+    v1_ledger = _rows(db, "SELECT version, digest FROM schema_migration ORDER BY version")
+    guards = authority.authority_proposal_guards_migration(2)
+    version = migrate(db, (*_steps(authority), guards))
+
+    db.execute("BEGIN")
+    try:
+        db.execute("PRAGMA defer_foreign_keys = ON")
+        db.execute("DELETE FROM proposal WHERE proposal_id = 'draft'")
+        with pytest.raises(sqlite3.IntegrityError) as deleted:
+            db.execute("DELETE FROM proposal WHERE proposal_id = 'proposal-1'")
+        db.execute("COMMIT")
+    finally:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+
+    proposals = _rows(db, "SELECT proposal_id, digest, ops_json FROM proposal")
+    ledger = _rows(db, "SELECT version, digest FROM schema_migration ORDER BY version")
+    assert (version, ledger, deleted.value.sqlite_errorcode, proposals, _checks(db)) == (
+        2, [*v1_ledger, (2, guards[1])], sqlite3.SQLITE_CONSTRAINT_TRIGGER,
+        [("proposal-1", _D1, json.dumps(["D1"]))], ([(1,)], [], [("ok",)]),
+    )
+
+
+def test_mfx10_update_replace_preserves_unapproved_proposals(db):
+    from cognia.storage import authority
+
+    migrate(db, _steps(authority))
+    _proposal(db, "proposal-1", _D1, "D1")
+    _proposal(db, "proposal-2", _D2, "D2")
+    migrate(db, (*_steps(authority), authority.authority_proposal_guards_migration(2)))
+
+    with pytest.raises(sqlite3.IntegrityError) as replaced:
+        db.execute("UPDATE OR REPLACE proposal SET digest = ? WHERE proposal_id = 'proposal-1'", (_D2,))
+
+    proposals = _rows(db, "SELECT proposal_id, digest, ops_json FROM proposal ORDER BY proposal_id")
+    assert (replaced.value.sqlite_errorcode, proposals) == (
+        sqlite3.SQLITE_CONSTRAINT_TRIGGER,
+        [("proposal-1", _D1, json.dumps(["D1"])), ("proposal-2", _D2, json.dumps(["D2"]))],
+    )
+
+
 def test_mfx12_revision_unique(db, legacy_path):
     from cognia.storage import authority
 
@@ -330,7 +383,8 @@ def test_authority_fk(db):
     )
 
 
-def test_authority_unique(db):
+@pytest.mark.parametrize("prefix, suffix", [("", ""), ("OR IGNORE", ""), ("", "ON CONFLICT DO NOTHING")])
+def test_authority_unique(db, prefix, suffix):
     from cognia.storage import authority
 
     migrate(db, _steps(authority))
@@ -340,8 +394,12 @@ def test_authority_unique(db):
     _receipt(db, "other-operation", operation="correct")
     _receipt(db, "other-key", key="idem-2")
 
-    with pytest.raises(sqlite3.IntegrityError):
-        _receipt(db, "duplicate")
+    with pytest.raises(sqlite3.IntegrityError) as duplicate:
+        db.execute(
+            f"INSERT {prefix} INTO receipt "
+            "SELECT namespace, 'duplicate', actor, operation, idempotency_key, request_digest, result_json "
+            f"FROM receipt WHERE receipt_id = 'original' {suffix}"
+        )
 
     scoped_rows = _rows(
         db, "SELECT receipt_id FROM receipt WHERE namespace = ? AND actor = ? "
@@ -356,19 +414,20 @@ def test_authority_unique(db):
         (_CTX, "patch", "idem-2", "other-key"),
     )
     replays = [authority.lookup_receipt(db, ctx, op, key, _D1) for ctx, op, key, _ in lookups]
-    assert (scoped_rows, replays) == (
-        [("original",)], [StoredResult(_D1, {"request_id": receipt_id}) for _, _, _, receipt_id in lookups],
+    assert (duplicate.value.sqlite_errorcode, scoped_rows, replays) == (
+        sqlite3.SQLITE_CONSTRAINT_TRIGGER, [("original",)],
+        [StoredResult(_D1, {"request_id": receipt_id}) for _, _, _, receipt_id in lookups],
     )
 
 
 def test_authority_upgrade(db):
-    from cognia.storage import authority
-
     before = _rows(db, _OUTBOX)
-    steps = _steps(authority)
-    version = migrate(db, steps)
+    version = migrate(db, MIGRATIONS)
+    registered = _rows(db, "SELECT version FROM schema_migration ORDER BY version")
 
-    assert (version, len(before), _rows(db, _OUTBOX), _checks(db)) == (1, 2, before, ([(1,)], [], [("ok",)]))
+    assert (version, registered, len(before), _rows(db, _OUTBOX), _checks(db)) == (
+        2, [(1,), (2,)], 2, before, ([(1,)], [], [("ok",)]),
+    )
 
 
 def test_authority_outbox(db):
