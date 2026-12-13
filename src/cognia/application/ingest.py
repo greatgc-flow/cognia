@@ -1,6 +1,7 @@
 """Registered-file ingest and WF01 evidence composition."""
 
 import json
+import os
 import stat
 from collections.abc import Callable, Mapping, Sequence, Set
 from hashlib import sha256
@@ -30,21 +31,48 @@ from cognia.storage.registered_roots import RegisteredRoots
 
 _ROOT_MARKER = ".cognia-root"
 _CAPTURE_DB = "capture.sqlite"
+_STATE_NAMES = frozenset(_CAPTURE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 _MAX_CAPTURE_BYTES = 1_048_576
 
 
-def _capture_database(root: Path) -> Path:
-    database = root / _CAPTURE_DB
-    # SQLite opens its database and sidecars by name in the registered state directory.
-    for suffix in ("", "-wal", "-shm", "-journal"):
+def _check_component(path: Path, *, directory: bool = False, managed: bool = False) -> None:
+    info = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not expected(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or managed and info.st_nlink != 1):
+        raise NotFound("Source not found.")
+
+
+def _check_source(root: Path, relative_path: str) -> None:
+    # Preflight only. M2 (#1) must fence replacement across SQLite's later opens.
+    for name in _STATE_NAMES:
         try:
-            info = database.with_name(database.name + suffix).lstat()
+            _check_component(root / name, managed=True)
         except FileNotFoundError:
             continue
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise NotFound("Capture store unavailable.")
-    return database
+
+    parts = relative_path.split("/")
+    for part in parts:
+        if not part or part in {".", ".."} or any(ch in '\\:*?"<>|' or ord(ch) < 32 for ch in part):
+            raise NotFound("Source not found.")
+        if os.name == "nt":
+            reserved = (os.path.isreserved(part) if hasattr(os.path, "isreserved")
+                        else part.endswith((".", " ")) or Path(part).is_reserved())
+            if reserved:
+                raise NotFound("Source not found.")
+    if parts[0].casefold() in _STATE_NAMES:
+        raise NotFound("Source not found.")
+    path = root
+    for part in parts[:-1]:
+        path /= part
+        _check_component(path, directory=True)
+    path /= parts[-1]
+    _check_component(path)
+    # Resolve only after checking for redirects, including Windows short names.
+    resolved = path.resolve(strict=True)
+    if resolved.parent == root and resolved.name.casefold() in _STATE_NAMES:
+        raise NotFound("Source not found.")
 
 
 def capture_registered_file(
@@ -64,13 +92,20 @@ def capture_registered_file(
         raise ValueError("INVALID_REQUEST")
 
     try:
+        if ".." in configured.parts:
+            raise NotFound("Source not found.")
+        configured = configured.absolute()
+        for directory in (*reversed(configured.parents), configured):
+            _check_component(directory, directory=True)
         root = configured.resolve(strict=True)
+        _check_component(root / _ROOT_MARKER, managed=True)
         reader = RegisteredRoots({root_key: root})
+        marker = reader.read(ctx, root_id, _ROOT_MARKER, 4097)
+        if not 0 < len(marker) <= 4096:
+            raise NotFound("Source not found.")
+        _check_source(root, relative_path)
     except (OSError, RuntimeError, ValueError):
         raise NotFound("Source not found.") from None
-    marker = reader.read(ctx, root_id, _ROOT_MARKER, 4097)
-    if not 0 < len(marker) <= 4096:
-        raise NotFound("Source not found.")
 
     raw = reader.read(ctx, root_id, relative_path, _MAX_CAPTURE_BYTES + 1)
     if len(raw) > _MAX_CAPTURE_BYTES:
@@ -81,7 +116,7 @@ def capture_registered_file(
     request = json.dumps([sorted(set(ctx.effective_scope_ids)), payload], sort_keys=True, ensure_ascii=True)
     digest = sha256(request.encode("ascii")).hexdigest()
 
-    store = SQLiteCaptureStore(_capture_database(root))
+    store = SQLiteCaptureStore(root / _CAPTURE_DB)
     scope = (ctx.actor_ref, ctx.namespace, "capture")
     try:
         with (
@@ -136,6 +171,18 @@ def enqueue_workflow(
 
     for task_id in order:
         enqueue(by_id[task_id], definitions[task_id])
+
+
+def publish_after_join(
+    tasks: Sequence[TaskSpec],
+    *,
+    completed: Callable[[TaskSpec], bool],
+    publish: Callable[[], PublishResult],
+) -> PublishResult | None:
+    """Poll the validated workflow's durable completions before invoking WF01."""
+    if not tasks or not all(completed(task) for task in tasks):
+        return None
+    return publish()
 
 
 def publish_captured_evidence(
