@@ -3,6 +3,8 @@ from __future__ import annotations
 from array import array
 from hashlib import sha256
 
+import pytest
+
 from cognia.contracts.ports import RefV1
 from cognia.domain.anchors import Anchor
 from cognia.retrieval import fusion
@@ -129,3 +131,18 @@ def test_fusion_rank():
     row = fusion.RankedRow(rank=1, evidence_unit_key="excerpt-a")
 
     assert tuple(hit.score for hit in fusion.fuse_ranked((_shard("west", row),), limit=1)) == (1 / 61,)
+
+
+@pytest.mark.parametrize(("limit", "rank", "key"), [
+    pytest.param(-1, 1, "excerpt-a", id="negative-limit"),
+    pytest.param(1.0, 1, "excerpt-a", id="non-integer-limit"),
+    pytest.param(1, 1.0, "excerpt-a", id="non-integer-rank"),
+    pytest.param(1, 0, "excerpt-a", id="rank-below-one"),
+    pytest.param(1, 1, None, id="missing-group-key"),
+    pytest.param(1, 1, "", id="empty-group-key"),
+])
+def test_fusion_rejects_invalid_request(limit, rank, key):
+    row = fusion.RankedRow(rank=rank, evidence_unit_key=key)
+
+    with pytest.raises(ValueError, match="^INVALID_REQUEST$"):
+        fusion.fuse_ranked((_shard("west", row),), limit=limit)

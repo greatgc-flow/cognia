@@ -119,6 +119,8 @@ def parse_spans(
         pending(cursor, len(raw))
 
     records = tuple(primary)
-    assert sum(span.end_byte - span.start_byte for span in records) == len(raw)
-    assert all(left.end_byte == right.start_byte for left, right in pairwise(records))
+    if sum(span.end_byte - span.start_byte for span in records) != len(raw):
+        raise InvalidSpanRequest("Primary span widths do not sum to the source byte length.")
+    if any(left.end_byte != right.start_byte for left, right in pairwise(records)):
+        raise InvalidSpanRequest("Primary spans must be contiguous.")
     return SpanBatch(version.source_ref, parser_fp, records, _context_map(records, overlap_bytes))
