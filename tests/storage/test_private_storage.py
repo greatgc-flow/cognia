@@ -111,21 +111,32 @@ def test_m2_fixture_default_and_local_override(monkeypatch):
         conftest._private_base()
 
 
-@pytest.mark.parametrize("case", ["unset", "outside", "inside", "redirected"])
-def test_m2_posix_fixture_requires_private_root_inside_pkg(monkeypatch, case):
+@pytest.mark.parametrize("layout", ["standalone", "worktree"])
+@pytest.mark.parametrize("case", ["unset", "outside", "inside", "redirected", "repo", "worktrees"])
+def test_m2_posix_fixture_requires_private_root_inside_pkg(monkeypatch, layout, case):
     import tempfile
     from types import SimpleNamespace
     from . import conftest
 
     workspace = Path(__file__).resolve().anchor
     repo = Path(workspace) / "workspace" / "cognia"
-    pkg = repo.parent / "_pkg"
-    base = (repo if case == "outside" else pkg) / "private"
-    monkeypatch.setattr(conftest, "__file__", str(repo / "tests/storage/conftest.py"))
+    worktrees = repo / ".worktrees"
+    checkout = repo if layout == "standalone" else worktrees / "lane"
+    common = repo / ".git"
+    gitdir = common / "worktrees/lane"
+    metadata = {
+        worktrees / "lane/.git": f"gitdir: {gitdir}\n",
+        gitdir / "commondir": "../..\n",
+    } if layout == "worktree" else {}
+    monkeypatch.setattr(Path, "is_dir", lambda self: self == common)
+    monkeypatch.setattr(Path, "read_text", lambda self, **kw: metadata[self])
+    roots = {"outside": repo, "repo": repo / "_pkg", "worktrees": worktrees / "_pkg"}
+    base = roots.get(case, repo.parent / "_pkg") / "private"
+    monkeypatch.setattr(conftest, "__file__", str(checkout / "tests/storage/conftest.py"))
     monkeypatch.setattr(conftest, "os", SimpleNamespace(name="posix", environ=os.environ))
     monkeypatch.setattr(tempfile, "gettempdir", Mock(side_effect=AssertionError("temp discovery")))
     monkeypatch.setattr(Path, "resolve", lambda self, **kw:
-                        repo if case == "redirected" and self == base else self)
+                        repo if case == "redirected" and self == base else Path(os.path.abspath(self)))
     monkeypatch.setattr(publish, "_managed", Mock())
     qualify = Mock()
     monkeypatch.setattr(publish, "_qualify", qualify)

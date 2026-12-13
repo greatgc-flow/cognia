@@ -13,6 +13,22 @@ import pytest
 from cognia.storage import publish
 
 
+def _workspace_pkg() -> Path:
+    marker = Path(__file__).absolute().parents[2] / ".git"
+    if marker.is_dir():
+        common = marker
+    else:
+        pointer = marker.read_text(encoding="utf-8").rstrip("\r\n")
+        if not pointer.startswith("gitdir: "):
+            raise ValueError("Invalid worktree gitdir")
+        gitdir = marker.parent / pointer.removeprefix("gitdir: ")
+        target = (gitdir / "commondir").read_text(encoding="utf-8").rstrip("\r\n")
+        common = (gitdir / target).resolve(strict=True)
+        if common.name != ".git" or not common.is_dir():
+            raise ValueError("Invalid Git common directory")
+    return common.parent.parent / "_pkg"
+
+
 def _private_base() -> Path:
     raw = os.environ.get("COGNIA_TEST_PRIVATE_ROOT")
     if os.name == "nt":
@@ -29,7 +45,7 @@ def _private_base() -> Path:
     else:
         if raw is None:
             pytest.skip("Set COGNIA_TEST_PRIVATE_ROOT inside _pkg for POSIX storage tests")
-        pkg = Path(__file__).resolve().parents[3] / "_pkg"
+        pkg = _workspace_pkg()
         base = Path(raw)
         if ".." in base.parts or pkg not in base.parents:
             raise ValueError("COGNIA_TEST_PRIVATE_ROOT must be inside _pkg")
