@@ -116,3 +116,7 @@ def test_workflow_required():
         _compile(tasks)
 
     assert exc.value.args[0] == "INVALID_JOIN"
+
+
+def test_x38_depth_at_limit():
+    assert _compile((TaskSpec("A", "batch", (), 0),), depth=2, max_depth=2) == ("A",)

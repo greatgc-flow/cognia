@@ -1,8 +1,7 @@
 """Validate workflow graphs and compile deterministic scheduling plans."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from heapq import heapify, heappop, heappush
-from typing import AbstractSet
 
 from cognia.contracts.ports import HandlerSpec, TaskSpec
 
@@ -12,7 +11,7 @@ def compile_plan(
     handlers: Mapping[str, HandlerSpec],
     *,
     origin: str,
-    seen: AbstractSet[str],
+    seen: Set[str],
     depth: int,
     max_depth: int,
 ) -> tuple[str, ...]:
@@ -30,7 +29,8 @@ def compile_plan(
 
     children: dict[str, list[str]] = {task_id: [] for task_id in by_id}
     remaining_parents: dict[str, int] = {}
-    for task in tasks:
+    # Sorted so the reported defect does not depend on caller order.
+    for task in sorted(tasks, key=lambda item: item.id):
         # Each distinct parent can supply one batch.
         parents = dict.fromkeys(task.parents)
         input_type = handlers[task.handler].input_type
