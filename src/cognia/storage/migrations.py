@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from hashlib import sha256
 
 from cognia.storage.authority import authority_migration, authority_proposal_guards_migration
+from cognia.storage.commit import commit_migration
 
 
 _Step = tuple[int, str, tuple[str, ...]]
@@ -15,6 +16,7 @@ _TRANSACTION_CONTROL = frozenset({sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAV
 MIGRATIONS: tuple[_Step, ...] = (
     authority_migration(1),
     authority_proposal_guards_migration(2),
+    commit_migration(3),
 )
 
 

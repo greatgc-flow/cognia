@@ -26,7 +26,7 @@ from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.migrations import MIGRATIONS, migrate
 
 
-_ROOT = Path("D:/Engram2/workspace/cognia/.worktrees/a4-commit")
+_ROOT = Path(__file__).resolve().parents[2]
 _PYTHON = Path("D:/Engram2/workspace/cognia/.venv/Scripts/python.exe")
 _SCRATCH = Path("D:/Engram2/_sys/data/temp/peerhub-ask-be637010d1ca4a75a608e08d3da25283")
 _NS = "a4"
@@ -66,8 +66,16 @@ def _ref(kind, ref_id, revision):
     return {"namespace": _NS, "kind": kind, "id": ref_id, "revision": revision}
 
 
+def _signature_matches(_signer, approval_digest, signature):
+    return compare_digest(signature, digest(_SIGNER_KEY, approval_digest, "sha256"))
+
+
 def _verify(signer, approval_digest, signature):
-    return signer == _REVIEWER and compare_digest(signature, digest(_SIGNER_KEY, approval_digest, "sha256"))
+    return signer == _REVIEWER and _signature_matches(signer, approval_digest, signature)
+
+
+def _now():
+    return _CLOCK
 
 
 class _Lane:
@@ -84,9 +92,9 @@ class _Lane:
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    def scheduler(self):
+    def scheduler(self, *, observe_commits=True):
         def committed(task):
-            return bool(self.rows(
+            return observe_commits and bool(self.rows(
                 "SELECT 1 FROM commit_audit WHERE namespace = ? AND proposal_id = ?", (_NS, task),
             ))
 
@@ -109,7 +117,7 @@ class _Lane:
             work.commit()
         return ref
 
-    def stage(self, proposal, base, source, *, claim=None, prior_origins=()):
+    def stage(self, proposal, base, source, *, claim=None, prior_origins=(), approve=True):
         # Provisional fixture encoding for the A2b JSON fields. The signed
         # changes carry their typed lineage and the read set pins source heads.
         if claim is None:
@@ -133,12 +141,6 @@ class _Lane:
             "author_id": _AUTHOR, "namespace": _NS, "changes": change, "expected_revisions": expected,
         }
         proposal_digest = sha256(b"cognia.review.v1\n" + _canonical(proposal_body)).hexdigest()
-        approval_body = {
-            "proposal_digest": proposal_digest, "reviewer_id": _REVIEWER, "decision": "APPROVE",
-            "expires_at": _EXPIRES, "policy_epoch": _EPOCH,
-        }
-        approval_digest = sha256(b"cognia.approval.v1\n" + _canonical(approval_body)).digest()
-        signature = digest(_SIGNER_KEY, approval_digest, "sha256")
         with closing(self.connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
@@ -147,20 +149,32 @@ class _Lane:
                 (_NS, proposal, base, _EPOCH, _canonical(expected).decode(), _canonical(change).decode(),
                  proposal_digest, "PENDING_REVIEW", _AUTHOR, _SCOPE),
             )
-            conn.execute(
-                "INSERT INTO approval (namespace, approval_id, revision, proposal_id, proposal_digest, "
-                "reviewer, policy_epoch, decision, expires_at, signature) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
-                (_NS, f"approval-{proposal}", proposal, proposal_digest, _REVIEWER, _EPOCH,
-                 "APPROVE", _EXPIRES, signature),
-            )
+        if approve:
+            self.approve(proposal)
 
-    def apply(self, proposal, key, lease, guard, *, verify=_verify):
+    def approve(self, proposal, *, approval_id=None, revision=1, reviewer=_REVIEWER, decision="APPROVE",
+                epoch=_EPOCH, legacy=False, signature=None):
+        [(proposal_digest,)] = self.rows("SELECT digest FROM proposal WHERE namespace = ? AND proposal_id = ?",
+                                         (_NS, proposal))
+        body = {"proposal_digest": proposal_digest, "reviewer_id": reviewer, "decision": decision,
+                "expires_at": _EXPIRES, "policy_epoch": epoch}
+        approval_digest = sha256(b"cognia.approval.v1\n" + _canonical(body)).digest()
+        fields = "namespace, approval_id, revision, proposal_id, proposal_digest, reviewer, policy_epoch, decision, expires_at"
+        values = (_NS, approval_id or f"approval-{proposal}", revision, proposal, proposal_digest,
+                  reviewer, epoch, decision, _EXPIRES)
+        if not legacy:
+            fields += ", signature"
+            values += (signature if signature is not None else digest(_SIGNER_KEY, approval_digest, "sha256"),)
+        with closing(self.connect()) as conn:
+            conn.execute(f"INSERT INTO approval ({fields}) VALUES ({', '.join('?' for _ in values)})", values)
+
+    def apply(self, proposal, key, lease, guard, *, verify=_verify, now=_now):
         approval = f"approval-{proposal}"
         request = {"proposal_id": proposal, "approval_id": approval, "approval_rev": 1}
         request_digest = sha256(_canonical(request)).hexdigest()
         return self.commit.apply_commit(
             self.ctx, proposal, approval, 1, key, request_digest, lease,
-            guard=guard, connect=self.connect, verify=verify, canonicalize=_canonical,
+            guard=guard, connect=self.connect, verify=verify, canonicalize=_canonical, now=now,
         )
 
     def overlay(self, published_rev):
@@ -181,27 +195,31 @@ class _Lane:
         ]
 
 
-def _baseline(root):
+def _baseline(root, *, legacy=False):
     lane = _Lane(root)
     SQLiteCaptureStore(root / "authority.sqlite3")
     with closing(lane.connect()) as conn:
-        migrate(conn, (*MIGRATIONS, lane.commit.commit_migration(3)))
-        conn.execute("INSERT INTO namespace_policy (namespace, policy_epoch) VALUES (?, ?)", (_NS, _EPOCH))
+        migrate(conn, MIGRATIONS[:2] if legacy else MIGRATIONS)
         conn.execute("INSERT INTO canonical_revision (namespace, revision) VALUES (?, 1)", (_NS,))
     return lane
 
 
-def _stage_pair(root):
-    lane = _baseline(root)
+def _stage_pair(root, *, left_approval=True, legacy=False):
+    lane = _baseline(root, legacy=legacy)
     left = lane.capture("left", b"first origin")
     right = lane.capture("right", b"second origin")
+    lane.stage("left", 1, left, approve=left_approval and not legacy)
+    if legacy:
+        lane.approve("left", legacy=True)
     with closing(lane.connect()) as conn:
+        if legacy:
+            migrate(conn, MIGRATIONS)
+        conn.execute("INSERT INTO namespace_policy (namespace, policy_epoch) VALUES (?, ?)", (_NS, _EPOCH))
         conn.executemany(
             "INSERT INTO commit_overlay (namespace, canonical_rev, kind, ref_id, ref_rev, effect, scope_id) "
             "VALUES (?, 1, 'knowledge_rev', ?, 1, 'upsert', ?)",
             [(_NS, f"support-{ref['id']}", _SCOPE) for ref in (left, right)],
         )
-    lane.stage("left", 1, left)
     lane.stage("right", 1, right)
     return lane, left, right
 
@@ -210,9 +228,9 @@ def _claim(scheduler, proposal):
     return scheduler.claim(proposal, _CLOCK + timedelta(minutes=5))
 
 
-def _apply_outcome(lane, proposal, key, lease, guard, *, verify=_verify):
+def _apply_outcome(lane, proposal, key, lease, guard, **options):
     try:
-        lane.apply(proposal, key, lease, guard, verify=verify)
+        lane.apply(proposal, key, lease, guard, **options)
     except ValueError as exc:
         return str(exc)
     return "OK"
@@ -280,6 +298,104 @@ def test_mfx14_effect(commit_path):
     assert lane.rows("SELECT canonical_rev FROM canonical_outbox WHERE namespace = ?", (_NS,)) == [(2,)]
 
 
+def test_mfx14_replays_receipt_inserted_during_guard_entry(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler(observe_commits=False)
+    lease = _claim(scheduler, "left")
+    contender = []
+
+    class ContendedGuard:
+        @contextmanager
+        def guard(self, lease):
+            contender.append(lane.apply("left", "same-key", lease, scheduler))
+            with scheduler.guard(lease):
+                yield
+
+    replay = lane.apply("left", "same-key", lease, ContendedGuard())
+    assert (contender, lane.rows("SELECT canonical_rev FROM canonical_outbox"),
+            lane.rows("SELECT state FROM proposal WHERE proposal_id = 'left'")) == ([replay], [(2,)], [("COMMITTED",)])
+
+
+@pytest.mark.parametrize("approval_id", ["approval-left", "reviewer-later"], ids=["same-id", "same-review"])
+def test_mfx10_t3_rejects_superseded_approval(commit_path, approval_id):
+    lane, _, _ = _stage_pair(commit_path)
+    lane.approve("left", approval_id=approval_id, revision=2, decision="REJECT")
+    scheduler = lane.scheduler()
+    before = lane.effects()
+    outcome = _apply_outcome(lane, "left", "left", _claim(scheduler, "left"), scheduler)
+    assert (outcome, lane.effects()) == ("APPROVAL_MISMATCH", before)
+
+
+@pytest.mark.parametrize("invalid", ["signature", "self-review", "expired", "revoked", "legacy", "digest", "epoch"])
+def test_t3_approval_signature(commit_path, invalid):
+    lane, _, _ = _stage_pair(commit_path, left_approval=False, legacy=invalid == "legacy")
+    if invalid == "digest":
+        with closing(lane.connect()) as conn:
+            conn.execute("UPDATE proposal SET digest = ? WHERE proposal_id = 'left'",
+                         (sha256(b"different reviewed payload").hexdigest(),))
+    if invalid != "legacy":
+        lane.approve("left", reviewer=_AUTHOR if invalid == "self-review" else _REVIEWER,
+                     signature=b"wrong signature" if invalid == "signature" else None,
+                     epoch=_EPOCH - 1 if invalid == "epoch" else _EPOCH)
+    if invalid == "revoked":
+        with closing(lane.connect()) as conn:
+            conn.execute("UPDATE approval SET revoked_at = ? WHERE approval_id = 'approval-left'", (_CLOCK.isoformat(),))
+    scheduler = lane.scheduler()
+    before = lane.effects()
+    outcome = _apply_outcome(
+        lane, "left", "left", _claim(scheduler, "left"), scheduler,
+        now=lambda: datetime.fromisoformat(_EXPIRES) if invalid == "expired" else _CLOCK,
+        verify=_signature_matches if invalid == "self-review" else _verify,
+    )
+    assert (outcome, lane.effects()) == ("APPROVAL_MISMATCH", before)
+
+
+def test_t3_rejects_withdrawn_proposal(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    with closing(lane.connect()) as conn:
+        conn.execute("UPDATE proposal SET state = 'WITHDRAWN' WHERE proposal_id = 'left'")
+    scheduler = lane.scheduler()
+    before = lane.effects()
+    outcome = _apply_outcome(lane, "left", "left", _claim(scheduler, "left"), scheduler)
+    assert (outcome, lane.effects()) == ("CONFLICT", before)
+
+
+@pytest.mark.parametrize("failure", ["constraint", "busy"])
+def test_t3_atomic_effects(commit_path, monkeypatch, failure):
+    lane, _, _ = _stage_pair(commit_path)
+    connect = lane.connect
+
+    def no_busy_wait():
+        conn = connect()
+        conn.execute("PRAGMA busy_timeout = 0")
+        return conn
+
+    scheduler = lane.scheduler()
+    lease = _claim(scheduler, "left")
+    with closing(connect()) as blocker:
+        if failure == "constraint":
+            blocker.execute("CREATE TRIGGER reject_outbox BEFORE INSERT ON canonical_outbox "
+                            "BEGIN SELECT RAISE(ABORT, 'fixture rejects outbox'); END")
+        else:
+            monkeypatch.setattr(lane, "connect", no_busy_wait)
+            blocker.execute("BEGIN IMMEDIATE")
+        before = lane.effects()
+        outcome = _apply_outcome(lane, "left", "left", lease, scheduler)
+    assert (outcome, lane.effects()) == ("CONFLICT" if failure == "constraint" else "TIMEOUT", before)
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE namespace_policy SET policy_epoch = 1",
+    "DELETE FROM namespace_policy",
+    "INSERT OR REPLACE INTO namespace_policy VALUES ('a4', 1)",
+], ids=["decrease", "delete", "replace"])
+def test_t3_policy_epoch_cannot_reopen_history(commit_path, statement):
+    lane, _, _ = _stage_pair(commit_path)
+    with closing(lane.connect()) as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute(statement)
+    assert lane.rows("SELECT policy_epoch FROM namespace_policy") == [(_EPOCH,)]
+
+
 def test_mfx15_change(commit_path):
     lane, _, _ = _stage_pair(commit_path)
     scheduler = lane.scheduler()
@@ -310,14 +426,13 @@ def test_at42_guard(commit_path):
 _CHILD = """
 import cognia
 from pathlib import Path
-assert Path(cognia.__file__).resolve().is_relative_to(
-    Path("D:/Engram2/workspace/cognia/.worktrees/a4-commit/src").resolve()
-)
+import sys
+test_file = Path(sys.argv[1]).resolve()
+assert Path(cognia.__file__).resolve().is_relative_to(test_file.parents[2] / "src")
 print("IMPORT_ROOT_OK", flush=True)
 
 import runpy
-import sys
-helpers = runpy.run_path(sys.argv[1])
+helpers = runpy.run_path(str(test_file))
 helpers["_commit_then_hold_reply"](Path(sys.argv[2]))
 """
 

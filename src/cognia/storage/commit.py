@@ -4,7 +4,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 from typing import NamedTuple, cast
 from uuid import uuid4
@@ -19,6 +19,7 @@ from cognia.storage.capture import _scope
 
 _OPERATION = "apply_commit"
 _COMPENSATION_KEY = "canonical_revision:compensates"
+_COMMITTABLE_STATES = frozenset({"PENDING_REVIEW", "COMMIT_READY"})
 _PATCH_FIELDS = {"set_title": "title", "set_text": "text", "reorder_items": "items"}
 _LEASE_CODES = {"STALE_FENCE": "CANCELLED", "COMMITTED": "CONFLICT", "DEADLINE": "TIMEOUT"}
 _RELATIONS = {
@@ -44,8 +45,16 @@ _SCHEMA = (
        END""",
     """CREATE TABLE namespace_policy (
            namespace TEXT PRIMARY KEY NOT NULL,
-           policy_epoch INTEGER NOT NULL CHECK (policy_epoch >= 0)
+           policy_epoch INTEGER NOT NULL CHECK (typeof(policy_epoch) = 'integer' AND policy_epoch >= 0)
        )""",
+    """CREATE TRIGGER namespace_policy_no_decrease BEFORE UPDATE ON namespace_policy
+       WHEN NEW.namespace <> OLD.namespace OR NEW.policy_epoch < OLD.policy_epoch
+       BEGIN SELECT RAISE(ABORT, 'policy identity and epoch cannot regress'); END""",
+    """CREATE TRIGGER namespace_policy_no_delete BEFORE DELETE ON namespace_policy
+       BEGIN SELECT RAISE(ABORT, 'policy history cannot be deleted'); END""",
+    """CREATE TRIGGER namespace_policy_no_stale_replace BEFORE INSERT ON namespace_policy
+       WHEN EXISTS (SELECT 1 FROM namespace_policy WHERE namespace = NEW.namespace AND policy_epoch > NEW.policy_epoch)
+       BEGIN SELECT RAISE(ABORT, 'policy epoch cannot regress'); END""",
     """CREATE TABLE commit_audit (
            namespace TEXT NOT NULL,
            canonical_rev INTEGER NOT NULL,
@@ -92,6 +101,7 @@ class _Proposal(NamedTuple):
     digest: str
     author: str
     scope: str
+    state: str
 
 
 def _append_only(table: str, key: tuple[str, ...]) -> tuple[str, ...]:
@@ -132,7 +142,7 @@ def _check_policy(conn: sqlite3.Connection, ctx: AuthorityContext) -> None:
 def _authorized_proposal(conn: sqlite3.Connection, ctx: AuthorityContext, proposal_id: str) -> _Proposal:
     _check_policy(conn, ctx)
     row = conn.execute(
-        "SELECT base_rev, policy_epoch, read_set_json, ops_json, digest, author, review_scope FROM proposal "
+        "SELECT base_rev, policy_epoch, read_set_json, ops_json, digest, author, review_scope, state FROM proposal "
         "WHERE namespace = ? AND proposal_id = ?", (ctx.namespace, proposal_id),
     ).fetchone()
     if row is None:
@@ -146,8 +156,17 @@ def _authorized_proposal(conn: sqlite3.Connection, ctx: AuthorityContext, propos
 
 
 @contextmanager
+def _sqlite_errors() -> Iterator[None]:
+    try:
+        yield
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        raise ValueError("TIMEOUT" if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else "CONFLICT") from None
+
+
+@contextmanager
 def _reader(connect: Callable[[], sqlite3.Connection]) -> Iterator[sqlite3.Connection]:
-    with closing(connect()) as conn:
+    with _sqlite_errors(), closing(connect()) as conn:
         conn.execute("PRAGMA query_only = ON")
         conn.execute("BEGIN")
         yield conn
@@ -172,10 +191,13 @@ def _review_payload(ctx, read_set_json, ops_json):
 
 
 def _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, proposal_digest,
-                           proposal_epoch, payload, verify, canonicalize):
+                           proposal_epoch, payload, verify, canonicalize, now):
     row = conn.execute(
-        "SELECT reviewer, policy_epoch, decision, expires_at, revoked_at, signature FROM approval "
-        "WHERE namespace = ? AND approval_id = ? AND revision = ? AND proposal_id = ? AND proposal_digest = ?",
+        "SELECT a.reviewer, a.policy_epoch, a.decision, a.expires_at, a.revoked_at, a.signature FROM approval AS a "
+        "WHERE a.namespace = ? AND a.approval_id = ? AND a.revision = ? AND a.proposal_id = ? AND a.proposal_digest = ? "
+        "AND NOT EXISTS (SELECT 1 FROM approval AS newer WHERE newer.namespace = a.namespace "
+        "AND newer.revision > a.revision AND (newer.approval_id = a.approval_id OR "
+        "(newer.proposal_digest = a.proposal_digest AND newer.reviewer = a.reviewer)))",
         (ctx.namespace, approval_id, approval_rev, proposal_id, proposal_digest),
     ).fetchone()
     if row is None or proposal_epoch != ctx.policy_epoch or row[1] != ctx.policy_epoch:
@@ -192,7 +214,7 @@ def _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, pr
     try:
         # New lineage endpoints are checked against the pre-existing head in
         # _checked_effects. Edges from the new revision can only point backward.
-        validate_review(payload, approval, {}, now=datetime.now(timezone.utc),
+        validate_review(payload, approval, {}, now=now(),
                         canonicalize=canonicalize, verify=verify_signer)
     except ValueError:
         raise ValueError("APPROVAL_MISMATCH") from None
@@ -349,6 +371,8 @@ def _record_commit(conn, ctx, proposal_id, proposal_digest, approval_id, approva
         "INSERT INTO canonical_outbox (namespace, canonical_rev, event_type, target, digest) VALUES (?, ?, ?, ?, ?)",
         (namespace, revision, "CANONICAL_COMMITTED", proposal_id, proposal_digest),
     )
+    conn.execute("UPDATE proposal SET state = 'COMMITTED' WHERE namespace = ? AND proposal_id = ?",
+                 (namespace, proposal_id))
     return StoredResult(request_digest, result)
 
 
@@ -356,7 +380,7 @@ def apply_commit(
     ctx: AuthorityContext, proposal_id: str, approval_id: str, approval_rev: int,
     key: str, request_digest: str, lease: Lease, *, guard: LeaseGuardPort,
     connect: Callable[[], sqlite3.Connection], verify: ApprovalVerifier,
-    canonicalize: Callable[[object], bytes],
+    canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
 ) -> StoredResult:
     """Apply the exact signed proposal under the scheduler guard and owner CAS."""
     _bind_owner_task(ctx, proposal_id, lease)
@@ -370,7 +394,7 @@ def apply_commit(
     if stored is not None:
         return stored
 
-    with ExitStack() as stack:
+    with _sqlite_errors(), ExitStack() as stack:
         try:
             stack.enter_context(guard.guard(lease))
         except ValueError as exc:
@@ -385,11 +409,13 @@ def apply_commit(
             stored = lookup_receipt(conn, ctx, _OPERATION, key, owner_digest)
             if stored is not None:
                 return stored
+            if proposal.state not in _COMMITTABLE_STATES:
+                raise ValueError("CONFLICT")
             if _head(conn, ctx.namespace) != proposal.base_rev:
                 raise ValueError("REBASE_REQUIRED")
             payload = _review_payload(ctx, proposal.read_set_json, proposal.ops_json)
             _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, proposal.digest,
-                                   proposal.policy_epoch, payload, verify, canonicalize)
+                                   proposal.policy_epoch, payload, verify, canonicalize, now)
             effects = _checked_effects(conn, ctx, payload, proposal.base_rev)
             return _record_commit(conn, ctx, proposal_id, proposal.digest, approval_id, approval_rev, key,
                                   owner_digest, proposal.base_rev + 1, proposal.scope, effects)
