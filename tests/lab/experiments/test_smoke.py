@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from uuid import uuid4
 
@@ -64,10 +65,17 @@ def read_sources(path, digest, repo, config, split, *, required_languages=()):
 def smoke_workspace(request):
     scratch = os.environ.get("COGNIA_Q4_TEST_SCRATCH")
     if not scratch:
-        return request.getfixturevalue("tmp_path")
-    directory = Path(scratch).resolve(strict=True) / f"q4-{uuid4().hex}"
+        yield request.getfixturevalue("tmp_path")
+        return
+    root = Path(scratch).resolve(strict=True)
+    directory = root / f"q4-{uuid4().hex}"
     directory.mkdir()
-    return directory
+    try:
+        yield directory
+    finally:
+        if directory.resolve() != directory:
+            raise RuntimeError("The smoke workspace moved outside its registered path.")
+        shutil.rmtree(directory)
 
 
 @pytest.fixture
@@ -92,7 +100,8 @@ def run(smoke_workspace, sources):
     evidence_root = smoke_workspace / "evidence"
     runner = ExperimentRunner(jobs, evidence_root)
 
-    def execute(key, task, profiles, evaluate, *, device="cpu", budget=30, asset_pins=None, dataset=None):
+    def execute(key, task, profiles, evaluate, *, device="cpu", budget=30, asset_pins=None,
+                dataset=None, **options):
         # Import at execution so each offline oracle reports its own red result.
         from cognia.lab.experiments.smoke import run_smoke
 
@@ -111,7 +120,7 @@ def run(smoke_workspace, sources):
         pins.update(asset_pins or {})
         receipt, manifest = run_smoke(
             jobs, runner, spec, pins, profiles, evaluate=evaluate,
-            idempotency_key=key, resources=ResourceRequest(),
+            idempotency_key=key, resources=ResourceRequest(), **options,
         )
         return receipt, manifest, runner.read_evidence(receipt.job_id), evidence_root
 
@@ -157,6 +166,18 @@ def test_ui10_baseline(run, lexical_profile, lexical):
     assert len(actual_cases) >= 1
 
 
+def test_ui10_smoke_reads_dataset_from_supplied_root(run, lexical_profile, lexical, sources, smoke_workspace):
+    sample, _, data, _ = sources
+    (smoke_workspace / "dataset.jsonl").write_bytes(data)
+    pins = {"dataset_path": "dataset.jsonl", "dataset_license": "CC0-1.0",
+            "dataset_revision": sample.repo.commit}
+
+    _, manifest, _, _ = run("custom-root", "retrieval", [lexical_profile], lexical,
+                            asset_pins=pins, data_root=smoke_workspace)
+
+    assert manifest["cases"] == list(sample.row_ids)
+
+
 def test_ui21_repeat(run, lexical_profile, lexical, sources):
     first, first_manifest, first_rows, _ = run("first", "retrieval", [lexical_profile], lexical)
     second, second_manifest, second_rows, _ = run("second", "retrieval", [lexical_profile], lexical)
@@ -165,6 +186,22 @@ def test_ui21_repeat(run, lexical_profile, lexical, sources):
         first.job_id != second.job_id, first_manifest, first_manifest["cases"],
         [row.case_id for row in first_rows], [row.case_id for row in second_rows],
     ) == (True, second_manifest, ordered_cases, ordered_cases, ordered_cases)
+
+
+def test_ui22_reads_only_canonical_manifest_bytes(run, lexical_profile, lexical, smoke_workspace):
+    from cognia.lab.experiments.manifest import manifest_bytes, read_manifest
+
+    _, manifest, _, _ = run("manifest", "retrieval", [lexical_profile], lexical)
+    frozen = manifest_bytes(manifest)
+    path = smoke_workspace / "smoke.json"
+    path.write_bytes(frozen)
+    loaded = read_manifest(path)
+    path.write_bytes(frozen + b"\n")
+
+    with pytest.raises(LabError) as error:
+        read_manifest(path)
+
+    assert (loaded, error.value.info.code) == (frozen, "BAD_REQUEST")
 
 
 def test_ui10_failures(run, lexical_profile, lexical, sources):

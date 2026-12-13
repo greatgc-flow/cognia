@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 
 from cognia.contracts.lab import ErrorInfo, LabError
 
@@ -40,6 +41,25 @@ def manifest_bytes(manifest: dict[str, object]) -> bytes:
 
 def manifest_digest(manifest: dict[str, object]) -> str:
     return hashlib.sha256(manifest_bytes(manifest)).hexdigest()
+
+
+def read_manifest(path: Path) -> bytes:
+    """Read a checked path and return its bytes only if the manifest is canonical."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise LabError(ErrorInfo(code="NOT_FOUND", stage="manifest", retryable=False,
+                                 message="The manifest was not found.")) from None
+    except OSError:
+        raise LabError(ErrorInfo(code="BAD_REQUEST", stage="manifest", retryable=False,
+                                 message="The manifest could not be read.")) from None
+    try:
+        if manifest_bytes(json.loads(raw)) == raw:
+            return raw
+    except (LabError, RecursionError, ValueError):
+        pass
+    raise LabError(ErrorInfo(code="BAD_REQUEST", stage="manifest", retryable=False,
+                             message="The manifest must be canonical JSON with the frozen fields."))
 
 
 def _invalid() -> LabError:

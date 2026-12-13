@@ -60,7 +60,9 @@ def _verify_file(root: Path, relative: str, expected: str, *, size: int | None =
         raise _error("INTEGRITY_FAILED", "A smoke input differs from its pinned digest.")
 
 
-def _verify_profiles(profiles: Sequence[_Profile], pins: Mapping[str, str]) -> list[dict[str, str]]:
+def _verify_profiles(
+    profiles: Sequence[_Profile], pins: Mapping[str, str], data_root: Path,
+) -> list[dict[str, str]]:
     manifest_profiles = []
     for _, profile, artifact in profiles:
         if not artifact.pinned or not artifact.files or any(item.sha256 is None for item in artifact.files):
@@ -68,7 +70,7 @@ def _verify_profiles(profiles: Sequence[_Profile], pins: Mapping[str, str]) -> l
         root = Path(artifact.local_dir)
         # InstalledArtifact supplies the server-side registered directory. Model artifacts
         # must also lie under the lab root, while the model-free fixture has its own directory.
-        if not root.is_absolute() or (profile.engine != "none" and not root.is_relative_to(LAB_DATA_ROOT.resolve())):
+        if not root.is_absolute() or (profile.engine != "none" and not root.is_relative_to(data_root)):
             raise _error("BAD_REQUEST", "The artifact directory is outside its registered root.")
         files = sorted(artifact.files, key=lambda item: item.path)
         if len({item.path for item in files}) != len(files):
@@ -93,13 +95,15 @@ def _verify_profiles(profiles: Sequence[_Profile], pins: Mapping[str, str]) -> l
     return manifest_profiles
 
 
-def _verify_dataset(spec: RunSpec, pins: Mapping[str, str], profiles: Sequence[_Profile]) -> None:
+def _verify_dataset(
+    spec: RunSpec, pins: Mapping[str, str], profiles: Sequence[_Profile], data_root: Path,
+) -> None:
     expected = _require_pin(pins, "dataset_sha256")
     if "dataset_path" in pins:
         _verify_license(pins, "dataset_license")
         if _require_pin(pins, "dataset_revision") != spec.dataset.repo.commit:
             raise _error("UNPINNED", "The dataset revision differs from its approved pin.")
-        _verify_file(LAB_DATA_ROOT.resolve(), _require_pin(pins, "dataset_path"), expected)
+        _verify_file(data_root, _require_pin(pins, "dataset_path"), expected)
     elif not (
         spec.dataset.repo.repo_id == "cognia/synthetic-cks"
         and all(profile.engine == "none" for _, profile, _ in profiles)
@@ -126,7 +130,7 @@ def run_smoke(
     jobs: JobStore, runner: ExperimentRunner, spec: RunSpec, pins: Mapping[str, str],
     profiles: Sequence[tuple[Engine, ModelProfile, InstalledArtifact]], *,
     evaluate: Callable[[Engine, LoadedModel, str, CancelToken], tuple[CaseResult, bytes | None]],
-    idempotency_key: str, resources: ResourceRequest,
+    idempotency_key: str, resources: ResourceRequest, data_root: Path = LAB_DATA_ROOT,
 ) -> tuple[JobReceipt, dict[str, object]]:
     """Verify local pins, execute one arm, and validate its committed case ledger."""
     if spec.network_policy != "offline" or resources.network:
@@ -144,8 +148,9 @@ def run_smoke(
 
     limits = _limits(spec, pins)
     device = _require_pin(pins, "device")
-    _verify_dataset(spec, pins, profiles)
-    assets = _verify_profiles(profiles, pins)
+    data_root = data_root.resolve()
+    _verify_dataset(spec, pins, profiles, data_root)
+    assets = _verify_profiles(profiles, pins, data_root)
     manifest: dict[str, object] = {
         "manifest_version": 1, "spec_digest": spec_digest, "pins_digest": pins_digest,
         "dataset": {"id": spec.dataset.repo.repo_id, "config": spec.dataset.config or "",
