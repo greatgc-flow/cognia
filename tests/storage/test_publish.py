@@ -1,0 +1,427 @@
+import json
+import os
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
+from threading import Lock
+
+import pytest
+
+from cognia.compiler.spans import PrimarySpan, SpanBatch
+from cognia.contracts.ports import AuthorityContext, Lease, NotFound, RefV1, StoredResult
+from cognia.domain.anchors import make_anchor
+from cognia.retrieval.lexical import LexicalIndex
+from cognia.runtime.leases import LeaseStore
+from cognia.storage import publish
+from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.registered_roots import RegisteredRoots
+
+
+CTX = AuthorityContext("owner", "fixture", ("lab",), None, "owner", 7)
+ROOT_ID = "synthetic-publish"
+NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)
+DEADLINE = NOW + timedelta(minutes=5)
+PARSER = sha256(b"fixture parser").hexdigest()
+
+
+class Interrupted(RuntimeError):
+    pass
+
+
+def interrupt() -> None:
+    raise Interrupted("injected publication interruption")
+
+
+@dataclass
+class Lab:
+    root: Path
+    leases: LeaseStore
+    epoch: int = CTX.policy_epoch
+    applied_checkpoint: int = 0
+    ledger_checkpoint: int = 0
+    before_guard_exit: Callable[[], None] | None = None
+    ledger_guard: Lock = field(default_factory=Lock)
+
+    def advance_ledger(self) -> None:
+        with self.ledger_guard:
+            self.ledger_checkpoint += 1
+
+    @contextmanager
+    def freeze_visibility(self) -> Iterator[None]:
+        with self.ledger_guard:
+            yield
+
+    def visible(self, ctx: AuthorityContext, refs: tuple[RefV1, ...]) -> tuple[RefV1, ...]:
+        # Synthetic A5 seam for a single intersecting ledger partition.
+        if ctx.policy_epoch != self.epoch or self.ledger_checkpoint != self.applied_checkpoint:
+            return ()
+        return refs
+
+    @contextmanager
+    def guard(self, lease: Lease) -> Iterator[None]:
+        with self.leases.guard(lease):
+            yield
+            if self.before_guard_exit is not None:
+                self.before_guard_exit()
+
+    def open(self):
+        return publish.Publisher(
+            registered_roots={(CTX.namespace, ROOT_ID): self.root},
+            root_id=ROOT_ID,
+            lease_guard=self,
+            current_epoch=lambda: self.epoch,
+            visible_refs=self.visible,
+            visibility_guard=self.freeze_visibility,
+            now=lambda: NOW,
+        )
+
+
+@pytest.fixture
+def lab(tmp_path: Path) -> Lab:
+    root = tmp_path / "registered"
+    root.mkdir()
+    marker = b"synthetic lab root\n"
+    (root / ".cognia-root").write_bytes(marker)
+    roots = RegisteredRoots({(CTX.namespace, ROOT_ID): root})
+    if roots.read(CTX, ROOT_ID, ".cognia-root", len(marker) + 1) != marker:
+        raise RuntimeError("Synthetic root marker could not be verified")
+    leases = LeaseStore(root / "leases.sqlite", lambda: NOW, lambda: 0.0, lambda _: False, lambda: 0.0)
+    return Lab(root, leases)
+
+
+def inputs(revision: int, *, poison: bool = False, source_id: str = "S1", pending: bool = False):
+    proposal = f"proposal-{source_id}-{revision}"
+    source: RefV1 = {"namespace": CTX.namespace, "kind": "source_version", "id": source_id, "revision": revision}
+    first = f"revision {revision}\n".encode()
+    raw = first + b"second unit\n"
+    if pending:
+        spans = [PrimarySpan(0, len(raw), sha256(raw).hexdigest(), "pending", None)]
+        unit_ids = {}
+    else:
+        spans = []
+        for start, end in ((0, len(first)), (len(first), len(raw))):
+            anchor = make_anchor(source, raw, start, end, PARSER)
+            spans.append(PrimarySpan(start, end, anchor["quote_hash"], "text", anchor))
+        unit_ids = {0: "first", len(first): "second"}
+    wiki = f"# Revision {revision}\n".encode()
+    dense = f"synthetic dense view {revision}\n".encode()
+    hashes = {"wiki.md": sha256(wiki).hexdigest(), "dense.bin": sha256(dense).hexdigest()}
+    digest = sha256(proposal.encode()).hexdigest()
+    lexical = json.dumps({"raw_hash": sha256(raw).hexdigest(), "parser_fp": PARSER,
+                          "units": sorted(unit_ids.items()), "spans": [
+                              [s.start_byte, s.end_byte, s.quote_hash, s.disposition, s.anchor] for s in spans
+                          ]}, sort_keys=True, separators=(",", ":"))
+    t3 = StoredResult(
+        sha256(f"apply {proposal}".encode()).hexdigest(),
+        {"status": "OK", "data": {"canonical_rev": revision, "receipt_ref": {
+            "namespace": CTX.namespace, "kind": "receipt", "id": f"receipt-{source_id}-{revision}", "revision": 1,
+        }, "publication": {"target": proposal, "proposal_digest": digest, "source": source.copy(),
+                           "hashes": {**hashes, "lexical": sha256(lexical.encode()).hexdigest()}}}},
+    )
+    event = publish.OutboxEvent(CTX.namespace, revision, "CANONICAL_COMMITTED", proposal, digest, t3)
+    evidence = publish.EvidenceReceipt(
+        batch=SpanBatch(source, PARSER, tuple(spans), {}),
+        raw=raw,
+        unit_ids=unit_ids,
+        files={"wiki.md": wiki, "dense.bin": dense},
+        hashes=hashes | ({"dense.bin": sha256(b"bad").hexdigest()} if poison else {}),
+    )
+    return event, evidence
+
+
+def seed_prior(publisher, lab: Lab) -> str:
+    event, evidence = inputs(1)
+    staged = publisher.stage(CTX, event, evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    publisher.publish(CTX, event, evidence, expected=None, lease=lease)
+    return staged.generation
+
+
+def test_mfx23_repair(lab: Lab) -> None:  # X18
+    publisher = lab.open()
+    event, evidence = inputs(1)
+    staged = publisher.stage(CTX, event, evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        lexical = LexicalIndex(db)
+        unrelated_ids = evidence.unit_ids | {0: "unrelated-only"}
+        lexical.stage("unrelated", evidence.batch, evidence.raw, unrelated_ids)
+        db.execute("""
+            DELETE FROM lexical_fts WHERE rowid IN (
+                SELECT row_id FROM lexical_units WHERE generation = ? AND unit_id = 'second'
+            )
+        """, (staged.generation,))
+
+    before = publisher.publish(CTX, event, evidence, expected=None, lease=lease)
+    pointer = publisher.current(CTX)
+    publisher.repair(CTX, event, evidence, only=before.missing)
+    after = publisher.publish(CTX, event, evidence, expected=None, lease=lease)
+    with closing(sqlite3.connect(staged.lexical_path)) as db:
+        unrelated_gaps = LexicalIndex(db).verify("unrelated", evidence.batch, evidence.unit_ids)
+
+    assert (before.missing, before.swapped, pointer, after.missing, after.swapped, unrelated_gaps) == (
+        {"second"}, False, None, set(), True, {"first"},
+    )
+
+
+def test_publish_orphan(lab: Lab) -> None:
+    publisher = lab.open()
+    event, evidence = inputs(1)
+    staged = publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        orphan_ids = evidence.unit_ids | {0: "orphan"}
+        LexicalIndex(db).stage(staged.generation, evidence.batch, evidence.raw, orphan_ids, only={"orphan"})
+
+    result = publisher.publish(CTX, event, evidence, expected=None, lease=lab.leases.claim(event.target, DEADLINE))
+
+    assert (result.missing, result.orphans, result.swapped, publisher.current(CTX)) == (
+        set(), {"orphan"}, False, None,
+    )
+
+
+def test_mfx38_crash(lab: Lab) -> None:  # AT27, X07
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    with pytest.raises(Interrupted):
+        publisher.stage(CTX, event, evidence, after_lexical_stage=interrupt)
+    partial = lab.open().current(CTX)
+    publisher.stage(CTX, event, evidence)
+    with pytest.raises(Interrupted):
+        publisher.publish(CTX, event, evidence, expected=prior, lease=lease, before_cas=interrupt)
+
+    assert (partial, lab.open().current(CTX)) == (prior, prior)
+
+
+def test_mfx38_retry(lab: Lab) -> None:  # AT27, X07
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    staged = publisher.stage(CTX, event, evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    with pytest.raises(Interrupted):
+        publisher.publish(CTX, event, evidence, expected=prior, lease=lease, before_cas=interrupt)
+
+    lab.leases = LeaseStore(lab.root / "leases.sqlite", lambda: NOW, lambda: 0.0, lambda _: False, lambda: 0.0)
+    lab.leases.recover()
+    retry_lease = lab.leases.claim(event.target, DEADLINE)
+    restarted = lab.open()
+    dense_path = staged.lexical_path.with_name("dense.bin")
+    dense_path.write_bytes(b"corrupted staged bytes")
+    corrupt = restarted.publish(CTX, event, evidence, expected=prior, lease=retry_lease)
+    after_corruption = restarted.current(CTX)
+    dense_path.write_bytes(evidence.files["dense.bin"])
+    guarded_pointers = []
+    lab.before_guard_exit = lambda: guarded_pointers.append(lab.open().current(CTX))
+    retried = restarted.publish(CTX, event, evidence, expected=prior, lease=retry_lease)
+    lab.before_guard_exit = None
+    replayed = lab.open().publish(CTX, event, evidence, expected=prior, lease=retry_lease)
+
+    assert (corrupt.swapped, after_corruption, retried.swapped, replayed.swapped, guarded_pointers,
+            lab.open().current(CTX)) == (False, prior, True, False, [staged.generation], staged.generation)
+
+
+def test_mfx38_fence(lab: Lab) -> None:  # X20
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    publisher.stage(CTX, event, evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    wrong_pointer = publisher.publish(CTX, event, evidence, expected="wrong-pointer", lease=lease)
+    wrong_fence = publisher.publish(CTX, event, evidence, expected=prior, lease=replace(lease, fence=0))
+    wrong_epoch = publisher.publish(CTX, event, evidence, expected=prior, lease=replace(lease, epoch=0))
+
+    def advance_policy() -> None:
+        lab.epoch += 1
+
+    stale_policy = publisher.publish(CTX, event, evidence, expected=prior, lease=lease, before_cas=advance_policy)
+
+    active = lab.open().current(replace(CTX, policy_epoch=lab.epoch))
+    assert (wrong_pointer.swapped, wrong_fence.swapped, wrong_epoch.swapped, stale_policy.swapped,
+            lab.epoch, active) == (False, False, False, False, CTX.policy_epoch + 1, prior)
+
+
+def test_publish_cancel(lab: Lab) -> None:
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    publisher.stage(CTX, event, evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    cancelled = []
+
+    def cancel_before_guard() -> None:
+        lab.leases.cancel(lease.task)
+        cancelled.append(lease.task)
+
+    result = publisher.publish(CTX, event, evidence, expected=prior, lease=lease, before_cas=cancel_before_guard)
+
+    assert (cancelled, result.swapped, lab.open().current(CTX)) == ([lease.task], False, prior)
+
+
+def test_publish_pin(lab: Lab) -> None:  # AT27, X20
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    staged = publisher.stage(CTX, event, evidence)
+    with publisher.pin(CTX, prior) as pin:
+        publisher.publish(CTX, event, evidence, expected=prior, lease=lab.leases.claim(event.target, DEADLINE))
+        active = lab.open().current(CTX)
+        old = publisher.read_pinned(CTX, pin, "wiki.md")
+        lab.advance_ledger()
+        blocked = publisher.read_pinned(CTX, pin, "wiki.md")
+
+    assert (active, old, blocked) == (staged.generation, b"# Revision 1\n", None)
+
+
+def test_publish_poison(lab: Lab) -> None:
+    publisher = lab.open()
+    poison, invalid = inputs(1, poison=True)
+    healthy, evidence = inputs(2)
+    poison_lease = lab.leases.claim(poison.target, DEADLINE)
+    healthy_lease = lab.leases.claim(healthy.target, DEADLINE)
+
+    results = publisher.process(CTX, [(poison, invalid, poison_lease), (healthy, evidence, healthy_lease)])
+    restarted = lab.open()
+    active = restarted.current(CTX)
+    with restarted.pin(CTX, active) as pin:
+        wiki = restarted.read_pinned(CTX, pin, "wiki.md")
+
+    assert ([result.swapped for result in results], restarted.quarantined(CTX), wiki) == (
+        [False, True], (poison.canonical_rev,), b"# Revision 2\n",
+    )
+
+
+def test_publish_migration_preserves_v4_state(lab: Lab) -> None:
+    with closing(sqlite3.connect(lab.root / "publication.sqlite", isolation_level=None)) as conn:
+        migrate(conn, MIGRATIONS[:4])
+        conn.execute("INSERT INTO namespace_policy VALUES (?, ?)", (CTX.namespace, CTX.policy_epoch))
+        before = conn.execute("SELECT version, digest FROM schema_migration ORDER BY version").fetchall()
+
+    publisher = lab.open()
+    event, evidence = inputs(1)
+    publisher.stage(CTX, event, evidence)
+    publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(lab.root / "publication.sqlite")) as conn:
+        after = conn.execute("SELECT version, digest FROM schema_migration ORDER BY version").fetchall()
+        policy = conn.execute("SELECT namespace, policy_epoch FROM namespace_policy").fetchall()
+        violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+
+    assert (after[:-1], after[-1][0], policy, violations) == (
+        before, 5, [(CTX.namespace, CTX.policy_epoch)], [],
+    )
+
+
+def test_publish_rejects_receipt_and_evidence_from_another_event(lab: Lab) -> None:
+    publisher = lab.open()
+    event, evidence = inputs(1)
+    other_event, other_evidence = inputs(1, source_id="S2")
+    publisher.stage(CTX, other_event, other_evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+    body = b"different but self-consistent projection"
+    changed_view = replace(evidence, files={**evidence.files, "wiki.md": body},
+                           hashes={**evidence.hashes, "wiki.md": sha256(body).hexdigest()})
+    rejected = []
+    for candidate, receipt in (
+        (event, other_evidence), (replace(event, receipt=other_event.receipt), other_evidence), (event, changed_view),
+    ):
+        try:
+            publisher.stage(CTX, candidate, receipt)
+            rejected.append(not publisher.publish(CTX, candidate, receipt, expected=None, lease=lease).swapped)
+        except ValueError:
+            rejected.append(True)
+    pointer = publisher.current(CTX)
+    publisher.stage(CTX, event, evidence)
+    valid = publisher.publish(CTX, event, evidence, expected=None, lease=lease)
+
+    assert (rejected, pointer, valid.swapped) == ([True, True, True], None, True)
+
+
+def test_publish_rechecks_a5_checkpoint_after_hook(lab: Lab) -> None:
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    publisher.stage(CTX, event, evidence)
+    lease = lab.leases.claim(event.target, DEADLINE)
+
+    result = publisher.publish(CTX, event, evidence, expected=prior, lease=lease, before_cas=lab.advance_ledger)
+
+    assert (lab.epoch, lab.ledger_checkpoint, result.swapped, publisher.current(CTX)) == (CTX.policy_epoch, 1, False, prior)
+
+
+def test_publish_stale_or_cancelled_lease_cannot_quarantine(lab: Lab) -> None:
+    publisher = lab.open()
+    event, valid = inputs(1)
+    _, invalid = inputs(1, poison=True)
+    fresh = lab.leases.claim(event.target, DEADLINE)
+    stale = replace(fresh, fence=fresh.fence - 1)
+    cancelled_event, cancelled_evidence = inputs(2, poison=True)
+    cancelled = lab.leases.claim(cancelled_event.target, DEADLINE)
+    lab.leases.cancel(cancelled.task)
+
+    publisher.process(CTX, [(event, invalid, stale), (cancelled_event, cancelled_evidence, cancelled)])
+    replay, = publisher.process(CTX, [(event, valid, fresh)])
+
+    assert (publisher.quarantined(CTX), replay.swapped, publisher.current(CTX)) == ((), True, replay.generation)
+
+
+def test_publish_empty_inventory_requires_lexical_schema(lab: Lab) -> None:
+    publisher = lab.open()
+    event, evidence = inputs(1, pending=True)
+    staged = publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        db.execute("DROP TABLE lexical_fts")
+        db.execute("DROP TABLE lexical_units")
+
+    result = publisher.publish(CTX, event, evidence, expected=None, lease=lab.leases.claim(event.target, DEADLINE))
+
+    assert (result.swapped, publisher.current(CTX)) == (False, None)
+
+
+def test_publish_write_refuses_replaced_directory(lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    publisher = lab.open()
+    event, evidence = inputs(1)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    probe = tmp_path / "junction-probe"
+    if os.name == "nt":
+        from _winapi import CreateJunction
+
+        def link(path: Path) -> None:
+            CreateJunction(str(outside), str(path))
+
+        unlink = Path.rmdir
+    else:
+        def link(path: Path) -> None:
+            path.symlink_to(outside, target_is_directory=True)
+
+        unlink = Path.unlink
+    try:
+        link(probe)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Directory links unavailable on this OS/account: {exc}")
+    unlink(probe)
+    original = publish._managed
+    replaced = []
+
+    def replace_after_check(path: Path, *, directory: bool = False) -> Path:
+        checked = original(path, directory=directory)
+        if directory and path.parent.name == "projections" and not replaced:
+            link(path)
+            replaced.append(path)
+        return checked
+
+    monkeypatch.setattr(publish, "_managed", replace_after_check)
+    try:
+        publisher.stage(CTX, event, evidence)
+    except NotFound:
+        pass
+    finally:
+        for path in replaced:
+            unlink(path)
+
+    assert (len(replaced), list(outside.iterdir())) == (1, [])
