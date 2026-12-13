@@ -59,7 +59,7 @@ def runtime_install_scratch(
     @contextmanager
     def staging_directory(*, prefix: str, dir: Path) -> Iterator[str]:
         parent = dir.resolve(strict=True)
-        parent.relative_to(tmp_path)
+        parent.relative_to(tmp_path.resolve())
         staging = parent / f"{prefix}{uuid4().hex[:8]}"
         staging.mkdir()
         try:
