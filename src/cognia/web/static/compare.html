@@ -30,7 +30,7 @@
       </div>
       <button id="preview" type="button" disabled>Preview dataset</button>
       <p id="preview-state" role="status"></p>
-      <pre id="preview-rows" aria-label="Preview rows" hidden></pre>
+      <pre id="preview-rows" role="region" aria-label="Preview rows" tabindex="0" hidden></pre>
     </section>
 
     <section aria-labelledby="mapping-heading">
@@ -65,7 +65,7 @@
       <fieldset id="advanced" class="fields" hidden disabled>
         <legend>Advanced settings</legend>
         <label for="seed">Seed
-          <input id="seed" type="number" step="1" value="7" required>
+          <input id="seed" type="number" min="0" max="2147483647" step="1" value="7" required>
         </label>
         <label for="prompt">Prompt version
           <input id="prompt" value="retrieval-v1" required>

@@ -1,9 +1,9 @@
 """Private comparison transport for an app with the D1 request guard."""
 
 from collections.abc import Callable
-from typing import Literal, TypeVar
+from typing import Annotated, Literal, TypeVar
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Path
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,12 +16,15 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_MappingName = Annotated[str, Field(min_length=1, max_length=128)]
+
+
 class _PreviewBody(_Body):
     repo: RepoRef
     config: str | None = Field(default=None, min_length=1, max_length=200)
     split: str = Field(min_length=1, max_length=200)
-    seed: int | None = None
-    field_map: dict[str, str] | None = None
+    seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    field_map: dict[_MappingName, _MappingName] | None = Field(default=None, max_length=64)
 
 
 class _StartBody(_Body):
@@ -78,14 +81,14 @@ def build_compare_router(
     def preview_run(body: _PreviewBody) -> JSONResponse:
         if body.repo.kind != "dataset" or (body.seed is None) != (body.field_map is None):
             raise _compare_error("preview", "BAD_REQUEST")
-        return _reply("preview", preview, body.model_dump(mode="json", exclude_unset=True))
+        return _reply("preview", preview, body.model_dump(mode="json"))
 
     @router.post("/start")
     def start_run(body: _StartBody) -> JSONResponse:
         return _reply("start", start, body.spec.model_dump(mode="json"))
 
     @router.get("/status/{id}")
-    def run_status(id: str) -> JSONResponse:
+    def run_status(id: Annotated[str, Path(min_length=1, max_length=200)]) -> JSONResponse:
         return _reply("status", status, id)
 
     @router.post("/cancel")

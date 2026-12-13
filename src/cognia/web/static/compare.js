@@ -5,6 +5,9 @@
   const api = "/api/compare";
   const defaultSettings = { seed: 7, prompt_version: "retrieval-v1", evaluator: "recall", max_output_tokens: 32 };
   const cancellable = new Set(["PLANNED", "QUEUED", "RUNNING"]);
+  const statusInterval = 1500;
+  const maxStatusInterval = 30000;
+  const maxStatusFailures = 5;
   const datasetFields = ["dataset", "revision", "config", "split"].map(byId);
   const form = byId("compare-form");
   const mapping = byId("mapping");
@@ -15,6 +18,9 @@
   let pending = false;
   let previewed = "";
   let statusError = "";
+  let statusFailures = 0;
+  let statusPending = false;
+  let statusStopped = false;
   let receipt;
   let jobId = new URLSearchParams(location.hash.slice(1)).get("run");
   let timer;
@@ -136,15 +142,15 @@
 
   function scheduleStatus() {
     clearTimeout(timer);
-    if (jobId) timer = setTimeout(refreshStatus, 1500);
+    if (!jobId || pending || statusPending || statusStopped) return;
+    const delay = Math.min(statusInterval * 2 ** Math.max(0, statusFailures - 1), maxStatusInterval);
+    timer = setTimeout(refreshStatus, delay);
   }
 
   async function refreshStatus() {
     const id = jobId;
-    if (!id || pending) {
-      scheduleStatus();
-      return;
-    }
+    if (!id || pending || statusPending || statusStopped) return;
+    statusPending = true;
     const previous = receipt;
     try {
       const next = await request(api + "/status/" + encodeURIComponent(id));
@@ -152,18 +158,26 @@
         showReceipt(next);
         if (error.textContent === statusError) error.textContent = "";
         statusError = "";
+        statusFailures = 0;
       }
     } catch (failure) {
       if (jobId === id && receipt === previous && !pending) {
-        error.textContent = statusError = failure.message;
+        statusError = failure.message;
         if (failure.status === 404) {
           jobId = null;
           receipt = undefined;
+          statusFailures = 0;
           byId("run-state").textContent = "";
           history.replaceState(null, "", location.pathname + location.search);
+        } else {
+          statusFailures += 1;
+          statusStopped = failure.status === 401 || failure.status === 403 || statusFailures >= maxStatusFailures;
+          if (statusStopped) statusError += " Status checks stopped. Reload to reconnect.";
         }
+        error.textContent = statusError;
       }
     } finally {
+      statusPending = false;
       renderControls();
       scheduleStatus();
     }

@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 
+import pytest
+
 from cognia.contracts.lab import RunSpec
 from cognia.web.app import STATIC_DIR
 from tests.web.conftest import Api, ORIGIN
@@ -39,6 +41,7 @@ class _CompareMarkup(HTMLParser):
         super().__init__()
         self.controls: list[_Control] = []
         self.labels: list[_Label] = []
+        self.preview_regions: list[tuple[str, str | None, str | None, bool]] = []
         self._label: _Label | None = None
         self._button: _Control | None = None
         self._value_container: str | None = None
@@ -47,6 +50,10 @@ class _CompareMarkup(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
+        if attributes.get("id") == "preview-rows":
+            self.preview_regions.append(
+                (tag, attributes.get("role"), attributes.get("tabindex"), bool(attributes.get("aria-label")))
+            )
         if tag == "label":
             self._label = _Label(attributes.get("for"))
             self.labels.append(self._label)
@@ -87,12 +94,14 @@ class _CompareMarkup(HTMLParser):
 
 @dataclass
 class _Runs:
+    previews: list[dict] = field(default_factory=list)
     starts: list[str] = field(default_factory=list)
     reads: list[str] = field(default_factory=list)
     cancels: list[str] = field(default_factory=list)
     receipts: dict[str, dict] = field(default_factory=dict)
 
     def preview(self, body: dict) -> dict:
+        self.previews.append(body)
         return {"columns": ["query"], "rows": [{"query": "one"}]}
 
     def start(self, spec: dict) -> dict:
@@ -110,9 +119,9 @@ class _Runs:
         return self.receipts[job_id].copy()
 
     def cancel(self, job_id: str) -> dict:
+        self.cancels.append(job_id)
         if job_id not in self.receipts:
             raise ValueError("NOT_FOUND")
-        self.cancels.append(job_id)
         receipt = self.receipts[job_id]
         receipt.update(state="CANCEL_REQUESTED", seq=receipt["seq"] + 1)
         return receipt.copy()
@@ -151,6 +160,18 @@ def _start_body() -> dict:
     return {"mode": "basic", "spec": _sample_spec()}
 
 
+def _preview_body() -> dict:
+    return {"repo": {"kind": "dataset", "repo_id": "org/data"}, "split": "test"}
+
+
+def _mutation_body(route: str) -> dict:
+    return {
+        "preview": _preview_body(),
+        "start": _start_body(),
+        "cancel": {"job_id": "run-1"},
+    }[route]
+
+
 def test_ui09_keyboard_static() -> None:
     markup = _CompareMarkup(_COMPARE_HTML)
     ordered = [
@@ -166,21 +187,28 @@ def test_ui09_labels() -> None:
     assert (bool(markup.controls), markup.unlabeled_controls()) == (True, [])
 
 
+def test_ui09_keyboard_preview_region() -> None:
+    assert _CompareMarkup(_COMPARE_HTML).preview_regions == [("pre", "region", "0", True)]
+
+
 def test_ui13_sinks() -> None:
     assert _HTML_SINK.findall(_COMPARE_JS.read_text(encoding="utf-8")) == []
 
 
-def test_ui13_csrf(api: Api) -> None:
+@pytest.mark.parametrize("route", ["preview", "start", "cancel"])
+def test_ui13_csrf(api: Api, route: str) -> None:
     runs = _mount_compare(api)
-    missing = api.client.post(f"{_PREFIX}/start", json=_start_body(), headers={"Origin": ORIGIN})
+    path = f"{_PREFIX}/{route}"
+    body = _mutation_body(route)
+    missing = api.client.post(path, json=body, headers={"Origin": ORIGIN})
     invalid = api.client.post(
-        f"{_PREFIX}/start", json=_start_body(), headers={**api.h, "X-CSRF-Token": "invalid"},
+        path, json=body, headers={**api.h, "X-CSRF-Token": "invalid"},
     )
     assert (
         (missing.status_code, missing.json().get("error", {}).get("code")),
         (invalid.status_code, invalid.json().get("error", {}).get("code")),
-        len(runs.starts),
-    ) == ((403, "CSRF"), (403, "CSRF"), 0)
+        (runs.previews, runs.starts, runs.cancels),
+    ) == ((403, "CSRF"), (403, "CSRF"), ([], [], []))
 
 
 def test_ui09_modes(api: Api) -> None:
@@ -235,5 +263,90 @@ def test_ui09_shape(api: Api) -> None:
     runs = _mount_compare(api)
     response = api.post(f"{_PREFIX}/start", {"mode": "basic", "spec": []})
     assert (response.status_code, response.json().get("error", {}).get("code"), runs.starts) == (
+        400, "BAD_REQUEST", [],
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"repo": {"kind": "model", "repo_id": "org/data"}}, id="model-repo"),
+        pytest.param({"seed": 0}, id="seed-only"),
+        pytest.param({"field_map": {"query": "text"}}, id="field-map-only"),
+    ],
+)
+def test_ui09_preview_bad_request(api: Api, fields: dict) -> None:
+    runs = _mount_compare(api)
+    response = api.post(f"{_PREFIX}/preview", {**_preview_body(), **fields})
+    assert (response.status_code, response.json().get("error", {}).get("code"), runs.previews) == (
+        400, "BAD_REQUEST", [],
+    )
+
+
+@pytest.mark.parametrize("route", ["preview", "start", "cancel"])
+def test_ui09_extra_field_rejected(api: Api, route: str) -> None:
+    runs = _mount_compare(api)
+    response = api.post(f"{_PREFIX}/{route}", {**_mutation_body(route), "unexpected": True})
+    assert (
+        response.status_code, response.json().get("error", {}).get("code"), runs.previews, runs.starts, runs.cancels,
+    ) == (400, "BAD_REQUEST", [], [], [])
+
+
+def test_ui09_preview_callback_defaults(api: Api) -> None:
+    runs = _mount_compare(api)
+    expected = {
+        "repo": {"kind": "dataset", "repo_id": "org/data", "revision": "main"},
+        "split": "test",
+        "config": None,
+        "seed": None,
+        "field_map": None,
+    }
+    responses = [api.post(f"{_PREFIX}/preview", body) for body in (_preview_body(), expected)]
+    assert ([response.status_code for response in responses], runs.previews) == ([200, 200], [expected, expected])
+
+
+@pytest.mark.parametrize(
+    ("seed", "field_map"),
+    [
+        pytest.param(-1, {"query": "text"}, id="negative-seed"),
+        pytest.param(2**31, {"query": "text"}, id="oversized-seed"),
+        pytest.param(0, {str(index): "text" for index in range(65)}, id="too-many-mappings"),
+        pytest.param(0, {"": "text"}, id="empty-key"),
+        pytest.param(0, {"k" * 129: "text"}, id="long-key"),
+        pytest.param(0, {"query": ""}, id="empty-value"),
+        pytest.param(0, {"query": "v" * 129}, id="long-value"),
+    ],
+)
+def test_ui09_preview_bounds_rejected(api: Api, seed: int, field_map: dict[str, str]) -> None:
+    runs = _mount_compare(api)
+    response = api.post(f"{_PREFIX}/preview", {**_preview_body(), "seed": seed, "field_map": field_map})
+    assert (response.status_code, response.json().get("error", {}).get("code"), runs.previews) == (
+        400, "BAD_REQUEST", [],
+    )
+
+
+@pytest.mark.parametrize("seed", [0, 2**31 - 1])
+def test_ui09_preview_bounds_accepted(api: Api, seed: int) -> None:
+    runs = _mount_compare(api)
+    field_map = {"q": "v", **{f"{index:03}" + "k" * 125: "v" * 128 for index in range(63)}}
+    response = api.post(f"{_PREFIX}/preview", {**_preview_body(), "seed": seed, "field_map": field_map})
+    assert (response.status_code, [(body["seed"], body["field_map"]) for body in runs.previews]) == (
+        200, [(seed, field_map)],
+    )
+
+
+@pytest.mark.parametrize("job_id", ["r", "r" * 200], ids=["minimum-id", "maximum-id"])
+def test_ui13_reconnect_not_found(api: Api, job_id: str) -> None:
+    runs = _mount_compare(api)
+    response = api.get(f"{_PREFIX}/status/{job_id}")
+    assert (response.status_code, response.json().get("error", {}).get("code"), runs.reads) == (
+        404, "NOT_FOUND", [job_id],
+    )
+
+
+def test_ui13_reconnect_status_id_too_long(api: Api) -> None:
+    runs = _mount_compare(api)
+    response = api.get(f"{_PREFIX}/status/{'r' * 201}")
+    assert (response.status_code, response.json().get("error", {}).get("code"), runs.reads) == (
         400, "BAD_REQUEST", [],
     )
