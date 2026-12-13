@@ -2,8 +2,8 @@
 
 ## Now
 
-Wave 1 and wave 2 merged (Q2, D2, B5 R=2 fable + ag, A3 R=2 fable + fable delta + ag; dev 02f5659, full 1063 passed / 3 skipped, pushed). A3 caller obligations deferred to T3/A4: verify author_id equals the authenticated submitter; compare policy_epoch with the current epoch (documented in `validate_review`).
-Now wave 3 (cx, worktrees off dev 9e283e2): Q3 `lane/q3-runner`, D3 `lane/d3-reports`, A2b `lane/a2b-authority` (R=2), B6 `lane/b6-dispatch` (R=2). Phase 1 done, lead red matches (5/5/8/10 failed: module missing). Next: `_pkg/tools/w3_p2.sh <suffix> "<red summary>"` (cx now runs green itself) after the peerhub 0.43.1 upgrade (owner asked 2026-12-13; blocked only by other sessions' asks, re-check `peerhub update --plan`). Then lead verifies green + commit -> `rev_brief.sh` + review (R=2: two) -> merge `--no-ff` -> full suite -> push. Future block drafts: omit AGENTS.md/HANDOFF.md from "Read first" (AGENTS.md is auto-loaded; HANDOFF is lead-only).
+Waves 1-2 merged; wave 3: Q3, D3 merged (ag approve); dev full 1074 passed / 2 skipped, pushed. Status + KST schedule: `_pkg/plan/STATUS_SCHEDULE_20261213.md` (cx, derived from PLAN_DETAILED). A3 caller obligations deferred to T3/A4 (author_id == authenticated submitter; policy_epoch == current).
+Now (all in background, outputs in `_pkg/briefs/`): (1) A2b, B6 (R=2): ag approve, fable changes -> cx fixed (green 15 / 23, committed on lanes) -> fable delta `rev-<lane>-delta.fable.out.md` -> merge, full suite, push. (2) Wave 4: Q4 `lane/q4-baseline`, D4 `lane/d4-lab-cli` phase 1 (`w4-<suffix>.p1.out.md`; manifest format frozen in the blocks) -> red -> `_pkg/tools/w4_p2.sh` -> green -> ag review -> merge. A4: cx design pass `a4-design.out.md` -> lead appends decision to `w4-A4.block.txt` -> dispatch after A2b merge. F1 after B6 merge. Peers run red/green themselves (pytest tmp_path denied in cx sandbox: scratch fixture workaround). Lead: delegate only, minimal tokens.
 
 ## State (max 5 lines)
 
