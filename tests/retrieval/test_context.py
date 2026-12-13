@@ -1,0 +1,215 @@
+"""F4 consumer oracles using F3 catalog pins and test-local adapters."""
+
+from dataclasses import dataclass, field
+
+from cognia.retrieval import catalog, context
+
+
+_PRIOR = "generation-1"
+_CANDIDATE = "generation-2"
+_OWNERS = (("P1", frozenset({"leaf-1"})), ("P2", frozenset({"leaf-2"})))
+_REQUIRED = (("P1", "fts"), ("P2", "fts"))
+
+
+@dataclass(frozen=True)
+class _Policy:
+    epoch: int
+    allowed: frozenset[str]
+
+    def allows(self, ref: str) -> bool:
+        return ref in self.allowed
+
+
+_LEAF_POLICY = _Policy(1, frozenset({"leaf-1", "leaf-2"}))
+
+
+@dataclass
+class _Shard:
+    groups: dict = field(default_factory=dict)
+    unavailable: frozenset[str] = frozenset()
+    visits: list[tuple[str, str, str]] = field(default_factory=list)
+
+    def fetch(self, generation: str, partition: str, leaf: str) -> tuple:
+        self.visits.append((generation, partition, leaf))
+        if partition in self.unavailable:
+            raise TimeoutError(partition)
+        return self.groups.get((generation, partition, leaf), ())
+
+
+@dataclass
+class _Lineage:
+    edges: dict
+    visits: list[str] = field(default_factory=list)
+
+    def neighbors(self, ref: str) -> tuple:
+        self.visits.append(ref)
+        return self.edges.get(ref, ())
+
+
+def _reader(
+    shard=None, *, generation=_PRIOR, owners=_OWNERS, required=_REQUIRED,
+    received=None, lineage=None,
+):
+    if received is None:
+        received = required
+    pin = catalog.verify_generation(
+        generation, owners, required,
+        tuple((generation, partition, placement) for partition, placement in received),
+    )
+    if shard is None:
+        shard = _Shard()
+    if lineage is None:
+        lineage = _Lineage({})
+    return context.ContextReader(
+        pin=pin,
+        required=required,
+        fetch=shard.fetch,
+        neighbors=lineage.neighbors,
+    )
+
+
+def _build(reader, *, strict=False, max_tokens=100):
+    return reader.build(
+        seed_leaves=("leaf-1",), policy=_LEAF_POLICY, strict=strict,
+        max_leaves=2, max_tokens=max_tokens,
+    )
+
+
+def test_mfx18_group():
+    group = {
+        "id": "deployment",
+        "members": (("rule", 40), ("exception", 30)),
+    }
+    shard = _Shard(groups={(_PRIOR, "P1", "leaf-1"): (group,)})
+
+    result = _build(_reader(shard), strict=True, max_tokens=50)
+
+    assert (result.groups, result.used_tokens, result.omitted_group_ids) == (
+        (), 0, ("deployment",),
+    )
+
+
+def test_mfx20_partial():
+    shard = _Shard(unavailable=frozenset({"P2"}))
+    reader = _reader(shard)
+
+    result = reader.build(
+        seed_leaves=("leaf-1", "leaf-2"), policy=_LEAF_POLICY, strict=False,
+        max_leaves=2, max_tokens=100,
+    )
+
+    assert (result.status, result.gaps) == ("PARTIAL", (("P2", None),))
+
+
+def test_mfx20_strict():
+    shard = _Shard(unavailable=frozenset({"P2"}))
+
+    result = _build(_reader(shard), strict=True)
+
+    assert (result.status, result.error_code) == ("FAILED", "INCOMPLETE_COVERAGE")
+
+
+def test_x22_route():
+    owners = (*_OWNERS, ("P3", frozenset({"restricted-leaf"})))
+    required = (*_REQUIRED, ("P3", "fts"))
+    shard = _Shard()
+    reader = _reader(shard, owners=owners, required=required)
+
+    _build(reader, strict=True)
+
+    assert sorted(shard.visits) == [(_PRIOR, "P1", "leaf-1"), (_PRIOR, "P2", "leaf-2")]
+
+
+def test_x23_cycle():
+    refs = tuple(f"node-{index:03}" for index in range(201))
+    edges = tuple({"ref": ref} for ref in refs)
+    lineage = _Lineage({"root": edges, refs[0]: (edges[0], edges[1])})
+    reader = _reader(lineage=lineage)
+    policy = _Policy(1, frozenset(("root", *refs)))
+
+    page = reader.trace("root", policy=policy, max_nodes=200)
+    first_page_visits = tuple(ref for ref in lineage.visits if ref != "root")
+    cursor = page["next_cursor"]
+    resumed = reader.trace("root", policy=policy, max_nodes=200, cursor=cursor)
+
+    assert (
+        len(first_page_visits) <= 200, 0 < len(page["refs"]) <= 200, bool(cursor),
+        sorted(page["refs"] + resumed["refs"]), resumed["next_cursor"],
+    ) == (True, True, True, sorted(refs), None)
+
+
+def test_mfx16_trace():
+    public = {"ref": "public-source", "text": "visible", "score": 1, "anchor": "public-anchor"}
+    restricted = {
+        "ref": "restricted-source", "text": "restricted-text",
+        "score": 73, "anchor": "restricted-anchor",
+    }
+    reader = _reader(lineage=_Lineage({"root": (public, restricted)}))
+    allowed = _Policy(3, frozenset({"root", "public-source", "restricted-source"}))
+    denied = _Policy(4, frozenset({"root", "public-source"}))
+
+    visible = reader.trace("root", policy=allowed, max_nodes=10)
+    filtered = reader.trace("root", policy=denied, max_nodes=10)
+    control = _reader(lineage=_Lineage({"root": (public,)})).trace(
+        "root", policy=denied, max_nodes=10,
+    )
+
+    assert (set(visible["refs"]), filtered, filtered["refs"]) == (
+        {"public-source", "restricted-source"}, control, ("public-source",),
+    )
+
+
+def test_context_catalog_lookup():
+    shard = _Shard()
+    reader = _reader(shard)
+
+    owner = reader.lookup("leaf-2")
+
+    assert (owner, shard.visits) == ("P2", [])
+
+
+def test_context_catalog_pin():
+    prior_group = {"id": "prior-rule", "members": (("prior-rule", 15),)}
+    candidate_group = {"id": "candidate-rule", "members": (("candidate-rule", 15),)}
+    shard = _Shard(groups={
+        (_PRIOR, "P1", "leaf-1"): (prior_group,),
+        (_CANDIDATE, "P2", "leaf-1"): (candidate_group,),
+    })
+    prior = _reader(shard)
+    before = _build(prior, strict=True)
+    candidate = _reader(shard, generation=_CANDIDATE, owners=(
+        ("P1", frozenset({"leaf-2"})), ("P2", frozenset({"leaf-1"})),
+    ))
+    changed = _build(candidate, strict=True)
+    after = _build(prior, strict=True)
+
+    assert (
+        (before.generation, before.groups),
+        (prior.lookup("leaf-1"), after.generation, after.groups),
+        (candidate.lookup("leaf-1"), changed.generation, changed.groups),
+    ) == (
+        (_PRIOR, (prior_group,)),
+        ("P1", _PRIOR, (prior_group,)),
+        ("P2", _CANDIDATE, (candidate_group,)),
+    )
+
+
+def test_context_gap_shape():
+    reader = _reader(received=(("P1", "fts"),))
+
+    result = _build(reader, strict=True)
+
+    # F3 uses None for a whole-partition gap when no receipt exists.
+    assert result.gaps == (("P2", None),)
+
+
+def test_context_empty_requirements():
+    owners = (*_OWNERS, ("P-empty", frozenset({"empty-leaf"})))
+    reader = _reader(owners=owners)
+    policy = _Policy(1, _LEAF_POLICY.allowed | {"empty-leaf"})
+
+    result = reader.build(
+        seed_leaves=("leaf-1",), policy=policy, strict=True, max_leaves=3, max_tokens=100,
+    )
+
+    assert result.gaps == ()
