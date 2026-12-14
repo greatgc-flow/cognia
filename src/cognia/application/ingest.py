@@ -12,7 +12,8 @@ from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
-from cognia.compiler.spans import parse_spans
+from cognia.compiler.spans import SpanBatch, parse_spans
+from cognia.contracts.lab import ResourceRequest
 from cognia.contracts.ports import (
     ApprovalVerifier,
     AuthorityContext,
@@ -27,6 +28,7 @@ from cognia.contracts.ports import (
     StoredResult,
     TaskSpec,
 )
+from cognia.runtime.dispatch import Dispatcher
 from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, validate_task_identity
 from cognia.runtime.leases import LeaseStore
 from cognia.runtime.workflow import compile_plan
@@ -229,6 +231,30 @@ class EvidenceWorkflow:
             connect=connect, verify=verify, canonicalize=canonicalize, now=now,
         )
 
+    def prepare_capture(
+        self, ctx: AuthorityContext, source: RefV1, *, store: SQLiteCaptureStore,
+        parser_fp: str, parse: Callable[[bytes], Sequence[tuple[int, int]]],
+        render: Callable[[SpanBatch, Sequence[bytes]], tuple[Mapping[int, str], Mapping[str, bytes]]],
+        dispatcher: Dispatcher, receipt_root: Path,
+    ) -> EvidenceReceipt:
+        """Use the dispatcher's evidence registration for task identity and receipt lookup."""
+        registration = dispatcher.registration("evidence")
+        batch, raw = _parse_capture(ctx, source, store, parser_fp, parse)
+        inputs = {i: raw[s.start_byte:s.end_byte] for i, s in enumerate(batch.primary)}
+        hashes = [span.quote_hash for span in batch.primary]
+        digest = sha256(repr((parser_fp, registration, hashes)).encode()).hexdigest()
+        identity = ExecutionIdentity(ctx.namespace, "evidence", source["id"], source["revision"], digest)
+        task = bind_task(identity, "evidence", required_batches=len(inputs))
+
+        # These inputs are captured spans, not outputs of parent tasks in a workflow graph.
+        dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
+        group = receipt_root / sha256(task.id.encode()).hexdigest()
+        if not (group / "complete").is_file():
+            dispatcher.dispatch_next()
+        pieces = _joined_outputs(group, task, registration, hashes)
+        unit_ids, views = render(batch, pieces)
+        return _receipt(batch, raw, unit_ids, views)
+
     def publish_capture(
         self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, publisher: Publisher,
         parser_fp: str, parse: Callable[[bytes], Sequence[tuple[int, int]]],
@@ -304,13 +330,43 @@ def publish_captured_evidence(
     return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
 
 
+def _joined_outputs(
+    group: Path, task: TaskSpec, registration: tuple[HandlerSpec, int, tuple[str, ...]], hashes: Sequence[str],
+) -> list[bytes]:
+    """Match Dispatcher's identity-bound receipt format and restore parser order on replay."""
+    keys = [
+        (i, sha256(repr((task.id, task.handler, registration, i, digest)).encode()).hexdigest())
+        for i, digest in enumerate(hashes)
+    ]
+    fingerprint = sha256(repr((task.id, task.required_batches, keys)).encode()).hexdigest().encode()
+    try:
+        if (group / "complete").read_bytes() != fingerprint:
+            raise ValueError("INVALID_JOIN")
+        return [(group / f"{key}.batch").read_bytes() for _, key in keys]
+    except FileNotFoundError:
+        raise BlockingIOError("Evidence batches incomplete") from None
+
+
 def _prepare_evidence(
     ctx: AuthorityContext, source: RefV1, store: SQLiteCaptureStore, parser_fp: str,
     parse: Callable[[bytes], Sequence[tuple[int, int]]], unit_ids: Mapping[int, str], views: Mapping[str, bytes],
 ) -> EvidenceReceipt:
+    batch, raw = _parse_capture(ctx, source, store, parser_fp, parse)
+    return _receipt(batch, raw, unit_ids, views)
+
+
+def _parse_capture(
+    ctx: AuthorityContext, source: RefV1, store: SQLiteCaptureStore, parser_fp: str,
+    parse: Callable[[bytes], Sequence[tuple[int, int]]],
+) -> tuple[SpanBatch, bytes]:
     batch = parse_spans(ctx, source, authority=store, raw_store=store, parser_fp=parser_fp, parse=parse)
     version = store.resolve_source(ctx, batch.source)
-    raw = store.get(ctx, version.raw_ref, None)
+    return batch, store.get(ctx, version.raw_ref, None)
+
+
+def _receipt(
+    batch: SpanBatch, raw: bytes, unit_ids: Mapping[int, str], views: Mapping[str, bytes],
+) -> EvidenceReceipt:
     files = dict(views)
     hashes = {name: sha256(body).hexdigest() for name, body in files.items()}
     return EvidenceReceipt(batch, raw, dict(unit_ids), files, hashes)
