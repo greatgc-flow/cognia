@@ -5,7 +5,7 @@ import os
 import sqlite3
 import subprocess
 from argparse import ArgumentParser
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -20,7 +20,7 @@ from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
 from cognia.domain.anchors import trace_anchor
 from cognia.storage import namespace as namespace_storage
-from cognia.storage.capture import SQLiteCaptureStore
+from cognia.storage.capture import SQLiteCaptureStore, _SCHEMA
 from cognia.storage.publish import Publisher
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
@@ -182,6 +182,69 @@ def failed_read(response, *allowed_codes):
     ), result
     assert result["error"]["code"] in allowed_codes
     return result
+
+
+@pytest.mark.parametrize(("denied_kind", "replay"), [
+    ("source_version", False), ("receipt", False), ("source_version", True),
+], ids=["source", "receipt", "historical-replay"])
+def test_e2_denied_source_ingest_leaves_capture_state_unchanged(monkeypatch, capsys, denied_kind, replay):
+    service = ServiceConfiguration(WORKTREE)
+    service.registered_roots = {(service.identity.namespace, ROOT_ID): WORKTREE}
+    service.policy = Mock(spec=ServicePolicy)
+    service.policy.authorize.side_effect = lambda actor, action, ref, epoch: (
+        (actor, action, epoch) == (ACTOR, "capture", EPOCH) and (ref is None or ref["kind"] != denied_kind)
+    )
+    monkeypatch.setattr(evidence, "load_local_config", service.load)
+    monkeypatch.setattr(evidence, "open_namespace", lambda *args, **kwargs: nullcontext())
+    # Exercise the real ingest and SQLite capture transactions without NTFS qualification.
+    monkeypatch.setattr(evidence.ingest, "_check_component", Mock())
+    monkeypatch.setattr(evidence.ingest, "_check_source", Mock())
+    reader = Mock()
+    raw_reads = iter((RAW, REPAIR_RAW, RAW) if replay else (RAW,))
+    reader.read.side_effect = lambda ctx, root_id, path, limit: (
+        b"synthetic E2 import root\n" if path == ".cognia-root" else next(raw_reads)
+    )
+    monkeypatch.setattr(evidence.ingest, "RegisteredRoots", Mock(return_value=reader))
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+        # In-memory SQLite cannot use WAL. Install the same schema on this connection.
+        db.execute("PRAGMA foreign_keys=ON")
+        db.executescript(_SCHEMA)
+        store = SQLiteCaptureStore(lambda: nullcontext(db))
+        monkeypatch.setattr(evidence.ingest, "qualified_capture_store", lambda path: nullcontext(store))
+
+        def counts():
+            return tuple(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in (
+                "raw_object", "source", "source_version", "capture_receipt", "outbox",
+            ))
+
+        replay_source = None
+        if replay:
+            for key in ("denied-source", "new-revision"):
+                stored = evidence.ingest.capture_registered_file(
+                    service.identity, registered_roots=service.registered_roots, root_id=ROOT_ID,
+                    relative_path="review-notes.txt", idempotency_key=key,
+                )
+                if replay_source is None:
+                    replay_source = stored.result["data"]["source_ref"]
+                else:
+                    assert stored.result["data"]["source_ref"]["revision"] == 2
+
+        before = counts()
+        statements = []
+        db.set_trace_callback(statements.append)
+        code = main(service.argv(ingest_args("review-notes.txt", "denied-source")))
+        assert counts() == before == ((2, 1, 2, 2, 2) if replay else (0, 0, 0, 0, 0))
+        output = capsys.readouterr()
+        assert output.err == ""
+        result = json.loads(output.out)
+        cks.validate("envelope.result", result)
+        failed_read((code, result), "DENIED")
+        actor, action, denied, epoch = service.policy.authorize.call_args.args
+        assert (actor, action, denied["kind"], epoch) == (ACTOR, "capture", denied_kind, EPOCH)
+        if replay:
+            assert denied == replay_source
+        assert not any(statement.startswith("INSERT INTO raw_object") for statement in statements)
 
 
 def restarted_kb(config, command):

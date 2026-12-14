@@ -5,6 +5,7 @@ import os
 import sqlite3
 import stat
 from collections.abc import Callable, Mapping, Sequence, Set
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -91,8 +92,9 @@ def capture_registered_file(
     root_id: str,
     relative_path: str,
     idempotency_key: str,
+    authorize: Callable[[RefV1], None] | None = None,
 ) -> StoredResult:
-    """Bind a registered path capture key to the bytes read for this attempt."""
+    """Bind a capture key to the bytes read, authorizing planned refs when required."""
     root_key = (ctx.namespace, root_id)
     configured = registered_roots.get(root_key)
     if configured is None or not ctx.actor_ref or not ctx.effective_scope_ids:
@@ -127,25 +129,33 @@ def capture_registered_file(
 
     scope = (ctx.actor_ref, ctx.namespace, "capture")
     try:
-        with (
-            qualified_capture_store(root / _CAPTURE_DB) as store,
-            store.stage_capture(ctx, raw_hash, BytesIO(raw), len(raw)) as raw_ref,
-            store.unit_of_work(ctx) as unit,
-        ):
+        with qualified_capture_store(root / _CAPTURE_DB) as store, ExitStack() as stack:
+            if authorize is None:
+                # Existing callers retain the durable staging behavior on write failure.
+                stack.enter_context(store.stage_capture(ctx, raw_hash, BytesIO(raw), len(raw)))
+            unit = stack.enter_context(store.unit_of_work(ctx))
             stored = unit.lookup_idempotency(scope, idempotency_key)
             if stored is not None:
                 if stored.request_digest != digest:
                     raise IdempotencyConflict
+                if authorize is not None:
+                    authorize(stored.result["data"]["source_ref"].copy())
+                    authorize(stored.result["data"]["capture_receipt_ref"].copy())
                 return stored
 
-            source, created = unit.record_capture(origin, raw_ref)
+            plan = unit.plan_capture(origin, raw_hash)
+            source = plan.source_ref
             receipt = RefV1(namespace=ctx.namespace, kind="receipt", id=uuid4().hex, revision=1)
+            if authorize is not None:
+                authorize(source.copy())
+                authorize(receipt.copy())
+            unit.persist_capture(plan, raw=raw if authorize is not None else None)
             job_id = f"capture-{source['id']}-{source['revision']}"
             result = {"status": "OK", "data": {
                 "source_ref": source, "capture_receipt_ref": receipt, "job_id": job_id,
             }}
             unit.record_idempotency(scope, idempotency_key, digest, result)
-            if created:
+            if plan.new_revision:
                 unit.append_outbox(CaptureEvent(job_id, source))
             unit.commit()
     except IdempotencyConflict:

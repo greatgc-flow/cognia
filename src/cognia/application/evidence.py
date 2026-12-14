@@ -15,7 +15,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Protocol
 
-from cognia.application import ingest
+from cognia.application import evidence_config, ingest
 from cognia.application.dispatch import Dispatcher
 from cognia.application.facade import Facade
 from cognia.application.guard import Policy
@@ -60,13 +60,13 @@ class LocalConfig(Protocol):
 
 
 def load_local_config(data_root: Path) -> LocalConfig | None:
-    """Service host hook. A bare CLI invocation has no local authority."""
-    return None
+    """Resolve service-provisioned evidence configuration for the selected root."""
+    return evidence_config.load(data_root)
 
 
 def open_evidence(data_root: Path) -> LocalEvidence | None:
     config = load_local_config(data_root)
-    if config is None or config.service_root != data_root:
+    if config is None or config.service_root != data_root.resolve():
         return None
     return LocalEvidence(config)
 
@@ -201,18 +201,22 @@ class LocalEvidence:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         deadline = datetime.fromisoformat(context["deadline_at"])
         root = self._root()
+
+        def authorize(ref: RefV1) -> None:
+            if not self._allowed(ctx, "capture", ref):
+                raise PermissionError
+
         with open_namespace(ctx.namespace, authorities=[(ctx.namespace, self._authority)],
                             import_roots=config.registered_roots) as owner:
             stored = ingest.capture_registered_file(
                 ctx, registered_roots=config.registered_roots, root_id=config.root_id,
                 relative_path=payload["relative_path"], idempotency_key=context["idempotency"]["key"],
+                authorize=authorize,
             )
             if stored.result["status"] == "CONFLICT":
                 raise IdempotencyConflict
             data = stored.result["data"]
             source = data["source_ref"]
-            if not self._allowed(ctx, "capture", source):
-                raise PermissionError
             lease_path = self._service_root / "lease.sqlite3"
             receipts = self._service_root / "evidence-receipts"
             _managed(receipts, directory=True)

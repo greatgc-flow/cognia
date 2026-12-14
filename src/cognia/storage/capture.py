@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from hashlib import sha256 as hash_bytes
 from pathlib import Path
 from typing import BinaryIO, Callable, ContextManager, Iterator
@@ -248,6 +249,15 @@ class SQLiteCaptureStore:
         return SourceVersion(ref.copy(), SourceOrigin(kind, root_id, key), _ref(ctx.namespace, "raw", digest))
 
 
+@dataclass(frozen=True)
+class _CapturePlan:
+    source_ref: RefV1
+    origin: SourceOrigin
+    raw_hash: str
+    new_source: bool
+    new_revision: bool
+
+
 class SQLiteCaptureUnitOfWork:
     def __init__(self, connection: sqlite3.Connection, ctx: CaptureContext):
         self.connection = connection
@@ -275,35 +285,55 @@ class SQLiteCaptureUnitOfWork:
              source_ref["id"], source_ref["revision"], json.dumps(result)),
         )
 
-    def record_capture(self, origin: SourceOrigin, raw_ref: RefV1) -> tuple[RefV1, bool]:
-        partition = _scope(self.ctx)
-        identity = (*partition, origin.kind, origin.root_id, origin.key)
-        if raw_ref["namespace"] != self.ctx.namespace or raw_ref["kind"] != "raw" or raw_ref["revision"] != 1:
-            raise NotFound("Raw object not found.")
+    def plan_capture(self, origin: SourceOrigin, raw_hash: str) -> _CapturePlan:
+        """Resolve the source revision under this unit's write transaction."""
+        identity = (*_scope(self.ctx), origin.kind, origin.root_id, origin.key)
         row = self.connection.execute(
             "SELECT source_id FROM source WHERE namespace = ? AND scope_ids = ? "
             "AND origin_kind = ? AND root_id = ? AND origin_key = ?",
             identity,
         ).fetchone()
         if row is None:
-            source_id = uuid4().hex
-            self.connection.execute("INSERT INTO source VALUES (?, ?, ?, ?, ?, ?)", (source_id, *identity))
-            revision = 1
-        else:
-            source_id = row[0]
-            latest, raw_hash = self.connection.execute(
-                "SELECT revision, raw_hash FROM source_version WHERE source_id = ? ORDER BY revision DESC LIMIT 1",
-                (source_id,),
-            ).fetchone()
-            if raw_hash == raw_ref["id"]:
-                return _ref(self.ctx.namespace, "source_version", source_id, latest), False
-            revision = latest + 1
+            source = _ref(self.ctx.namespace, "source_version", uuid4().hex)
+            return _CapturePlan(source, origin, raw_hash, new_source=True, new_revision=True)
+        source_id = row[0]
+        latest, latest_hash = self.connection.execute(
+            "SELECT revision, raw_hash FROM source_version WHERE source_id = ? ORDER BY revision DESC LIMIT 1",
+            (source_id,),
+        ).fetchone()
+        changed = latest_hash != raw_hash
+        source = _ref(self.ctx.namespace, "source_version", source_id, latest + 1 if changed else latest)
+        return _CapturePlan(source, origin, raw_hash, new_source=False, new_revision=changed)
+
+    def persist_capture(self, plan: _CapturePlan, *, raw: bytes | None = None) -> None:
+        """Apply a plan from this unit, staging supplied bytes in the same transaction."""
+        if not plan.new_revision:
+            return
+        partition = _scope(self.ctx)
+        raw_key = (*partition, plan.raw_hash)
+        if raw is not None:
+            if hash_bytes(raw).hexdigest() != plan.raw_hash:
+                raise ValueError("Raw object size or digest mismatch.")
+            self.connection.execute(_INSERT_RAW, (*raw_key, len(raw), raw))
+        source_id = plan.source_ref["id"]
+        if plan.new_source:
+            origin = plan.origin
+            self.connection.execute(
+                "INSERT INTO source VALUES (?, ?, ?, ?, ?, ?)",
+                (source_id, *partition, origin.kind, origin.root_id, origin.key),
+            )
         self.connection.execute(
             "INSERT INTO source_version (source_id, revision, namespace, scope_ids, raw_hash) VALUES (?, ?, ?, ?, ?)",
-            (source_id, revision, *partition, raw_ref["id"]),
+            (source_id, plan.source_ref["revision"], *raw_key),
         )
-        self.connection.execute(f"DELETE FROM capture_raw_stage WHERE {_STAGE_KEY}", (*partition, raw_ref["id"]))
-        return _ref(self.ctx.namespace, "source_version", source_id, revision), True
+        self.connection.execute(f"DELETE FROM capture_raw_stage WHERE {_STAGE_KEY}", raw_key)
+
+    def record_capture(self, origin: SourceOrigin, raw_ref: RefV1) -> tuple[RefV1, bool]:
+        if raw_ref["namespace"] != self.ctx.namespace or raw_ref["kind"] != "raw" or raw_ref["revision"] != 1:
+            raise NotFound("Raw object not found.")
+        plan = self.plan_capture(origin, raw_ref["id"])
+        self.persist_capture(plan)
+        return plan.source_ref, plan.new_revision
 
     def append_outbox(self, event: CaptureEvent) -> int:
         source = event.source_ref
