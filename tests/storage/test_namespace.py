@@ -55,7 +55,7 @@ def memory_startup(monkeypatch):
     """Exercise startup transactions without filesystem or OS lock qualification."""
     root = Path.cwd().anchor
     layout = Path(root, "private"), Path(root, "imports")
-    files = {}
+    files = {layout[1] / "capture.sqlite": BytesIO()}
     monkeypatch.setattr(namespace, "_REGISTRY", Path(root, "registry"))
     iterdir = Path.iterdir
     monkeypatch.setattr(Path, "iterdir", lambda path: (
@@ -64,7 +64,12 @@ def memory_startup(monkeypatch):
     monkeypatch.setattr(namespace, "_directory", lambda path: path)
     monkeypatch.setattr(namespace, "_lock", Mock())
     monkeypatch.setattr(publish, "_qualify_tree", Mock())
-    monkeypatch.setattr(publish, "_qualify", Mock())
+
+    def qualify(path, *, directory):
+        if not directory and path.name == "capture.sqlite" and path not in files:
+            raise FileNotFoundError(path)
+
+    monkeypatch.setattr(publish, "_qualify", qualify)
     monkeypatch.setattr(publish, "_managed_exists", lambda path, **kw: path in files)
     monkeypatch.setattr(publish, "_sync_directory", Mock())
     monkeypatch.setattr(namespace, "fsync", Mock())
@@ -151,6 +156,56 @@ def test_imp7_memory_import_once(memory_startup):
             assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (1,)
     with _open(layout):
         assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (1,)
+
+
+def test_imp7_memory_missing_legacy_allows_corrected_import(memory_startup, monkeypatch):
+    (private, imports), db = memory_startup
+    missing = imports.with_name("missing-source")
+    roots = {("fixture", "first"): missing, ("fixture", "second"): imports}
+    intent = private / ".capture-import"
+    record = Mock(wraps=namespace._record)
+    monkeypatch.setattr(namespace, "_record", record)
+
+    def start(source):
+        return open_namespace(
+            "fixture", authorities=[("fixture", private / "publication.sqlite")],
+            import_roots=roots, legacy_capture=source,
+        )
+
+    with pytest.raises(NotFound), start(missing / "capture.sqlite"):
+        pytest.fail("missing legacy file accepted")
+    assert all(call.args[0] != intent for call in record.call_args_list)
+    assert not publish._managed_exists(intent)
+
+    corrected = imports / "capture.sqlite"
+    for _ in range(2):
+        with start(corrected):
+            assert db.execute("SELECT * FROM raw_object").fetchall() == [
+                ("fixture", "[]", "key", 1, b"\x01")
+            ]
+            assert db.execute("SELECT * FROM namespace_import").fetchall() == [
+                (1, str(corrected))
+            ]
+
+
+def test_imp7_memory_wrong_namespace_does_not_bind(memory_startup, monkeypatch):
+    layout, db = memory_startup
+    path = layout[0] / "publication.sqlite"
+    kept = [("fixture", "kept", 9)]
+    with publish._connect(path) as existing:
+        migrate(existing, MIGRATIONS)
+        existing.executemany("INSERT INTO publication_quarantine VALUES (?, ?, ?)", kept)
+
+    record = Mock(wraps=namespace._record)
+    monkeypatch.setattr(namespace, "_record", record)
+    with pytest.raises(NotFound), open_namespace(
+        "other", authorities=[("other", path)], import_roots={}
+    ):
+        pytest.fail("wrong namespace opened existing authority")
+    record.assert_not_called()
+    assert db.execute("SELECT * FROM publication_quarantine").fetchall() == kept
+    with _open(layout) as owner, owner.connect("authority") as reopened:
+        assert reopened.execute("SELECT * FROM publication_quarantine").fetchall() == kept
 
 
 def test_imp7_memory_populated_rejects_without_intent(memory_startup, monkeypatch):
