@@ -87,29 +87,41 @@ def test_mfx36_move() -> None:
 
 
 def test_mfx39_journal() -> None:
-    first, shared, last = (_ref("parse", identifier) for identifier in ("first", "shared", "last"))
+    first = _ref("parse", "first")
+    shared = _ref("visibility", "shared")
+    last = _ref("parse", "last")
     deltas = {11: (first, shared), 12: (shared, last)}
     inventory = (first, shared, last)
     calls: Counter[str] = Counter()
 
+    def pinned_stage(ref: RefV1, *, use_cache: bool) -> StageOutput:
+        assert not use_cache
+        return StageOutput(ref, "manual", ())
+
     def run_stage(ref: RefV1, *, use_cache: bool) -> StageOutput:
         assert use_cache
         calls[ref["id"]] += 1
-        return StageOutput(ref, "manual", ())
+        return pinned_stage(ref, use_cache=False)
 
+    reference = build_reference(DirtyPlan((), None), inventory=inventory, build_stage=pinned_stage)
+    prior_outputs = (StageOutput(shared, "previous-owner", ()),)
     result = catch_up(
-        after_revision=10, target_revision=12, deltas=deltas, prior_outputs=(),
+        after_revision=10, target_revision=12, deltas=deltas, prior_outputs=prior_outputs,
         inventory=inventory, build_stage=run_stage,
     )
+    assert calls == Counter({"first": 1, "shared": 1, "last": 1})
+    assert result.revision == 12
+    assert Counter(output.ref["id"] for output in result.outputs) == calls
+    assert compare_builds(reference=reference, incremental=result.outputs) == ()
+
+    before_resume = calls.copy()
     replay = catch_up(
-        after_revision=10, target_revision=12, deltas=deltas, prior_outputs=result.outputs,
+        after_revision=result.revision, target_revision=12, deltas=deltas, prior_outputs=result.outputs,
         inventory=inventory, build_stage=run_stage,
     )
 
-    assert calls == Counter({"first": 1, "shared": 1, "last": 1})
-    assert result.revision == replay.revision == 12
-    assert Counter(output.ref["id"] for output in result.outputs) == calls
-    assert Counter(output.ref["id"] for output in replay.outputs) == calls
+    assert calls == before_resume
+    assert replay == result
 
 
 def test_rebuild_gap() -> None:

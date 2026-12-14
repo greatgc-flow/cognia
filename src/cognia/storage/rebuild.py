@@ -69,7 +69,8 @@ def catch_up(
     """Build target outputs from a pinned journal, or rebuild when it has a gap.
 
     The caller pins the journal and target inventory and commits the returned
-    outputs and revision together. Revisions with no work have an empty delta.
+    outputs and revision together. Resume from that committed revision.
+    Revisions with no work have an empty delta.
     """
     if target_revision < after_revision:
         raise ValueError("target revision precedes the checkpoint")
@@ -86,10 +87,12 @@ def catch_up(
         if key in target_keys:
             outputs_by_key[key] = output
 
+    rebuilt_keys: set[_StageKey] = set()
     for revision in revisions:
         for ref in deltas[revision]:
             key = _stage_key(ref)
-            if key in target_keys and key not in outputs_by_key:
+            if key in target_keys and key not in rebuilt_keys:
                 outputs_by_key[key] = build_stage(ref, use_cache=True)
+                rebuilt_keys.add(key)
 
     return CatchUpResult(target_revision, tuple(outputs_by_key.values()))
