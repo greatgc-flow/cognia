@@ -11,7 +11,7 @@ from threading import Lock
 from types import MappingProxyType
 
 from cognia.contracts.ports import NotFound
-from cognia.storage import publish
+from cognia.storage import capture, publish
 from cognia.storage.capture import SQLiteCaptureStore, initialize_capture
 from cognia.storage.migrations import MIGRATIONS, migrate
 
@@ -164,15 +164,39 @@ def _check_legacy(path: Path) -> None:
             raise NotFound(_UNAVAILABLE)
 
 
-def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
+@contextmanager
+def _legacy_reader(path: Path) -> Iterator[sqlite3.Connection]:
     _check_legacy(path)
     uri = path.as_uri() + "?mode=ro&immutable=1"
-    with publish._file(path, writable=False), closing(sqlite3.connect(uri, uri=True)) as old, db:
+    with publish._file(path, writable=False), closing(sqlite3.connect(uri, uri=True)) as old:
         old.execute("PRAGMA trusted_schema=OFF")
+        yield old
+
+
+def _capture_columns(db: sqlite3.Connection, table: str) -> list[str]:
+    return [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+
+
+def _preflight_legacy(path: Path) -> None:
+    """Read the projected copy rows before creating an authority or recording intent."""
+    with closing(sqlite3.connect(":memory:")) as schema:
+        schema.executescript(capture._SCHEMA)
+        try:
+            with _legacy_reader(path) as old:
+                for table in _TABLES:
+                    columns = _capture_columns(schema, table)
+                    for _ in old.execute(f"SELECT {', '.join(columns)} FROM {table}"):
+                        pass
+        except sqlite3.DatabaseError as exc:
+            raise NotFound(_UNAVAILABLE) from exc
+
+
+def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
+    with _legacy_reader(path) as old, db:
         db.execute("BEGIN IMMEDIATE")
         _check_import_target(db)
         for table in _TABLES:
-            columns = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+            columns = _capture_columns(db, table)
             rows = old.execute(f"SELECT {', '.join(columns)} FROM {table}")
             params = ", ".join("?" for _ in columns)
             db.executemany(f"INSERT INTO {table} VALUES ({params})", rows)
@@ -237,7 +261,7 @@ def open_namespace(
             # to the copy transaction, so no post-commit cleanup is required.
             intent = path.parent / ".capture-import"
             if legacy_capture is not None and not _binding(intent, str(legacy_capture)):
-                _check_legacy(legacy_capture)
+                _preflight_legacy(legacy_capture)
                 if publish._managed_exists(path):
                     with publish._connect(path, create=False) as existing:
                         _check_import_target(existing)

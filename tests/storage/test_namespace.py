@@ -55,7 +55,10 @@ def memory_startup(monkeypatch):
     """Exercise startup transactions without filesystem or OS lock qualification."""
     root = Path.cwd().anchor
     layout = Path(root, "private"), Path(root, "imports")
-    files = {layout[1] / "capture.sqlite": BytesIO()}
+    files = {
+        layout[1] / "capture.sqlite": BytesIO(),
+        layout[1].with_name("legacy") / "capture.sqlite": BytesIO(),
+    }
     monkeypatch.setattr(namespace, "_REGISTRY", Path(root, "registry"))
     iterdir = Path.iterdir
     monkeypatch.setattr(Path, "iterdir", lambda path: (
@@ -84,6 +87,8 @@ def memory_startup(monkeypatch):
     connect = sqlite3.connect
 
     def legacy_db(*args, **kwargs):
+        if args == (":memory:",):
+            return connect(*args, **kwargs)
         source = connect(":memory:")
         source.executescript(capture_storage._SCHEMA)
         source.execute("INSERT INTO raw_object VALUES ('fixture', '[]', 'key', 1, X'01')")
@@ -178,6 +183,77 @@ def test_imp7_memory_missing_legacy_allows_corrected_import(memory_startup, monk
     assert not publish._managed_exists(intent)
 
     corrected = imports / "capture.sqlite"
+    for _ in range(2):
+        with start(corrected):
+            assert db.execute("SELECT * FROM raw_object").fetchall() == [
+                ("fixture", "[]", "key", 1, b"\x01")
+            ]
+            assert db.execute("SELECT * FROM namespace_import").fetchall() == [
+                (1, str(corrected))
+            ]
+
+
+@pytest.mark.parametrize("invalid", ["unreadable", "missing-schema", "corrupt-capture-page"])
+def test_imp7_memory_invalid_legacy_allows_corrected_import(memory_startup, monkeypatch, invalid):
+    (private, imports), db = memory_startup
+    legacy = imports.with_name("legacy")
+    roots = {("fixture", "first"): legacy, ("fixture", "second"): imports}
+    rejected = legacy / "capture.sqlite"
+    corrected = imports / "capture.sqlite"
+    intent = private / ".capture-import"
+    record = Mock(wraps=namespace._record)
+    monkeypatch.setattr(namespace, "_record", record)
+    valid_source = sqlite3.connect
+    opened = []
+
+    def connect(uri_path, *, uri=False):
+        if uri_path == ":memory:":
+            return valid_source(uri_path)
+        assert uri
+        path, _, options = uri_path.partition("?")
+        assert {"mode=ro", "immutable=1"} <= set(options.split("&"))
+        opened.append(path)
+        source = valid_source(uri_path, uri=uri)
+        if path == rejected.as_uri():
+            if invalid == "unreadable":
+                source.deserialize(b"invalid database".ljust(4096, b"\x00"))
+            elif invalid == "missing-schema":
+                source.execute("DROP TABLE outbox")
+            else:
+                (page_size,) = source.execute("PRAGMA page_size").fetchone()
+                (root_page,) = source.execute(
+                    "SELECT rootpage FROM sqlite_master WHERE name='raw_object'"
+                ).fetchone()
+                assert root_page > 1
+                image = bytearray(source.serialize())
+                image[(root_page - 1) * page_size] = 0  # Invalid b-tree page type.
+                source.deserialize(bytes(image))
+                assert source.execute("PRAGMA table_info(raw_object)").fetchall()
+        else:
+            assert path == corrected.as_uri()
+        return source
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    def start(source):
+        return open_namespace(
+            "fixture", authorities=[("fixture", private / "publication.sqlite")],
+            import_roots=roots, legacy_capture=source,
+        )
+
+    try:
+        with start(rejected):
+            pytest.fail("invalid legacy database accepted")
+    except (NotFound, sqlite3.DatabaseError) as error:
+        assert rejected.as_uri() in opened
+        assert [call for call in record.call_args_list if call.args[0] == intent] == []
+        assert not publish._managed_exists(intent)
+        assert isinstance(error, NotFound)
+
+    for table in ("raw_object", "namespace_import"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+
     for _ in range(2):
         with start(corrected):
             assert db.execute("SELECT * FROM raw_object").fetchall() == [
@@ -409,7 +485,8 @@ def _check_db_inventory(sources):
     producers = {
         "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},
         "storage.publish._qualified_path": {"capture.sqlite"},
-        "storage.namespace._upgrade": {"capture.sqlite"},
+        "storage.namespace._legacy_reader": {"capture.sqlite"},
+        "storage.namespace._preflight_legacy": {":memory:"},
         "storage.capture.SQLiteCaptureStore._standalone": {"capture.sqlite"},
         "runtime.jobs.SQLiteJobStore._conn": {"SQLiteJobStore"},
         "runtime.leases.LeaseStore._connect": {"LeaseStore"},
