@@ -16,10 +16,11 @@ from uuid import uuid4
 from cognia.compiler.spans import SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
-from cognia.retrieval.lexical import LexicalIndex
+from cognia.retrieval.lexical import LexicalHit, LexicalIndex, _KOREAN_SPACING
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
+from cognia.storage.generation import Artifact, snapshot, suppressed
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publication_intent import (
     CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
@@ -67,6 +68,7 @@ class PublishResult:
     missing: frozenset[str] = field(default_factory=frozenset)
     orphans: frozenset[str] = field(default_factory=frozenset)
     lexical_schema_valid: bool = True
+    corrupt: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)
@@ -361,27 +363,41 @@ def _sync_stage(root: Path, staged: StagedGeneration) -> None:
         _sync_directory(path)
 
 
+def _inventory_failed(result: PublishResult) -> bool:
+    return not result.lexical_schema_valid or bool(result.missing or result.orphans or result.corrupt)
+
+
 def _inventory(
-    db: sqlite3.Connection, generation: str, evidence: EvidenceReceipt, units: frozenset[str],
+    db: sqlite3.Connection, generation: str, batch: SpanBatch, raw: bytes, unit_ids: Mapping[int, str],
 ) -> PublishResult:
     tables = dict(db.execute("""
         SELECT name, type FROM pragma_table_list
         WHERE schema = 'main' AND name IN ('lexical_units', 'lexical_fts')
     """))
     if tables != {"lexical_units": "table", "lexical_fts": "virtual"}:
-        return PublishResult(generation, missing=units, lexical_schema_valid=False)
-    missing = LexicalIndex(db).verify(generation, evidence.batch, evidence.unit_ids)
-    staged_units = {row[0] for row in db.execute(
-        "SELECT unit_id FROM lexical_units WHERE generation = ?", (generation,),
-    )}
-    unlinked = {f"fts-row:{rowid}" for rowid, in db.execute("""
-        SELECT f.rowid FROM lexical_fts AS f LEFT JOIN lexical_units AS u ON f.rowid = u.row_id
-        WHERE u.row_id IS NULL
-    """)}
-    return PublishResult(generation, missing=frozenset(missing), orphans=frozenset((staged_units - units) | unlinked))
+        return PublishResult(generation, missing=frozenset(unit_ids.values()), lexical_schema_valid=False)
+    issues = LexicalIndex(db).verify_content(
+        generation, batch, raw, unit_ids,
+        normalize=lambda body: _KOREAN_SPACING.sub("", body),
+    )
+    missing: set[str] = set()
+    orphans: set[str] = set()
+    corrupt: set[str] = set()
+    for key, faults in issues.items():
+        if isinstance(key, tuple):
+            orphans.add(f"fts-row:{key[1]}")
+            continue
+        if "orphan" in faults:
+            orphans.add(key)
+        if "missing" in faults or "anchor" in faults:
+            missing.add(key)
+        if faults.intersection({"body", "compact", "duplicate"}):
+            corrupt.add(key)
+    return PublishResult(generation, missing=frozenset(missing), orphans=frozenset(orphans),
+                         corrupt=frozenset(corrupt))
 
 
-def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -> str | None:
+def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -> Artifact | None:
     try:
         for name, digest in evidence.hashes.items():
             if _hash_file(staged.lexical_path.with_name(name)) != digest:
@@ -390,8 +406,27 @@ def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -
     except FileNotFoundError:
         return None
     _sync_stage(root, staged)
-    files = {name: [digest, len(evidence.files[name])] for name, digest in evidence.hashes.items()}
-    return _json({"source": evidence.batch.source, "lexical_hash": lexical_hash, "files": files})
+    files = {name: (digest, len(evidence.files[name])) for name, digest in evidence.hashes.items()}
+    return {"source": evidence.batch.source, "lexical_hash": lexical_hash,
+            "verified_lexical_hash": lexical_hash, "files": files}
+
+
+def _verified_and_intact(staged: StagedGeneration, artifact: Artifact) -> bool:
+    # Even a clean pre-IMP-5 artifact requires explicit re-ingestion before carry or serving.
+    if not artifact.get("lexical_hash") or artifact.get("verified_lexical_hash") != artifact["lexical_hash"]:
+        raise RuntimeError("rebuild required: re-ingest from source")
+    hashes = {name: digest for name, (digest, _) in artifact["files"].items()}
+    if hashes.keys() != _VIEWS:
+        return False
+    hashes[_LEXICAL] = artifact["lexical_hash"]
+    try:
+        for name, digest in hashes.items():
+            with _file(staged.lexical_path.with_name(name), writable=False) as stream:
+                if file_digest(stream, "sha256").hexdigest() != digest:
+                    return False
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _active(conn: sqlite3.Connection, namespace: str, evidence_view: bool = False) -> tuple[str, int] | None:
@@ -660,7 +695,7 @@ class Publisher:
 
     def _publish(self, root: Path, ctx: AuthorityContext, request: _Publication, evidence: EvidenceReceipt,
                  expected: str | None, lease: Lease, before_cas: Callable[[], None] | None = None) -> PublishResult:
-        units = _expected_units(evidence)
+        _expected_units(evidence)
         generation = request.generation
         result = PublishResult(generation)
         if not _matches_event_lease(ctx, request, lease, "publish") or ctx.policy_epoch != self._epoch():
@@ -673,16 +708,42 @@ class Publisher:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, request):
                 return result
-            inventory = _inventory(db, generation, evidence, units)
-            if not inventory.lexical_schema_valid or inventory.missing or inventory.orphans:
+            inventory = _inventory(db, generation, evidence.batch, evidence.raw, evidence.unit_ids)
+            if _inventory_failed(inventory):
                 return inventory
             manifest = _manifest(root, staged, evidence)
             if manifest is None:
                 return result
+            source = manifest["source"]
+            carried = self._carry(root, ctx, request, expected, source)
+            if isinstance(carried, PublishResult):
+                return carried
             if before_cas is not None:
                 before_cas()
-            swapped = self._swap(root, ctx, request, (evidence.batch.source,), manifest, expected, lease)
+            payload = _json({**manifest, "carried": carried})
+            swapped = self._swap(root, ctx, request, (source,), payload, expected, lease)
         return PublishResult(generation, swapped=swapped)
+
+    def _carry(self, root: Path, ctx: AuthorityContext, request: _Publication,
+               expected: str | None, source: RefV1) -> dict[str, Artifact] | PublishResult:
+        if expected is None:
+            return {}
+        carried: dict[str, Artifact] = {}
+        with _connect(root / _STATE, create=False) as conn:
+            parent = snapshot(conn, ctx.namespace, expected, evidence_view=request.evidence_view)
+            if parent is None:
+                return PublishResult(request.generation)
+            for key, artifact in parent.items():
+                ref = artifact["source"]
+                if ref["id"] == source["id"] or suppressed(conn, ctx.namespace, ref):
+                    continue
+                if not _digest(key) or ref["namespace"] != ctx.namespace:
+                    return PublishResult(request.generation)
+                staged = self._staged(root, key)
+                if not _verified_and_intact(staged, artifact):
+                    return PublishResult(request.generation)
+                carried[key] = artifact
+        return carried
 
     @contextmanager
     def _fenced_writer(self, root: Path, lease: Lease) -> Iterator[sqlite3.Connection | None]:
@@ -736,24 +797,49 @@ class Publisher:
         finally:
             self._pins.pop(token, None)
 
-    def read_pinned(self, ctx: AuthorityContext, token: str, name: str) -> bytes | None:
+    def _pinned(self, ctx: AuthorityContext, token: str) -> tuple[Path, _Pin, dict[str, Artifact]] | None:
         pin = self._pins.get(token)
-        if (pin is None or pin.ctx != ctx or self._now() >= pin.expires
-                or ctx.policy_epoch != self._epoch() or name not in _VIEWS):
+        if pin is None or pin.ctx != ctx or self._now() >= pin.expires or ctx.policy_epoch != self._epoch():
             return None
         root = self._root(ctx)
         with _connect(root / _STATE, create=False) as conn:
-            table = "evidence_generation" if pin.view == "evidence" else "publication_generation"
-            row = conn.execute(
-                f"SELECT manifest FROM {table} WHERE namespace = ? AND generation = ?",
-                (ctx.namespace, pin.generation),
-            ).fetchone()
-            if row is None:
-                return None
-            manifest, = row
-        verified = json.loads(manifest)
+            artifacts = snapshot(conn, ctx.namespace, pin.generation, evidence_view=pin.view == "evidence")
+        return None if artifacts is None else (root, pin, artifacts)
+
+    def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            return []
+        root, pin, artifacts = pinned
+        hits: list[tuple[str, LexicalHit]] = []
+        for key, artifact in artifacts.items():
+            ref = artifact["source"]
+            if not self._allowed(ctx, (ref,)):
+                continue
+            if not _digest(key):
+                return []
+            staged = self._staged(root, key)
+            if not _verified_and_intact(staged, artifact):
+                return []
+            with _connect(staged.lexical_path, root=root, create=False) as db:
+                hits.extend((key, hit) for hit in LexicalIndex(db).lookup(key, query) if hit.anchor["source"] == ref)
+        with self._visibility_guard():
+            if self._pins.get(token) != pin or self._now() >= pin.expires:
+                return []
+            return [(key, hit) for key, hit in hits if self._allowed(ctx, (artifacts[key]["source"],))]
+
+    def read_pinned(self, ctx: AuthorityContext, token: str, name: str) -> bytes | None:
+        if name not in _VIEWS:
+            return None
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            return None
+        root, pin, artifacts = pinned
+        verified = artifacts[pin.generation]
         refs = (verified["source"],)
         if not self._allowed(ctx, refs):
+            return None
+        if not _verified_and_intact(self._staged(root, pin.generation), verified):
             return None
         digest, size = verified["files"][name]
         roots = RegisteredRoots({(ctx.namespace, self._root_id): root})

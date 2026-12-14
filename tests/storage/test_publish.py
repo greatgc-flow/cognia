@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from unittest.mock import Mock
@@ -73,9 +74,12 @@ class Lab:
             if self.before_guard_exit is not None:
                 self.before_guard_exit()
 
-    def open(self, *, trusted=True, source_id="S1", pending=False):
+    def open(self, *, trusted=True, source_id="S1", pending=False, sources=None):
         def resolve(ctx, revision):
-            event, _ = inputs(revision, source_id=source_id, pending=pending)
+            if sources is not None and revision not in sources:
+                raise NotFound("Unknown synthetic revision")
+            owner = source_id if sources is None else sources[revision]
+            event, _ = inputs(revision, source_id=owner, pending=pending)
             return publish.CanonicalPublication(event, event.receipt.result["data"]["publication"])
 
         return publish.Publisher(
@@ -250,6 +254,52 @@ def test_mfx23_repair(lab: Lab) -> None:  # X18
     assert (before.missing, before.swapped, pointer, after.missing, after.swapped, unrelated_gaps) == (
         {"second"}, False, None, set(), True, {"first"},
     )
+
+
+@pytest.mark.parametrize("fault", ["body", "compact", "anchor", "missing", "duplicate", "orphan"])
+def test_imp8_mfx23_verifies_trusted_content_before_cas(lab: Lab, monkeypatch, fault: str) -> None:
+    publisher = lab.open(sources={1: "A", 2: "B"})
+    first, prior = inputs(1, source_id="A")
+    parent = publisher.stage(CTX, first, prior)
+    assert publisher.publish(CTX, first, prior, expected=None, lease=_claim_publish(lab.leases, first)).swapped
+    event, evidence = inputs(2, source_id="B")
+    staged = publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        row, = db.execute("SELECT row_id FROM lexical_units WHERE unit_id='first'").fetchone()
+        if fault == "duplicate":
+            # Simulate an imported index that lost its uniqueness constraint.
+            db.execute("ALTER TABLE lexical_units RENAME TO original_units")
+            db.execute("CREATE TABLE lexical_units AS SELECT * FROM original_units")
+            db.execute("INSERT INTO lexical_units SELECT * FROM original_units WHERE row_id=?", (row,))
+        elif fault == "orphan":
+            db.execute("INSERT INTO lexical_fts(rowid, body, compact) VALUES(99, 'extra', 'extra')")
+        elif fault == "missing":
+            db.execute("DELETE FROM lexical_fts WHERE rowid=?", (row,))
+        elif fault == "anchor":
+            db.execute("UPDATE lexical_units SET anchor='{}' WHERE row_id=?", (row,))
+        else:
+            db.execute(f"UPDATE lexical_fts SET {fault}='wrong' WHERE rowid=?", (row,))
+
+    verify = LexicalIndex.verify_content
+    findings = []
+
+    def observe(index, generation, batch, raw, unit_ids, *, normalize):
+        issues = verify(index, generation, batch, raw, unit_ids, normalize=normalize)
+        if generation == staged.generation:
+            assert (batch, raw, unit_ids) == (evidence.batch, evidence.raw, evidence.unit_ids)
+            findings.append(issues)
+        return issues
+
+    monkeypatch.setattr(LexicalIndex, "verify_content", observe)
+    result = publisher.publish(CTX, event, evidence, expected=parent.generation, lease=_claim_publish(lab.leases, event))
+    assert not result.swapped
+    assert publisher.current(CTX) == parent.generation
+    if fault in ("missing", "anchor"):
+        assert result.missing == {"first"}
+    if fault == "orphan":
+        assert result.orphans == {"fts-row:99"}
+    key = ("fts-row", 99) if fault == "orphan" else "first"
+    assert {key: frozenset({fault})} in findings
 
 
 def test_publish_orphan(lab: Lab) -> None:
@@ -658,26 +708,46 @@ def test_imp3_gap_completion_keeps_newer_pointer(monkeypatch, mismatch) -> None:
         assert publisher.canonical_watermark(CTX) == (0 if mismatch else 2)
 
 
-def test_imp3_pin_selects_evidence_pointer(monkeypatch) -> None:
+@pytest.mark.parametrize("legacy", [False, True], ids=["verified", "legacy"])
+def test_imp3_pin_selects_evidence_pointer(monkeypatch, legacy) -> None:
     publisher = Lab(Path("."), Mock()).open()
-    monkeypatch.setattr(publisher, "current", lambda ctx, *, view="canonical": view)
+    generation = sha256(b"evidence").hexdigest()
+    monkeypatch.setattr(publisher, "current", lambda ctx, *, view="canonical": generation if view == "evidence" else None)
     with pytest.raises(NotFound):
-        with publisher.pin(CTX, "evidence"):
+        with publisher.pin(CTX, generation):
             pytest.fail("Canonical pin accepted evidence")
     _, evidence = inputs(1)
     body = evidence.files["wiki.md"]
-    manifest = json.dumps({"source": evidence.batch.source, "files": {
-        "wiki.md": [sha256(body).hexdigest(), len(body)],
-    }})
+    files = {**evidence.files, publish._LEXICAL: b"synthetic lexical index"}
+    staged = publish.StagedGeneration(generation, Path(publish._LEXICAL))
+    monkeypatch.setattr(publisher, "_staged", lambda root, key: staged)
+    monkeypatch.setattr(publish, "_file", lambda path, *, writable: BytesIO(files[path.name]))
+    if legacy:
+        manifest = json.dumps({"source": evidence.batch.source, "files": {
+            "wiki.md": [sha256(body).hexdigest(), len(body)],
+        }})
+    else:
+        digest = sha256(files[publish._LEXICAL]).hexdigest()
+        manifest = json.dumps({"source": evidence.batch.source, "lexical_hash": digest,
+                               "verified_lexical_hash": digest, "files": {
+                                   name: [value, len(evidence.files[name])] for name, value in evidence.hashes.items()
+                               }})
     with closing(sqlite3.connect(":memory:")) as db:
         migrate(db, MIGRATIONS)
-        db.execute("INSERT INTO evidence_generation VALUES (?, 'evidence', 1, 7, 1, 1, ?)", (CTX.namespace, manifest))
+        db.execute("INSERT INTO evidence_generation VALUES (?, ?, 1, 7, 1, 1, ?)", (CTX.namespace, generation, manifest))
         monkeypatch.setattr(publisher, "_root", lambda ctx: Path("."))
         monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
         reader = Mock()
         reader.read.return_value = body
         monkeypatch.setattr(publish, "RegisteredRoots", lambda roots: reader)
-        with publisher.pin(CTX, "evidence", view="evidence") as token:
+        with publisher.pin(CTX, generation, view="evidence") as token:
+            if legacy:
+                with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
+                    publisher.read_pinned(CTX, token, "wiki.md")
+                with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
+                    publisher.lookup_pinned(CTX, token, "revision")
+                reader.read.assert_not_called()
+                return
             assert publisher.read_pinned(CTX, token, "wiki.md") == body
             reader.read.return_value = b"changed"
             assert publisher.read_pinned(CTX, token, "wiki.md") is None
