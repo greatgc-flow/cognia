@@ -21,6 +21,7 @@ from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage import deny, publish
+from cognia.storage.generation import snapshot
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -315,6 +316,132 @@ def test_publish_orphan(lab: Lab) -> None:
     assert (result.missing, result.orphans, result.swapped, publisher.current(CTX)) == (
         set(), {"orphan"}, False, None,
     )
+
+
+IMP9_POINTS = ("lexical", "verified", "durable", "superseded")
+IMP9_SOURCES = {1: "S1", 2: "S2", 3: "S1"}
+
+
+def _run_imp9(
+    lab: Lab, point: str, prior: str, stop: Callable[[str, bool | None], None],
+) -> None:
+    publisher = lab.open(sources=IMP9_SOURCES)
+    event, evidence = inputs(3)
+    # Claim in the publishing worker so its own LeaseStore can enter the guard.
+    lease = _claim_publish(lab.leases, event)
+    publisher.stage(
+        CTX, event, evidence,
+        after_lexical_stage=(lambda: stop("lexical", None)) if point == "lexical" else None,
+    )
+    if point == "superseded":
+        lab.leases = LeaseStore(lab.root / "leases.sqlite", lambda: NOW, lambda: 0.0, lambda _: False, lambda: 0.0)
+        lab.leases.recover()
+        replacement = _claim_publish(lab.leases, event)
+        assert replacement.fence > lease.fence
+    if point == "durable":
+        # The publication transaction commits before the lease guard exits.
+        lab.before_guard_exit = lambda: stop("durable", None)
+    try:
+        result = publisher.publish(
+            CTX, event, evidence, expected=prior, lease=lease,
+            before_cas=(lambda: stop("verified", None)) if point == "verified" else None,
+        )
+    finally:
+        lab.before_guard_exit = None
+    if point == "superseded":
+        stop("superseded", result.swapped)
+    raise AssertionError(f"Publication returned without interruption at {point}")
+
+
+def _interrupt_imp9(lab: Lab, point: str, prior: str) -> tuple[str, bool | None]:
+    def stop(reached: str, swapped: bool | None) -> None:
+        raise Interrupted(reached, swapped)
+
+    with pytest.raises(Interrupted) as caught:
+        _run_imp9(lab, point, prior, stop)
+    reached, swapped = caught.value.args
+    return reached, swapped
+
+
+def _assert_imp9_recovery(
+    lab: Lab, point: str, interrupt_at: Callable[[Lab, str, str], tuple[str, bool | None]],
+    request: pytest.FixtureRequest,
+) -> None:
+    publisher = lab.open(sources=IMP9_SOURCES)
+    first = seed_prior(publisher, lab)
+    second, files = inputs(2, source_id="S2")
+    prior = publisher.stage(CTX, second, files).generation
+    assert publisher.publish(CTX, second, files, expected=first, lease=_claim_publish(lab.leases, second)).swapped
+    event, evidence = inputs(3)
+    successor = publish._event_key(event)
+
+    def observe():
+        with closing(sqlite3.connect((lab.root / "publication.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            pointers = db.execute("SELECT * FROM publication_pointer").fetchall()
+            rows = db.execute("SELECT * FROM publication_generation ORDER BY generation").fetchall()
+        return pointers, rows
+
+    def check_inventory(active: str, revisions: dict[str, int]) -> None:
+        reader = lab.open(sources=IMP9_SOURCES)
+        assert reader.current(CTX) == active
+        with closing(sqlite3.connect(lab.root / "publication.sqlite")) as db:
+            inventory = snapshot(db, CTX.namespace, active, evidence_view=False)
+        assert inventory is not None and set(inventory) == set(revisions)
+        with reader.pin(CTX, active) as token:
+            for key, revision in revisions.items():
+                _, expected = inputs(revision, source_id=IMP9_SOURCES[revision])
+                assert inventory[key]["source"] == expected.batch.source
+                assert inventory[key]["files"] == {
+                    name: [expected.hashes[name], len(body)] for name, body in expected.files.items()
+                }
+                if key == active:
+                    for name, body in expected.files.items():
+                        assert reader.read_pinned(CTX, token, name) == body
+            for query in ("revision", "second"):
+                hits = reader.lookup_pinned(CTX, token, query)
+                assert sorted((key, hit.anchor["source"]["revision"]) for key, hit in hits) == sorted(revisions.items())
+
+    baseline = observe()
+    check_inventory(prior, {first: 1, prior: 2})
+    reached, swapped = interrupt_at(lab, point, prior)
+    interrupted = observe()
+    request.node.add_report_section("call", "MFX38 before retry", repr((reached, swapped, interrupted)))
+    assert (reached, swapped) == (point, False if point == "superseded" else None)
+
+    def check_successor(state) -> None:
+        pointers, rows = state
+        assert pointers == [(CTX.namespace, successor)]
+        assert [row for row in rows if row[1] != successor] == baseline[1]
+        assert len(rows) == len(baseline[1]) + 1
+        check_inventory(successor, {prior: 2, successor: 3})
+
+    if point == "durable":
+        check_successor(interrupted)
+    else:
+        assert interrupted == baseline
+        check_inventory(prior, {first: 1, prior: 2})
+
+    lab.leases = LeaseStore(lab.root / "leases.sqlite", lambda: NOW, lambda: 0.0, lambda _: False, lambda: 0.0)
+    lab.leases.recover()
+    fresh = _claim_publish(lab.leases, event)
+    restarted = lab.open(sources=IMP9_SOURCES)
+    if point == "lexical":
+        assert restarted.stage(CTX, event, evidence).generation == successor
+    retry = restarted.publish(CTX, event, evidence, expected=prior, lease=fresh)
+    assert retry == publish.PublishResult(successor, swapped=point != "durable")
+    committed = observe()
+    if point == "durable":
+        assert committed == interrupted
+    check_successor(committed)
+    replay = lab.open(sources=IMP9_SOURCES).publish(CTX, event, evidence, expected=prior, lease=fresh)
+    assert replay == publish.PublishResult(successor)
+    assert observe() == committed
+    check_inventory(successor, {prior: 2, successor: 3})
+
+
+@pytest.mark.parametrize("point", IMP9_POINTS)
+def test_imp9_mfx38_recovery(lab: Lab, point: str, request: pytest.FixtureRequest) -> None:
+    _assert_imp9_recovery(lab, point, _interrupt_imp9, request)
 
 
 def test_mfx38_crash(lab: Lab) -> None:  # AT27, X07
