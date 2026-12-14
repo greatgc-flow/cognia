@@ -730,6 +730,22 @@ def test_pinned_lookup_rejects_snapshot_for_another_generation(
         with writer.pin(CTX, successor) as successor_token:
             expected = {successor} if source_id == "S1" else {prior, successor}
             assert {key for key, _ in writer.lookup_pinned(CTX, successor_token, "revision")} == expected
+        resolve_artifact = publish.RegisteredRoots
+        reads: list[Path] = []
+
+        class ObservedRoots:
+            def __init__(self, roots):
+                self.roots = resolve_artifact(roots)
+
+            def read(self, ctx, root_id, path, limit):
+                reads.append(Path(path))
+                return self.roots.read(ctx, root_id, path, limit)
+
+        monkeypatch.setattr(publish, "RegisteredRoots", ObservedRoots)
+        body = writer.read_pinned(CTX, token, "wiki.md")
+        assert body == b"# Revision 1\n"
+        assert len(reads) == 1
+        reads.clear()
         # Simulate a snapshot resolver returning the current publication for an old pin.
         resolve = publish._snapshot_manifest
 
@@ -738,6 +754,8 @@ def test_pinned_lookup_rejects_snapshot_for_another_generation(
 
         monkeypatch.setattr(publish, "_snapshot_manifest", wrong_snapshot)
         assert writer.lookup_pinned(CTX, token, "revision") == []
+        assert writer.read_pinned(CTX, token, "wiki.md") is None
+        assert reads == []
 
 
 def test_pinned_lookup_executes_no_schema_statements(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -745,20 +763,36 @@ def test_pinned_lookup_executes_no_schema_statements(lexical_lab: Lab, monkeypat
     generation = seed_prior(writer, lexical_lab)
     reader = lexical_lab.open(trusted=False)
     connect = publish._connect
+    sqlite_connect = sqlite3.connect
     statements: list[str] = []
 
     @contextmanager
     def trace_sql(path, **options):
-        with connect(path, **options) as db:
-            if path.name == publish._LEXICAL:
-                db.set_trace_callback(statements.append)
-            yield db
+        if path.name != publish._LEXICAL:
+            with connect(path, **options) as db:
+                yield db
+            return
+
+        qualified = publish._qualified_path(path, create=options["create"], root=options["root"])
+        with qualified:
+            target = path.as_uri() + ("?mode=rwc" if options["create"] else "?mode=rw")
+            db = sqlite_connect(target, uri=True, isolation_level=None)
+            db.set_trace_callback(statements.append)
+            try:
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("PRAGMA synchronous=FULL")
+                yield db
+            finally:
+                db.close()
 
     monkeypatch.setattr(publish, "_connect", trace_sql)
     with reader.pin(CTX, generation) as token:
         assert reader.lookup_pinned(CTX, token, "revision")
 
     assert statements, "the lexical connection was not observed"
+    assert any(sql.lstrip().upper().startswith("PRAGMA") for sql in statements)
+    assert any(sql.lstrip().upper().startswith("SELECT") for sql in statements)
+    assert any("lexical_fts" in sql.lower() or "lexical_units" in sql.lower() for sql in statements)
     assert [sql for sql in statements if sql.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))] == []
 
 
