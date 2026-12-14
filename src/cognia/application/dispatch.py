@@ -32,8 +32,8 @@ class Dispatcher:
         audit: guard.Audit | None = None, lease: Lease | None = None,
         provider: dict | None = None,
     ) -> dict:
-        """Admit a request and pass service context and payload to its handler."""
-        def send(name: str, payload: dict, snapshot: str | None) -> dict:
+        """Admit a request, invoke its handler, and validate the correlated result."""
+        def send(name: str, payload: dict, snapshot: str | None) -> tuple[str, str | None, dict]:
             idempotency = None
             if name in self._mutations:
                 # The replay digest describes the operation arguments across retries.
@@ -57,11 +57,16 @@ class Dispatcher:
                 "idempotency": idempotency,
             }
             cks.validate("trusted_context", context)
-            return self._handlers[name](context, payload)
+            return context["request_id"], snapshot, self._handlers[name](context, payload)
 
-        result = guard.forward(
+        request_id, authorized_snapshot, result = guard.forward(
             operation, request, identity=identity, policy=policy, now=now,
             send=send, audit=audit, lease=lease, provider=provider,
         )
         guard.validate_result(operation, result)
+        if result["request_id"] != request_id:
+            raise ValueError("Result request ID does not match the authorized request")
+        result_snapshot = result["snapshot"]
+        if result_snapshot is not None and result_snapshot != authorized_snapshot:
+            raise ValueError("Result snapshot does not match the authorized snapshot")
         return result
