@@ -105,6 +105,20 @@ def _record(path: Path, value: str) -> None:
     publish._sync_directory(path.parent)
 
 
+def _check_authority_namespace(db: sqlite3.Connection, namespace: str) -> None:
+    """Inspect the installed schema before binding a pre-migration authority."""
+    tables = db.execute(
+        "SELECT t.name FROM sqlite_master AS t, pragma_table_info(t.name) AS c "
+        "WHERE t.type='table' AND c.name='namespace' COLLATE NOCASE"
+    )
+    for (name,) in tables:
+        quoted = name.replace('"', '""')
+        if db.execute(
+            f'SELECT 1 FROM main."{quoted}" WHERE namespace IS NOT ? LIMIT 1', (namespace,)
+        ).fetchone():
+            raise NotFound(_UNAVAILABLE)
+
+
 def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
     key = sha256(namespace.encode()).hexdigest()
     _lock(stack, path.parent)
@@ -115,6 +129,9 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
     registered = _binding(forward, location)
     bound = _binding(reverse, namespace)
     if not registered or not bound:
+        if publish._managed_exists(path):
+            with publish._connect(path, create=False) as existing:
+                _check_authority_namespace(existing, namespace)
         # The forward record alone reserves both names. Serialize new claims
         # while scanning for a prior owner, including interrupted startups.
         with ExitStack() as claims:
@@ -138,13 +155,17 @@ def _check_import_target(db: sqlite3.Connection) -> None:
             raise NotFound(_UNAVAILABLE)
 
 
-def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
+def _check_legacy(path: Path) -> None:
     """Only accept an offline, checkpointed, privately controlled legacy file."""
     publish._qualify_tree(path.parent)
     publish._qualify(publish._managed(path), directory=False)
     for suffix in ("-wal", "-shm", "-journal"):
         if publish._managed_exists(path.with_name(path.name + suffix)):
             raise NotFound(_UNAVAILABLE)
+
+
+def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
+    _check_legacy(path)
     uri = path.as_uri() + "?mode=ro&immutable=1"
     with publish._file(path, writable=False), closing(sqlite3.connect(uri, uri=True)) as old, db:
         old.execute("PRAGMA trusted_schema=OFF")
@@ -216,6 +237,7 @@ def open_namespace(
             # to the copy transaction, so no post-commit cleanup is required.
             intent = path.parent / ".capture-import"
             if legacy_capture is not None and not _binding(intent, str(legacy_capture)):
+                _check_legacy(legacy_capture)
                 if publish._managed_exists(path):
                     with publish._connect(path, create=False) as existing:
                         _check_import_target(existing)
