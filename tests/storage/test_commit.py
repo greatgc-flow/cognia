@@ -21,6 +21,7 @@ from time import monotonic
 import pytest
 
 from cognia.contracts.ports import CaptureContext, Lease, SourceOrigin
+from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.migrations import MIGRATIONS, migrate
@@ -92,13 +93,23 @@ class _Lane:
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    def scheduler(self, *, observe_commits=True):
+    def scheduler(self, *, observe_commits=True, elapsed=lambda: 0.0):
         def committed(task):
-            return observe_commits and bool(self.rows(
-                "SELECT 1 FROM commit_audit WHERE namespace = ? AND proposal_id = ?", (_NS, task),
-            ))
+            if not observe_commits:
+                return False
+            rows = self.rows(
+                "SELECT a.namespace, a.proposal_id, r.request_digest "
+                "FROM commit_audit AS a JOIN receipt AS r USING (namespace, receipt_id) "
+                "WHERE a.namespace = ?",
+                (_NS,),
+            )
+            return any(
+                execution_task_id(ns, "commit", proposal_id, input_digest=request_digest) == task
+                for ns, proposal_id, request_digest in rows
+            )
 
-        return LeaseStore(self.root / "tasks.sqlite3", lambda: _CLOCK, lambda: 1.0, committed, lambda: 0.0)
+        return LeaseStore(self.root / "tasks.sqlite3", lambda: _CLOCK + timedelta(seconds=elapsed()),
+                          lambda: 1.0 + elapsed(), committed, lambda: 0.0)
 
     def rows(self, sql, params=()):
         with closing(self.connect()) as conn:
@@ -224,8 +235,14 @@ def _stage_pair(root, *, left_approval=True, legacy=False):
     return lane, left, right
 
 
+def _request_digest(proposal):
+    request = {"proposal_id": proposal, "approval_id": f"approval-{proposal}", "approval_rev": 1}
+    return sha256(_canonical(request)).hexdigest()
+
+
 def _claim(scheduler, proposal):
-    return scheduler.claim(proposal, _CLOCK + timedelta(minutes=5))
+    task_id = execution_task_id(_NS, "commit", proposal, input_digest=_request_digest(proposal))
+    return scheduler.claim(task_id, _CLOCK + timedelta(minutes=5))
 
 
 def _apply_outcome(lane, proposal, key, lease, guard, **options):
@@ -519,3 +536,76 @@ def test_mfx14_crash(commit_path):
     reopened = _Lane(commit_path)
     replay = reopened.apply("left", "crash-key", Lease(**lease_fields), reopened.scheduler())
     assert (asdict(replay), reopened.receipts()) == (ack["stored"], [ack["stored"]])
+
+
+def test_imp17_commit_rejects_raw_proposal_id_lease(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    raw_lease = scheduler.claim("left", _CLOCK + timedelta(minutes=5))
+    before = lane.effects()
+    outcome = _apply_outcome(lane, "left", "raw-key", raw_lease, scheduler)
+    assert (outcome, lane.effects()) == ("DENIED", before)
+
+
+@pytest.mark.parametrize("foreign", ["publish-stage", "repair-stage", "other-namespace", "other-target", "other-digest"])
+def test_imp17_commit_rejects_foreign_stage_and_namespace_leases(commit_path, foreign):
+    lane, _, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    req_digest = _request_digest("left")
+    if foreign == "publish-stage":
+        task_id = execution_task_id(_NS, "publish", "left", revision=2, input_digest=req_digest)
+    elif foreign == "repair-stage":
+        task_id = execution_task_id(_NS, "repair", "left", revision=2, input_digest=req_digest)
+    elif foreign == "other-namespace":
+        task_id = execution_task_id("other-ns", "commit", "left", input_digest=req_digest)
+    elif foreign == "other-target":
+        task_id = execution_task_id(_NS, "commit", "right", input_digest=req_digest)
+    else:
+        task_id = execution_task_id(_NS, "commit", "left", input_digest=sha256(b"other").hexdigest())
+    foreign_lease = scheduler.claim(task_id, _CLOCK + timedelta(minutes=5))
+    before = lane.effects()
+    outcome = _apply_outcome(lane, "left", f"foreign-{foreign}", foreign_lease, scheduler)
+    assert (outcome, lane.effects()) == ("DENIED", before)
+
+
+def test_imp17_commit_preserves_business_identity_and_mfx13_mfx14(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    elapsed = 0.0
+    scheduler = lane.scheduler(elapsed=lambda: elapsed)
+    req_digest = _request_digest("left")
+    stale_commit = scheduler.claim(
+        execution_task_id(_NS, "commit", "left", input_digest=req_digest), _CLOCK + timedelta(minutes=5),
+    )
+    elapsed = (stale_commit.expires_utc - _CLOCK).total_seconds() + 1
+    publish_lease = scheduler.claim(
+        execution_task_id(_NS, "publish", "left", revision=2, input_digest=req_digest), _CLOCK + timedelta(minutes=5),
+    )
+    repair_lease = scheduler.claim(
+        execution_task_id(_NS, "repair", "left", revision=2, input_digest=req_digest), _CLOCK + timedelta(minutes=5),
+    )
+    assert scheduler.recover() == (stale_commit.task,)
+    fresh_commit = _claim(scheduler, "left")
+    assert fresh_commit.fence > stale_commit.fence
+    before = lane.effects()
+    late_outcome = _apply_outcome(lane, "left", "imp17-key", stale_commit, scheduler)
+    assert (late_outcome, lane.effects()) == ("CANCELLED", before)
+    first = lane.apply("left", "imp17-key", fresh_commit, scheduler)
+    committed = lane.effects()
+    replay = lane.apply("left", "imp17-key", fresh_commit, scheduler)
+    assert lane.effects() == committed != before
+    assert len(lane.receipts()) == 1
+
+    with scheduler.guard(publish_lease):
+        publish_guarded = True
+    with scheduler.guard(repair_lease):
+        repair_guarded = True
+
+    outbox_rows = lane.rows(
+        "SELECT canonical_rev, target FROM canonical_outbox WHERE namespace = ?", (_NS,),
+    )
+    audit_rows = lane.rows(
+        "SELECT proposal_id FROM commit_audit WHERE namespace = ?", (_NS,),
+    )
+    assert (first == replay, outbox_rows, audit_rows, publish_guarded, repair_guarded) == (
+        True, [(2, "left")], [("left",)], True, True,
+    )

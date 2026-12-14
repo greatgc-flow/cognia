@@ -1,6 +1,7 @@
 """Owner-side T3 commits, scoped replay and unpublished overlay reads."""
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
@@ -13,6 +14,7 @@ from cognia.contracts.ports import (
     ApprovalVerifier, AuthorityContext, Lease, LeaseGuardPort, RefV1, StoredResult,
 )
 from cognia.domain.review import validate_review
+from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage.authority import _migration, canonical_writer, lookup_receipt
 from cognia.storage.capture import _scope
 
@@ -126,9 +128,14 @@ def commit_migration(version: int) -> tuple[int, str, tuple[str, ...]]:
     ))
 
 
-def _bind_owner_task(ctx: AuthorityContext, proposal_id: str, lease: Lease) -> None:
-    # The owner currently uses the proposal ID as the scheduler task ID.
-    if ctx.role != "owner" or not ctx.actor_ref or lease.task != proposal_id:
+def _bind_owner_task(ctx: AuthorityContext, proposal_id: str, request_digest: str, lease: Lease) -> None:
+    if ctx.role != "owner" or not ctx.actor_ref:
+        raise ValueError("DENIED")
+    try:
+        expected = execution_task_id(ctx.namespace, "commit", proposal_id, input_digest=request_digest)
+    except ValueError:
+        raise ValueError("DENIED") from None
+    if lease.task != expected:
         raise ValueError("DENIED")
 
 
@@ -339,8 +346,29 @@ def _checked_effects(conn, ctx, payload, head):
     return refs, edges, expected.get(_COMPENSATION_KEY)
 
 
+def _publication_binding(payload, proposal_id, proposal_digest):
+    """Bind one reviewed projection to the source revision verified by _check_read_set."""
+    projections = [change["projection"] for change in payload["changes"] if "projection" in change]
+    if not projections:
+        return None
+    if len(projections) != 1 or not isinstance(projections[0], dict):
+        raise ValueError("APPROVAL_MISMATCH")
+    source_id = projections[0].get("source_id")
+    hashes = projections[0].get("hashes")
+    if (not isinstance(source_id, str) or not source_id
+            or not isinstance(hashes, dict) or hashes.keys() != {"wiki.md", "dense.bin", "lexical"}
+            or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in hashes.values())):
+        raise ValueError("APPROVAL_MISMATCH")
+    revision = payload["expected_revisions"].get(f"source_version:{source_id}")
+    if revision is None:
+        raise ValueError("APPROVAL_MISMATCH")
+    source = RefV1(namespace=payload["namespace"], kind="source_version", id=source_id, revision=revision)
+    return {"target": proposal_id, "proposal_digest": proposal_digest, "source": source, "hashes": hashes}
+
+
 def _record_commit(conn, ctx, proposal_id, proposal_digest, approval_id, approval_rev, key,
-                   request_digest, revision, scope, effects):
+                   request_digest, revision, scope, effects, publication):
     refs, edges, compensates = effects
     namespace = ctx.namespace
     conn.execute(
@@ -361,6 +389,8 @@ def _record_commit(conn, ctx, proposal_id, proposal_digest, approval_id, approva
     result = {"status": "OK", "data": {"canonical_rev": revision, "receipt_ref": {
         "namespace": namespace, "kind": "receipt", "id": receipt_id, "revision": 1,
     }}}
+    if publication is not None:
+        result["data"]["publication"] = publication
     conn.execute(
         "INSERT INTO receipt (namespace, receipt_id, actor, operation, idempotency_key, request_digest, result_json) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -388,7 +418,7 @@ def apply_commit(
     canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
 ) -> StoredResult:
     """Apply the exact signed proposal under the scheduler guard and owner CAS."""
-    _bind_owner_task(ctx, proposal_id, lease)
+    _bind_owner_task(ctx, proposal_id, request_digest, lease)
     if not key or type(approval_rev) is not int or approval_rev < 1:
         raise ValueError("APPROVAL_MISMATCH")
     request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
@@ -422,8 +452,9 @@ def apply_commit(
             _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, proposal.digest,
                                    proposal.policy_epoch, payload, verify, canonicalize, now)
             effects = _checked_effects(conn, ctx, payload, proposal.base_rev)
+            publication = _publication_binding(payload, proposal_id, proposal.digest)
             return _record_commit(conn, ctx, proposal_id, proposal.digest, approval_id, approval_rev, key,
-                                  owner_digest, proposal.base_rev + 1, proposal.scope, effects)
+                                  owner_digest, proposal.base_rev + 1, proposal.scope, effects, publication)
 
 
 def _publication_window(published_rev: int, head: int) -> tuple[int, int]:

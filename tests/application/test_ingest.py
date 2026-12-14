@@ -16,13 +16,15 @@ import pytest
 from cognia.application import ingest
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.lab import HostCapabilities, ResourceRequest
-from cognia.contracts.ports import AuthorityContext, HandlerSpec, NotFound, RefV1, StoredResult, TaskSpec
+from cognia.contracts.ports import AuthorityContext, HandlerSpec, Lease, NotFound, RefV1, StoredResult, TaskSpec
 from cognia.domain.anchors import make_anchor, resolve_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch import Dispatcher
+from cognia.runtime.dispatch_identity import ExecutionIdentity, execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
-from cognia.storage.publish import OutboxEvent, Publisher
+from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher
 from cognia.storage.registered_roots import RegisteredRoots
 
 from ..storage.conftest import _publication_run as _publication_run, publication_root as publication_root
@@ -414,6 +416,12 @@ class Projection:
     leases: LeaseStore
     publisher: Publisher
 
+    def claim_publish(self, event: OutboxEvent) -> Lease:
+        task = execution_task_id(
+            CTX.namespace, "publish", event.target, revision=event.canonical_rev, input_digest=event.digest,
+        )
+        return self.leases.claim(task, DEADLINE)
+
 
 @pytest.fixture
 def projection(publication_root: Path) -> Projection:
@@ -428,7 +436,7 @@ def projection(publication_root: Path) -> Projection:
     return Projection(root, clock, leases, publisher)
 
 
-def expected_projection(source: RefV1) -> tuple[SpanBatch, dict[str, bytes], OutboxEvent]:
+def projection_vectors(source: RefV1):
     # These vectors come from the fixed input, without consulting parser output or the stage database.
     spans = tuple(
         PrimarySpan(start, end, sha256(RAW[start:end]).hexdigest(), "text", make_anchor(source, RAW, start, end, PARSER))
@@ -440,18 +448,23 @@ def expected_projection(source: RefV1) -> tuple[SpanBatch, dict[str, bytes], Out
         "spans": [[span.start_byte, span.end_byte, span.quote_hash, span.disposition, span.anchor] for span in spans],
     }
     lexical_hash = sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    hashes = {name: sha256(body).hexdigest() for name, body in views.items()}
+    return SpanBatch(source, PARSER, spans, {}), views, {**hashes, "lexical": lexical_hash}
+
+
+def expected_projection(source: RefV1) -> tuple[SpanBatch, dict[str, bytes], OutboxEvent]:
+    batch, views, hashes = projection_vectors(source)
     target = f"evidence-{source['id']}"
     digest = sha256(target.encode()).hexdigest()
-    hashes = {name: sha256(body).hexdigest() for name, body in views.items()}
     receipt = StoredResult(sha256(f"apply {target}".encode()).hexdigest(), {
         "status": "OK", "data": {
             "canonical_rev": 1,
             "receipt_ref": {"namespace": CTX.namespace, "kind": "receipt", "id": "synthetic-t3", "revision": 1},
             "publication": {"target": target, "proposal_digest": digest, "source": source.copy(),
-                            "hashes": {**hashes, "lexical": lexical_hash}},
+                            "hashes": hashes},
         },
     })
-    return SpanBatch(source, PARSER, spans, {}), views, OutboxEvent(CTX.namespace, 1, "CANONICAL_COMMITTED", target, digest, receipt)
+    return batch, views, OutboxEvent(CTX.namespace, 1, "CANONICAL_COMMITTED", target, digest, receipt)
 
 
 def prepare(projection: Projection):
@@ -465,7 +478,7 @@ def prepare(projection: Projection):
 def test_mfx02_trace(projection: Projection) -> None:  # AT02, AT26
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
-    lease = projection.leases.claim(event.target, DEADLINE)
+    lease = projection.claim_publish(event)
     publish_evidence(CTX, event, batch.source, store=store, publisher=projection.publisher, lease=lease,
                      parser_fp=PARSER, parse=lambda _: RANGES, unit_ids=UNIT_IDS, views=views)
 
@@ -483,10 +496,10 @@ def test_mfx02_trace(projection: Projection) -> None:  # AT02, AT26
 def test_mfx13_capture(projection: Projection) -> None:  # AT11, X02
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
-    stale = projection.leases.claim(event.target, DEADLINE)
+    stale = projection.claim_publish(event)
     projection.clock.elapsed = (stale.expires_utc - NOW).total_seconds() + 1
     projection.leases.recover()
-    fresh = projection.leases.claim(event.target, DEADLINE)
+    fresh = projection.claim_publish(event)
     arguments = dict(store=store, publisher=projection.publisher, parser_fp=PARSER, parse=lambda _: RANGES,
                      unit_ids=UNIT_IDS, views=views)
 
@@ -503,7 +516,7 @@ def test_mfx23_ingest(projection: Projection, monkeypatch: pytest.MonkeyPatch) -
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
     publisher = projection.publisher
-    lease = projection.leases.claim(event.target, DEADLINE)
+    lease = projection.claim_publish(event)
     stage = publisher.stage
 
     def drop_indexed_unit(*args, **kwargs):
@@ -534,6 +547,178 @@ def test_mfx23_ingest(projection: Projection, monkeypatch: pytest.MonkeyPatch) -
 
 
 HANDLERS = {"evidence": HandlerSpec("bytes", "bytes")}
+
+
+def commit_projection(projection: Projection, *, invalid_source=False):
+    (projection.root / "source.txt").write_bytes(RAW)
+    source = capture(projection.root, "source.txt", "project").result["data"]["source_ref"]
+    batch, views, hashes = projection_vectors(source)
+    target = f"evidence-{source['id']}"
+
+    def connect():
+        return sqlite3.connect(projection.root / "capture.sqlite", isolation_level=None)
+
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+    expected = {f"source_version:{source['id']}": source["revision"]}
+    changes = [{"op": "set_text", "text": "claim", "target": {
+        "namespace": CTX.namespace, "kind": "knowledge_rev", "id": "claim", "revision": 1,
+    }, "projection": {"source_id": "unknown" if invalid_source else source["id"], "hashes": hashes}}]
+    body = dict(author_id=CTX.actor_ref, namespace=CTX.namespace, changes=changes, expected_revisions=expected)
+    digest = sha256(b"cognia.review.v1\n" + canonical(body)).hexdigest()
+    with closing(connect()) as db:
+        migrate(db, MIGRATIONS)
+        db.execute("INSERT INTO namespace_policy(namespace, policy_epoch) VALUES (?, ?)",
+                   (CTX.namespace, CTX.policy_epoch))
+        db.execute("""
+            INSERT INTO proposal(namespace, proposal_id, base_rev, policy_epoch, read_set_json,
+                                 ops_json, digest, state, author, review_scope)
+            VALUES (?, ?, 0, ?, ?, ?, ?, 'PENDING_REVIEW', ?, 'lab')
+        """, (CTX.namespace, target, CTX.policy_epoch, json.dumps(expected), json.dumps(changes),
+              digest, CTX.actor_ref))
+        db.execute("""
+            INSERT INTO approval(namespace, approval_id, revision, proposal_id, proposal_digest,
+                                 reviewer, policy_epoch, decision, expires_at, signature)
+            VALUES (?, 'approval', 1, ?, ?, 'reviewer', ?, 'APPROVE', '2099-01-01T00:00:00Z', ?)
+        """, (CTX.namespace, target, digest, CTX.policy_epoch, b"fixture"))
+
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    receipt = workflow.commit(
+        CTX, target, "approval", 1, "commit-key", connect=connect, canonicalize=canonical,
+        verify=lambda signer, _, signature: signer == "reviewer" and signature == b"fixture",
+        now=projection.clock.utc,
+    )
+    with closing(connect()) as db:
+        [row] = db.execute("SELECT namespace, canonical_rev, event_type, target, digest FROM canonical_outbox")
+        [(stored,)] = db.execute("SELECT result_json FROM receipt WHERE operation='apply_commit'")
+    assert tuple(row) == (CTX.namespace, 1, "CANONICAL_COMMITTED", target, digest)
+    assert json.loads(stored) == receipt.result
+    event = OutboxEvent(*row, receipt)
+    evidence = EvidenceReceipt(batch, RAW, UNIT_IDS, views, {k: sha256(v).hexdigest() for k, v in views.items()})
+    return workflow, event, evidence
+
+
+def test_imp17_commit_rejects_projection_outside_signed_read_set(projection):
+    with pytest.raises(ValueError, match="APPROVAL_MISMATCH"):
+        commit_projection(projection, invalid_source=True)
+    with closing(sqlite3.connect(projection.root / "capture.sqlite")) as db:
+        assert not db.execute("SELECT 1 FROM canonical_outbox").fetchall()
+        assert not db.execute("SELECT 1 FROM receipt WHERE operation='apply_commit'").fetchall()
+
+
+def test_imp17_commit_and_publish_repair_missing_unit_under_distinct_leases(projection):
+    workflow, event, evidence = commit_projection(projection)
+    batch = evidence.batch
+    staged = projection.publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        db.execute("DELETE FROM lexical_fts WHERE rowid IN (SELECT row_id FROM lexical_units WHERE unit_id='ascii')")
+        assert set(LexicalIndex(db).verify(staged.generation, batch, UNIT_IDS)) == {"ascii"}
+
+    result = workflow.publish_staged(CTX, event, evidence, publisher=projection.publisher, expected=None)
+    assert result.swapped and projection.publisher.current(CTX) == staged.generation
+    with closing(sqlite3.connect(staged.lexical_path)) as db:
+        assert not LexicalIndex(db).verify(staged.generation, batch, UNIT_IDS)
+
+
+@pytest.mark.parametrize("fault", ["orphan", "schema", "cancel", "expired", "during_repair", "before_retry"])
+def test_imp17_invalid_inventory_or_stale_publication_never_swaps(projection, monkeypatch, fault):
+    workflow, event, evidence = commit_projection(projection)
+    publisher = projection.publisher
+    staged = publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        db.execute("DELETE FROM lexical_fts WHERE rowid IN (SELECT row_id FROM lexical_units WHERE unit_id='ascii')")
+        if fault == "orphan":
+            db.execute("UPDATE lexical_units SET unit_id='orphan' WHERE unit_id='ascii'")
+        if fault == "schema":
+            db.execute("DROP TABLE lexical_fts")
+    before = staged.lexical_path.read_bytes()
+    publish = publisher.publish
+    repair = publisher.repair
+    attempts = []
+
+    def observe_publish(*args, lease, **kwargs):
+        attempts.append(lease)
+        result = publish(*args, lease=lease, **kwargs)
+        if len(attempts) == 1:
+            assert "ascii" in result.missing
+            assert result.orphans == ({"orphan"} if fault == "orphan" else set())
+            assert result.lexical_schema_valid == (fault != "schema")
+            if fault == "cancel":
+                projection.leases.cancel(lease.task)
+            if fault == "expired":
+                projection.clock.elapsed = (lease.expires_utc - NOW).total_seconds() + 1
+        return result
+
+    guard = projection.leases.guard
+
+    @contextmanager
+    def expire_at_repair(lease):
+        if fault == "during_repair" and lease.task.startswith("exec:v1:repair:"):
+            projection.clock.elapsed = (attempts[0].expires_utc - NOW).total_seconds() + 1
+        with guard(lease):
+            yield
+
+    def observe_repair(*args, **kwargs):
+        repair(*args, **kwargs)
+        if fault == "before_retry":
+            projection.clock.elapsed = (attempts[0].expires_utc - NOW).total_seconds() + 1
+
+    spy = Mock(side_effect=observe_repair)
+    monkeypatch.setattr(projection.leases, "guard", expire_at_repair)
+    monkeypatch.setattr(publisher, "publish", observe_publish)
+    monkeypatch.setattr(publisher, "repair", spy)
+    if fault == "during_repair":
+        with pytest.raises(ValueError, match="STALE_FENCE"):
+            workflow.publish_staged(CTX, event, evidence, publisher=publisher, expected=None)
+        spy.assert_called_once()
+        assert len(attempts) == 1 and publisher.current(CTX) is None
+        assert staged.lexical_path.read_bytes() == before
+        return
+    result = workflow.publish_staged(CTX, event, evidence, publisher=publisher, expected=None)
+    assert not result.swapped and publisher.current(CTX) is None
+    if fault == "before_retry":
+        spy.assert_called_once()
+        assert attempts == [attempts[0], attempts[0]]
+        assert not result.missing
+    else:
+        spy.assert_not_called()
+        assert len(attempts) == 1
+        assert staged.lexical_path.read_bytes() == before
+
+
+def test_imp17_repair_without_lease_rejected(projection: Projection):
+    batch, views, event, _ = prepare(projection)
+    evidence = EvidenceReceipt(batch, RAW, UNIT_IDS, views, {k: sha256(v).hexdigest() for k, v in views.items()})
+    projection.publisher.stage(CTX, event, evidence)
+    with pytest.raises(TypeError, match="lease"):
+        projection.publisher.repair(CTX, event, evidence, only={"ascii"})
+    with pytest.raises(ValueError, match="STALE_FENCE"):
+        projection.publisher.repair(CTX, event, evidence, only={"ascii"}, lease=None)
+
+
+def test_imp17_workflow_enqueues_bound_stages_only(tmp_path):
+    stages = ("commit", "publish", "repair")
+    handlers = {stage: HandlerSpec("bytes", "bytes") for stage in stages}
+    identities = [ExecutionIdentity(CTX.namespace, stage, "proposal", input_digest="digest",
+                                    revision=None if stage == "commit" else 2) for stage in stages]
+    tasks = [TaskSpec(item.task_id(), item.stage, (), 0) for item in identities]
+    leases = LeaseStore(tmp_path / "tasks.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    dispatcher = Dispatcher(leases, LabProbe(), tmp_path / "receipts",
+                            {key: (spec, 1, ()) for key, spec in handlers.items()}, run_batch=lambda _, b: b)
+
+    def enqueue(task, batches, *, identity=None):
+        dispatcher.enqueue(task, 1, batches, ResourceRequest(), DEADLINE, identity=identity)
+
+    def schedule(**kwargs):
+        ingest.enqueue_workflow(tasks, handlers, {task.id: {} for task in tasks}, enqueue=enqueue,
+                                origin="source", seen=set(), depth=0, max_depth=1, **kwargs)
+
+    with pytest.raises(ValueError, match="INVALID_IDENTITY"):
+        schedule()
+    assert dispatcher.dispatch_next() is None
+    schedule(identities={item.task_id(): item for item in identities})
+    assert {dispatcher.dispatch_next() for _ in tasks} == {item.task_id() for item in identities}
 
 
 @dataclass(frozen=True)
@@ -618,7 +803,7 @@ def test_mfx32_ingest(projection: Projection) -> None:  # X31
         publication_calls += 1
         result = ingest.publish_captured_evidence(
             CTX, event, batch.source, store=store, publisher=projection.publisher,
-            lease=projection.leases.claim(event.target, DEADLINE), parser_fp=PARSER,
+            lease=projection.claim_publish(event), parser_fp=PARSER,
             parse=joined_ranges, unit_ids=UNIT_IDS, views=views,
         )
         if result.swapped:
