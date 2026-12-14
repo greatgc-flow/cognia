@@ -24,7 +24,7 @@ from cognia.runtime.dispatch_identity import ExecutionIdentity, execution_task_i
 from cognia.runtime.leases import LeaseStore
 from cognia.storage import publication_intent
 from cognia.storage.capture import SQLiteCaptureStore
-from cognia.storage.migrations import migrate
+from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -452,8 +452,14 @@ def projection(publication_root: Path) -> Projection:
         registered_roots=roots(root), root_id=ROOT_ID, lease_guard=leases, current_epoch=lambda: visibility.epoch,
         visible_refs=visibility.visible, visibility_guard=visibility.guard, now=clock.utc,
         canonical_authority=resolve,
+        capture_pipelines={PARSER: trusted_capture},
     )
     return Projection(root, clock, leases, publisher)
+
+
+def trusted_capture(ctx, source, store):
+    _, views, _ = projection_vectors(source)
+    return ingest._prepare_evidence(ctx, source, store, PARSER, lambda _: RANGES, UNIT_IDS, views)
 
 
 def projection_vectors(source: RefV1):
@@ -599,7 +605,7 @@ def commit_projection(projection: Projection, *, invalid_source=False):
     body = dict(author_id=CTX.actor_ref, namespace=CTX.namespace, changes=changes, expected_revisions=expected)
     digest = sha256(b"cognia.review.v1\n" + canonical(body)).hexdigest()
     with closing(connect()) as db:
-        migrate(db, publication_intent.publication_steps())
+        migrate(db, MIGRATIONS)
         db.execute("INSERT INTO namespace_policy(namespace, policy_epoch) VALUES (?, ?)",
                    (CTX.namespace, CTX.policy_epoch))
         db.execute("""
@@ -730,6 +736,26 @@ def test_imp3_mfx23_checks_staged_file_against_durable_intent(projection: Projec
     assert publisher.publish(CTX, event, evidence, expected=None, lease=lease).swapped
 
 
+@pytest.mark.parametrize("fault", ["parser", "units", "views"])
+def test_imp3_rejects_altered_first_capture(projection: Projection, fault: str) -> None:
+    (projection.root / "source.txt").write_bytes(RAW)
+    data = capture(projection.root, "source.txt", "first").result["data"]
+    event = CaptureEvent(data["job_id"], data["source_ref"])
+    _, views, _ = projection_vectors(event.source_ref)
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    genuine = dict(store=SQLiteCaptureStore(projection.root / "capture.sqlite"), publisher=projection.publisher,
+                   parser_fp=PARSER, parse=lambda _: RANGES, unit_ids=UNIT_IDS, views=views)
+    altered = {
+        "parser": dict(parse=lambda _: ((0, len(RAW)),), unit_ids={0: "whole"}),
+        "units": dict(unit_ids={**UNIT_IDS, 0: "other"}),
+        "views": dict(views={**views, "wiki.md": b"altered"}),
+    }[fault]
+    with pytest.raises(ValueError, match="Capture mismatch"):
+        workflow.publish_capture(CTX, event, **(genuine | altered))
+    assert projection.publisher.current(CTX, view="evidence") is None
+    assert workflow.publish_capture(CTX, event, **genuine).swapped
+
+
 def test_imp3_mfx02_publishes_durable_capture_without_review(projection: Projection) -> None:
     (projection.root / "source.txt").write_bytes(RAW)
     captured = capture(projection.root, "source.txt", "capture-only")
@@ -756,6 +782,10 @@ def test_imp3_mfx02_publishes_durable_capture_without_review(projection: Project
 
     assert published.swapped and projection.publisher.current(CTX, view="evidence") == published.generation
     assert projection.publisher.current(CTX) is None  # PROVISIONAL
+    with projection.publisher.pin(CTX, published.generation, view="evidence") as token:
+        for name, body in views.items():
+            assert projection.publisher.read_pinned(CTX, token, name) == body
+    assert projection.publisher.read_pinned(CTX, token, "wiki.md") is None
     parse.assert_called_once_with(RAW)
     assert capture_rows(projection.root, "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name") == before
     assert projection.publisher.canonical_watermark(CTX) == 0  # PROVISIONAL

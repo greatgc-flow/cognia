@@ -24,8 +24,8 @@ from cognia.contracts.ports import CaptureContext, Lease, SourceOrigin
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
-from cognia.storage.migrations import migrate
-from cognia.storage.publication_intent import load_canonical_publication, publication_steps
+from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.publication_intent import load_canonical_publication
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -213,7 +213,9 @@ def _baseline(root, *, legacy=False):
     lane = _Lane(root)
     SQLiteCaptureStore(root / "authority.sqlite3")
     with closing(lane.connect()) as conn:
-        migrate(conn, publication_steps()[:2] if legacy else publication_steps())
+        migrate(conn, MIGRATIONS[:2] if legacy else MIGRATIONS[:5])
+        if not legacy:
+            migrate(conn, MIGRATIONS)
         conn.execute("INSERT INTO canonical_revision (namespace, revision) VALUES (?, 1)", (_NS,))
     return lane
 
@@ -227,7 +229,7 @@ def _stage_pair(root, *, left_approval=True, legacy=False):
         lane.approve("left", legacy=True)
     with closing(lane.connect()) as conn:
         if legacy:
-            migrate(conn, publication_steps())
+            migrate(conn, MIGRATIONS)
         conn.execute("INSERT INTO namespace_policy (namespace, policy_epoch) VALUES (?, ?)", (_NS, _EPOCH))
         conn.executemany(
             "INSERT INTO commit_overlay (namespace, canonical_rev, kind, ref_id, ref_rev, effect, scope_id) "
@@ -570,7 +572,32 @@ def test_imp17_commit_rejects_invalid_projections_without_receipt_or_outbox(comm
     assert lane.effects() == before
 
 
-def test_imp3_mfx14_one_intent_per_commit_after_100_lost_replies(commit_path):
+def test_imp3_v5_commit_without_projection(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    result = lane.apply("left", "upgrade", _claim(scheduler, "left"), scheduler)
+    assert lane.rows("SELECT canonical_rev, binding_json FROM publication_intent") == [(2, "null")]
+    authority = load_canonical_publication(lane.ctx, 2, connect=lane.connect)
+    assert authority.event.receipt == result and authority.binding is None
+
+
+def test_imp3_mfx14_one_intent_per_commit_after_100_lost_replies(commit_path, monkeypatch):
+    class Interrupted(BaseException):
+        pass
+
+    class InterruptCommit(sqlite3.Connection):
+        def __exit__(self, kind, value, traceback):
+            if kind is None and self.in_transaction:
+                if after_commit:
+                    super().__exit__(kind, value, traceback)
+                raise Interrupted
+            return super().__exit__(kind, value, traceback)
+
+    def connect():
+        db = sqlite3.connect(commit_path / "authority.sqlite3", isolation_level=None, factory=InterruptCommit)
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
     lane, source, _ = _stage_pair(commit_path)
     scheduler = lane.scheduler()
     hashes = {name: sha256(name.encode()).hexdigest() for name in ("lexical", "wiki.md", "dense.bin")}
@@ -581,10 +608,18 @@ def test_imp3_mfx14_one_intent_per_commit_after_100_lost_replies(commit_path):
         lane.stage(proposal, base, source, claim=_ref("knowledge_rev", proposal, base + 1),
                    projections=(projection,) if base % 2 else ())
         lease = _claim(scheduler, proposal)
-        lane.apply(proposal, proposal, lease, scheduler)
+        for after_commit in (False, True):
+            with monkeypatch.context() as patch:
+                patch.setattr(lane, "connect", connect)
+                with pytest.raises(Interrupted):
+                    lane.apply(proposal, proposal, lease, scheduler)
+            lane = _Lane(commit_path)
+            # Only the authority connection was interrupted. Its scheduler still holds the lease.
+            for table in ("publication_intent", "receipt", "commit_audit", "canonical_outbox"):
+                assert lane.rows(f"SELECT count(*) FROM {table}") == [(base - 1 + int(after_commit),)]
         committed.append((proposal, lease))
 
-    # Treat the return values as lost and use only durable state to check the retry replies.
+    # No reply escaped either interruption. Recover exclusively from durable state.
     reopened = _Lane(commit_path)
     recovered_scheduler = reopened.scheduler()
     receipts = reopened.rows("SELECT idempotency_key, request_digest, result_json FROM receipt ORDER BY rowid")
@@ -606,6 +641,7 @@ def test_imp3_mfx14_one_intent_per_commit_after_100_lost_replies(commit_path):
     for revision in range(2, 102, 2):
         publication = load_canonical_publication(reopened.ctx, revision, connect=reopened.connect)
         assert publication.event.receipt.result == expected[f"intent-{revision - 1}"][1]
+        assert publication.binding is not None
         assert publication.binding["source"] == source and publication.binding["hashes"] == hashes
 
 

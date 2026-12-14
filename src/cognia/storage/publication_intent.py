@@ -32,15 +32,6 @@ def publication_intent_migration(version: int) -> tuple[int, str, tuple[str, ...
     ))
 
 
-def publication_steps():
-    """Compose the pending step locally until the lead registers it in MIGRATIONS."""
-    from cognia.storage.migrations import MIGRATIONS
-
-    if len(MIGRATIONS) == 5:
-        return (*MIGRATIONS, publication_intent_migration(6))
-    return MIGRATIONS
-
-
 @dataclass(frozen=True)
 class OutboxEvent:
     namespace: str
@@ -54,7 +45,7 @@ class OutboxEvent:
 @dataclass(frozen=True)
 class CanonicalPublication:
     event: OutboxEvent
-    binding: dict
+    binding: dict | None
 
 
 def load_canonical_publication(
@@ -64,6 +55,9 @@ def load_canonical_publication(
     if ctx.role != "owner" or not ctx.actor_ref or type(canonical_rev) is not int:
         raise NotFound("Publication unavailable")
     with _reader(connect) as db:
+        # A capture-only store has no canonical authority yet.
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='publication_intent'").fetchone():
+            raise NotFound("Publication unavailable")
         row = db.execute("""
             SELECT o.event_type, o.target, o.digest, i.receipt_id, i.request_digest,
                    i.binding_json, r.result_json, p.review_scope
@@ -83,11 +77,15 @@ def load_canonical_publication(
     binding = json.loads(binding_json)
     result = json.loads(result_json)
     expected = {"status": "OK", "data": {
-        "canonical_rev": canonical_rev, "publication": binding,
+        "canonical_rev": canonical_rev,
         "receipt_ref": {"namespace": ctx.namespace, "kind": "receipt", "id": receipt_id, "revision": 1},
     }}
-    if (not isinstance(binding, dict) or binding.get("target") != target
-            or binding.get("proposal_digest") != digest or result != expected):
+    if binding is not None:
+        if (not isinstance(binding, dict) or binding.get("target") != target
+                or binding.get("proposal_digest") != digest):
+            raise NotFound("Publication unavailable")
+        expected["data"]["publication"] = binding
+    if kind != "CANONICAL_COMMITTED" or result != expected:
         raise NotFound("Publication unavailable")
     event = OutboxEvent(ctx.namespace, canonical_rev, kind, target, digest, StoredResult(request, result))
     return CanonicalPublication(event, binding)

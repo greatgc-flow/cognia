@@ -20,9 +20,9 @@ from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
-from cognia.storage.migrations import migrate
+from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publication_intent import (
-    CanonicalPublication, OutboxEvent as OutboxEvent, publication_steps,
+    CanonicalPublication, OutboxEvent as OutboxEvent,
 )
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -74,6 +74,7 @@ class _Pin:
     ctx: AuthorityContext
     generation: str
     expires: datetime
+    view: str
 
 
 class _InvalidEvidence(ValueError):
@@ -420,8 +421,12 @@ class Publisher:
         visibility_guard: Callable[[], ContextManager[None]],
         now: Callable[[], datetime],
         canonical_authority: Callable[[AuthorityContext, int], CanonicalPublication] | None = None,
+        capture_pipelines: Mapping[
+            str, Callable[[AuthorityContext, RefV1, SQLiteCaptureStore], EvidenceReceipt]
+        ] | None = None,
     ) -> None:
         self._canonical_authority = canonical_authority
+        self._capture_pipelines = dict(capture_pipelines or {})
         self._roots = dict(registered_roots)
         self._root_id = root_id
         self._guard = lease_guard
@@ -453,7 +458,7 @@ class Publisher:
     @staticmethod
     def _initialize(root: Path) -> None:
         with _connect(root / _STATE) as conn:
-            migrate(conn, publication_steps())
+            migrate(conn, MIGRATIONS)
             if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise RuntimeError("Publication requires SQLite WAL mode")
 
@@ -507,20 +512,30 @@ class Publisher:
         return None if pointer is None else pointer[0]
 
     def canonical_watermark(self, ctx: AuthorityContext) -> int:
-        """PROVISIONAL. Only a contiguous prefix of completed canonical swaps counts."""
-        if self.current(ctx) is None:
+        """PROVISIONAL. Count verified generations and explicit T3 no-projection intents."""
+        active = self.current(ctx)
+        if ctx.policy_epoch != self._epoch():
             return 0
-        with _connect(self._root(ctx) / _STATE, create=False) as conn:
-            rows = conn.execute(
-                "SELECT canonical_rev FROM publication_generation WHERE namespace=? ORDER BY canonical_rev",
-                (ctx.namespace,),
-            )
-            watermark = 0
-            for revision, in rows:
-                if revision != watermark + 1:
+        completed: set[int] = set()
+        if active is not None:
+            with _connect(self._root(ctx) / _STATE, create=False) as conn:
+                completed = {rev for rev, in conn.execute(
+                    "SELECT canonical_rev FROM publication_generation WHERE namespace=?", (ctx.namespace,),
+                )}
+        revision = 1
+        while True:
+            if revision not in completed:
+                if self._canonical_authority is None:
                     break
-                watermark = revision
-            return watermark
+                try:
+                    authority = self._canonical_authority(ctx, revision)
+                except NotFound:
+                    break
+                if (authority.binding is not None or authority.event.namespace != ctx.namespace
+                        or authority.event.canonical_rev != revision):
+                    break
+            revision += 1
+        return revision - 1
 
     def _authorize(self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt) -> _Publication:
         if self._canonical_authority is None or event.namespace != ctx.namespace:
@@ -554,8 +569,13 @@ class Publisher:
             if row is None:
                 raise NotFound("Capture unavailable")
             event_id, raw_hash = row
-            evidence = prepare(source.copy())
-        if (evidence.batch.source != source or evidence.batch.parser_fp != parser_fp
+            pipeline = self._capture_pipelines.get(parser_fp)
+            if pipeline is None:
+                raise _InvalidEvidence("Capture mismatch")
+            # Only the composition-time parser and renderer may supply staged bytes.
+            evidence = pipeline(ctx, source.copy(), store)
+            delivered = prepare(source.copy())
+        if (delivered != evidence or evidence.batch.source != source or evidence.batch.parser_fp != parser_fp
                 or sha256(evidence.raw).hexdigest() != raw_hash):
             raise _InvalidEvidence("Capture mismatch")
         identity = ("SOURCE_CAPTURED", event_id, event.job_id, source, raw_hash, parser_fp,
@@ -682,12 +702,16 @@ class Publisher:
                 return False
             active = _active(conn, ctx.namespace, request.evidence_view)
             pointer, revision = active if active is not None else (None, 0)
-            if pointer != expected or request.revision <= revision or not self._allowed(ctx, refs):
+            if (pointer != expected or request.revision == revision or not self._allowed(ctx, refs)
+                    or request.evidence_view and request.revision < revision):
                 return False
             prefix = "evidence" if request.evidence_view else "publication"
             conn.execute(f"INSERT INTO {prefix}_generation VALUES (?, ?, ?, ?, ?, ?, ?)", (
                 ctx.namespace, request.generation, request.revision, ctx.policy_epoch, lease.epoch, lease.fence, manifest,
             ))
+            if request.revision < revision:
+                # Verified late canonical coverage closes a gap without rolling back the pointer.
+                return False
             conn.execute(f"""
                 INSERT INTO {prefix}_pointer (namespace, generation) VALUES (?, ?)
                 ON CONFLICT (namespace) DO UPDATE SET generation = excluded.generation
@@ -695,11 +719,11 @@ class Publisher:
         return True
 
     @contextmanager
-    def pin(self, ctx: AuthorityContext, generation: str | None) -> Iterator[str]:
-        if generation is None or self.current(ctx) != generation:
+    def pin(self, ctx: AuthorityContext, generation: str | None, *, view: str = "canonical") -> Iterator[str]:
+        if generation is None or self.current(ctx, view=view) != generation:
             raise NotFound("Publication unavailable")
         token = uuid4().hex
-        self._pins[token] = _Pin(ctx, generation, self._now() + _PIN_TTL)
+        self._pins[token] = _Pin(ctx, generation, self._now() + _PIN_TTL, view)
         try:
             yield token
         finally:
@@ -712,9 +736,14 @@ class Publisher:
             return None
         root = self._root(ctx)
         with _connect(root / _STATE, create=False) as conn:
-            manifest, = conn.execute("""
-                SELECT manifest FROM publication_generation WHERE namespace = ? AND generation = ?
-            """, (ctx.namespace, pin.generation)).fetchone()
+            table = "evidence_generation" if pin.view == "evidence" else "publication_generation"
+            row = conn.execute(
+                f"SELECT manifest FROM {table} WHERE namespace = ? AND generation = ?",
+                (ctx.namespace, pin.generation),
+            ).fetchone()
+            if row is None:
+                return None
+            manifest, = row
         verified = json.loads(manifest)
         refs = (verified["source"],)
         if not self._allowed(ctx, refs):

@@ -2,17 +2,18 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
+from unittest.mock import Mock
 
 import pytest
 
 from cognia.compiler.spans import PrimarySpan, SpanBatch
-from cognia.contracts.ports import AuthorityContext, Lease, NotFound, RefV1, StoredResult
+from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, NotFound, RefV1, StoredResult
 from cognia.domain.anchors import make_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch_identity import execution_task_id
@@ -355,6 +356,112 @@ def test_publish_pin(lab: Lab) -> None:  # AT27, X20
         blocked = publisher.read_pinned(CTX, pin, "wiki.md")
 
     assert (active, old, blocked) == (staged.generation, b"# Revision 1\n", None)
+
+
+@pytest.mark.parametrize("fault", ["unregistered", "units", "views", "parser"])
+def test_imp3_untrusted_capture_cannot_claim(monkeypatch, fault) -> None:
+    publisher = Lab(Path("."), Mock()).open()
+    _, evidence = inputs(1)
+    event = CaptureEvent("job", evidence.batch.source)
+    store = Mock(path=Path("capture.sqlite"))
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE outbox(event_id, event_type, job_id, source_id, source_revision)")
+    db.execute("CREATE TABLE source_version(source_id, revision, namespace, scope_ids, raw_hash)")
+    db.execute("INSERT INTO outbox VALUES(1, 'SOURCE_CAPTURED', 'job', 'S1', 1)")
+    db.execute("INSERT INTO source_version VALUES('S1', 1, ?, ?, ?)",
+               (*publish._scope(CTX), sha256(evidence.raw).hexdigest()))
+    store._connect.return_value = db
+    monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
+    monkeypatch.setattr(publish, "_qualified_path", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(publisher, "current", lambda *a, **kw: None)
+    trusted = Mock(return_value=evidence)
+    if fault != "unregistered":
+        monkeypatch.setattr(publisher, "_capture_pipelines", {PARSER: trusted})
+    files = {**evidence.files, "wiki.md": b"other"}
+    altered = {
+        "unregistered": evidence,
+        "units": replace(evidence, unit_ids={**evidence.unit_ids, 0: "other"}),
+        "views": replace(evidence, files=files, hashes={k: sha256(v).hexdigest() for k, v in files.items()}),
+        "parser": replace(evidence, batch=replace(evidence.batch, primary=()), unit_ids={}),
+    }[fault]
+    claim = Mock(side_effect=Interrupted("claim reached"))
+    with closing(db):
+        with pytest.raises(ValueError, match="Capture mismatch"):
+            publisher.publish_capture(CTX, event, store=store, parser_fp=PARSER,
+                                      prepare=lambda _: altered, claim=claim)
+    claim.assert_not_called()
+
+
+def test_imp3_no_projection_advances_without_pointer(monkeypatch) -> None:
+    publisher = Lab(Path("."), Mock()).open()
+    event, _ = inputs(1)
+    del event.receipt.result["data"]["publication"]
+
+    def resolve(ctx, revision):
+        if revision != 1:
+            raise NotFound("end")
+        return publish.CanonicalPublication(event, None)
+
+    monkeypatch.setattr(publisher, "_canonical_authority", resolve)
+    monkeypatch.setattr(publisher, "current", lambda *a, **kw: None)
+    assert publisher.canonical_watermark(CTX) == 1
+
+
+def test_imp3_late_revision_closes_gap(lab: Lab) -> None:
+    publisher = lab.open()
+    deliveries = []
+    for revision in (2, 1):
+        event, evidence = inputs(revision)
+        deliveries.append((event, evidence, _claim_publish(lab.leases, event)))
+    high, = publisher.process(CTX, deliveries[:1])
+    assert high.swapped and publisher.canonical_watermark(CTX) == 0
+    late, = publisher.process(CTX, deliveries[1:])
+    assert not late.swapped
+    assert lab.open().current(CTX) == high.generation
+    assert lab.open().canonical_watermark(CTX) == 2
+
+
+def test_imp3_gap_completion_keeps_newer_pointer(monkeypatch) -> None:
+    # Exercise the transaction body against an in-memory publication ledger.
+    publisher = Lab(Path("."), Mock()).open()
+    with closing(sqlite3.connect(":memory:")) as db:
+        migrate(db, MIGRATIONS)
+        monkeypatch.setattr(publisher, "_fenced_writer", lambda root, lease: nullcontext(db))
+        lease = Mock(epoch=1, fence=1)
+        for rev, expected in ((2, None), (1, "second")):
+            request = publish._Publication("second" if rev == 2 else "first", rev, "target", "digest")
+            assert publisher._swap(Path("."), CTX, request, (), "{}", expected, lease) == (rev == 2)
+        assert publish._active(db, CTX.namespace) == ("second", 2)
+        assert db.execute("SELECT canonical_rev FROM publication_generation ORDER BY 1").fetchall() == [(1,), (2,)]
+        monkeypatch.setattr(publisher, "current", lambda ctx: "second")
+        monkeypatch.setattr(publisher, "_root", lambda ctx: Path("."))
+        monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
+        assert publisher.canonical_watermark(CTX) == 2
+
+
+def test_imp3_pin_selects_evidence_pointer(monkeypatch) -> None:
+    publisher = Lab(Path("."), Mock()).open()
+    monkeypatch.setattr(publisher, "current", lambda ctx, *, view="canonical": view)
+    with pytest.raises(NotFound):
+        with publisher.pin(CTX, "evidence"):
+            pytest.fail("Canonical pin accepted evidence")
+    _, evidence = inputs(1)
+    body = evidence.files["wiki.md"]
+    manifest = json.dumps({"source": evidence.batch.source, "files": {
+        "wiki.md": [sha256(body).hexdigest(), len(body)],
+    }})
+    with closing(sqlite3.connect(":memory:")) as db:
+        migrate(db, MIGRATIONS)
+        db.execute("INSERT INTO evidence_generation VALUES (?, 'evidence', 1, 7, 1, 1, ?)", (CTX.namespace, manifest))
+        monkeypatch.setattr(publisher, "_root", lambda ctx: Path("."))
+        monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
+        reader = Mock()
+        reader.read.return_value = body
+        monkeypatch.setattr(publish, "RegisteredRoots", lambda roots: reader)
+        with publisher.pin(CTX, "evidence", view="evidence") as token:
+            assert publisher.read_pinned(CTX, token, "wiki.md") == body
+            reader.read.return_value = b"changed"
+            assert publisher.read_pinned(CTX, token, "wiki.md") is None
 
 
 def test_publish_poison(lab: Lab) -> None:
