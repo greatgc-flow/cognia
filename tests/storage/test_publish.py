@@ -69,7 +69,11 @@ class Lab:
             if self.before_guard_exit is not None:
                 self.before_guard_exit()
 
-    def open(self):
+    def open(self, *, trusted=True, source_id="S1", pending=False):
+        def resolve(ctx, revision):
+            event, _ = inputs(revision, source_id=source_id, pending=pending)
+            return publish.CanonicalPublication(event, event.receipt.result["data"]["publication"])
+
         return publish.Publisher(
             registered_roots={(CTX.namespace, ROOT_ID): self.root},
             root_id=ROOT_ID,
@@ -78,6 +82,7 @@ class Lab:
             visible_refs=self.visible,
             visibility_guard=self.freeze_visibility,
             now=lambda: NOW,
+            canonical_authority=resolve if trusted else None,
         )
 
 
@@ -150,6 +155,22 @@ def seed_prior(publisher, lab: Lab) -> str:
     lease = _claim_publish(lab.leases, event)
     publisher.publish(CTX, event, evidence, expected=None, lease=lease)
     return staged.generation
+
+
+@pytest.mark.parametrize("receipt_kind", ["self-consistent", "legacy"])
+def test_imp3_publish_rejects_receipt_without_durable_authority(lab: Lab, receipt_kind: str) -> None:
+    publisher = lab.open(trusted=False)
+    event, evidence = inputs(1)
+    if receipt_kind == "legacy":
+        data = dict(event.receipt.result["data"])
+        del data["publication"]
+        event = replace(event, receipt=StoredResult(event.receipt.request_digest, {"status": "OK", "data": data}))
+    lease = _claim_publish(lab.leases, event)
+
+    rejected, = publisher.process(CTX, [(event, evidence, lease)])
+
+    assert not rejected.swapped
+    assert publisher.current(CTX) is None
 
 
 @pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm", ""])
@@ -369,8 +390,8 @@ def test_publish_migration_preserves_v4_state(lab: Lab) -> None:
         policy = conn.execute("SELECT namespace, policy_epoch FROM namespace_policy").fetchall()
         violations = conn.execute("PRAGMA foreign_key_check").fetchall()
 
-    assert (after[:-1], after[-1][0], policy, violations) == (
-        before, 5, [(CTX.namespace, CTX.policy_epoch)], [],
+    assert (after[:4], [version for version, _ in after[4:]], policy, violations) == (
+        before, [5, 6], [(CTX.namespace, CTX.policy_epoch)], [],
     )
 
 
@@ -378,7 +399,7 @@ def test_publish_rejects_receipt_and_evidence_from_another_event(lab: Lab) -> No
     publisher = lab.open()
     event, evidence = inputs(1)
     other_event, other_evidence = inputs(1, source_id="S2")
-    publisher.stage(CTX, other_event, other_evidence)
+    lab.open(source_id="S2").stage(CTX, other_event, other_evidence)
     lease = _claim_publish(lab.leases, event)
     body = b"different but self-consistent projection"
     changed_view = replace(evidence, files={**evidence.files, "wiki.md": body},
@@ -428,7 +449,7 @@ def test_publish_stale_or_cancelled_lease_cannot_quarantine(lab: Lab) -> None:
 
 
 def test_publish_empty_inventory_requires_lexical_schema(lab: Lab) -> None:
-    publisher = lab.open()
+    publisher = lab.open(pending=True)
     event, evidence = inputs(1, pending=True)
     staged = publisher.stage(CTX, event, evidence)
     with closing(sqlite3.connect(staged.lexical_path)) as db, db:

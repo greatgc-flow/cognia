@@ -406,6 +406,11 @@ def _record_commit(conn, ctx, proposal_id, proposal_digest, approval_id, approva
         "INSERT INTO canonical_outbox (namespace, canonical_rev, event_type, target, digest) VALUES (?, ?, ?, ?, ?)",
         (namespace, revision, "CANONICAL_COMMITTED", proposal_id, proposal_digest),
     )
+    conn.execute(
+        "INSERT INTO publication_intent (namespace, canonical_rev, receipt_id, request_digest, binding_json) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (namespace, revision, receipt_id, request_digest, json.dumps(publication)),
+    )
     conn.execute("UPDATE proposal SET state = 'COMMITTED' WHERE namespace = ? AND proposal_id = ?",
                  (namespace, proposal_id))
     return StoredResult(request_digest, result)

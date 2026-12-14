@@ -24,7 +24,8 @@ from cognia.contracts.ports import CaptureContext, Lease, SourceOrigin
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
-from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.migrations import migrate
+from cognia.storage.publication_intent import load_canonical_publication, publication_steps
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -128,7 +129,7 @@ class _Lane:
             work.commit()
         return ref
 
-    def stage(self, proposal, base, source, *, claim=None, prior_origins=(), approve=True):
+    def stage(self, proposal, base, source, *, claim=None, prior_origins=(), approve=True, projections=()):
         # Provisional fixture encoding for the A2b JSON fields. The signed
         # changes carry their typed lineage and the read set pins source heads.
         if claim is None:
@@ -145,6 +146,8 @@ class _Lane:
                 "origin_id": origin["id"],
             } for origin in origins],
         }]
+        if projections:
+            change = [{**change[0], "projection": projection} for projection in projections]
         expected = {f"source_version:{origin['id']}": origin["revision"] for origin in origins}
         if claim["revision"] <= base:
             expected[f"knowledge_rev:{claim['id']}"] = claim["revision"]
@@ -210,7 +213,7 @@ def _baseline(root, *, legacy=False):
     lane = _Lane(root)
     SQLiteCaptureStore(root / "authority.sqlite3")
     with closing(lane.connect()) as conn:
-        migrate(conn, MIGRATIONS[:2] if legacy else MIGRATIONS)
+        migrate(conn, publication_steps()[:2] if legacy else publication_steps())
         conn.execute("INSERT INTO canonical_revision (namespace, revision) VALUES (?, 1)", (_NS,))
     return lane
 
@@ -224,7 +227,7 @@ def _stage_pair(root, *, left_approval=True, legacy=False):
         lane.approve("left", legacy=True)
     with closing(lane.connect()) as conn:
         if legacy:
-            migrate(conn, MIGRATIONS)
+            migrate(conn, publication_steps())
         conn.execute("INSERT INTO namespace_policy (namespace, policy_epoch) VALUES (?, ?)", (_NS, _EPOCH))
         conn.executemany(
             "INSERT INTO commit_overlay (namespace, canonical_rev, kind, ref_id, ref_rev, effect, scope_id) "
@@ -545,6 +548,112 @@ def test_imp17_commit_rejects_raw_proposal_id_lease(commit_path):
     before = lane.effects()
     outcome = _apply_outcome(lane, "left", "raw-key", raw_lease, scheduler)
     assert (outcome, lane.effects()) == ("DENIED", before)
+
+
+@pytest.mark.parametrize("fault", ["multiple", "malformed", "missing-key"])
+def test_imp17_commit_rejects_invalid_projections_without_receipt_or_outbox(commit_path, fault):
+    lane, source, _ = _stage_pair(commit_path)
+    hashes = {name: sha256(name.encode()).hexdigest() for name in ("lexical", "wiki.md", "dense.bin")}
+    if fault == "malformed":
+        hashes["lexical"] = "z" * 64
+    if fault == "missing-key":
+        del hashes["wiki.md"]
+    projection = {"source_id": source["id"], "hashes": hashes}
+    projections = (projection, projection) if fault == "multiple" else (projection,)
+    lane.stage("invalid", 1, source, projections=projections)
+    scheduler = lane.scheduler()
+    before = lane.effects()
+
+    outcome = _apply_outcome(lane, "invalid", "invalid", _claim(scheduler, "invalid"), scheduler)
+
+    assert outcome == "APPROVAL_MISMATCH"
+    assert lane.effects() == before
+
+
+def test_imp3_mfx14_one_intent_per_commit_after_100_lost_replies(commit_path):
+    lane, source, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    hashes = {name: sha256(name.encode()).hexdigest() for name in ("lexical", "wiki.md", "dense.bin")}
+    projection = {"source_id": source["id"], "hashes": hashes}
+    committed = []
+    for base in range(1, 101):
+        proposal = f"intent-{base}"
+        lane.stage(proposal, base, source, claim=_ref("knowledge_rev", proposal, base + 1),
+                   projections=(projection,) if base % 2 else ())
+        lease = _claim(scheduler, proposal)
+        lane.apply(proposal, proposal, lease, scheduler)
+        committed.append((proposal, lease))
+
+    # Treat the return values as lost and use only durable state to check the retry replies.
+    reopened = _Lane(commit_path)
+    recovered_scheduler = reopened.scheduler()
+    receipts = reopened.rows("SELECT idempotency_key, request_digest, result_json FROM receipt ORDER BY rowid")
+    expected = {key: (request_digest, json.loads(result)) for key, request_digest, result in receipts}
+    for proposal, lease in committed:
+        replay = reopened.apply(proposal, proposal, lease, recovered_scheduler)
+        assert (replay.request_digest, replay.result) == expected[proposal]
+    assert len(receipts) == 100
+    assert reopened.rows("SELECT idempotency_key, request_digest, result_json FROM receipt ORDER BY rowid") == receipts
+    assert reopened.rows("SELECT canonical_rev FROM canonical_outbox ORDER BY canonical_rev") == [
+        (revision,) for revision in range(2, 102)
+    ]
+    assert reopened.rows("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'publication_intent'"), (
+        "T3 did not persist a canonical intent table"
+    )
+    assert reopened.rows("SELECT canonical_rev FROM publication_intent ORDER BY canonical_rev") == [
+        (revision,) for revision in range(2, 102)
+    ]
+    for revision in range(2, 102, 2):
+        publication = load_canonical_publication(reopened.ctx, revision, connect=reopened.connect)
+        assert publication.event.receipt.result == expected[f"intent-{revision - 1}"][1]
+        assert publication.binding["source"] == source and publication.binding["hashes"] == hashes
+
+
+def test_imp3_historical_idempotency_response_remains_byte_for_byte(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    legacy = {"status": "OK", "data": {"canonical_rev": 2, "receipt_ref": _ref("receipt", "legacy", 1)}}
+    encoded = json.dumps(legacy, indent=2)
+    request_digest = _request_digest("left")
+    with closing(lane.connect()) as conn:
+        conn.execute(
+            "INSERT INTO receipt(namespace, receipt_id, actor, operation, idempotency_key, request_digest, result_json) "
+            "VALUES (?, 'legacy', ?, 'apply_commit', 'old-key', ?, ?)",
+            (_NS, _AUTHOR, request_digest, encoded),
+        )
+    scheduler = lane.scheduler()
+    before = lane.effects()
+
+    replay = lane.apply("left", "old-key", _claim(scheduler, "left"), scheduler)
+
+    assert (replay.request_digest, replay.result) == (request_digest, legacy)
+    assert lane.rows("SELECT result_json FROM receipt") == [(encoded,)]
+    assert lane.effects() == before
+
+
+def test_imp3_canonical_intent_is_atomic_and_immutable(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    assert lane.rows("SELECT name FROM sqlite_schema WHERE type='table' AND name='publication_intent'"), (
+        "T3 did not persist a canonical intent table"
+    )
+    scheduler = lane.scheduler()
+    lease = _claim(scheduler, "left")
+    before = lane.effects()
+    with closing(lane.connect()) as conn:
+        conn.execute("CREATE TRIGGER reject_intent BEFORE INSERT ON publication_intent "
+                     "BEGIN SELECT RAISE(ABORT, 'fixture rejects intent'); END")
+        assert _apply_outcome(lane, "left", "atomic", lease, scheduler) == "CONFLICT"
+        assert lane.effects() == before
+        assert not lane.rows("SELECT 1 FROM publication_intent")
+        conn.execute("DROP TRIGGER reject_intent")
+
+    lane.apply("left", "atomic", lease, scheduler)
+    stored = lane.rows("SELECT * FROM publication_intent")
+    assert len(stored) == 1
+    with closing(lane.connect()) as conn:
+        for statement in ("UPDATE publication_intent SET canonical_rev = 100", "DELETE FROM publication_intent"):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(statement)
+    assert lane.rows("SELECT * FROM publication_intent") == stored
 
 
 @pytest.mark.parametrize("foreign", ["publish-stage", "repair-stage", "other-namespace", "other-target", "other-digest"])
