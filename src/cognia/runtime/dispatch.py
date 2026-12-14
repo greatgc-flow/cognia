@@ -139,6 +139,9 @@ class Dispatcher:
         self._last_promotion = -_WEIGHT_CYCLE
         self._lock = RLock()
 
+    def registration(self, kind: str) -> tuple[HandlerSpec, int, tuple[str, ...]]:
+        return self._handlers[kind]
+
     def enqueue(
         self,
         task: TaskSpec,
