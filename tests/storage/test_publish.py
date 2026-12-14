@@ -762,35 +762,23 @@ def test_pinned_lookup_executes_no_schema_statements(lexical_lab: Lab, monkeypat
     writer = lexical_lab.open()
     generation = seed_prior(writer, lexical_lab)
     reader = lexical_lab.open(trusted=False)
-    connect = publish._connect
     sqlite_connect = sqlite3.connect
     statements: list[str] = []
 
-    @contextmanager
-    def trace_sql(path, **options):
-        if path.name != publish._LEXICAL:
-            with connect(path, **options) as db:
-                yield db
-            return
-
-        qualified = publish._qualified_path(path, create=options["create"], root=options["root"])
-        with qualified:
-            target = path.as_uri() + ("?mode=rwc" if options["create"] else "?mode=rw")
-            db = sqlite_connect(target, uri=True, isolation_level=None)
+    def trace_connect(database, *args, **kwargs):
+        db = sqlite_connect(database, *args, **kwargs)
+        if str(database).partition("?")[0].endswith(f"/{publish._LEXICAL}"):
             db.set_trace_callback(statements.append)
-            try:
-                db.execute("PRAGMA foreign_keys=ON")
-                db.execute("PRAGMA synchronous=FULL")
-                yield db
-            finally:
-                db.close()
+        return db
 
-    monkeypatch.setattr(publish, "_connect", trace_sql)
+    monkeypatch.setattr(sqlite3, "connect", trace_connect)
     with reader.pin(CTX, generation) as token:
         assert reader.lookup_pinned(CTX, token, "revision")
 
     assert statements, "the lexical connection was not observed"
-    assert any(sql.lstrip().upper().startswith("PRAGMA") for sql in statements)
+    assert any(sql.lstrip().upper().startswith("PRAGMA") for sql in statements), (
+        "the SQLite factory trace did not observe lexical connection setup"
+    )
     assert any(sql.lstrip().upper().startswith("SELECT") for sql in statements)
     assert any("lexical_fts" in sql.lower() or "lexical_units" in sql.lower() for sql in statements)
     assert [sql for sql in statements if sql.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))] == []
