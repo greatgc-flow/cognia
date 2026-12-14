@@ -69,7 +69,10 @@ def _ref(args: Namespace, kind: str) -> dict:
 
 
 def _correction(args: Namespace) -> dict:
-    raw = sys.stdin.read(_PATCH_LIMIT + 1)
+    try:
+        raw = sys.stdin.read(_PATCH_LIMIT + 1)
+    except UnicodeDecodeError as exc:
+        raise InvalidRequest from exc
     if len(raw) > _PATCH_LIMIT:
         raise InvalidRequest
     try:

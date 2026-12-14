@@ -3,7 +3,7 @@
 import json
 import sys
 from copy import deepcopy
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 
 import pytest
 
@@ -102,10 +102,12 @@ def product_cli(cli, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(evidence, "open_evidence", open_facade)
     monkeypatch.setattr(product, "open_product", open_facade, raising=False)
 
-    def invoke(command):
-        patch = _vector_payload("correct")
-        del patch["target_ref"]
-        monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(patch)))
+    def invoke(command, *, stdin=None):
+        if stdin is None:
+            patch = _vector_payload("correct")
+            del patch["target_ref"]
+            stdin = StringIO(json.dumps(patch))
+        monkeypatch.setattr(sys, "stdin", stdin)
         try:
             code = cli.main(_kb_args(tmp_path, command))
         except SystemExit as error:
@@ -149,6 +151,19 @@ def test_cli_restore_requires_verify_only(product_cli):
     code, _ = invoke((*ROUTES["restore"][:-1], "--idempotency-key", KEY))
 
     assert (code != 0, facade.calls) == (True, [])
+
+
+def test_cli_json_rejects_undecodable_correction_stdin(product_cli, contracts):
+    invoke, facade = product_cli
+    command = (*ROUTES["correct"], "--idempotency-key", KEY)
+    with TextIOWrapper(BytesIO(b'{"reason":"\xff"}'), encoding="utf-8") as stdin:
+        code, output = invoke(command, stdin=stdin)
+    result = json.loads(output.out)
+
+    assert (code, result["status"], result["error"]["code"], facade.calls, output.err) == (
+        1, "FAILED", "INVALID_REQUEST", [], "",
+    )
+    assert contracts.errors("correct.result", result) == []
 
 
 def test_cli_lag(product_cli, contracts):
