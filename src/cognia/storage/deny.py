@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol
 
@@ -28,6 +29,9 @@ class DenyLedgerView(Protocol):
     The caller must supply a ledger that reports every intersecting partition,
     including partitions at checkpoint zero. The visibility gate trusts that
     partition set to be complete. An empty mapping is treated as DENIED.
+
+    Ledgers shared with a Publisher must expose its visibility_guard and
+    hold it while advancing heads. Standalone ledgers may omit the guard.
     """
 
     def intersecting_checkpoints(
@@ -223,6 +227,7 @@ def _intersecting_checkpoints(
             or partition != tuple(sorted(set(partition)))
             or not set(scopes).intersection(partition)
             or not _integer(checkpoint, 0)
+            or _ledger_checkpoint(ledger, namespace, partition) != checkpoint
         ):
             raise ValueError("DENIED")
     return snapshot
@@ -296,7 +301,12 @@ def apply_revocation(
     except ValueError:
         pass
 
-    with _sqlite_errors(), canonical_writer(role=ctx.role, connect=connect) as conn:
+    visibility_guard = getattr(ledger, "visibility_guard", nullcontext)
+    with (
+        visibility_guard(),
+        _sqlite_errors(),
+        canonical_writer(role=ctx.role, connect=connect) as conn,
+    ):
         conn.execute("BEGIN IMMEDIATE")
         prior = conn.execute(
             "SELECT scope_ids, checkpoint, target_kind, target_id, target_rev, held, policy_epoch FROM deny_event "
