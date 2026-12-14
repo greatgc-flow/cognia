@@ -235,20 +235,18 @@ class EvidenceWorkflow:
         self, ctx: AuthorityContext, source: RefV1, *, store: SQLiteCaptureStore,
         parser_fp: str, parse: Callable[[bytes], Sequence[tuple[int, int]]],
         render: Callable[[SpanBatch, Sequence[bytes]], tuple[Mapping[int, str], Mapping[str, bytes]]],
-        dispatcher: Dispatcher, receipt_root: Path, worker_argv: tuple[str, ...] = (),
+        dispatcher: Dispatcher, receipt_root: Path, registration: tuple[HandlerSpec, int, tuple[str, ...]],
     ) -> EvidenceReceipt:
-        """Registered publisher callback. Attempt one dispatch and join durable span outputs."""
+        """Join span outputs using the same evidence registration supplied to Dispatcher."""
         batch, raw = _parse_capture(ctx, source, store, parser_fp, parse)
         inputs = {i: raw[s.start_byte:s.end_byte] for i, s in enumerate(batch.primary)}
-        spec = HandlerSpec("bytes", "bytes")
-        registration = (spec, 1, worker_argv)
         hashes = [span.quote_hash for span in batch.primary]
         digest = sha256(repr((parser_fp, registration, hashes)).encode()).hexdigest()
         identity = ExecutionIdentity(ctx.namespace, "evidence", source["id"], source["revision"], digest)
         task = bind_task(identity, "evidence", required_batches=len(inputs))
 
         # These inputs are captured spans, not outputs of parent tasks in a workflow graph.
-        dispatcher.enqueue(task, 1, inputs, ResourceRequest(), self.deadline, identity=identity)
+        dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
         group = receipt_root / sha256(task.id.encode()).hexdigest()
         if not (group / "complete").is_file():
             dispatcher.dispatch_next()

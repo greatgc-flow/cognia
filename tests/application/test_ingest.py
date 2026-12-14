@@ -669,11 +669,13 @@ def test_mfx13_capture(projection: Projection, monkeypatch: pytest.MonkeyPatch) 
 
 
 WF_VIEWS = {"wiki.md": b"# Evidence\n" + RAW, "dense.bin": b"eab080|41|0d0a"}
+HEX_WORKER = (INTERPRETER, "-c", "import sys; print(sys.stdin.buffer.read().hex(), end='')")
 
 
 @dataclass
 class RegisteredPipeline:
     fail_ascii_once: bool = False
+    worker_argv: tuple[str, ...] = ()
     parsed: list[bytes] = field(default_factory=list)
     attempts: list[bytes] = field(default_factory=list)
     rendered: list[SpanBatch] = field(default_factory=list)
@@ -696,20 +698,63 @@ class RegisteredPipeline:
         raw = b"".join(bytes.fromhex(piece.decode("ascii")) for piece in pieces)
         return UNIT_IDS, {"wiki.md": b"# Evidence\n" + raw, "dense.bin": b"|".join(pieces)}
 
-    def reopen(self, root: Path) -> Projection:
+    def callback(self, root: Path, leases: LeaseStore):
+        receipts = root / "dispatch-receipts"
+        workflow = ingest.EvidenceWorkflow(leases, DEADLINE)
+        registration = (HandlerSpec("bytes", "bytes"), 1, self.worker_argv)
+        dispatcher = Dispatcher(leases, LabProbe(), receipts, {
+            "evidence": registration, "model": (HandlerSpec("bytes", "bytes"), 1, ()),
+        }, run_batch=self.run_batch)
+
         def pipeline(ctx, source, store):
             return workflow.prepare_capture(
                 ctx, source, store=store, parser_fp=PARSER, parse=self.parse, render=self.render,
-                dispatcher=dispatcher, receipt_root=receipts,
+                dispatcher=dispatcher, receipt_root=receipts, registration=registration,
             )
 
+        return pipeline
+
+    def reopen(self, root: Path) -> Projection:
+        def pipeline(ctx, source, store):
+            return callback(ctx, source, store)
+
         projection = open_projection(root, pipeline)
-        receipts = root / "dispatch-receipts"
-        workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
-        dispatcher = Dispatcher(projection.leases, LabProbe(), receipts, {
-            name: (HandlerSpec("bytes", "bytes"), 1, ()) for name in ("evidence", "model")
-        }, run_batch=self.run_batch)
+        callback = self.callback(root, projection.leases)
         return projection
+
+
+def test_e2a_worker_registration_separates_durable_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source: RefV1 = {"namespace": CTX.namespace, "kind": "source_version", "id": "source", "revision": 1}
+    batch, _, _ = projection_vectors(source)
+    monkeypatch.setattr(ingest, "_parse_capture", lambda *args: (batch, RAW))
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    for argv in (HEX_WORKER, ()):
+        pipeline = RegisteredPipeline(worker_argv=argv)
+        callback = pipeline.callback(tmp_path, leases)
+        callback(CTX, source, Mock(spec=SQLiteCaptureStore))
+        assert pipeline.attempts == [RAW[:3], b"A", b"\r\n"]
+    assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == 2
+
+
+def test_e2a_capture_join_uses_dispatcher_worker_argv(private_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, event = captured_event(private_root)
+    pipeline = RegisteredPipeline(worker_argv=HEX_WORKER)
+    dispatch = Dispatcher.dispatch_next
+    calls = []
+
+    def counted_dispatch(dispatcher):
+        calls.append(dispatcher)
+        return dispatch(dispatcher)
+
+    monkeypatch.setattr(Dispatcher, "dispatch_next", counted_dispatch)
+    projection = pipeline.reopen(private_root)
+    published = deliver(projection, event, WF_VIEWS)
+    assert published.swapped and projection.publisher.current(CTX, view="evidence") == published.generation
+    assert len(list((private_root / "dispatch-receipts").glob("*/complete"))) == 1
+    assert len(calls) == 1
+    replay = deliver(pipeline.reopen(private_root), event, WF_VIEWS)
+    assert not replay.swapped and replay.generation == published.generation
+    assert len(calls) == 1
 
 
 def test_mfx32_ingest(private_root: Path) -> None:  # X31
