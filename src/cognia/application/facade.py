@@ -1,0 +1,302 @@
+"""CKS dispatch, cursor binding, and final authorization."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import struct
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from threading import Lock
+from typing import cast
+
+from cognia.application import guard
+from cognia.application.dispatch import Dispatcher
+from cognia.application.redact import redact, redact_json
+from cognia.contracts import cks
+from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
+
+
+_PAGINATED = frozenset({"search", "trace"})
+_CURSOR_TTL = timedelta(seconds=300)
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_MICROSECOND = timedelta(microseconds=1)
+_TAG_SIZE = hashlib.sha256().digest_size
+_TOKEN_HEADER = struct.Struct(f"!16sQ{_TAG_SIZE}s")
+_TOKEN_BYTES = _TOKEN_HEADER.size + _TAG_SIZE
+_TOKEN_LENGTH = (4 * _TOKEN_BYTES + 2) // 3
+_REF_FIELDS = frozenset(RefV1.__required_keys__)
+
+
+class _Rejection(Exception):
+    """An expected rejection with a CKS error code."""
+
+
+@dataclass(frozen=True)
+class _Cursor:
+    actor: str
+    digest: bytes
+    manifest: str
+    epoch: int
+    expires_at: datetime
+    position: str
+
+
+def _encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _query_digest(operation: str, request: dict) -> bytes:
+    query = {
+        "version": 1,
+        "operation": operation,
+        "namespace": request["namespace"],
+        "scopes": sorted(set(request["scope_ids"])),
+        "payload": request["payload"],
+    }
+    return hashlib.sha256(json.dumps(query, sort_keys=True, separators=(",", ":")).encode()).digest()
+
+
+def _refs(value: object) -> Iterator[RefV1]:
+    if isinstance(value, dict):
+        if value.keys() == _REF_FIELDS:
+            yield cast(RefV1, value)
+            return
+        for item in value.values():
+            yield from _refs(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _refs(item)
+
+
+def _request_id(request: dict) -> str:
+    request_id = request.get("request_id")
+    if isinstance(request_id, str) and cks.is_valid("common#OpaqueId", request_id):
+        if redact(request_id) == request_id:
+            return request_id
+    return secrets.token_hex(16)
+
+
+def _failure(request: dict, code: str) -> tuple[int, dict]:
+    http, retryable = guard.error_mapping(code)
+    return http, {
+        "version": cks.RESULT_VERSION,
+        "request_id": _request_id(request),
+        "status": "CANCELLED" if code == "CANCELLED" else "FAILED",
+        "snapshot": None,
+        "data": None,
+        "warnings": [],
+        "usage": {"wall_ms": 0, "tokens_measured": None},
+        "error": {
+            "code": code,
+            "retryable": retryable,
+            "safe_message": code.replace("_", " ").capitalize() + ".",
+        },
+    }
+
+
+class Facade:
+    """Expose a single CKS outcome to every client.
+
+    The service supplies the current authority policy and an authorized pin
+    resolver. The resolver returns a concrete live manifest or None.
+    """
+
+    def __init__(
+        self, dispatcher: Dispatcher, *, policy: guard.Policy,
+        current_epoch: Callable[[str], int], resolve_pin: Callable[[str, str], str | None],
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._dispatcher = dispatcher
+        self._policy = policy
+        self._current_epoch = current_epoch
+        self._resolve_pin = resolve_pin
+        self._clock = clock
+        self._secret = secrets.token_bytes(32)
+        self._cursors: dict[bytes, _Cursor] = {}
+        self._cursor_lock = Lock()
+        index = cks.default().index
+        self._operations = frozenset(index["operations"])
+        self._codes = frozenset(index["error_codes"])
+        self._http = index["http_status"]
+
+    def execute(
+        self, operation: str, request: dict, *, identity: AuthorityContext, client: str,
+        base_revision: int | None = None, audit: guard.Audit | None = None,
+        lease: Lease | None = None, provider: dict | None = None,
+    ) -> tuple[int, dict]:
+        """Admit, dispatch, and authorize the result at the serialization boundary."""
+        if operation not in self._operations:
+            return _failure(request, "INVALID_REQUEST")
+        try:
+            result = self._execute(
+                operation, request, identity, base_revision=base_revision, audit=audit,
+                lease=lease, provider=provider,
+            )
+        except NotFound:
+            return _failure(request, "NOT_FOUND")
+        except PermissionError:
+            return _failure(request, "DENIED")
+        except IdempotencyConflict:
+            return _failure(request, "CONFLICT")
+        except TimeoutError as exc:
+            code = str(exc)
+            return _failure(request, code if code in self._codes else "TIMEOUT")
+        except ValueError as exc:
+            code = str(exc)
+            return _failure(request, code if code in self._codes else "PERMANENT_FAILURE")
+        except _Rejection as exc:
+            return _failure(request, str(exc))
+
+        error = result["error"]
+        if error is not None:
+            code = error["code"]
+            if code in {"NOT_FOUND", "DENIED"}:
+                return _failure(request, code)
+            http, retryable = guard.error_mapping(code)
+            error["retryable"] = retryable
+            if not retryable:
+                error.pop("retry_after_ms", None)
+            return http, result
+        return self._http[result["status"]], result
+
+    def _execute(
+        self, operation: str, request: dict, identity: AuthorityContext, *,
+        base_revision: int | None, audit: guard.Audit | None, lease: Lease | None,
+        provider: dict | None,
+    ) -> dict:
+        snapshot = identity.snapshot
+        now = self._clock()
+        epoch = self._current_epoch(identity.namespace)
+        current = replace(identity, policy_epoch=epoch)
+        payload = request.get("payload")
+        continuing = operation in _PAGINATED and isinstance(payload, dict) and "cursor" in payload
+        admission = request
+        if continuing:
+            admission = request | {"payload": {key: value for key, value in payload.items() if key != "cursor"}}
+        # Authorize before inspecting a cursor or resolving a pin. The public
+        # cursor is replaced with the service's continuation for dispatch.
+        try:
+            guard.forward(
+                operation, admission, identity=current, policy=self._policy, now=now,
+                send=lambda *_: None, lease=lease, provider=provider,
+            )
+        except cks.ContractViolation:
+            raise _Rejection("INVALID_REQUEST") from None
+
+        digest = _query_digest(operation, admission) if operation in _PAGINATED else b""
+        cursor = None
+        if continuing:
+            cursor = self._resume(payload["cursor"], current, digest, now)
+        if identity.policy_epoch != epoch:
+            raise _Rejection("CURSOR_EXPIRED" if continuing else "DENIED")
+
+        if snapshot is not None:
+            manifest = self._resolve_pin(identity.namespace, snapshot)
+            if manifest in {None, "latest"} or (snapshot != "latest" and manifest != snapshot):
+                raise _Rejection("CURSOR_EXPIRED" if continuing else "SNAPSHOT_EXPIRED")
+            snapshot = manifest
+        current = replace(current, snapshot=snapshot)
+        forwarded = admission | {"snapshot": snapshot}
+        if cursor is not None:
+            forwarded["payload"] = admission["payload"] | {"cursor": cursor.position}
+        result = self._dispatcher.dispatch(
+            operation, forwarded, identity=current, policy=self._policy, now=now,
+            base_revision=base_revision, audit=audit, lease=lease, provider=provider,
+        )
+
+        safe = redact_json(result | {"request_id": _request_id(request)})
+        page = safe["data"] if operation in _PAGINATED else None
+        position = None
+        if page is not None:
+            if snapshot is None or result["snapshot"] != snapshot:
+                raise _Rejection("PERMANENT_FAILURE")
+            position = result["data"]["next_cursor"]
+            page["next_cursor"] = None
+        guard.validate_result(operation, safe)
+
+        self._authorize_result(operation, forwarded, result, current, now=now, provider=provider)
+        if page is not None and snapshot is not None:
+            if self._resolve_pin(current.namespace, snapshot) != snapshot:
+                raise _Rejection("CURSOR_EXPIRED")
+            final_now = self._clock()
+            if cursor is not None and final_now >= cursor.expires_at:
+                raise _Rejection("CURSOR_EXPIRED")
+            if position is not None:
+                expires_at = cursor.expires_at if cursor is not None else final_now + _CURSOR_TTL
+                page["next_cursor"] = self._issue(
+                    _Cursor(current.actor_ref, digest, snapshot, epoch, expires_at, position), final_now,
+                )
+        return safe
+
+    def _authorize_result(
+        self, operation: str, request: dict, result: dict, identity: AuthorityContext, *,
+        now: datetime, provider: dict | None,
+    ) -> None:
+        final_epoch = self._current_epoch(identity.namespace)
+        guard.forward(
+            operation, request, identity=replace(identity, policy_epoch=final_epoch),
+            policy=self._policy, now=now, send=lambda *_: None, provider=provider,
+        )
+        for ref in _refs(result):
+            if (ref["namespace"] != identity.namespace
+                    or self._policy.authorize(identity.actor_ref, operation, ref, final_epoch) is not True):
+                raise PermissionError
+        # A response assembled under an old epoch can carry metadata from that
+        # view even when its remaining typed references are still visible.
+        if final_epoch != identity.policy_epoch or self._current_epoch(identity.namespace) != final_epoch:
+            continuing = operation in _PAGINATED and "cursor" in request["payload"]
+            raise _Rejection("CURSOR_EXPIRED" if continuing else "DENIED")
+
+    def _resume(self, token: object, identity: AuthorityContext, digest: bytes, now: datetime) -> _Cursor:
+        if not isinstance(token, str) or len(token) != _TOKEN_LENGTH:
+            raise _Rejection("CURSOR_INVALID")
+        try:
+            raw = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
+        except ValueError:
+            raise _Rejection("CURSOR_INVALID") from None
+        if len(raw) != _TOKEN_BYTES or _encode(raw) != token:
+            raise _Rejection("CURSOR_INVALID")
+        header, tag = raw[:_TOKEN_HEADER.size], raw[_TOKEN_HEADER.size:]
+        if not hmac.compare_digest(self._tag(header), tag):
+            raise _Rejection("CURSOR_INVALID")
+        handle, expiry, binding = _TOKEN_HEADER.unpack(header)
+        manifest = identity.snapshot
+        if manifest is None or manifest == "latest":
+            raise _Rejection("CURSOR_INVALID")
+        expected = self._binding(handle, identity.actor_ref, digest, manifest)
+        if not hmac.compare_digest(expected, binding):
+            raise _Rejection("CURSOR_INVALID")
+        if (now - _UNIX_EPOCH) // _MICROSECOND >= expiry:
+            raise _Rejection("CURSOR_EXPIRED")
+        with self._cursor_lock:
+            cursor = self._cursors.get(handle)
+        if cursor is None:
+            raise _Rejection("CURSOR_INVALID")
+        if cursor.epoch != identity.policy_epoch:
+            raise _Rejection("CURSOR_EXPIRED")
+        return cursor
+
+    def _issue(self, cursor: _Cursor, now: datetime) -> str:
+        handle = secrets.token_bytes(16)
+        with self._cursor_lock:
+            self._cursors = {
+                key: record for key, record in self._cursors.items() if now < record.expires_at
+            }
+            self._cursors[handle] = cursor
+        expiry = (cursor.expires_at - _UNIX_EPOCH) // _MICROSECOND
+        binding = self._binding(handle, cursor.actor, cursor.digest, cursor.manifest)
+        header = _TOKEN_HEADER.pack(handle, expiry, binding)
+        return _encode(header + self._tag(header))
+
+    def _binding(self, handle: bytes, actor: str, digest: bytes, manifest: str) -> bytes:
+        # Authenticate the binding independently of the continuation cache.
+        fields = json.dumps([actor, digest.hex(), manifest], separators=(",", ":")).encode()
+        return self._tag(b"binding:" + handle + fields)
+
+    def _tag(self, header: bytes) -> bytes:
+        return hmac.digest(self._secret, header, "sha256")
