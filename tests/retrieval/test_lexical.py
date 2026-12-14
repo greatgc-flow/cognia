@@ -9,7 +9,7 @@ import pytest
 
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.ports import RefV1
-from cognia.domain.anchors import make_anchor
+from cognia.domain.anchors import make_anchor, resolve_anchor
 from cognia.retrieval import lexical
 
 
@@ -97,6 +97,22 @@ def test_at13_korean(db: sqlite3.Connection) -> None:
     ]
 
     assert matches == [[("korean", batch.primary[1].anchor)], [("korean", batch.primary[1].anchor)]]
+
+
+def test_mfx02_lexical_hits_resolve_original_bytes(db: sqlite3.Connection) -> None:
+    index = lexical.LexicalIndex(db)
+    first = "한국어 검색\r\n"
+    second = "한국어검색 A\n"
+    batch, raw, unit_ids = span_fixture((None, "가\r\n"), ("spaced", first), ("compact", second))
+    index.stage(STAGED, batch, raw, unit_ids)
+
+    hits = index.lookup(STAGED, "한국어검색")
+
+    assert len(hits) == 2
+    assert {hit.unit_id: resolve_anchor(hit.anchor, raw, PARSER_FP) for hit in hits} == {
+        "spaced": first.encode("utf-8"),
+        "compact": second.encode("utf-8"),
+    }
 
 
 def test_lexical_escape(db: sqlite3.Connection) -> None:

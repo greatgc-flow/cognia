@@ -685,24 +685,62 @@ def test_imp3_mfx14_one_intent_per_commit_after_100_lost_replies(commit_path, mo
 
 
 def test_imp3_historical_idempotency_response_remains_byte_for_byte(commit_path):
-    lane, _, _ = _stage_pair(commit_path)
+    lane, _, _ = _stage_pair(commit_path, v5=True)
+    original_lease = _claim(lane.scheduler(), "left")
     legacy = {"status": "OK", "data": {"canonical_rev": 2, "receipt_ref": _ref("receipt", "legacy", 1)}}
     encoded = json.dumps(legacy, indent=2)
     request_digest = _request_digest("left")
-    with closing(lane.connect()) as conn:
+    with closing(lane.connect()) as conn, conn:
+        proposal_digest, = conn.execute(
+            "SELECT digest FROM proposal WHERE namespace = ? AND proposal_id = 'left'", (_NS,),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO canonical_revision(namespace, revision, proposal_id) VALUES (?, 2, 'left')", (_NS,),
+        )
         conn.execute(
             "INSERT INTO receipt(namespace, receipt_id, actor, operation, idempotency_key, request_digest, result_json) "
             "VALUES (?, 'legacy', ?, 'apply_commit', 'old-key', ?, ?)",
             (_NS, _AUTHOR, request_digest, encoded),
         )
-    scheduler = lane.scheduler()
-    before = lane.effects()
+        conn.execute(
+            "INSERT INTO commit_audit(namespace, canonical_rev, proposal_id, proposal_digest, approval_id, "
+            "approval_rev, actor, policy_epoch, receipt_id, disposition) "
+            "VALUES (?, 2, 'left', ?, 'approval-left', 1, ?, ?, 'legacy', 'apply')",
+            (_NS, proposal_digest, _AUTHOR, _EPOCH),
+        )
+        conn.execute(
+            "INSERT INTO canonical_outbox(namespace, canonical_rev, event_type, target, digest) "
+            "VALUES (?, 2, 'CANONICAL_COMMITTED', 'left', ?)", (_NS, proposal_digest),
+        )
+        conn.execute(
+            "UPDATE proposal SET state = 'COMMITTED' WHERE namespace = ? AND proposal_id = 'left'", (_NS,),
+        )
+        # Capture the real v5 state before invoking the registered v6 migration.
+        receipt_bytes_sql = "SELECT CAST(result_json AS BLOB) FROM receipt WHERE namespace = ?"
+        historical_bytes = conn.execute(receipt_bytes_sql, (_NS,)).fetchall()
+        assert historical_bytes == [(encoded.encode(),)]
+        migrate(conn, MIGRATIONS)
 
-    replay = lane.apply("left", "old-key", _claim(scheduler, "left"), scheduler)
+    pre_replay = lane.effects()
+    assert lane.rows("SELECT canonical_rev FROM publication_intent WHERE namespace = ?", (_NS,)) == []
+    assert lane.rows("SELECT canonical_rev FROM publication_baseline WHERE namespace = ?", (_NS,)) == [(1,), (2,)]
+
+    # Reopening a new lane re-reads the migrated database, as a process restart would.
+    reopened = _Lane(commit_path)
+    scheduler = reopened.scheduler()
+    publication_before = reopened.effects()
+
+    # Retry with the original lease after the durable commit, as in crash recovery.
+    replay = reopened.apply("left", "old-key", original_lease, scheduler)
 
     assert (replay.request_digest, replay.result) == (request_digest, legacy)
-    assert lane.rows("SELECT result_json FROM receipt") == [(encoded,)]
-    assert lane.effects() == before
+    assert reopened.rows(receipt_bytes_sql, (_NS,)) == historical_bytes
+    assert reopened.effects() == publication_before == pre_replay
+    assert reopened.rows(
+        "SELECT canonical_rev FROM publication_intent WHERE namespace = ? AND canonical_rev = 2", (_NS,),
+    ) == []
+    with pytest.raises(NotFound):
+        load_canonical_publication(reopened.ctx, 2, connect=reopened.connect)
 
 
 def test_imp3_canonical_intent_is_atomic_and_immutable(commit_path):
