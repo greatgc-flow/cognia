@@ -6,6 +6,8 @@ from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Barrier, Event, Thread
 from time import monotonic
@@ -14,6 +16,7 @@ import pytest
 
 from cognia.contracts.lab import HostCapabilities, LabError, ResourceRequest
 from cognia.contracts.ports import HandlerSpec, TaskSpec
+from cognia.runtime.dispatch_identity import ExecutionIdentity
 from cognia.runtime.leases import LeaseStore
 
 
@@ -102,6 +105,101 @@ def _receipts(tmp_path) -> tuple[list[bytes], int]:
     directory = tmp_path / "receipts"
     batches = sorted(path.read_bytes() for path in directory.glob("*/*.batch"))
     return batches, len(list(directory.glob("*/complete")))
+
+
+_RECEIPT_INPUTS = {9: b"end", 2: b"start"}
+_RECEIPT_IDENTITY = ExecutionIdentity("project", "evidence", "source", 1)
+
+
+def _e2af_task_id(revision: int) -> str:
+    # Frozen E2a-F scheduler identity preimage.
+    preimage = (
+        f'{{"input_digest":"","namespace":"project","revision":{revision},'
+        '"stage":"evidence","target":"source","v":1}'
+    )
+    return "exec:v1:evidence:" + sha256(preimage.encode()).hexdigest()
+
+
+def _receipt_vector(task_id: str, *, task_bound: bool) -> dict[str, bytes]:
+    # Spell out the E2a-F and legacy preimages independently of dispatcher helpers.
+    registration = (HandlerSpec("Batch", "Batch"), 1, ())
+    prefix = f"{task_id!r}, " if task_bound else ""
+    start_digest = sha256(b"start").hexdigest()
+    end_digest = sha256(b"end").hexdigest()
+    start = sha256(f"({prefix}'copy', {registration!r}, 2, '{start_digest}')".encode()).hexdigest()
+    end = sha256(f"({prefix}'copy', {registration!r}, 9, '{end_digest}')".encode()).hexdigest()
+    marker = sha256(f"({prefix}2, [(2, '{start}'), (9, '{end}')])".encode()).hexdigest().encode()
+    return {"complete": marker, f"{start}.batch": b"START", f"{end}.batch": b"END"}
+
+
+def _receipt_group(tmp_path: Path, task_id: str) -> Path:
+    return tmp_path / "receipts" / sha256(task_id.encode()).hexdigest()
+
+
+@pytest.fixture
+def e2af_receipt(tmp_path: Path) -> tuple[TaskSpec, Path]:
+    task = TaskSpec(_e2af_task_id(1), "copy", (), 2)
+    group = _receipt_group(tmp_path, task.id)
+    group.mkdir(parents=True)
+    for name, content in _receipt_vector(task.id, task_bound=True).items():
+        (group / name).write_bytes(content)
+    return task, group
+
+
+def test_dispatch_reads_e2af_receipt_after_reopen(tmp_path: Path, e2af_receipt: tuple[TaskSpec, Path]) -> None:
+    task, _ = e2af_receipt
+    calls: list[bytes] = []
+
+    def worker(_handler: str, payload: bytes) -> bytes:
+        calls.append(payload)
+        return payload.upper()
+
+    reopened = _dispatcher(tmp_path, worker, clock=Clock())
+    outputs = reopened.read_completed(task, 1, _RECEIPT_INPUTS, identity=_RECEIPT_IDENTITY)
+
+    assert outputs == [b"START", b"END"]
+    assert reopened.dispatch_next() is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("missing", ["marker", "required-batch"])
+def test_dispatch_reader_rejects_incomplete_receipt(
+    tmp_path: Path, e2af_receipt: tuple[TaskSpec, Path], missing: str,
+) -> None:
+    task, group = e2af_receipt
+    if missing == "marker":
+        (group / "complete").unlink()
+    else:
+        last_batch = next(batch for batch in group.glob("*.batch") if batch.read_bytes() == b"END")
+        last_batch.unlink()
+    reopened = _dispatcher(tmp_path, lambda _handler, payload: payload.upper(), clock=Clock())
+
+    with pytest.raises(BlockingIOError):
+        reopened.read_completed(task, 1, _RECEIPT_INPUTS, identity=_RECEIPT_IDENTITY)
+
+
+def test_dispatch_reader_rejects_mismatched_identity(tmp_path: Path, e2af_receipt: tuple[TaskSpec, Path]) -> None:
+    task, group = e2af_receipt
+    (group / "complete").write_bytes(_receipt_vector(_e2af_task_id(2), task_bound=True)["complete"])
+    reopened = _dispatcher(tmp_path, lambda _handler, payload: payload.upper(), clock=Clock())
+
+    with pytest.raises(ValueError, match="^INVALID_JOIN$"):
+        reopened.read_completed(task, 1, _RECEIPT_INPUTS, identity=_RECEIPT_IDENTITY)
+
+
+@pytest.mark.parametrize("task_bound", [False, True], ids=["legacy", "task-bound"])
+def test_dispatch_writer_preserves_receipt_bytes(tmp_path: Path, task_bound: bool) -> None:
+    task_id = _e2af_task_id(1) if task_bound else "legacy-copy"
+    task = TaskSpec(task_id, "copy", (), 2)
+    identity = _RECEIPT_IDENTITY if task_bound else None
+    dispatcher = _dispatcher(tmp_path, lambda _handler, payload: payload.upper(), clock=Clock())
+
+    dispatcher.enqueue(task, 1, _RECEIPT_INPUTS, ResourceRequest(), DEADLINE, identity=identity)
+    assert dispatcher.dispatch_next() == task_id
+    group = _receipt_group(tmp_path, task_id)
+    assert {path.name: path.read_bytes() for path in group.iterdir()} == _receipt_vector(
+        task_id, task_bound=task_bound,
+    )
 
 
 @pytest.mark.parametrize(
