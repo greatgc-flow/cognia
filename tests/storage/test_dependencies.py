@@ -1,5 +1,6 @@
-"""Phase 1 oracles for A6 dependency planning."""
+"""Oracles for A6 dependency planning."""
 
+from dataclasses import replace
 from hashlib import sha256
 
 import pytest
@@ -56,14 +57,98 @@ def test_mfx11_dirty():
         if edge["from_ref"] in ordered:
             assert ordered.index(edge["to_ref"]) < ordered.index(edge["from_ref"])
 
-    first = dependencies.plan_dirty(edges, (source,), budget=17, visible_refs=visible_refs)
+    first = dependencies.plan_dirty(
+        edges, (source,), budget=17, visible_refs=visible_refs, view_token="lineage-1:visibility-1"
+    )
     assert len(first.ordered) == 17
     assert first.cursor is not None
     second = dependencies.plan_dirty(
-        edges, (source,), budget=25, visible_refs=visible_refs, cursor=first.cursor
+        budget=25, cursor=first.cursor, view_token="lineage-1:visibility-1"
     )
     assert (*first.ordered, *second.ordered) == ordered
     assert second.cursor is None
+
+
+def test_dirty_continuations_do_not_revisit_wide_graph(monkeypatch):
+    source = _ref("source_version", "wide-source")
+    chunks = tuple(_ref("chunk", f"chunk-{i:03}") for i in range(256))
+    edge_reads = visibility_reads = sorts = 0
+    sorter = dependencies.TopologicalSorter
+
+    def count_sort(graph):
+        nonlocal sorts
+        sorts += 1
+        return sorter(graph)
+
+    monkeypatch.setattr(dependencies, "TopologicalSorter", count_sort)
+
+    class WideLineage:
+        def __iter__(self):
+            nonlocal edge_reads
+            for chunk in chunks:
+                edge_reads += 1
+                yield _edge(chunk, source, "chunk_of")
+
+    def visible_refs(refs):
+        nonlocal visibility_reads
+        result = tuple(refs)
+        visibility_reads += len(result)
+        return result
+
+    view_token = "lineage-1:visibility-1"
+    page = dependencies.plan_dirty(
+        WideLineage(), (source,), budget=16, visible_refs=visible_refs, view_token=view_token
+    )
+    assert (edge_reads, visibility_reads, sorts) == (256, 257, 1)
+    ordered = list(page.ordered)
+    while page.cursor is not None:
+        page = dependencies.plan_dirty(budget=16, cursor=page.cursor, view_token=view_token)
+        assert len(page.ordered) <= 16
+        assert (edge_reads, visibility_reads, sorts) == (256, 257, 1)
+        ordered.extend(page.ordered)
+    assert ordered == [source, *chunks]
+
+
+@pytest.mark.parametrize("change", ["visibility", "lineage"])
+def test_dirty_cursor_rejects_view_change_outside_affected_plan(change):
+    source = _ref("source_version", "source")
+    sibling = _ref("chunk", "sibling")
+    denied = _ref("span", "denied")
+    downstream = _ref("chunk", "downstream")
+    edges = (
+        _edge(sibling, source, "chunk_of"),
+        _edge(denied, source, "parsed_from"),
+        _edge(downstream, denied, "chunk_of"),
+    )
+    hidden = [denied]
+
+    def visible_refs(refs):
+        return tuple(ref for ref in refs if ref not in hidden)
+
+    first = dependencies.plan_dirty(
+        edges, (source,), budget=1, visible_refs=visible_refs, view_token="lineage-1:visibility-1"
+    )
+    assert first.ordered == (source,)
+    assert first.cursor is not None
+    if change == "visibility":
+        hidden.append(downstream)
+        view_token = "lineage-1:visibility-2"
+    else:
+        edges = edges[:-1]
+        view_token = "lineage-2:visibility-1"
+    with pytest.raises(ValueError, match="stale dirty plan cursor"):
+        dependencies.plan_dirty(budget=1, cursor=first.cursor, view_token=view_token)
+    fresh = dependencies.plan_dirty(edges, (source,), budget=2, visible_refs=visible_refs)
+    assert fresh.ordered == (source, sibling)
+
+
+def test_dirty_pagination_requires_a_view_token():
+    source = _ref("source_version", "source")
+    chunk = _ref("chunk", "chunk")
+    edges = (_edge(chunk, source, "chunk_of"),)
+
+    with pytest.raises(ValueError, match="view token"):
+        dependencies.plan_dirty(edges, (source,), budget=1, visible_refs=tuple)
 
 
 def test_mfx36_alias():
@@ -104,6 +189,25 @@ def test_mfx36_provenance():
     assert before.content == after.content == validity_only.content
     assert before.provenance != after.provenance
     assert before.provenance != validity_only.provenance
+
+
+def test_mfx36_provenance_changes_with_origin_only():
+    old = SourceVersion(
+        source_ref=_ref("source_version", "stable-source"),
+        origin=SourceOrigin(kind="file", root_id="registered", key="old/document.md"),
+        raw_ref=_ref("raw", _digest(b"same text")),
+    )
+    moved = replace(old, origin=replace(old.origin, key="new/document.md"))
+    text_digest = _digest(b"same text")
+    validity = "2026-12-14T00:00:00Z"
+    before = dependencies.source_fingerprints(
+        old, normalized_text_digest=text_digest, origin_valid_until=validity
+    )
+    after = dependencies.source_fingerprints(
+        moved, normalized_text_digest=text_digest, origin_valid_until=validity
+    )
+    assert before.content == after.content
+    assert before.provenance != after.provenance
 
 
 def test_dependency_cycle():

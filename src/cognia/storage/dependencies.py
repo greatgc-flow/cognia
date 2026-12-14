@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Set
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from typing import TypedDict
@@ -24,9 +24,20 @@ class LineageEdge(TypedDict):
 
 
 @dataclass(frozen=True)
-class DirtyCursor:
+class _DirtyCheckpoint:
     plan_digest: str
+    view_token: str
+    ordered: tuple[RefV1, ...] = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class DirtyCursor:
     offset: int
+    _checkpoint: _DirtyCheckpoint = field(repr=False)
+
+    @property
+    def plan_digest(self) -> str:
+        return self._checkpoint.plan_digest
 
 
 @dataclass(frozen=True)
@@ -76,22 +87,42 @@ def _reverse_closure(
     return affected
 
 
+def _dirty_page(checkpoint: _DirtyCheckpoint, offset: int, budget: int) -> DirtyPlan:
+    end = offset + budget
+    cursor = DirtyCursor(end, checkpoint) if end < len(checkpoint.ordered) else None
+    return DirtyPlan(tuple(ref.copy() for ref in checkpoint.ordered[offset:end]), cursor)
+
+
 def plan_dirty(
-    edges: Iterable[LineageEdge],
-    changed: Iterable[RefV1],
+    edges: Iterable[LineageEdge] | None = None,
+    changed: Iterable[RefV1] | None = None,
     *,
     budget: int,
-    visible_refs: Callable[[Iterable[RefV1]], Iterable[RefV1]],
+    visible_refs: Callable[[Iterable[RefV1]], Iterable[RefV1]] | None = None,
     cursor: DirtyCursor | None = None,
+    view_token: str | None = None,
 ) -> DirtyPlan:
     """Plan a page from a pinned T3 view using a scope-bound A5 visibility callback.
 
-    Each page checks visibility for the reachable refs and validates the
-    affected graph before emitting up to budget refs. Restart if the cursor
-    is stale.
+    For pagination, the caller supplies a view token from the pinned lineage
+    and authorization snapshot, including the effective scope. On resume,
+    supply only the cursor, budget, and a freshly resolved token for the current
+    view and visibility. The token must change when either snapshot changes.
+    The in-process cursor retains the plan after visibility and cycle checks.
     """
     if type(budget) is not int or budget < 1:
         raise ValueError("budget must be a positive integer")
+
+    if cursor is not None:
+        if edges is not None or changed is not None or visible_refs is not None:
+            raise ValueError("resume with the cursor, budget and current view token")
+        checkpoint = cursor._checkpoint
+        if view_token != checkpoint.view_token or not 0 < cursor.offset < len(checkpoint.ordered):
+            raise ValueError("stale dirty plan cursor")
+        return _dirty_page(checkpoint, cursor.offset, budget)
+
+    if edges is None or changed is None or visible_refs is None:
+        raise ValueError("initial planning requires lineage, changed refs and visibility")
 
     refs = {_ref_key(ref): ref for ref in changed}
     roots = set(refs)
@@ -122,15 +153,16 @@ def plan_dirty(
     except CycleError as exc:
         raise ValueError("dependency cycle") from exc
 
-    plan_digest = _digest("dirty-plan-v1", sorted(roots), list(graph.items()))
-    offset = 0
-    if cursor is not None:
-        if cursor.plan_digest != plan_digest or not 0 < cursor.offset < len(ordered):
-            raise ValueError("stale dirty plan cursor")
-        offset = cursor.offset
-    end = offset + budget
-    next_cursor = DirtyCursor(plan_digest, end) if end < len(ordered) else None
-    return DirtyPlan(tuple(refs[key].copy() for key in ordered[offset:end]), next_cursor)
+    if len(ordered) <= budget:
+        return DirtyPlan(tuple(refs[key].copy() for key in ordered), None)
+    if not view_token:
+        raise ValueError("dirty plan pagination requires a view token")
+    checkpoint = _DirtyCheckpoint(
+        plan_digest=_digest("dirty-plan-v2", view_token, sorted(roots), list(graph.items())),
+        view_token=view_token,
+        ordered=tuple(refs[key].copy() for key in ordered),
+    )
+    return _dirty_page(checkpoint, 0, budget)
 
 
 def move_source_alias(
