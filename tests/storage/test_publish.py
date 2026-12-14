@@ -715,22 +715,28 @@ def test_pinned_lookup_rejects_invalid_pin(lexical_lab: Lab, invalid: str) -> No
         assert reader.lookup_pinned(CTX, token, "revision") == []
 
 
+@pytest.mark.parametrize("source_id", ["S1", "S2"])
 def test_pinned_lookup_rejects_snapshot_for_another_generation(
-    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, source_id: str,
 ) -> None:
-    writer = lexical_lab.open()
+    writer = lexical_lab.open(sources={1: "S1", 2: source_id})
     prior = seed_prior(writer, lexical_lab)
-    event, evidence = inputs(2)
+    event, evidence = inputs(2, source_id=source_id)
     successor = writer.stage(CTX, event, evidence).generation
     lease = _claim_publish(lexical_lab.leases, event)
     with writer.pin(CTX, prior) as token:
         assert writer.publish(CTX, event, evidence, expected=prior, lease=lease).swapped
         assert [key for key, _ in writer.lookup_pinned(CTX, token, "revision")] == [prior]
+        with writer.pin(CTX, successor) as successor_token:
+            expected = {successor} if source_id == "S1" else {prior, successor}
+            assert {key for key, _ in writer.lookup_pinned(CTX, successor_token, "revision")} == expected
         # Simulate a snapshot resolver returning the current publication for an old pin.
-        def wrong_snapshot(db, namespace, generation, *, evidence_view):
-            return snapshot(db, namespace, successor, evidence_view=evidence_view)
+        resolve = publish._snapshot_manifest
 
-        monkeypatch.setattr(publish, "snapshot", wrong_snapshot)
+        def wrong_snapshot(db, namespace, generation, *, evidence_view):
+            return resolve(db, namespace, successor, evidence_view=evidence_view)
+
+        monkeypatch.setattr(publish, "_snapshot_manifest", wrong_snapshot)
         assert writer.lookup_pinned(CTX, token, "revision") == []
 
 
