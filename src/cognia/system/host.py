@@ -32,14 +32,24 @@ def parse_nvidia_smi(out: str) -> list[GpuInfo]:
             continue
         # name may itself contain commas: index first, memory.total/free last
         try:
-            idx, total, free = int(parts[0]), int(parts[-2]), int(parts[-1])
+            idx, total = int(parts[0]), int(parts[-2])
         except ValueError:
             continue
         name = ", ".join(parts[1:-2])
-        if total <= 0 or free < 0 or not name:
+        if total <= 0 or not name:
+            continue
+        free_field = parts[-1]
+        if free_field.casefold().strip(" []\t") == "n/a":
+            free = None
+        else:
+            try:
+                free = int(free_field)
+            except ValueError:
+                continue
+        if free is not None and free < 0:
             continue
         gpus.append(GpuInfo(index=idx, name=name, vram_total_bytes=total * _MIB,
-                            vram_free_bytes=free * _MIB, backend="cuda"))
+                            vram_free_bytes=free * _MIB if free is not None else None, backend="cuda"))
     return gpus
 
 
