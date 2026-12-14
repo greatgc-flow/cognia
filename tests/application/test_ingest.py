@@ -680,6 +680,7 @@ class RegisteredPipeline:
     attempts: list[bytes] = field(default_factory=list)
     rendered: list[SpanBatch] = field(default_factory=list)
     model: Mock = field(default_factory=lambda: Mock(side_effect=AssertionError("Unexpected model call")))
+    dispatcher: Dispatcher = field(init=False)
 
     def parse(self, raw):
         self.parsed.append(raw)
@@ -705,6 +706,7 @@ class RegisteredPipeline:
             "evidence": (HandlerSpec("bytes", "bytes"), 1, self.worker_argv),
             "model": (HandlerSpec("bytes", "bytes"), 1, ()),
         }, run_batch=self.run_batch)
+        self.dispatcher = dispatcher
 
         def pipeline(ctx, source, store):
             return workflow.prepare_capture(
@@ -736,6 +738,55 @@ def test_e2a_worker_registration_separates_durable_batches(tmp_path: Path, monke
     assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == 2
 
 
+@pytest.fixture
+def prepared_capture_store(monkeypatch: pytest.MonkeyPatch) -> SQLiteCaptureStore:
+    def parse_capture(ctx, source, store, parser_fp, parse):
+        batch, _, _ = projection_vectors(source)
+        return batch, RAW
+
+    monkeypatch.setattr(ingest, "_parse_capture", parse_capture)
+    store = Mock(spec=SQLiteCaptureStore)
+    store.get.return_value = RAW
+    return store
+
+
+def test_e2a_releases_completed_capture_preparations(tmp_path: Path, prepared_capture_store: SQLiteCaptureStore) -> None:
+    pipeline = RegisteredPipeline()
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    callback = pipeline.callback(tmp_path, leases)
+
+    for source_id in ("source-a", "source-b", "source-c"):
+        source = RefV1(namespace=CTX.namespace, kind="source_version", id=source_id, revision=1)
+        assert callback(CTX, source, prepared_capture_store).batch.source == source
+
+    assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == 3
+    assert not ingest._dispatcher_captures(pipeline.dispatcher).preparations
+
+
+def test_e2a_replay_uses_current_renderer_without_redispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepared_capture_store: SQLiteCaptureStore,
+) -> None:
+    pipeline = RegisteredPipeline()
+    renderer = Mock(return_value=(UNIT_IDS, WF_VIEWS))
+    monkeypatch.setattr(pipeline, "render", renderer)
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    callback = pipeline.callback(tmp_path, leases)
+    dispatch_next = Mock(wraps=pipeline.dispatcher.dispatch_next)
+    monkeypatch.setattr(pipeline.dispatcher, "dispatch_next", dispatch_next)
+    source = RefV1(namespace=CTX.namespace, kind="source_version", id="source", revision=1)
+
+    first = callback(CTX, source, prepared_capture_store)
+    updated_views = {**WF_VIEWS, "wiki.md": b"# Updated evidence\n" + RAW}
+    renderer.return_value = (UNIT_IDS, updated_views)
+    replay = callback(CTX, source, prepared_capture_store)
+
+    dispatch_next.assert_called_once_with()
+    assert pipeline.attempts == [RAW[:3], b"A", b"\r\n"]
+    assert first.files == WF_VIEWS
+    assert replay.files == updated_views
+    assert renderer.call_count == 2
+
+
 def test_e2a_capture_join_uses_dispatcher_worker_argv(private_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _, event = captured_event(private_root)
     pipeline = RegisteredPipeline(worker_argv=HEX_WORKER)
@@ -757,6 +808,51 @@ def test_e2a_capture_join_uses_dispatcher_worker_argv(private_root: Path, monkey
     replay = deliver(restarted.reopen(private_root), event, WF_VIEWS)
     assert not replay.swapped and replay.generation == published.generation
     assert len(calls) == 1 and not restarted.attempts
+
+
+def test_e2a_shared_queue_retry(private_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queue poll consumed by unrelated work leaves capture pending for redelivery."""
+    _, event = captured_event(private_root)
+    pipeline = RegisteredPipeline(worker_argv=HEX_WORKER)
+    pipeline.model.side_effect = None
+    pipeline.model.return_value = b"unrelated result"
+    projection = pipeline.reopen(private_root)
+    dispatcher = pipeline.dispatcher
+    dispatch_next = Mock(wraps=dispatcher.dispatch_next)
+    monkeypatch.setattr(dispatcher, "dispatch_next", dispatch_next)
+    dispatcher.enqueue(
+        TaskSpec("unrelated", "model", (), 1), 1, {0: b"unrelated"},
+        ResourceRequest(), DEADLINE,
+    )
+    receipts = private_root / "dispatch-receipts"
+    unrelated_completion = receipts / sha256(b"unrelated").hexdigest() / "complete"
+
+    assert projection.publisher.current(CTX, view="evidence") is None
+    with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+        deliver(projection, event, WF_VIEWS)
+    dispatch_next.assert_called_once_with()
+    pipeline.model.assert_called_once_with(b"unrelated")
+    assert set(receipts.glob("*/complete")) == {unrelated_completion}
+    assert not pipeline.attempts and not pipeline.rendered
+    assert projection.publisher.current(CTX, view="evidence") is None
+
+    completed = deliver(projection, event, WF_VIEWS)
+    generation = projection.publisher.current(CTX, view="evidence")
+    assert completed.swapped and generation is not None and generation == completed.generation
+    assert dispatch_next.call_count == 2
+    completions = set(receipts.glob("*/complete"))
+    assert unrelated_completion in completions and len(completions) == 2
+    expected_attempts = [RAW[:3], b"A", b"\r\n"]
+    assert pipeline.attempts == expected_attempts
+    assert pipeline.parsed == [RAW] and len(pipeline.rendered) == 1
+
+    replay = deliver(projection, event, WF_VIEWS)
+    assert not replay.swapped and replay.generation == generation
+    assert projection.publisher.current(CTX, view="evidence") == generation
+    assert dispatch_next.call_count == 2
+    assert set(receipts.glob("*/complete")) == completions
+    assert pipeline.attempts == expected_attempts
+    pipeline.model.assert_called_once_with(b"unrelated")
 
 
 def test_mfx32_ingest(private_root: Path) -> None:  # X31
