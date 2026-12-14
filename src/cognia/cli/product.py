@@ -69,9 +69,15 @@ def _ref(args: Namespace, kind: str) -> dict:
 
 
 def _correction(args: Namespace) -> dict:
+    stdin = getattr(sys.stdin, "buffer", sys.stdin)
     try:
-        raw = sys.stdin.read(_PATCH_LIMIT + 1)
-    except UnicodeDecodeError as exc:
+        # UTF-8 uses up to four bytes per character. Keep the character limit below.
+        raw = stdin.read(4 * _PATCH_LIMIT + 1)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        else:
+            raw.encode("utf-8")  # Strict encoding rejects surrogates in text streams.
+    except UnicodeError as exc:
         raise InvalidRequest from exc
     if len(raw) > _PATCH_LIMIT:
         raise InvalidRequest

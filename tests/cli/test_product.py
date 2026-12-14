@@ -153,16 +153,26 @@ def test_cli_restore_requires_verify_only(product_cli):
     assert (code != 0, facade.calls) == (True, [])
 
 
-def test_cli_json_rejects_undecodable_correction_stdin(product_cli, contracts):
+@pytest.mark.parametrize("stdin_kind", ["strict", "surrogateescape", "bytes", "text"])
+def test_cli_json_rejects_undecodable_correction_stdin(product_cli, contracts, stdin_kind):
     invoke, facade = product_cli
     command = (*ROUTES["correct"], "--idempotency-key", KEY)
-    with TextIOWrapper(BytesIO(b'{"reason":"\xff"}'), encoding="utf-8") as stdin:
+    patch = _vector_payload("correct")
+    del patch["target_ref"]
+    invalid_bytes = b"\xed\xb2\x80" if stdin_kind == "bytes" else b"\xff"
+    raw = json.dumps(patch).encode("utf-8").replace(b'"clarification"', b'"clarification' + invalid_bytes + b'"')
+    if stdin_kind == "bytes":
+        stdin = BytesIO(raw)
+    elif stdin_kind == "text":
+        stdin = StringIO(raw.decode("utf-8", errors="surrogateescape"))
+    else:
+        stdin = TextIOWrapper(BytesIO(raw), encoding="utf-8", errors=stdin_kind)
+    with stdin:
         code, output = invoke(command, stdin=stdin)
     result = json.loads(output.out)
 
-    assert (code, result["status"], result["error"]["code"], facade.calls, output.err) == (
-        1, "FAILED", "INVALID_REQUEST", [], "",
-    )
+    assert (code, result["status"], facade.calls, output.err) == (1, "FAILED", [], "")
+    assert result["error"]["code"] == "INVALID_REQUEST"
     assert contracts.errors("correct.result", result) == []
 
 
