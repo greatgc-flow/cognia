@@ -680,6 +680,7 @@ class RegisteredPipeline:
     attempts: list[bytes] = field(default_factory=list)
     rendered: list[SpanBatch] = field(default_factory=list)
     model: Mock = field(default_factory=lambda: Mock(side_effect=AssertionError("Unexpected model call")))
+    dispatcher: Dispatcher = field(init=False)
 
     def parse(self, raw):
         self.parsed.append(raw)
@@ -705,6 +706,7 @@ class RegisteredPipeline:
             "evidence": (HandlerSpec("bytes", "bytes"), 1, self.worker_argv),
             "model": (HandlerSpec("bytes", "bytes"), 1, ()),
         }, run_batch=self.run_batch)
+        self.dispatcher = dispatcher
 
         def pipeline(ctx, source, store):
             return workflow.prepare_capture(
@@ -757,6 +759,57 @@ def test_e2a_capture_join_uses_dispatcher_worker_argv(private_root: Path, monkey
     replay = deliver(restarted.reopen(private_root), event, WF_VIEWS)
     assert not replay.swapped and replay.generation == published.generation
     assert len(calls) == 1 and not restarted.attempts
+
+
+def test_e2a_shared_queue_retry(private_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queue poll consumed by unrelated work leaves capture pending for redelivery."""
+    _, event = captured_event(private_root)
+    pipeline = RegisteredPipeline(worker_argv=HEX_WORKER)
+    pipeline.model.side_effect = None
+    pipeline.model.return_value = b"unrelated result"
+    projection = pipeline.reopen(private_root)
+    dispatcher = pipeline.dispatcher
+    dispatch_next = Mock(wraps=dispatcher.dispatch_next)
+    monkeypatch.setattr(dispatcher, "dispatch_next", dispatch_next)
+    dispatcher.enqueue(
+        TaskSpec("unrelated", "model", (), 1), 1, {0: b"unrelated"},
+        ResourceRequest(), DEADLINE,
+    )
+    receipts = private_root / "dispatch-receipts"
+    unrelated_completion = receipts / sha256(b"unrelated").hexdigest() / "complete"
+
+    assert projection.publisher.current(CTX, view="evidence") is None
+    with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+        deliver(projection, event, WF_VIEWS)
+    dispatch_next.assert_called_once_with()
+    pipeline.model.assert_called_once_with(b"unrelated")
+    assert set(receipts.glob("*/complete")) == {unrelated_completion}
+    assert not pipeline.attempts and not pipeline.rendered
+    assert projection.publisher.current(CTX, view="evidence") is None
+
+    # The shared poller finishes the queued capture before the event is redelivered.
+    capture_task = dispatcher.dispatch_next()
+    assert capture_task is not None and capture_task != "unrelated"
+    capture_completion = receipts / sha256(capture_task.encode()).hexdigest() / "complete"
+    completions = {unrelated_completion, capture_completion}
+    expected_attempts = [RAW[:3], b"A", b"\r\n"]
+    assert set(receipts.glob("*/complete")) == completions
+    assert pipeline.attempts == expected_attempts
+    assert projection.publisher.current(CTX, view="evidence") is None
+
+    completed = deliver(projection, event, WF_VIEWS)
+    generation = projection.publisher.current(CTX, view="evidence")
+    assert completed.swapped and generation == completed.generation
+    assert dispatch_next.call_count == 2
+    assert pipeline.attempts == expected_attempts
+
+    replay = deliver(projection, event, WF_VIEWS)
+    assert not replay.swapped and replay.generation == generation
+    assert projection.publisher.current(CTX, view="evidence") == generation
+    assert dispatch_next.call_count == 2
+    assert set(receipts.glob("*/complete")) == completions
+    assert pipeline.attempts == expected_attempts
+    pipeline.model.assert_called_once_with(b"unrelated")
 
 
 def test_mfx32_ingest(private_root: Path) -> None:  # X31
