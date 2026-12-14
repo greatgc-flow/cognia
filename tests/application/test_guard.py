@@ -53,7 +53,7 @@ def test_mfx25_inject():
     capture, tool, audit = Mock(), Mock(), Mock()
     routes = {"capture": capture, "upload": tool}
     dto = request(raw)
-    forward(dto, lambda op, payload: routes[op](payload), operation="capture", audit=audit)
+    forward(dto, lambda op, payload, snapshot: routes[op](payload), operation="capture", audit=audit)
     capture.assert_called_once_with({"origin_key": "raw1", "content_utf8": raw})
     tool.assert_not_called()
     events = [call.args[0] for call in audit.record.call_args_list]
@@ -68,7 +68,7 @@ def test_mfx34_policy():
     provider = {"adapter_id": "local", "contract_major": 1, "egress": "none"}
     forward(request(), send, policy=policy, provider=provider)
     policy.authorize.assert_any_call(ACTOR.actor_ref, "read", ref(), ACTOR.policy_epoch)
-    send.assert_called_once_with("read", {"ref": ref()})
+    send.assert_called_once_with("read", {"ref": ref()}, "pin1")
     send.reset_mock()
     for override in ({"contract_major": 2}, {"egress": "external"}):
         with pytest.raises(PermissionError):
@@ -98,6 +98,15 @@ def test_mfx34_service_scope():
     send.assert_not_called()
 
 
+def test_mfx34_rejects_mismatched_snapshot():
+    send = Mock()
+    dto = request() | {"snapshot": "pin2"}
+    cks.validate_request("read", dto)
+    with pytest.raises(PermissionError, match="^DENIED$"):
+        forward(dto, send)
+    send.assert_not_called()
+
+
 def test_at20_usage():
     audit = Mock()
     for kind, measured in (("estimated", None), ("measured", 37)):
@@ -116,7 +125,16 @@ def test_at20_active_lease():
     send = Mock()
     lease = Lease("task1", 1, 2, NOW + timedelta(seconds=5), NOW + timedelta(seconds=30))
     forward(request(), send, lease=lease)
-    send.assert_called_once_with("read", {"ref": ref()})
+    send.assert_called_once_with("read", {"ref": ref()}, "pin1")
+
+
+def test_at20_elapsed_lease_deadline():
+    audit, send = Mock(), Mock()
+    lease = Lease("task1", 1, 2, NOW + timedelta(seconds=5), NOW - timedelta(seconds=1))
+    with pytest.raises(TimeoutError, match="^TIMEOUT$"):
+        forward(request(), send, audit=audit, lease=lease)
+    send.assert_not_called()
+    assert audit.record.call_args.args[0]["code"] == "TIMEOUT"
 
 
 def test_at20_expired_lease():
@@ -192,12 +210,22 @@ def test_dto07_bytes():
     send = Mock()
     exact = "é" * (LIMIT // 2)
     forward(request(exact), send, operation="capture")
-    send.assert_called_once_with("capture", {"origin_key": "raw1", "content_utf8": exact})
+    send.assert_called_once_with("capture", {"origin_key": "raw1", "content_utf8": exact}, "pin1")
     send.reset_mock()
     too_large = request(exact + "x")
     cks.validate_request("capture", too_large)  # Character limit alone cannot reject this.
     with pytest.raises(ValueError):
         forward(too_large, send, operation="capture")
+    send.assert_not_called()
+
+
+def test_dto07_capture_exceeds_request_byte_budget():
+    send = Mock()
+    dto = request("éé")
+    dto["budget"]["max_bytes"] = 3
+    cks.validate_request("capture", dto)
+    with pytest.raises(ValueError, match="^BUDGET_EXHAUSTED$"):
+        forward(dto, send, operation="capture")
     send.assert_not_called()
 
 

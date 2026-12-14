@@ -66,15 +66,17 @@ def record_usage(audit: Audit, *, trace_id: str, wall_ms: int, count: dict,
 
 
 def forward(operation: str, request: dict, *, identity: AuthorityContext, policy: Policy,
-            now: datetime, send: Callable[[str, dict], T], audit: Audit | None = None,
+            now: datetime, send: Callable[[str, dict, str | None], T], audit: Audit | None = None,
             lease: Lease | None = None, provider: dict | None = None) -> T:
-    """Admit a service-selected operation. Only the payload goes to its handler."""
+    """Dispatch the operation and payload with the authorized service snapshot."""
     if operation not in cks.operations():
         raise ValueError("Unknown operation")
     cks.validate_request(operation, request)
     payload = request["payload"]
-    if "content_utf8" in payload and len(payload["content_utf8"].encode("utf-8")) > _CAPTURE_BYTES:
-        raise ValueError("Capture exceeds byte limit")
+    if "content_utf8" in payload:
+        byte_limit = min(_CAPTURE_BYTES, request["budget"]["max_bytes"])
+        if len(payload["content_utf8"].encode("utf-8")) > byte_limit:
+            raise ValueError("BUDGET_EXHAUSTED")
     event = {"trace_id": redact(request["trace_id"]), "operation": operation}
     expired = _expiry_code(now, datetime.fromisoformat(request["deadline_at"]), lease)
     if expired:
@@ -84,7 +86,7 @@ def forward(operation: str, request: dict, *, identity: AuthorityContext, policy
     _authorize(operation, request, identity, policy, provider)
     if audit is not None:
         audit.record(event)
-    return send(operation, payload)
+    return send(operation, payload, identity.snapshot)
 
 
 def _expiry_code(now: datetime, deadline: datetime, lease: Lease | None) -> str | None:
@@ -97,6 +99,8 @@ def _expiry_code(now: datetime, deadline: datetime, lease: Lease | None) -> str 
 
 def _authorize(operation: str, request: dict, identity: AuthorityContext, policy: Policy,
                provider: dict | None) -> None:
+    if request["snapshot"] != identity.snapshot:
+        raise PermissionError("DENIED")
     if (request["namespace"] != identity.namespace
             or not set(request["scope_ids"]).issubset(identity.effective_scope_ids)):
         raise PermissionError("Outside service scope")
