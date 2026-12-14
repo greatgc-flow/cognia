@@ -86,6 +86,23 @@ def _persist(path: Path, data: bytes) -> None:
         staged.unlink(missing_ok=True)
 
 
+@dataclass(frozen=True)
+class _Receipt:
+    completion: Path
+    batch_paths: dict[int, Path]
+    fingerprint: bytes
+
+    def has_all_batches(self) -> bool:
+        return all(path.is_file() for path in self.batch_paths.values())
+
+    def complete(self) -> bool:
+        return (
+            self.completion.is_file()
+            and self.completion.read_bytes() == self.fingerprint
+            and self.has_all_batches()
+        )
+
+
 @dataclass
 class _Job:
     task: TaskSpec
@@ -94,24 +111,10 @@ class _Job:
     deadline: datetime
     foreground: bool
     queued_at: int
-    receipt_dir: Path
-    batch_paths: dict[int, Path]
-    fingerprint: bytes
+    receipt: _Receipt
     waiting: bool = False
     batch_failure: str | None = None
     cancelled: Event = field(default_factory=Event)
-
-    @property
-    def completion(self) -> Path:
-        return self.receipt_dir / "complete"
-
-    def complete(self) -> bool:
-        return (
-            len(self.batches) >= self.task.required_batches
-            and self.completion.is_file()
-            and self.completion.read_bytes() == self.fingerprint
-            and all(path.is_file() for path in self.batch_paths.values())
-        )
 
 
 class Dispatcher:
@@ -142,6 +145,32 @@ class Dispatcher:
     def registration(self, kind: str) -> tuple[HandlerSpec, int, tuple[str, ...]]:
         return self._handlers[kind]
 
+    def has_completion_marker(self, task_id: str) -> bool:
+        """Report marker presence for callers deciding whether to dispatch."""
+        return self._completion_path(task_id).is_file()
+
+    def read_completed(
+        self,
+        task: TaskSpec,
+        contract_major: int,
+        batches: Mapping[int, bytes],
+        *,
+        identity: ExecutionIdentity | None = None,
+    ) -> list[bytes]:
+        """Read a complete receipt in batch-index order without dispatching work.
+
+        Raise BlockingIOError for a missing marker or batch and ValueError for
+        a marker with a different fingerprint.
+        """
+        handler = self._task_registration(task, contract_major, identity)
+        receipt = self._receipt(task, dict(batches), handler, identity)
+        try:
+            if receipt.completion.read_bytes() != receipt.fingerprint:
+                raise ValueError("INVALID_JOIN")
+            return [receipt.batch_paths[index].read_bytes() for index in sorted(receipt.batch_paths)]
+        except FileNotFoundError:
+            raise BlockingIOError("Evidence batches incomplete") from None
+
     def enqueue(
         self,
         task: TaskSpec,
@@ -153,15 +182,7 @@ class Dispatcher:
         foreground: bool = False,
         identity: ExecutionIdentity | None = None,
     ) -> None:
-        if not isinstance(task.id, str) or not task.id:
-            raise _error("UNSUPPORTED", "Dispatch requires a non-empty task ID.")
-        try:
-            validate_task_identity(task, identity)
-        except ValueError:
-            raise _error("UNSUPPORTED", "Missing or mismatched execution identity.") from None
-        handler = self._handlers.get(task.handler)
-        if handler is None or contract_major != handler[1]:
-            raise _error("UNSUPPORTED", "No registered handler supports this contract major.")
+        handler = self._task_registration(task, contract_major, identity)
         if resources.network:
             raise _error("OFFLINE", "Worker dispatch does not allow network egress.")
         if self._run_batch is None:
@@ -171,41 +192,22 @@ class Dispatcher:
         if deadline.utcoffset() is None:
             raise _error("UNSUPPORTED", "The dispatch deadline requires a time zone.")
         request = dict(batches)
-        if task.required_batches < 0 or any(
-            type(index) is not int or not isinstance(payload, bytes) or len(payload) > _IPC_LIMIT
-            for index, payload in request.items()
-        ):
-            raise _error("UNSUPPORTED", "The batch request exceeds the supported input bounds.")
-        if len(request) < task.required_batches:
-            raise _error("UNSUPPORTED", "Dispatch requires the full batch set at enqueue.")
-
-        receipt_dir = self._receipt_dir(task.id)
-        # Preserve the persisted pre-IMP-17 tuple format for legacy tasks.
-        prefix = (task.id,) if identity is not None else ()
-        keys = {
-            index: _digest(repr((*prefix, task.handler, handler, index, _digest(payload))).encode())
-            for index, payload in request.items()
-        }
-        fingerprint = _digest(repr((*prefix, task.required_batches, sorted(keys.items()))).encode()).encode()
-        paths = {index: receipt_dir / f"{key}.batch" for index, key in keys.items()}
+        receipt = self._receipt(task, request, handler, identity)
         with self._lock:
             existing = self._queued.get(task.id) or self._active.get(task.id)
             if existing is not None:
                 prior = (
-                    existing.task, existing.fingerprint, existing.resources,
+                    existing.task, existing.receipt.fingerprint, existing.resources,
                     existing.deadline, existing.foreground,
                 )
-                if prior != (task, fingerprint, resources, deadline, foreground):
+                if prior != (task, receipt.fingerprint, resources, deadline, foreground):
                     raise _stale()
                 return
-            job = _Job(
-                task, request, resources, deadline, foreground, self._turn,
-                receipt_dir, paths, fingerprint,
-            )
-            if job.completion.is_file():
-                if job.completion.read_bytes() != fingerprint:
+            job = _Job(task, request, resources, deadline, foreground, self._turn, receipt)
+            if receipt.completion.is_file():
+                if receipt.completion.read_bytes() != receipt.fingerprint:
                     raise _stale()
-                if job.complete():
+                if receipt.complete():
                     return
             if not foreground:
                 pending = sum(not item.foreground for item in self._queued.values())
@@ -260,8 +262,9 @@ class Dispatcher:
             yield
 
     def _run_batches(self, job: _Job, lease: Lease) -> bool:
+        receipt = job.receipt
         for index in sorted(job.batches):
-            path = job.batch_paths[index]
+            path = receipt.batch_paths[index]
             if path.is_file():
                 continue
             with _lease_errors():
@@ -292,16 +295,16 @@ class Dispatcher:
             # Hold the dispatcher lock through the guarded join so cancel and
             # completion have a single ordering.
             with self._lock, self._guard(lease):
-                if not all(path.is_file() for path in job.batch_paths.values()):
+                if not receipt.has_all_batches():
                     return False
-                _persist(job.completion, job.fingerprint)
+                _persist(receipt.completion, receipt.fingerprint)
         except OSError:
             return False
         return True
 
     def cancel(self, task_id: str) -> None:
         with self._lock:
-            if (self._receipt_dir(task_id) / "complete").is_file():
+            if self.has_completion_marker(task_id):
                 raise _stale()
             with _lease_errors():
                 self._leases.cancel(task_id)
@@ -311,7 +314,50 @@ class Dispatcher:
                 active.cancelled.set()
 
     def _receipt_dir(self, task_id: str) -> Path:
-        return self._receipts / _digest(task_id.encode())
+        return self._completion_path(task_id).parent
+
+    def _completion_path(self, task_id: str) -> Path:
+        return self._receipts / _digest(task_id.encode()) / "complete"
+
+    def _task_registration(
+        self, task: TaskSpec, contract_major: int, identity: ExecutionIdentity | None,
+    ) -> tuple[HandlerSpec, int, tuple[str, ...]]:
+        if not isinstance(task.id, str) or not task.id:
+            raise _error("UNSUPPORTED", "Dispatch requires a non-empty task ID.")
+        try:
+            validate_task_identity(task, identity)
+        except ValueError:
+            raise _error("UNSUPPORTED", "Missing or mismatched execution identity.") from None
+        handler = self._handlers.get(task.handler)
+        if handler is None or contract_major != handler[1]:
+            raise _error("UNSUPPORTED", "No registered handler supports this contract major.")
+        return handler
+
+    def _receipt(
+        self,
+        task: TaskSpec,
+        batches: dict[int, bytes],
+        handler: tuple[HandlerSpec, int, tuple[str, ...]],
+        identity: ExecutionIdentity | None,
+    ) -> _Receipt:
+        if task.required_batches < 0 or any(
+            type(index) is not int or not isinstance(payload, bytes) or len(payload) > _IPC_LIMIT
+            for index, payload in batches.items()
+        ):
+            raise _error("UNSUPPORTED", "The batch request exceeds the supported input bounds.")
+        if len(batches) < task.required_batches:
+            raise _error("UNSUPPORTED", "Dispatch requires the full batch set at enqueue.")
+
+        completion = self._completion_path(task.id)
+        # Preserve the persisted pre-IMP-17 tuple format for legacy tasks.
+        prefix = (task.id,) if identity is not None else ()
+        keys = {
+            index: _digest(repr((*prefix, task.handler, handler, index, _digest(payload))).encode())
+            for index, payload in batches.items()
+        }
+        fingerprint = _digest(repr((*prefix, task.required_batches, sorted(keys.items()))).encode()).encode()
+        paths = {index: completion.parent / f"{key}.batch" for index, key in keys.items()}
+        return _Receipt(completion, paths, fingerprint)
 
     def _can_promote(self, job: _Job) -> bool:
         return (
@@ -329,7 +375,7 @@ class Dispatcher:
             if len(self._active) >= self._slots:
                 return None
             for task_id, job in tuple(self._queued.items()):
-                if job.complete():
+                if job.receipt.complete():
                     self._queued.pop(task_id)
             with _lease_errors():
                 ready = set(self._leases.recover())

@@ -728,6 +728,18 @@ def test_imp3_historical_idempotency_response_remains_byte_for_byte(commit_path)
     # Reopening a new lane re-reads the migrated database, as a process restart would.
     reopened = _Lane(commit_path)
     scheduler = reopened.scheduler()
+    reopened_bytes = reopened.rows(receipt_bytes_sql, (_NS,))
+    assert reopened_bytes == historical_bytes
+    audit_before = reopened.rows(
+        "SELECT canonical_rev, proposal_id, proposal_digest, approval_id, approval_rev, actor, policy_epoch, "
+        "receipt_id, disposition FROM commit_audit WHERE namespace = ?", (_NS,),
+    )
+    outbox_before = reopened.rows(
+        "SELECT canonical_rev, event_type, target, digest FROM canonical_outbox WHERE namespace = ?", (_NS,),
+    )
+    intents_before = reopened.rows(
+        "SELECT canonical_rev FROM publication_intent WHERE namespace = ? ORDER BY canonical_rev", (_NS,),
+    )
     publication_before = reopened.effects()
 
     # Retry with the original lease after the durable commit, as in crash recovery.
@@ -735,6 +747,16 @@ def test_imp3_historical_idempotency_response_remains_byte_for_byte(commit_path)
 
     assert (replay.request_digest, replay.result) == (request_digest, legacy)
     assert reopened.rows(receipt_bytes_sql, (_NS,)) == historical_bytes
+    assert reopened.rows(
+        "SELECT canonical_rev, proposal_id, proposal_digest, approval_id, approval_rev, actor, policy_epoch, "
+        "receipt_id, disposition FROM commit_audit WHERE namespace = ?", (_NS,),
+    ) == audit_before
+    assert reopened.rows(
+        "SELECT canonical_rev, event_type, target, digest FROM canonical_outbox WHERE namespace = ?", (_NS,),
+    ) == outbox_before
+    assert reopened.rows(
+        "SELECT canonical_rev FROM publication_intent WHERE namespace = ? ORDER BY canonical_rev", (_NS,),
+    ) == intents_before == []
     assert reopened.effects() == publication_before == pre_replay
     assert reopened.rows(
         "SELECT canonical_rev FROM publication_intent WHERE namespace = ? AND canonical_rev = 2", (_NS,),

@@ -176,6 +176,20 @@ def test_cli_json_rejects_undecodable_correction_stdin(product_cli, contracts, s
     assert contracts.errors("correct.result", result) == []
 
 
+def test_cli_correct_rejects_target_ref_in_stdin(product_cli, contracts):
+    invoke, facade = product_cli
+    command = (*ROUTES["correct"], "--idempotency-key", KEY)
+    patch = _vector_payload("correct")
+    patch["target_ref"] = {"kind": "source", "id": "S2"}
+    code, output = invoke(command, stdin=StringIO(json.dumps(patch)))
+
+    assert (code, output.err, len(facade.calls)) == (1, "", 0)
+    assert output.out.count("\n") == 1
+    result = json.loads(output.out)
+    assert (result["status"], result["error"]["code"]) == ("FAILED", "INVALID_REQUEST")
+    assert contracts.errors("correct.result", result) == []
+
+
 def test_cli_lag(product_cli, contracts):
     invoke, facade = product_cli
     code, output = invoke(("job", "status", "J1"))
