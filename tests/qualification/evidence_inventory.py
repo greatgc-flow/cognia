@@ -257,6 +257,9 @@ def read_briefs(briefs, packages, merges):
             if ".." in citation or re.search(rf"\b{SHA}(?:[~^]\d*)+", citation):
                 file_gap("unbound_review_evidence")
                 continue
+            if re.search(rf"\b{SHA}:\S+", citation):
+                file_gap("unbound_review_evidence")
+                continue
             prefixes.extend(re.findall(rf"\b{SHA}\b", citation))
         prefix = max(prefixes, key=len, default="")
         if any(not prefix.startswith(value) for value in prefixes):

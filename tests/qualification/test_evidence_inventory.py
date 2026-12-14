@@ -336,6 +336,31 @@ def test_cli_plain_abbreviated_verdict_sha_binds_candidate(tmp_path, inventory_c
     }]
 
 
+def test_cli_file_citation_cannot_bind_candidate(tmp_path, inventory_cli):
+    review = tmp_path / "rev-imp12-work.out.md"
+    review.write_text(
+        "VERDICT approve 3333333:src/cognia/storage/commit.py\n"
+        "Reviewer: r\nImplementer: i\n",
+        encoding="utf-8",
+    )
+
+    report = inventory_cli()
+
+    assert sum(
+        observation["reviewer"] == "r"
+        for observation in report["packages"]["IMP-12"]["review_observations"]
+    ) == 0
+    assert sum(
+        finding["code"] == "unbound_review_evidence"
+        and finding.get("file") == review.name
+        and finding["classification"] == "evidence-gap"
+        for finding in report["findings"]
+    ) == 1
+    assert report["packages"]["IMP-12"]["review"] == "REVIEW_PENDING"
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert report["packages"]["A5"]["qualification"] == "FAIL"
+
+
 def test_cli_classifies_truncated_bound_red(tmp_path, inventory_cli):
     log = tmp_path / "imp12-extra.red.log"
     log.write_text("Candidate SHA: 3333333\ninterrupted\n", encoding="utf-8")
