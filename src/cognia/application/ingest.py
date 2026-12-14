@@ -237,7 +237,10 @@ class EvidenceWorkflow:
         render: Callable[[SpanBatch, Sequence[bytes]], tuple[Mapping[int, str], Mapping[str, bytes]]],
         dispatcher: Dispatcher, receipt_root: Path,
     ) -> EvidenceReceipt:
-        """Use the dispatcher's evidence registration for task identity and receipt lookup."""
+        """Prepare evidence with the dispatcher's registration and configured receipt root.
+
+        The receipt_root keyword is retained for existing callers.
+        """
         registration = dispatcher.registration("evidence")
         batch, raw = _parse_capture(ctx, source, store, parser_fp, parse)
         inputs = {i: raw[s.start_byte:s.end_byte] for i, s in enumerate(batch.primary)}
@@ -248,10 +251,9 @@ class EvidenceWorkflow:
 
         # These inputs are captured spans, not outputs of parent tasks in a workflow graph.
         dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
-        group = receipt_root / sha256(task.id.encode()).hexdigest()
-        if not (group / "complete").is_file():
+        if not dispatcher.has_completion_marker(task.id):
             dispatcher.dispatch_next()
-        pieces = _joined_outputs(group, task, registration, hashes)
+        pieces = dispatcher.read_completed(task, registration[1], inputs, identity=identity)
         unit_ids, views = render(batch, pieces)
         return _receipt(batch, raw, unit_ids, views)
 
@@ -328,23 +330,6 @@ def publish_captured_evidence(
     evidence = _prepare_evidence(ctx, source, store, parser_fp, parse, unit_ids, views)
     publisher.stage(ctx, event, evidence)
     return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
-
-
-def _joined_outputs(
-    group: Path, task: TaskSpec, registration: tuple[HandlerSpec, int, tuple[str, ...]], hashes: Sequence[str],
-) -> list[bytes]:
-    """Match Dispatcher's identity-bound receipt format and restore parser order on replay."""
-    keys = [
-        (i, sha256(repr((task.id, task.handler, registration, i, digest)).encode()).hexdigest())
-        for i, digest in enumerate(hashes)
-    ]
-    fingerprint = sha256(repr((task.id, task.required_batches, keys)).encode()).hexdigest().encode()
-    try:
-        if (group / "complete").read_bytes() != fingerprint:
-            raise ValueError("INVALID_JOIN")
-        return [(group / f"{key}.batch").read_bytes() for _, key in keys]
-    except FileNotFoundError:
-        raise BlockingIOError("Evidence batches incomplete") from None
 
 
 def _prepare_evidence(
