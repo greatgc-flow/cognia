@@ -11,6 +11,7 @@ import subprocess
 
 PACKAGE_ID = r"(?:IMP-\d+|[A-Z]+\d+[a-z]?)(?:-[PF])?"
 SHA = r"[0-9a-f]{7,40}"
+FILE_CITATION = re.compile(rf"`{SHA}:[^`]+`|\b{SHA}:[^\s`,)\]]+")
 RESOLVED_RANGE = re.compile(
     rf"(?<![^\s`'\"(\[]) {SHA} \.{{2,3}} ({SHA}) (?=\.? (?:$|[\s`'\")\],:;]))", re.X
 )
@@ -252,7 +253,7 @@ def read_briefs(briefs, packages, merges):
             if not verdict:
                 file_gap("unreadable_review_verdict")
                 continue
-            citation, file_citations = re.subn(rf"\b{SHA}:\S+", " ", verdict[0].lower())
+            citation, file_citations = FILE_CITATION.subn(" ", verdict[0].lower())
             # Only fully resolved ranges identify a reviewed tip.
             citation = RESOLVED_RANGE.sub(r"\1", citation)
             if ".." in citation or re.search(rf"\b{SHA}(?:[~^]\d*)+", citation):
