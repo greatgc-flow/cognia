@@ -78,14 +78,21 @@ def _lock(stack: ExitStack, root: Path, name: str = ".namespace.lock") -> None:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def _digest(path: Path) -> bytes:
+    publish._qualify(path, directory=False)
+    with publish._file(path, writable=False) as stream:
+        digest = stream.read(33)
+    if len(digest) != 32:
+        raise NotFound(_UNAVAILABLE)
+    return digest
+
+
 def _binding(path: Path, value: str) -> bool:
     """Check an immutable binding under its OS lock. Fail closed on torn writes."""
     if not publish._managed_exists(path):
         return False
-    publish._qualify(path, directory=False)
-    with publish._file(path, writable=False) as stream:
-        if stream.read(33) != sha256(value.encode()).digest():
-            raise NotFound(_UNAVAILABLE)
+    if _digest(path) != sha256(value.encode()).digest():
+        raise NotFound(_UNAVAILABLE)
     return True
 
 
@@ -107,10 +114,28 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
     location = os.path.normcase(str(path))
     registered = _binding(forward, location)
     bound = _binding(reverse, namespace)
-    if not registered:
-        _record(forward, location)
+    if not registered or not bound:
+        # The forward record alone reserves both names. Serialize new claims
+        # while scanning for a prior owner, including interrupted startups.
+        with ExitStack() as claims:
+            _lock(claims, _REGISTRY, ".claims.lock")
+            target = sha256(location.encode()).digest()
+            for entry in _REGISTRY.iterdir():
+                if entry != forward and entry.suffix == ".binding":
+                    if _digest(publish._managed(entry)) == target:
+                        raise NotFound(_UNAVAILABLE)
+            if not registered:
+                _record(forward, location)
     if not bound:
         _record(reverse, namespace)
+
+
+def _check_import_target(db: sqlite3.Connection) -> None:
+    # Publication-only authorities may predate the capture schema.
+    tables = {row[0].lower() for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in (*_TABLES, "namespace_import"):
+        if table in tables and db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+            raise NotFound(_UNAVAILABLE)
 
 
 def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
@@ -124,9 +149,8 @@ def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
     with publish._file(path, writable=False), closing(sqlite3.connect(uri, uri=True)) as old, db:
         old.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN IMMEDIATE")
+        _check_import_target(db)
         for table in _TABLES:
-            if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
-                raise NotFound(_UNAVAILABLE)
             columns = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
             rows = old.execute(f"SELECT {', '.join(columns)} FROM {table}")
             params = ", ".join("?" for _ in columns)
@@ -144,6 +168,8 @@ class _Namespace:
     purposes = MappingProxyType({
         publish._STATE: "authority", publish._LEXICAL: "projection", _LEGACY: "legacy_capture",
         "SQLiteJobStore": "jobs", "LeaseStore": "leases",
+        "jobs.sqlite3": "jobs", "lease.sqlite3": "leases",
+        "artifacts.sqlite3": "artifacts", ":memory:": "ranking",
     })
 
     def __init__(self, namespace: str, path: Path, stack: ExitStack):
@@ -190,6 +216,9 @@ def open_namespace(
             # to the copy transaction, so no post-commit cleanup is required.
             intent = path.parent / ".capture-import"
             if legacy_capture is not None and not _binding(intent, str(legacy_capture)):
+                if publish._managed_exists(path):
+                    with publish._connect(path, create=False) as existing:
+                        _check_import_target(existing)
                 _record(intent, str(legacy_capture))
             with publish._connect(path) as db:
                 migrate(db, MIGRATIONS)

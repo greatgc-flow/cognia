@@ -1,5 +1,6 @@
 """IMP-7 composition with real SQLite files in the M2 private fixture."""
 
+import ast
 import json
 import os
 import sqlite3
@@ -56,6 +57,10 @@ def memory_startup(monkeypatch):
     layout = Path(root, "private"), Path(root, "imports")
     files = {}
     monkeypatch.setattr(namespace, "_REGISTRY", Path(root, "registry"))
+    iterdir = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda path: (
+        (p for p in files if p.parent == path) if path == namespace._REGISTRY else iterdir(path)
+    ))
     monkeypatch.setattr(namespace, "_directory", lambda path: path)
     monkeypatch.setattr(namespace, "_lock", Mock())
     monkeypatch.setattr(publish, "_qualify_tree", Mock())
@@ -82,7 +87,13 @@ def memory_startup(monkeypatch):
 
     with closing(connect(":memory:", isolation_level=None)) as db:
         db.execute("PRAGMA foreign_keys=ON")
-        monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
+        def authority(path, *, create=True):
+            if create:
+                files.setdefault(path, BytesIO())
+            assert path in files
+            return nullcontext(db)
+
+        monkeypatch.setattr(publish, "_connect", authority)
         monkeypatch.setattr(sqlite3, "connect", legacy_db)
         monkeypatch.setattr(namespace, "initialize_capture",
                             lambda conn: conn.executescript(capture_storage._SCHEMA))
@@ -102,6 +113,37 @@ def test_imp7_memory_registration_rejects_split(memory_startup):
         pytest.fail("reassigned authority")
 
 
+@pytest.mark.parametrize("boundary", [1, 2])
+def test_imp7_memory_binding_exit(memory_startup, monkeypatch, boundary):
+    layout, db = memory_startup
+    private, imports = layout
+    db.execute("CREATE TABLE existing(value)")
+    db.execute("INSERT INTO existing VALUES (17)")
+    record = namespace._record
+    writes = 0
+
+    def interrupt(path, value):
+        nonlocal writes
+        record(path, value)
+        writes += 1
+        if writes == boundary:
+            raise SystemExit(17)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(namespace, "_record", interrupt)
+        patch.setattr(publish, "_connect", Mock(side_effect=AssertionError("SQLite opened")))
+        with pytest.raises(SystemExit), _open(layout):
+            pytest.fail("missed write boundary")
+        with pytest.raises(NotFound), open_namespace(
+            "other", authorities=[("other", private / "publication.sqlite")], import_roots={}
+        ):
+            pytest.fail("reassigned authority")
+        with pytest.raises(NotFound), _open((private.with_name("other"), imports)):
+            pytest.fail("split authority")
+    with _open(layout) as owner, owner.connect("authority") as reopened:
+        assert reopened.execute("SELECT * FROM existing").fetchall() == [(17,)]
+
+
 def test_imp7_memory_import_once(memory_startup):
     layout, db = memory_startup
     for _ in range(3):
@@ -109,6 +151,22 @@ def test_imp7_memory_import_once(memory_startup):
             assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (1,)
     with _open(layout):
         assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (1,)
+
+
+def test_imp7_memory_populated_rejects_without_intent(memory_startup, monkeypatch):
+    layout, db = memory_startup
+    with _open(layout):
+        db.execute("INSERT INTO raw_object VALUES ('fixture', '[]', 'kept', 1, X'02')")
+    before = list(db.iterdump())
+    record = Mock(wraps=namespace._record)
+    monkeypatch.setattr(namespace, "_record", record)
+    with pytest.raises(NotFound), _open(layout, legacy=layout[1] / "capture.sqlite"):
+        pytest.fail("import into populated authority")
+    record.assert_not_called()
+    assert not publish._managed_exists(layout[0] / ".capture-import")
+    assert list(db.iterdump()) == before
+    with _open(layout) as owner, owner.connect("authority") as reopened:
+        assert list(reopened.iterdump()) == before
 
 
 def test_imp7_memory_pending_before_initialization(memory_startup, monkeypatch):
@@ -257,24 +315,79 @@ def test_imp7_rejects_incompatible_storage_before_open(layout, monkeypatch, case
         assert not any(target.iterdir())
 
 
+def _db_inventory(sources):
+    filenames = set()
+    sites = []
+    for module, source in sources:
+        tree = ast.parse(source, filename=module)
+        modules = set()
+        functions = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(a.asname or a.name for a in node.names if a.name == "sqlite3")
+            if isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
+                functions.update(a.asname or a.name for a in node.names if a.name == "connect")
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value.lower().endswith((".sqlite", ".sqlite3", ".db")):
+                    filenames.add(node.value)
+
+        def visit(node, scope):
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope += "." + node.name
+            if isinstance(node, ast.Call):
+                fn = node.func
+                if (isinstance(fn, ast.Name) and fn.id in functions) or (
+                    isinstance(fn, ast.Attribute) and fn.attr == "connect"
+                    and isinstance(fn.value, ast.Name) and fn.value.id in modules
+                ):
+                    sites.append(scope)
+            for child in ast.iter_child_nodes(node):
+                visit(child, scope)
+
+        visit(tree, module)
+    return filenames, sites
+
+
+def _check_db_inventory(sources):
+    filenames, sites = _db_inventory(sources)
+    # Each direct connection must have a reviewed purpose, even for dynamic paths.
+    producers = {
+        "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},
+        "storage.namespace._upgrade": {"capture.sqlite"},
+        "storage.capture.SQLiteCaptureStore._standalone": {"capture.sqlite"},
+        "runtime.jobs.SQLiteJobStore._conn": {"SQLiteJobStore"},
+        "runtime.leases.LeaseStore._connect": {"LeaseStore"},
+        "lab.artifacts.store.BlobStore.connect": {"artifacts.sqlite3", "lease.sqlite3"},
+        "lab.experiments.score._fts_ranking": {":memory:"},
+    }
+    assert sorted(sites) == sorted(producers), "unclassified or missing SQLite producer"
+    assert filenames | set().union(*producers.values()) == set(namespace._Namespace.purposes)
+
+
+def _release_sources():
+    root = Path(__file__).resolve().parents[2] / "src" / "cognia"
+    for path in root.rglob("*.py"):
+        yield ".".join(path.relative_to(root).with_suffix("").parts), path.read_bytes()
+
+
+def test_imp7_inventory_rejects_unclassified_producer():
+    extra = ("other.writer", b"from sqlite3 import connect as db\ndb(path)")
+    with pytest.raises(AssertionError, match="unclassified or missing SQLite producer"):
+        _check_db_inventory([*_release_sources(), extra])
+
+
 def test_imp7_release_db_inventory():
     from cognia.application import ingest
     from cognia.runtime.jobs import SQLiteJobStore
     from cognia.runtime.leases import LeaseStore
 
-    filenames = {
-        value for module in (publish, ingest)
-        for value in vars(module).values()
-        if isinstance(value, str) and value.endswith((".sqlite", ".sqlite3", ".db"))
-    }
-    # Runtime producers accept arbitrary filenames, so identify them by producer.
-    assert set(namespace._Namespace.purposes) == filenames | {
-        SQLiteJobStore.__name__, LeaseStore.__name__,
-    }
+    _check_db_inventory(_release_sources())
     assert namespace._Namespace.purposes == {
         publish._STATE: "authority", publish._LEXICAL: "projection",
         ingest._CAPTURE_DB: "legacy_capture", SQLiteJobStore.__name__: "jobs",
         LeaseStore.__name__: "leases",
+        "jobs.sqlite3": "jobs", "lease.sqlite3": "leases",
+        "artifacts.sqlite3": "artifacts", ":memory:": "ranking",
     }
 
 
