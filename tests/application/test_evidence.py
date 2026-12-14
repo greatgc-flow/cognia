@@ -1,0 +1,379 @@
+"""E2 acceptance through the D6 CLI and the registered evidence namespace."""
+
+import json
+import os
+import sqlite3
+import subprocess
+from argparse import ArgumentParser
+from contextlib import closing
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+
+from cognia.application import evidence
+from cognia.cli import evidence as cli_evidence
+from cognia.cli.main import main
+from cognia.contracts import cks
+from cognia.contracts.ports import AuthorityContext, RefV1
+from cognia.domain.anchors import trace_anchor
+from cognia.storage import namespace as namespace_storage
+from cognia.storage.capture import SQLiteCaptureStore
+from cognia.storage.publish import Publisher
+from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
+
+
+WORKTREE = Path(__file__).resolve().parents[2]
+PYTHON = "D:/Engram2/workspace/cognia/.venv/Scripts/python.exe"
+ROOT_ID = "documents"
+ACTOR = "local-evidence-service"
+SCOPE = "local"
+EPOCH = 7
+PARSER_FP = sha256(b"e2 test parser, UTF-8 lines with endings").hexdigest()
+QUOTES = ("검토 기록 12\r\n".encode(), "항목 0012\n".encode(), b"watermark evidence\n")
+RAW = b"".join(QUOTES)
+REPAIR_RAW = "보완 sealant\n".encode()
+UNIT_IDS = {0: "0012", len(QUOTES[0]): "12", len(QUOTES[0]) + len(QUOTES[1]): "body"}
+EXACT = ("search", "0012", "--mode", "exact")
+FTS = ("search", "watermark", "--mode", "fts")
+
+
+@dataclass
+class ServicePolicy:
+    denied_ref: RefV1 | None = None
+    checks: list[tuple[str, str, RefV1 | None, int]] = field(default_factory=list)
+
+    def authorize(self, actor_ref, action, ref, epoch):
+        self.checks.append((actor_ref, action, ref, epoch))
+        return (actor_ref, epoch) == (ACTOR, EPOCH) and (ref is None or ref != self.denied_ref)
+
+
+def parse_lines(raw):
+    offset = 0
+    ranges = []
+    for line in raw.splitlines(keepends=True):
+        ranges.append((offset, offset + len(line)))
+        offset += len(line)
+    return ranges
+
+
+class ServiceConfiguration:
+    """Dependencies supplied by the test host at the proposed configuration seam."""
+
+    root_id = ROOT_ID
+    parser_fp = PARSER_FP
+    parse = staticmethod(parse_lines)
+    model_profiles = ()
+
+    def __init__(self, layout: Path):
+        self.service_root = layout / "service"
+        self.import_root = layout / "documents"
+        self.registry = layout / "registry"
+        # Derive a stable CKS namespace from the disposable root for child processes.
+        namespace = f"e2-{sha256(layout.parent.name.encode()).hexdigest()}"
+        self.identity = AuthorityContext(ACTOR, namespace, (SCOPE,), None, "owner", EPOCH)
+        self.registered_roots = {(self.identity.namespace, self.root_id): self.import_root}
+        self.policy = ServicePolicy()
+        self.model = Mock(side_effect=AssertionError("Evidence called a model"))
+
+    def load(self, data_root):
+        if data_root == self.service_root:
+            return self
+        return None
+
+    def current_epoch(self, namespace):
+        assert namespace == self.identity.namespace
+        return EPOCH
+
+    def run_batch(self, handler, payload):
+        if handler == "evidence":
+            return payload.hex().encode("ascii")
+        return self.model(handler, payload)
+
+    def render(self, batch, pieces):
+        raw = b"".join(bytes.fromhex(piece.decode("ascii")) for piece in pieces)
+        ids = UNIT_IDS if raw == RAW else {0: "repair-body"}
+        return ids, {"wiki.md": b"# Evidence\n" + raw, "dense.bin": b"|".join(pieces)}
+
+    def argv(self, command, *, namespace=None, scope=SCOPE):
+        return [
+            "--data-root", str(self.service_root), "kb",
+            "--namespace", self.identity.namespace if namespace is None else namespace,
+            "--scope-id", scope, *command,
+        ]
+
+    def rows(self, sql, *, database="capture.sqlite"):
+        uri = (self.import_root / database).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            return db.execute(sql).fetchall()
+
+
+@pytest.fixture
+def config(publication_root, monkeypatch):
+    service = ServiceConfiguration(publication_root)
+    for directory in (service.service_root, service.import_root, service.registry):
+        directory.mkdir()
+    (service.import_root / ".cognia-root").write_bytes(b"synthetic E2 import root\n")
+    for name in ("review-notes.txt", "review-copy.txt"):
+        (service.import_root / name).write_bytes(RAW)
+    (service.import_root / "repair-notes.txt").write_bytes(REPAIR_RAW)
+    monkeypatch.setattr(namespace_storage, "_REGISTRY", service.registry)
+    monkeypatch.setattr(evidence, "load_local_config", service.load, raising=False)
+    return service
+
+
+@pytest.fixture
+def kb(config, capsys):
+    def invoke(command, **scope):
+        code = main(config.argv(command, **scope))
+        output = capsys.readouterr()
+        assert output.err == ""
+        result = json.loads(output.out)
+        cks.validate("envelope.result", result)
+        return code, result
+
+    return invoke
+
+
+def ingest_args(path, key, *, root_id=ROOT_ID):
+    return ("ingest", "--root-id", root_id, "--relative-path", path, "--idempotency-key", key)
+
+
+def success(response, status="OK"):
+    code, result = response
+    assert (code, result["status"], result["error"]) == (0, status, None), result
+    return result
+
+
+def import_notes(kb, path="review-notes.txt", key="review-primary"):
+    return success(kb(ingest_args(path, key)), "ACCEPTED")["data"]
+
+
+def trace_args(ref):
+    return ("trace", ref["id"], "--kind", ref["kind"], "--revision", str(ref["revision"]))
+
+
+@pytest.mark.parametrize("command", [
+    ("doctor",),
+    ingest_args("review-notes.txt", "review-primary"),
+    ("job", "status", f"capture-{'a' * 32}-1"),
+    EXACT,
+    FTS,
+    ("trace", "a" * 64, "--kind", "span"),
+    ("trace", "a" * 32, "--kind", "source_version"),
+])
+def test_e2_configured_cli_request_matches_cks(command):
+    import_path = WORKTREE / ".cognia-test-0123456789abcdef0123456789abcdef" / "registered"
+    service = ServiceConfiguration(import_path)
+    parser = ArgumentParser()
+    cli_evidence.register(parser)
+    args = parser.parse_args(service.argv(command)[3:])
+    request = cli_evidence._request(args, "e2-contract-check")
+    cks.validate_request(args.operation, request)
+    assert request["namespace"] == service.identity.namespace
+
+
+def failed_read(response, *allowed_codes):
+    code, result = response
+    assert (code, result["status"], result["data"], result["snapshot"], result["warnings"]) == (
+        1, "FAILED", None, None, [],
+    ), result
+    assert result["error"]["code"] in allowed_codes
+    return result
+
+
+def restarted_kb(config, command):
+    script = """
+import sys
+from pathlib import Path
+
+from tests.application.test_evidence import ServiceConfiguration, evidence, main, namespace_storage
+
+service = ServiceConfiguration(Path(sys.argv[1]))
+namespace_storage._REGISTRY = service.registry
+evidence.load_local_config = service.load
+if not Path(evidence.__file__).resolve().is_relative_to(Path(sys.argv[2]).resolve()):
+    sys.exit("NOT_RUN: child imported evidence outside the worktree")
+sys.exit(main(sys.argv[3:]))
+"""
+    try:
+        child = subprocess.run(
+            [PYTHON, "-c", script, str(config.service_root.parent), str(WORKTREE / "src"), *config.argv(command)],
+            cwd=WORKTREE,
+            env={**os.environ, "PYTHONPATH": str(WORKTREE / "src")},
+            capture_output=True, encoding="utf-8", timeout=30,
+        )
+    except PermissionError as exc:
+        pytest.skip(f"NOT_RUN: fresh CLI process denied ({exc})")
+    if child.stderr.startswith("NOT_RUN:"):
+        pytest.skip(child.stderr.strip())
+    assert child.stderr == ""
+    result = json.loads(child.stdout)
+    cks.validate("envelope.result", result)
+    return child.returncode, result
+
+
+def test_mfx01_restart(config, kb):
+    first = import_notes(kb)
+    second = import_notes(kb, "review-copy.txt", "review-copy")
+    assert first["source_ref"] != second["source_ref"]
+    expected = [(ROOT_ID, "review-copy.txt"), (ROOT_ID, "review-notes.txt")]
+    query = "SELECT root_id, origin_key FROM source ORDER BY origin_key"
+    assert config.rows(query) == expected
+
+    replay = success(restarted_kb(config, ingest_args("review-notes.txt", "review-primary")), "ACCEPTED")
+    assert replay["data"] == first
+    assert config.rows(query) == expected
+    assert config.rows("SELECT sha256, content FROM raw_object") == [(sha256(RAW).hexdigest(), RAW)]
+    assert config.rows("SELECT COUNT(*) FROM source_version") == [(2,)]
+    assert config.rows("SELECT DISTINCT actor FROM capture_receipt") == [(ACTOR,)]
+
+
+def test_mfx02_roundtrip(config, kb, monkeypatch):
+    source = import_notes(kb)["source_ref"]
+    (config.import_root / "review-notes.txt").write_bytes(b"changed after capture\n")
+    pinned = []
+    lookup = Publisher.lookup_pinned
+
+    def record_lookup(publisher, ctx, token, query):
+        found = lookup(publisher, ctx, token, query)
+        pinned.extend((publisher, ctx, generation) for generation, _ in found)
+        return found
+
+    monkeypatch.setattr(Publisher, "lookup_pinned", record_lookup)
+    store = SQLiteCaptureStore(config.import_root / "capture.sqlite")
+    position = 0
+    for unit_id, quote in zip(("0012", "12", "body"), QUOTES, strict=True):
+        search = success(kb(("search", unit_id, "--mode", "exact")))
+        hit = search["data"]["hits"][0]
+        [anchor] = hit["anchors"]
+        assert (hit["unit_id"], anchor["source"], anchor["start_byte"], anchor["end_byte"]) == (
+            unit_id, source, position, position + len(quote),
+        )
+        assert trace_anchor(config.identity, anchor, PARSER_FP, store, store) == quote
+        trace = success(kb(trace_args(hit["target"])))
+        assert trace["snapshot"] == search["snapshot"]
+        assert trace["data"]["root"] == hit["target"] and source in trace["data"]["nodes"]
+        assert any(edge["to"] == source for edge in trace["data"]["edges"])
+        position += len(quote)
+
+    assert pinned
+    reader, ctx, generation = pinned[-1]
+    assert reader.current(ctx, view="evidence") == generation
+    with reader.pin(ctx, generation, view="evidence") as token:
+        assert reader.read_pinned(ctx, token, "wiki.md") == b"# Evidence\n" + RAW
+
+
+def test_mfx17_cli(config, kb):
+    import_notes(kb)
+    exact = success(restarted_kb(config, EXACT))["data"]["hits"]
+    control = success(restarted_kb(config, ("search", "12", "--mode", "exact")))["data"]["hits"]
+    fts = success(restarted_kb(config, FTS))["data"]["hits"]
+    assert (exact[0]["unit_id"], exact[0]["channel"]) == ("0012", "exact")
+    assert (control[0]["unit_id"], control[0]["channel"]) == ("12", "exact")
+    assert control[0]["anchors"] != exact[0]["anchors"]
+    assert any(hit["unit_id"] == "body" and hit["channel"] == "lexical" for hit in fts)
+
+
+def test_mfx19_walk(config, kb):
+    initialized = success(kb(("init",)))
+    assert initialized["data"] == {"initialized": True}
+    source = import_notes(kb)["source_ref"]
+    for command in (EXACT, FTS):
+        search = success(kb(command))
+        hit = search["data"]["hits"][0]
+        trace = success(kb(trace_args(hit["target"])))
+        assert source in trace["data"]["nodes"]
+    config.model.assert_not_called()
+
+
+def test_mfx19_status(config, kb):
+    captured = import_notes(kb)
+    doctor = success(kb(("doctor",)))["data"]
+    dependencies = {dep["name"]: (dep["required"], dep["state"]) for dep in doctor["dependency_status"]}
+    assert doctor["service_mode"] == "evidence_only"
+    assert dependencies["model"] == (False, "MISSING")
+    assert dependencies["sqlite-fts5"] == (True, "OK")
+    status = success(kb(("job", "status", captured["job_id"])))
+    assert status["data"]["job_id"] == captured["job_id"]
+    assert status["data"]["counts"]["pending"] == 1
+    assert [warning["code"] for warning in status["warnings"]].count("PROJECTION_PENDING") == 1
+    config.model.assert_not_called()
+
+
+def test_mfx23_cli(config, kb, monkeypatch):
+    original = import_notes(kb)
+    previous = success(kb(FTS))
+    original_target = previous["data"]["hits"][0]["target"]
+    staged = []
+    stage = Publisher._stage
+    generations = "SELECT generation FROM evidence_generation ORDER BY event_id"
+    [(prior_generation,)] = config.rows(generations, database="publication.sqlite")
+
+    def omit_repair_row(publisher, root, ctx, request, evidence_receipt, **kwargs):
+        candidate = stage(publisher, root, ctx, request, evidence_receipt, **kwargs)
+        if evidence_receipt.raw == REPAIR_RAW:
+            uri = candidate.lexical_path.as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True)) as db, db:
+                deleted = db.execute("""
+                    DELETE FROM lexical_fts WHERE rowid IN (
+                        SELECT row_id FROM lexical_units WHERE generation = ? AND unit_id = ?
+                    )
+                """, (candidate.generation, "repair-body"))
+                assert deleted.rowcount == 1
+            staged.append((candidate.generation, evidence_receipt.batch.source))
+        return candidate
+
+    repair_ingest = ingest_args("repair-notes.txt", "review-repair")
+    with monkeypatch.context() as fault:
+        fault.setattr(Publisher, "_stage", omit_repair_row)
+        kb(repair_ingest)
+        assert staged
+        broken_generation, broken_source = staged[0]
+        assert all(candidate == (broken_generation, broken_source) for candidate in staged)
+        assert config.rows(generations, database="publication.sqlite") == [(prior_generation,)]
+        for query, mode in (("repair-body", "exact"), ("sealant", "fts")):
+            visible = success(kb(("search", query, "--mode", mode)))
+            assert visible["data"]["hits"] == [] and visible["snapshot"] == previous["snapshot"]
+        assert success(kb(FTS))["data"]["hits"] == previous["data"]["hits"]
+        failed_read(kb(trace_args(broken_source)), "NOT_FOUND")
+        prior_trace = success(kb(trace_args(original_target)))
+        assert original["source_ref"] in prior_trace["data"]["nodes"]
+
+    repaired = success(kb(repair_ingest), "ACCEPTED")["data"]
+    assert repaired["source_ref"] == broken_source
+    search = success(kb(("search", "sealant", "--mode", "fts")))
+    [hit] = search["data"]["hits"]
+    assert hit["unit_id"] == "repair-body" and search["snapshot"] != previous["snapshot"]
+    assert broken_source in success(kb(trace_args(hit["target"])))["data"]["nodes"]
+    assert config.rows(generations, database="publication.sqlite") == [(prior_generation,), (broken_generation,)]
+    assert success(kb(FTS))["data"]["hits"] == previous["data"]["hits"]
+
+
+def test_cli_read_denial_emits_no_protected_refs_or_bytes(config, kb):
+    source = import_notes(kb)["source_ref"]
+    [hit] = success(kb(FTS))["data"]["hits"]
+    target = hit["target"]
+    assert source in success(kb(trace_args(target)))["data"]["nodes"]
+    config.policy.denied_ref = target
+    with patch.object(SQLiteCaptureStore, "get", autospec=True, side_effect=AssertionError("Denied byte read")) as raw:
+        denied = [
+            failed_read(kb(FTS), "DENIED", "NOT_FOUND"),
+            failed_read(kb(trace_args(target)), "DENIED", "NOT_FOUND"),
+        ]
+        raw.assert_not_called()
+    wire = json.dumps(denied, ensure_ascii=False)
+    assert all(value not in wire for value in (source["id"], target["id"], "검토 기록", "watermark evidence"))
+    assert (ACTOR, "search", target, EPOCH) in config.policy.checks
+    assert (ACTOR, "trace", target, EPOCH) in config.policy.checks
+
+
+def test_cli_cannot_select_trusted_identity_or_register_a_root(config, kb):
+    import_notes(kb)
+    failed_read(kb(EXACT, namespace="unregistered-local"), "DENIED", "NOT_FOUND")
+    failed_read(kb(EXACT, scope="foreign-scope"), "DENIED", "NOT_FOUND")
+    failed_read(kb(ingest_args("review-notes.txt", "not-registered", root_id="service")), "DENIED", "NOT_FOUND")
+    assert config.rows("SELECT COUNT(*) FROM source") == [(1,)]
+    assert config.rows("SELECT DISTINCT actor FROM capture_receipt") == [(ACTOR,)]
