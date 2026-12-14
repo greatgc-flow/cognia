@@ -185,3 +185,86 @@ def test_dto07_review(operation, handlers, policy):
         handler.reset_mock()
     handler.return_value = valid
     assert send(dispatcher, operation, request, policy) == valid
+
+
+def test_dispatch_rejects_mismatched_result_request(handlers, policy):
+    operation = "capture"
+    request = envelope(operation)
+    result = result_envelope(operation, request, "accepted") | {"request_id": "req-other"}
+    assert result["request_id"] != request["request_id"]
+    cks.validate_result(operation, result)
+    handler = handlers[operation]
+    handler.return_value = result
+    dispatcher = dispatch.Dispatcher(handlers)
+
+    with pytest.raises(ValueError):
+        send(dispatcher, operation, request, policy)
+
+    handler.assert_called_once()
+
+
+def test_dispatch_rejects_mismatched_result_snapshot(handlers, policy):
+    operation = "capture"
+    request = envelope(operation)
+    result = result_envelope(operation, request, "accepted") | {"snapshot": "pin2"}
+    assert result["snapshot"] != IDENTITY.snapshot
+    cks.validate_result(operation, result)
+    handler = handlers[operation]
+    handler.return_value = result
+    dispatcher = dispatch.Dispatcher(handlers)
+
+    with pytest.raises(ValueError):
+        send(dispatcher, operation, request, policy)
+
+    handler.assert_called_once()
+    assert handler.call_args.args[0]["snapshot"] == IDENTITY.snapshot
+
+
+@pytest.mark.parametrize("status", ("accepted", "failed"), ids=("pinned", "unpinned"))
+def test_dispatch_matching_result(status, handlers, policy):
+    operation = "capture"
+    request = envelope(operation)
+    expected = vector(operation, f"result.valid_{status}") | {"request_id": request["request_id"]}
+    if status == "accepted":
+        expected["snapshot"] = IDENTITY.snapshot
+    handler = handlers[operation]
+    handler.return_value = expected.copy()
+    dispatcher = dispatch.Dispatcher(handlers)
+
+    assert send(dispatcher, operation, request, policy) == expected
+    handler.assert_called_once()
+
+
+def capture_replay_digests(request, replay_payload, handlers, policy):
+    operation = "capture"
+    handler = handlers[operation]
+    handler.return_value = result_envelope(operation, request, "accepted")
+    dispatcher = dispatch.Dispatcher(handlers)
+    for attempt in (request, request | {"payload": replay_payload}):
+        cks.validate_request(operation, attempt)
+        assert send(dispatcher, operation, attempt, policy) == handler.return_value
+
+    assert handler.call_count == 2
+    digests = set()
+    for call in handler.call_args_list:
+        context, _ = call.args
+        assert context["idempotency"]["key"] == request["idempotency_key"]
+        digests.add(context["idempotency"]["request_digest"])
+    return digests
+
+
+def test_dispatch_replay_digest_ignores_key_order(handlers, policy):
+    request = envelope("capture")
+    payload = request["payload"]
+    reordered = dict(reversed(list(payload.items())))
+    assert list(reordered) != list(payload)
+
+    assert len(capture_replay_digests(request, reordered, handlers, policy)) == 1
+
+
+def test_dispatch_replay_digest_changes_with_argument(handlers, policy):
+    request = envelope("capture")
+    changed = request["payload"] | {"relative_path": "b.md"}
+    assert changed != request["payload"]
+
+    assert len(capture_replay_digests(request, changed, handlers, policy)) == 2
