@@ -219,6 +219,51 @@ def test_dto01_expiry(operation, expiry):
 
 
 @pytest.mark.parametrize("operation", ["search", "trace"])
+@pytest.mark.parametrize("terminal", [False, True], ids=["more-pages", "last-page"])
+@pytest.mark.parametrize("expiry", ["ttl", "pin-lease"])
+def test_dto01_expiry_during_dispatch_rejects_page(operation, terminal, expiry):
+    service = _Service()
+    gateway = service.new_facade()
+    token = _first_cursor(service, gateway, operation)
+    if terminal:
+        status, page = service.execute(gateway, operation, _request(operation, cursor=token))
+        assert status == 200
+        token = page["data"]["next_cursor"]
+        assert token
+
+    deadline = START + timedelta(seconds=300 if expiry == "ttl" else 60)
+    if expiry == "pin-lease":
+        service.pins["M1"] = deadline
+    service.now = deadline - timedelta(seconds=1)
+
+    def expire():
+        service.now = deadline
+
+    service.after_retrieval = expire
+    response = service.execute(gateway, operation, _request(operation, cursor=token))
+    assert service.calls[-1][1]["cursor"] == (POSITION_TWO if terminal else POSITION_ONE)
+    _reject(operation, response, 410, "CURSOR_EXPIRED")
+
+
+def test_dto01_replay_rejects_wrong_principal_before_and_after_purge():
+    service = _Service()
+    gateway = service.new_facade()
+    token = _first_cursor(service, gateway, "search")
+    request = _request("search", cursor=token)
+    service.now = START + timedelta(seconds=300)
+
+    cached = service.execute(gateway, "search", request, actor="bob")
+    _reject("search", service.execute(gateway, "search", request), 410, "CURSOR_EXPIRED")
+    _first_cursor(service, gateway, "trace")
+    purged = service.execute(gateway, "search", request, actor="bob")
+    _reject("search", service.execute(gateway, "search", request), 410, "CURSOR_EXPIRED")
+
+    for response in (cached, purged):
+        _reject("search", response, 400, "CURSOR_INVALID")
+    assert len(service.calls) == 2
+
+
+@pytest.mark.parametrize("operation", ["search", "trace"])
 def test_dto01_latest(operation):
     service = _Service()
     gateway = service.new_facade()
@@ -268,7 +313,8 @@ def test_dto01_current_denial_takes_precedence_over_cursor_errors():
     assert len(service.calls) == 1
 
 
-def test_mfx24_last():
+@pytest.mark.parametrize("change_epoch", [True, False], ids=["epoch-changed", "same-epoch"])
+def test_mfx24_last(change_epoch):
     service = _Service()
     gateway = service.new_facade()
     result = _vector("trace", "result.valid_ok")
@@ -291,7 +337,8 @@ def test_mfx24_last():
 
     def revoke():
         service.policy.denied_refs.add(PROTECTED_ID)
-        service.policy.epoch += 1
+        if change_epoch:
+            service.policy.epoch += 1
 
     service.after_retrieval = revoke
     denied = _reject("trace", service.execute(gateway, "trace", request), 403, "DENIED")

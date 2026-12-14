@@ -25,8 +25,8 @@ _PAGINATED = frozenset({"search", "trace"})
 _CURSOR_TTL = timedelta(seconds=300)
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MICROSECOND = timedelta(microseconds=1)
-_TOKEN_HEADER = struct.Struct("!16sQ")
 _TAG_SIZE = hashlib.sha256().digest_size
+_TOKEN_HEADER = struct.Struct(f"!16sQ{_TAG_SIZE}s")
 _TOKEN_BYTES = _TOKEN_HEADER.size + _TAG_SIZE
 _TOKEN_LENGTH = (4 * _TOKEN_BYTES + 2) // 3
 _REF_FIELDS = frozenset(RefV1.__required_keys__)
@@ -210,20 +210,27 @@ class Facade:
         )
 
         safe = redact_json(result | {"request_id": _request_id(request)})
+        page = safe["data"] if operation in _PAGINATED else None
         position = None
-        if operation in _PAGINATED and result["data"] is not None:
+        if page is not None:
             if snapshot is None or result["snapshot"] != snapshot:
                 raise _Rejection("PERMANENT_FAILURE")
             position = result["data"]["next_cursor"]
-            safe["data"]["next_cursor"] = None
+            page["next_cursor"] = None
         guard.validate_result(operation, safe)
 
         self._authorize_result(operation, forwarded, result, current, now=now, provider=provider)
-        if position is not None and snapshot is not None:
-            expires_at = cursor.expires_at if cursor is not None else self._clock() + _CURSOR_TTL
-            safe["data"]["next_cursor"] = self._issue(
-                _Cursor(current.actor_ref, digest, snapshot, epoch, expires_at, position)
-            )
+        if page is not None and snapshot is not None:
+            if self._resolve_pin(current.namespace, snapshot) != snapshot:
+                raise _Rejection("CURSOR_EXPIRED")
+            final_now = self._clock()
+            if cursor is not None and final_now >= cursor.expires_at:
+                raise _Rejection("CURSOR_EXPIRED")
+            if position is not None:
+                expires_at = cursor.expires_at if cursor is not None else final_now + _CURSOR_TTL
+                page["next_cursor"] = self._issue(
+                    _Cursor(current.actor_ref, digest, snapshot, epoch, expires_at, position), final_now,
+                )
         return safe
 
     def _authorize_result(
@@ -255,27 +262,26 @@ class Facade:
         if len(raw) != _TOKEN_BYTES or _encode(raw) != token:
             raise _Rejection("CURSOR_INVALID")
         header, tag = raw[:_TOKEN_HEADER.size], raw[_TOKEN_HEADER.size:]
-        if not hmac.compare_digest(self._tag(header), tag) or identity.snapshot in {None, "latest"}:
+        if not hmac.compare_digest(self._tag(header), tag):
             raise _Rejection("CURSOR_INVALID")
-        handle, expiry = _TOKEN_HEADER.unpack(header)
-        with self._cursor_lock:
-            cursor = self._cursors.get(handle)
-        if cursor is not None and (
-            cursor.actor != identity.actor_ref or cursor.digest != digest or cursor.manifest != identity.snapshot
-        ):
+        handle, expiry, binding = _TOKEN_HEADER.unpack(header)
+        manifest = identity.snapshot
+        if manifest is None or manifest == "latest":
+            raise _Rejection("CURSOR_INVALID")
+        expected = self._binding(handle, identity.actor_ref, digest, manifest)
+        if not hmac.compare_digest(expected, binding):
             raise _Rejection("CURSOR_INVALID")
         if (now - _UNIX_EPOCH) // _MICROSECOND >= expiry:
             raise _Rejection("CURSOR_EXPIRED")
+        with self._cursor_lock:
+            cursor = self._cursors.get(handle)
         if cursor is None:
             raise _Rejection("CURSOR_INVALID")
         if cursor.epoch != identity.policy_epoch:
             raise _Rejection("CURSOR_EXPIRED")
         return cursor
 
-    def _issue(self, cursor: _Cursor) -> str:
-        now = self._clock()
-        if now >= cursor.expires_at:
-            raise _Rejection("CURSOR_EXPIRED")
+    def _issue(self, cursor: _Cursor, now: datetime) -> str:
         handle = secrets.token_bytes(16)
         with self._cursor_lock:
             self._cursors = {
@@ -283,8 +289,14 @@ class Facade:
             }
             self._cursors[handle] = cursor
         expiry = (cursor.expires_at - _UNIX_EPOCH) // _MICROSECOND
-        header = _TOKEN_HEADER.pack(handle, expiry)
+        binding = self._binding(handle, cursor.actor, cursor.digest, cursor.manifest)
+        header = _TOKEN_HEADER.pack(handle, expiry, binding)
         return _encode(header + self._tag(header))
+
+    def _binding(self, handle: bytes, actor: str, digest: bytes, manifest: str) -> bytes:
+        # Authenticate the binding independently of the continuation cache.
+        fields = json.dumps([actor, digest.hex(), manifest], separators=(",", ":")).encode()
+        return self._tag(b"binding:" + handle + fields)
 
     def _tag(self, header: bytes) -> bytes:
         return hmac.digest(self._secret, header, "sha256")
