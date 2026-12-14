@@ -32,7 +32,7 @@ from cognia.runtime.leases import LeaseStore
 from cognia.runtime.workflow import compile_plan
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.commit import apply_commit
-from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher, PublishResult
+from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher, PublishResult, qualified_capture_store
 from cognia.storage.registered_roots import RegisteredRoots
 
 
@@ -52,7 +52,7 @@ def _check_component(path: Path, *, directory: bool = False, managed: bool = Fal
 
 
 def _check_source(root: Path, relative_path: str) -> None:
-    # Preflight only. M2 (#1) must fence replacement across SQLite's later opens.
+    # Preflight before the source read. The qualified store fences subsequent opens.
     for name in _STATE_NAMES:
         try:
             _check_component(root / name, managed=True)
@@ -123,10 +123,10 @@ def capture_registered_file(
     request = json.dumps([sorted(set(ctx.effective_scope_ids)), payload], sort_keys=True, ensure_ascii=True)
     digest = sha256(request.encode("ascii")).hexdigest()
 
-    store = SQLiteCaptureStore(root / _CAPTURE_DB)
     scope = (ctx.actor_ref, ctx.namespace, "capture")
     try:
         with (
+            qualified_capture_store(root / _CAPTURE_DB) as store,
             store.stage_capture(ctx, raw_hash, BytesIO(raw), len(raw)) as raw_ref,
             store.unit_of_work(ctx) as unit,
         ):
@@ -229,6 +229,20 @@ class EvidenceWorkflow:
             connect=connect, verify=verify, canonicalize=canonicalize, now=now,
         )
 
+    def publish_capture(
+        self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, publisher: Publisher,
+        parser_fp: str, parse: Callable[[bytes], Sequence[tuple[int, int]]],
+        unit_ids: Mapping[int, str], views: Mapping[str, bytes],
+    ) -> PublishResult:
+        def claim(target: str, revision: int, digest: str) -> Lease:
+            return self._claim(ExecutionIdentity(
+                ctx.namespace, "publish", target, revision=revision, input_digest=digest,
+            ))
+
+        # Keep parse for call compatibility. Only the registered pipeline may parse a capture.
+        return publisher.publish_capture(ctx, event, store=store, parser_fp=parser_fp,
+                                         unit_ids=unit_ids, views=views, claim=claim)
+
     def publish_staged(
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
         *, publisher: Publisher, expected: str | None,
@@ -285,11 +299,18 @@ def publish_captured_evidence(
 ) -> PublishResult:
     """Prepare from durable raw bytes and CAS under E1's lease and visibility guards."""
     expected = publisher.current(ctx)
+    evidence = _prepare_evidence(ctx, source, store, parser_fp, parse, unit_ids, views)
+    publisher.stage(ctx, event, evidence)
+    return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
+
+
+def _prepare_evidence(
+    ctx: AuthorityContext, source: RefV1, store: SQLiteCaptureStore, parser_fp: str,
+    parse: Callable[[bytes], Sequence[tuple[int, int]]], unit_ids: Mapping[int, str], views: Mapping[str, bytes],
+) -> EvidenceReceipt:
     batch = parse_spans(ctx, source, authority=store, raw_store=store, parser_fp=parser_fp, parse=parse)
     version = store.resolve_source(ctx, batch.source)
     raw = store.get(ctx, version.raw_ref, None)
     files = dict(views)
     hashes = {name: sha256(body).hexdigest() for name, body in files.items()}
-    evidence = EvidenceReceipt(batch, raw, dict(unit_ids), files, hashes)
-    publisher.stage(ctx, event, evidence)
-    return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
+    return EvidenceReceipt(batch, raw, dict(unit_ids), files, hashes)

@@ -22,6 +22,19 @@ def db():
         yield connection
 
 
+@pytest.mark.parametrize("start", [0, 5])
+def test_imp3_registry_installs_intent(db, start):
+    from cognia.storage.migrations import MIGRATIONS, migrate
+
+    if start:
+        assert migrate(db, MIGRATIONS[:start]) == 5
+    before = db.execute("SELECT * FROM schema_migration ORDER BY version").fetchall() if start else []
+    migrate(db, MIGRATIONS)
+    assert db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='publication_intent'").fetchone()
+    ledger = db.execute("SELECT * FROM schema_migration ORDER BY version").fetchall()
+    assert ledger[:start] == before and ledger[5][0] == 6
+
+
 def test_migration_empty(db):
     from cognia.storage.migrations import migrate
 

@@ -14,12 +14,16 @@ from typing import BinaryIO, ContextManager
 from uuid import uuid4
 
 from cognia.compiler.spans import SpanBatch
-from cognia.contracts.ports import AuthorityContext, Lease, LeaseGuardPort, NotFound, RefV1, StoredResult
+from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage._ownership import _private
+from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.publication_intent import (
+    CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
+)
 from cognia.storage.registered_roots import RegisteredRoots
 
 
@@ -33,13 +37,12 @@ _LEASE_REJECTIONS = frozenset({"STALE_FENCE", "COMMITTED", "DEADLINE"})
 
 
 @dataclass(frozen=True)
-class OutboxEvent:
-    namespace: str
-    canonical_rev: int
-    event_type: str
+class _Publication:
+    generation: str
+    revision: int
     target: str
     digest: str
-    receipt: StoredResult
+    evidence_view: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,10 +74,15 @@ class _Pin:
     ctx: AuthorityContext
     generation: str
     expires: datetime
+    view: str
 
 
 class _InvalidEvidence(ValueError):
     pass
+
+
+class _UnavailableAuthority(_InvalidEvidence):
+    """A missing reader or invisible intent cannot justify durable quarantine."""
 
 
 def _digest(value: object) -> bool:
@@ -85,10 +93,10 @@ def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def _matches_event_lease(ctx: AuthorityContext, event: OutboxEvent, lease: Lease, stage: str) -> bool:
+def _matches_event_lease(ctx: AuthorityContext, event: _Publication, lease: Lease, stage: str) -> bool:
     try:
         expected = execution_task_id(
-            ctx.namespace, stage, event.target, revision=event.canonical_rev, input_digest=event.digest,
+            ctx.namespace, stage, event.target, revision=event.revision, input_digest=event.digest,
         )
     except ValueError:
         return False
@@ -111,7 +119,12 @@ def _lexical_receipt(evidence: EvidenceReceipt) -> str:
     return sha256(_json(inventory).encode()).hexdigest()
 
 
-def _expected_units(ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt) -> frozenset[str]:
+def _canonical_request(event: OutboxEvent) -> _Publication:
+    return _Publication(_event_key(event), event.canonical_rev, event.target, event.digest)
+
+
+def _check_canonical(ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
+                     authority: CanonicalPublication) -> None:
     result = event.receipt.result
     data = result.get("data")
     ref = data.get("receipt_ref") if isinstance(data, dict) else None
@@ -123,6 +136,16 @@ def _expected_units(ctx: AuthorityContext, event: OutboxEvent, evidence: Evidenc
             or type(data.get("canonical_rev")) is not int or data["canonical_rev"] != event.canonical_rev
             or evidence.batch.source["namespace"] != ctx.namespace):
         raise _InvalidEvidence("Invalid T3 publication input")
+    binding = {
+        "target": event.target, "proposal_digest": event.digest, "source": evidence.batch.source,
+        "hashes": {**evidence.hashes, "lexical": _lexical_receipt(evidence)},
+    }
+    if (_event_key(authority.event) != _event_key(event) or _json(authority.binding) != _json(binding)
+            or data.get("publication") != binding):
+        raise _InvalidEvidence("Evidence does not match T3 publication binding")
+
+
+def _expected_units(evidence: EvidenceReceipt) -> frozenset[str]:
     if (evidence.files.keys() != _VIEWS or evidence.hashes.keys() != _VIEWS
             or any(sha256(body).hexdigest() != evidence.hashes[name] for name, body in evidence.files.items())):
         raise _InvalidEvidence("Invalid projection receipt")
@@ -137,12 +160,6 @@ def _expected_units(ctx: AuthorityContext, event: OutboxEvent, evidence: Evidenc
         if (anchor is None or anchor["source"] != evidence.batch.source or anchor["start_byte"] != span.start_byte
                 or anchor["end_byte"] != span.end_byte or anchor["quote_hash"] != span.quote_hash):
             raise _InvalidEvidence("Invalid lexical lineage")
-    # The trusted T3 adapter supplies this synthetic binding independently of the projection worker.
-    if data.get("publication") != {
-        "target": event.target, "proposal_digest": event.digest, "source": evidence.batch.source,
-        "hashes": {**evidence.hashes, "lexical": _lexical_receipt(evidence)},
-    }:
-        raise _InvalidEvidence("Evidence does not match T3 publication binding")
     return units
 
 
@@ -274,9 +291,10 @@ def _qualify_tree(directory: Path, *, root: Path | None = None) -> None:
 
 
 @contextmanager
-def _connect(
+def _qualified_path(
     path: Path, *, create: bool = True, root: Path | None = None,
-) -> Iterator[sqlite3.Connection]:
+    capture: bool = False,
+) -> Iterator[None]:
     with _directory(path.parent), ExitStack() as stack:
         _qualify_tree(path.parent, root=root)
         for suffix in ("", "-wal", "-shm", "-journal"):
@@ -289,13 +307,40 @@ def _connect(
                     if (not suffix or not isinstance(exc.__cause__, FileNotFoundError)
                             or _managed_exists(candidate)):
                         raise
+        if capture and create and not _managed_exists(path):
+            # Keep the first SQLite handle open until the newly created path is
+            # checked and pinned. No PRAGMA, schema or data writes before then.
+            stack.enter_context(closing(sqlite3.connect(path, isolation_level=None)))
+            _managed(path)
+            _qualify(path, directory=False)
         if os.name == "nt":
             stack.enter_context(_windows_handle(path, create=create))
+        if capture:
+            _managed(path)
+            _qualify(path, directory=False)
+        yield
+
+
+@contextmanager
+def qualified_capture_store(path: Path) -> Iterator[SQLiteCaptureStore]:
+    """Keep the qualified directory and database pinned through all capture opens."""
+    try:
+        with _qualified_path(path, capture=True):
+            yield SQLiteCaptureStore(path)
+    except OSError as exc:
+        raise NotFound("Source not found.") from exc
+
+
+@contextmanager
+def _connect(
+    path: Path, *, create: bool = True, root: Path | None = None,
+) -> Iterator[sqlite3.Connection]:
+    with _qualified_path(path, create=create, root=root):
         target = path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
-        conn = stack.enter_context(closing(sqlite3.connect(target, uri=True, isolation_level=None)))
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA synchronous=FULL")
-        yield conn
+        with closing(sqlite3.connect(target, uri=True, isolation_level=None)) as conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA synchronous=FULL")
+            yield conn
 
 
 def _sync_directory(path: Path) -> None:
@@ -349,7 +394,12 @@ def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -
     return _json({"source": evidence.batch.source, "lexical_hash": lexical_hash, "files": files})
 
 
-def _active(conn: sqlite3.Connection, namespace: str) -> tuple[str, int] | None:
+def _active(conn: sqlite3.Connection, namespace: str, evidence_view: bool = False) -> tuple[str, int] | None:
+    if evidence_view:
+        return conn.execute("""
+            SELECT p.generation, g.event_id FROM evidence_pointer p
+            JOIN evidence_generation g USING(namespace, generation) WHERE p.namespace = ?
+        """, (namespace,)).fetchone()
     return conn.execute("""
         SELECT p.generation, g.canonical_rev FROM publication_pointer AS p
         JOIN publication_generation AS g USING (namespace, generation) WHERE p.namespace = ?
@@ -357,7 +407,7 @@ def _active(conn: sqlite3.Connection, namespace: str) -> tuple[str, int] | None:
 
 
 class Publisher:
-    """Stage a synthetic projection and publish its pointer under the scheduler guard.
+    """Stage an authorized projection and publish its pointer under the scheduler guard.
 
     Visibility and policy writers must take visibility_guard before changing the
     state observed by visible_refs or current_epoch. Acquire it after the lease
@@ -370,7 +420,13 @@ class Publisher:
         visible_refs: Callable[[AuthorityContext, tuple[RefV1, ...]], tuple[RefV1, ...]],
         visibility_guard: Callable[[], ContextManager[None]],
         now: Callable[[], datetime],
+        canonical_authority: Callable[[AuthorityContext, int], CanonicalPublication] | None = None,
+        capture_pipelines: Mapping[
+            str, Callable[[AuthorityContext, RefV1, SQLiteCaptureStore], EvidenceReceipt]
+        ] | None = None,
     ) -> None:
+        self._canonical_authority = canonical_authority
+        self._capture_pipelines = dict(capture_pipelines or {})
         self._roots = dict(registered_roots)
         self._root_id = root_id
         self._guard = lease_guard
@@ -434,35 +490,129 @@ class Publisher:
         return StagedGeneration(generation, directory / _LEXICAL)
 
     @staticmethod
-    def _published(root: Path, namespace: str, generation: str) -> bool:
+    def _published(root: Path, namespace: str, request: _Publication) -> bool:
+        table = "evidence_generation" if request.evidence_view else "publication_generation"
         with _connect(root / _STATE, create=False) as conn:
-            return conn.execute("""
-                SELECT 1 FROM publication_generation WHERE namespace = ? AND generation = ?
-            """, (namespace, generation)).fetchone() is not None
+            return conn.execute(
+                f"SELECT 1 FROM {table} WHERE namespace = ? AND generation = ?",
+                (namespace, request.generation),
+            ).fetchone() is not None
 
-    def current(self, ctx: AuthorityContext) -> str | None:
+    def current(self, ctx: AuthorityContext, *, view: str = "canonical") -> str | None:
+        if view not in {"canonical", "evidence"}:
+            raise ValueError("Unknown publication view")
         root = self._root(ctx)
         if ctx.policy_epoch != self._epoch() or not _managed(root / _STATE).is_file():
             return None
         with _connect(root / _STATE, create=False) as conn:
-            if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'publication_pointer'").fetchone():
+            table = "evidence_pointer" if view == "evidence" else "publication_pointer"
+            if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", (table,)).fetchone():
                 return None
-            pointer = _active(conn, ctx.namespace)
+            pointer = _active(conn, ctx.namespace, view == "evidence")
         return None if pointer is None else pointer[0]
+
+    def canonical_watermark(self, ctx: AuthorityContext) -> int:
+        """PROVISIONAL. Extend the migration baseline with contiguous verified T3 coverage."""
+        active = self.current(ctx)
+        if ctx.policy_epoch != self._epoch():
+            return 0
+        generations: dict[int, str] = {}
+        if active is not None:
+            with _connect(self._root(ctx) / _STATE, create=False) as conn:
+                generations = dict(conn.execute(
+                    "SELECT canonical_rev, generation FROM publication_generation WHERE namespace=?", (ctx.namespace,),
+                ))
+        revision = 1
+        while self._canonical_authority is not None:
+            try:
+                authority = self._canonical_authority(ctx, revision)
+            except HistoricalRevision:
+                revision += 1
+                continue
+            except NotFound:
+                break
+            event = authority.event
+            if (event.namespace != ctx.namespace or event.canonical_rev != revision
+                    or event.receipt.result["data"].get("publication") != authority.binding
+                    or (authority.binding is not None and generations.get(revision) != _event_key(event))):
+                break
+            revision += 1
+        return revision - 1
+
+    def _authorize(self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt) -> _Publication:
+        if self._canonical_authority is None or event.namespace != ctx.namespace:
+            raise _UnavailableAuthority("Missing publication authority")
+        try:
+            authority = self._canonical_authority(ctx, event.canonical_rev)
+        except NotFound:
+            raise _UnavailableAuthority("Missing publication authority") from None
+        _check_canonical(ctx, event, evidence, authority)
+        return _canonical_request(event)
+
+    def publish_capture(
+        self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, parser_fp: str,
+        unit_ids: Mapping[int, str], views: Mapping[str, bytes], claim: Callable[[str, int, str], Lease],
+        batch: SpanBatch | None = None,
+    ) -> PublishResult:
+        """Bind the trusted parser's inventory to a scoped, durable capture before staging."""
+        root = self._root(ctx, writer=True)
+        path = root / "capture.sqlite"
+        source = event.source_ref.copy()
+        if (type(store) is not SQLiteCaptureStore or store.path != path
+                or source["namespace"] != ctx.namespace or source["kind"] != "source_version"
+                or type(source["revision"]) is not int or not _digest(parser_fp)
+                or not self._allowed(ctx, (source,))):
+            raise NotFound("Capture unavailable")
+        with _qualified_path(path, create=False, capture=True), ExitStack() as stack:
+            authority = SQLiteCaptureStore(path)
+            db = stack.enter_context(closing(authority._connect()))
+            row = db.execute("""
+                SELECT o.event_id, v.raw_hash, r.content FROM outbox o
+                JOIN source_version v ON v.source_id=o.source_id AND v.revision=o.source_revision
+                JOIN raw_object r ON r.namespace=v.namespace AND r.scope_ids=v.scope_ids AND r.sha256=v.raw_hash
+                WHERE o.event_type='SOURCE_CAPTURED' AND o.job_id=? AND o.source_id=? AND o.source_revision=?
+                  AND v.namespace=? AND v.scope_ids=?
+            """, (event.job_id, source["id"], source["revision"], *_scope(ctx))).fetchone()
+            if row is None:
+                raise NotFound("Capture unavailable")
+            event_id, raw_hash, raw = row
+            pipeline = self._capture_pipelines.get(parser_fp)
+            if pipeline is None or sha256(raw).hexdigest() != raw_hash:
+                raise _InvalidEvidence("Capture mismatch")
+            # Only the composition-time parser and renderer may supply staged bytes.
+            evidence = pipeline(ctx, source.copy(), authority)
+        if (evidence.batch.source != source or evidence.batch.parser_fp != parser_fp or evidence.raw != raw
+                or evidence.unit_ids != unit_ids or evidence.files != views
+                or (batch is not None and evidence.batch != batch)):
+            raise _InvalidEvidence("Capture mismatch")
+        identity = ("SOURCE_CAPTURED", event_id, event.job_id, source, raw_hash, parser_fp,
+                    _lexical_receipt(evidence), evidence.hashes)
+        digest = sha256(_json(identity).encode()).hexdigest()
+        request = _Publication(digest, event_id, event.job_id, digest, evidence_view=True)
+        expected = self.current(ctx, view="evidence")
+        if expected == digest:
+            return PublishResult(digest)
+        lease = claim(event.job_id, event_id, digest)
+        self._stage(root, ctx, request, evidence)
+        return self._publish(root, ctx, request, evidence, expected, lease)
 
     def stage(
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
         *, after_lexical_stage: Callable[[], None] | None = None,
     ) -> StagedGeneration:
         root = self._root(ctx, writer=True)
-        _expected_units(ctx, event, evidence)
+        return self._stage(root, ctx, self._authorize(ctx, event, evidence), evidence, after_lexical_stage)
+
+    def _stage(self, root: Path, ctx: AuthorityContext, request: _Publication, evidence: EvidenceReceipt,
+               after_lexical_stage: Callable[[], None] | None = None) -> StagedGeneration:
+        _expected_units(evidence)
         if not self._allowed(ctx, (evidence.batch.source,)):
             raise NotFound("Publication unavailable")
         self._initialize(root)
-        staged = self._staged(root, _event_key(event), create=True)
+        staged = self._staged(root, request.generation, create=True)
         with _connect(staged.lexical_path, root=root) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if self._published(root, ctx.namespace, staged.generation):
+            if self._published(root, ctx.namespace, request):
                 return staged
             try:
                 LexicalIndex(db).stage(staged.generation, evidence.batch, evidence.raw, evidence.unit_ids)
@@ -483,8 +633,9 @@ class Publisher:
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt, *, only: Set[str], lease: Lease,
     ) -> None:
         root = self._root(ctx, writer=True)
-        _expected_units(ctx, event, evidence)
-        if lease is None or not _matches_event_lease(ctx, event, lease, "repair"):
+        request = self._authorize(ctx, event, evidence)
+        _expected_units(evidence)
+        if lease is None or not _matches_event_lease(ctx, request, lease, "repair"):
             raise ValueError("STALE_FENCE")
         if not self._allowed(ctx, (evidence.batch.source,)):
             raise NotFound("Publication unavailable")
@@ -495,7 +646,7 @@ class Publisher:
             with self._guard.guard(lease), self._visibility_guard(), db:
                 if not self._allowed(ctx, (evidence.batch.source,)):
                     raise NotFound("Publication unavailable")
-                if self._published(root, ctx.namespace, staged.generation):
+                if self._published(root, ctx.namespace, request):
                     raise ValueError("Published generation is immutable")
                 LexicalIndex(db).stage(staged.generation, evidence.batch, evidence.raw, evidence.unit_ids, only=only)
 
@@ -504,18 +655,23 @@ class Publisher:
         *, expected: str | None, lease: Lease, before_cas: Callable[[], None] | None = None,
     ) -> PublishResult:
         root = self._root(ctx, writer=True)
-        units = _expected_units(ctx, event, evidence)
-        generation = _event_key(event)
+        request = self._authorize(ctx, event, evidence)
+        return self._publish(root, ctx, request, evidence, expected, lease, before_cas)
+
+    def _publish(self, root: Path, ctx: AuthorityContext, request: _Publication, evidence: EvidenceReceipt,
+                 expected: str | None, lease: Lease, before_cas: Callable[[], None] | None = None) -> PublishResult:
+        units = _expected_units(evidence)
+        generation = request.generation
         result = PublishResult(generation)
-        if not _matches_event_lease(ctx, event, lease, "publish") or ctx.policy_epoch != self._epoch():
+        if not _matches_event_lease(ctx, request, lease, "publish") or ctx.policy_epoch != self._epoch():
             return result
         staged = self._staged(root, generation)
-        if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, generation):
+        if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, request):
             return result
         # A SQLite writer reservation keeps stage and repair off this generation until CAS completes.
         with _connect(staged.lexical_path, root=root, create=False) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if self._published(root, ctx.namespace, generation):
+            if self._published(root, ctx.namespace, request):
                 return result
             inventory = _inventory(db, generation, evidence, units)
             if not inventory.lexical_schema_valid or inventory.missing or inventory.orphans:
@@ -525,7 +681,7 @@ class Publisher:
                 return result
             if before_cas is not None:
                 before_cas()
-            swapped = self._swap(root, ctx, event, (evidence.batch.source,), generation, manifest, expected, lease)
+            swapped = self._swap(root, ctx, request, (evidence.batch.source,), manifest, expected, lease)
         return PublishResult(generation, swapped=swapped)
 
     @contextmanager
@@ -545,31 +701,36 @@ class Publisher:
                 yield conn
 
     def _swap(
-        self, root: Path, ctx: AuthorityContext, event: OutboxEvent, refs: tuple[RefV1, ...],
-        generation: str, manifest: str, expected: str | None, lease: Lease,
+        self, root: Path, ctx: AuthorityContext, request: _Publication, refs: tuple[RefV1, ...],
+        manifest: str, expected: str | None, lease: Lease,
     ) -> bool:
         with self._fenced_writer(root, lease) as conn:
             if conn is None:
                 return False
-            active = _active(conn, ctx.namespace)
+            active = _active(conn, ctx.namespace, request.evidence_view)
             pointer, revision = active if active is not None else (None, 0)
-            if pointer != expected or event.canonical_rev <= revision or not self._allowed(ctx, refs):
+            if (pointer != expected or request.revision == revision or not self._allowed(ctx, refs)
+                    or request.evidence_view and request.revision < revision):
                 return False
-            conn.execute("INSERT INTO publication_generation VALUES (?, ?, ?, ?, ?, ?, ?)", (
-                ctx.namespace, generation, event.canonical_rev, ctx.policy_epoch, lease.epoch, lease.fence, manifest,
+            prefix = "evidence" if request.evidence_view else "publication"
+            conn.execute(f"INSERT INTO {prefix}_generation VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                ctx.namespace, request.generation, request.revision, ctx.policy_epoch, lease.epoch, lease.fence, manifest,
             ))
-            conn.execute("""
-                INSERT INTO publication_pointer (namespace, generation) VALUES (?, ?)
+            if request.revision < revision:
+                # Verified late canonical coverage closes a gap without rolling back the pointer.
+                return False
+            conn.execute(f"""
+                INSERT INTO {prefix}_pointer (namespace, generation) VALUES (?, ?)
                 ON CONFLICT (namespace) DO UPDATE SET generation = excluded.generation
-            """, (ctx.namespace, generation))
+            """, (ctx.namespace, request.generation))
         return True
 
     @contextmanager
-    def pin(self, ctx: AuthorityContext, generation: str | None) -> Iterator[str]:
-        if generation is None or self.current(ctx) != generation:
+    def pin(self, ctx: AuthorityContext, generation: str | None, *, view: str = "canonical") -> Iterator[str]:
+        if generation is None or self.current(ctx, view=view) != generation:
             raise NotFound("Publication unavailable")
         token = uuid4().hex
-        self._pins[token] = _Pin(ctx, generation, self._now() + _PIN_TTL)
+        self._pins[token] = _Pin(ctx, generation, self._now() + _PIN_TTL, view)
         try:
             yield token
         finally:
@@ -582,9 +743,14 @@ class Publisher:
             return None
         root = self._root(ctx)
         with _connect(root / _STATE, create=False) as conn:
-            manifest, = conn.execute("""
-                SELECT manifest FROM publication_generation WHERE namespace = ? AND generation = ?
-            """, (ctx.namespace, pin.generation)).fetchone()
+            table = "evidence_generation" if pin.view == "evidence" else "publication_generation"
+            row = conn.execute(
+                f"SELECT manifest FROM {table} WHERE namespace = ? AND generation = ?",
+                (ctx.namespace, pin.generation),
+            ).fetchone()
+            if row is None:
+                return None
+            manifest, = row
         verified = json.loads(manifest)
         refs = (verified["source"],)
         if not self._allowed(ctx, refs):
@@ -611,29 +777,42 @@ class Publisher:
         for event, evidence, lease in batch:
             if event.namespace != ctx.namespace or ctx.policy_epoch != self._epoch():
                 raise NotFound("Publication unavailable")
-            generation = _event_key(event)
-            if not _matches_event_lease(ctx, event, lease, "publish"):
+            request = _canonical_request(event)
+            generation = request.generation
+            if not _matches_event_lease(ctx, request, lease, "publish"):
                 results.append(PublishResult(generation))
                 continue
+            # Poison belongs to this delivery. A genuine receipt can be redelivered
+            # with repaired bytes or inventory and must remain publishable.
+            delivery = sha256(_json((
+                generation, evidence.batch.source, _lexical_receipt(evidence), evidence.hashes,
+                {name: sha256(body).hexdigest() for name, body in evidence.files.items()},
+            )).encode()).hexdigest()
             with _connect(root / _STATE, create=False) as conn:
                 quarantined = conn.execute("""
                     SELECT 1 FROM publication_quarantine WHERE namespace = ? AND event_key = ?
-                """, (ctx.namespace, generation)).fetchone()
+                """, (ctx.namespace, delivery)).fetchone()
             if quarantined:
                 results.append(PublishResult(generation))
                 continue
             expected = self.current(ctx)
             try:
                 self.stage(ctx, event, evidence)
+            except _UnavailableAuthority:
+                results.append(PublishResult(generation))
+                continue
             except _InvalidEvidence:
                 with self._fenced_writer(root, lease) as conn:
                     if conn is not None and ctx.policy_epoch == self._epoch():
                         conn.execute("INSERT OR IGNORE INTO publication_quarantine VALUES (?, ?, ?)", (
-                            ctx.namespace, generation, event.canonical_rev,
+                            ctx.namespace, delivery, event.canonical_rev,
                         ))
                 results.append(PublishResult(generation))
                 continue
-            results.append(self.publish(ctx, event, evidence, expected=expected, lease=lease))
+            try:
+                results.append(self.publish(ctx, event, evidence, expected=expected, lease=lease))
+            except _UnavailableAuthority:
+                results.append(PublishResult(generation))
         return results
 
     def quarantined(self, ctx: AuthorityContext) -> tuple[int, ...]:

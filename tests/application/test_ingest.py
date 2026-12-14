@@ -4,7 +4,7 @@ import sqlite3
 import subprocess
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -16,12 +16,13 @@ import pytest
 from cognia.application import ingest
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.lab import HostCapabilities, ResourceRequest
-from cognia.contracts.ports import AuthorityContext, HandlerSpec, Lease, NotFound, RefV1, StoredResult, TaskSpec
+from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, Lease, NotFound, RefV1, StoredResult, TaskSpec
 from cognia.domain.anchors import make_anchor, resolve_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch import Dispatcher
 from cognia.runtime.dispatch_identity import ExecutionIdentity, execution_task_id
 from cognia.runtime.leases import LeaseStore
+from cognia.storage import publication_intent
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher
@@ -47,6 +48,11 @@ def root(tmp_path: Path) -> Path:
     registered = tmp_path / "registered"
     registered.mkdir()
     return mark_registered(registered)
+
+
+@pytest.fixture
+def private_root(publication_root: Path) -> Path:
+    return mark_registered(publication_root)
 
 
 def mark_registered(registered: Path) -> Path:
@@ -79,12 +85,14 @@ def capture_identical_paths(root: Path) -> tuple[StoredResult, StoredResult]:
     return capture(root, "a.txt", "import-a"), capture(root, "b.txt", "import-b")
 
 
-def test_mfx01_paths(root: Path) -> None:  # AT01
+def test_mfx01_paths(private_root: Path) -> None:  # AT01
+    root = private_root
     capture_identical_paths(root)
     assert capture_rows(root, "SELECT COUNT(*) FROM raw_object") == [(1,)]
 
 
-def test_mfx01_origins(root: Path) -> None:  # AT01
+def test_mfx01_origins(private_root: Path) -> None:  # AT01
+    root = private_root
     receipts = capture_identical_paths(root)
     store = SQLiteCaptureStore(root / "capture.sqlite")
     versions = [store.resolve_source(CTX, receipt.result["data"]["source_ref"]) for receipt in receipts]
@@ -212,22 +220,24 @@ def test_ingest_excludes_capture_state_before_read(
         capture(root, name, "reserved")
 
 
-@pytest.mark.skip(reason="M2 issue #1 requires storage fencing across SQLite pathname opens")
-def test_ingest_m2_rejects_replacement_at_sqlite_open(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ingest_m2_rejects_replacement_at_sqlite_open(private_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = private_root
     (root / "source.txt").write_bytes(RAW)
-    protected = root.parent / "protected.sqlite"
+    protected = root / "protected.sqlite"
     protected.touch()
     connect = sqlite3.connect
+    replaced = []
 
     def replace_then_connect(path, *args, **kwargs):
         if Path(path) == root / "capture.sqlite" and not Path(path).exists():
             Path(path).hardlink_to(protected)
+            replaced.append(path)
         return connect(path, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", replace_then_connect)
     with pytest.raises(NotFound):
         capture(root, "source.txt", "replacement")
-    assert protected.read_bytes() == b""
+    assert replaced == [root / "capture.sqlite"] and protected.read_bytes() == b""
 
 
 _CAPTURE_CHILD = """
@@ -337,7 +347,8 @@ def test_mfx14_startup_timeout_reaps_child(stuck: bool) -> None:
         exited.set()
 
 
-def test_mfx14_capture(root: Path) -> None:  # X03, X21, supporting capture replay
+def test_mfx14_capture(private_root: Path) -> None:  # X03, X21, supporting capture replay
+    root = private_root
     capture_file = ingest.capture_registered_file
     (root / "source.txt").write_bytes(RAW)
     request = json.dumps({
@@ -366,7 +377,8 @@ def test_mfx14_capture(root: Path) -> None:  # X03, X21, supporting capture repl
     assert (replayed, counts) == (StoredResult(digest, json.loads(original_json)), [(1, 1)])
 
 
-def test_mfx15_capture(root: Path) -> None:  # X21
+def test_mfx15_capture(private_root: Path) -> None:  # X21
+    root = private_root
     path = root / "source.txt"
     path.write_bytes(RAW)
     original = capture(root, path.name, "same-key")
@@ -429,11 +441,25 @@ def projection(publication_root: Path) -> Projection:
     clock = Clock()
     visibility = Visibility()
     leases = LeaseStore(root / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.0)
+
+    def resolve(ctx, revision):
+        def connect():
+            return sqlite3.connect((root / "capture.sqlite").as_uri() + "?mode=ro", uri=True)
+
+        return publication_intent.load_canonical_publication(ctx, revision, connect=connect)
+
     publisher = Publisher(
         registered_roots=roots(root), root_id=ROOT_ID, lease_guard=leases, current_epoch=lambda: visibility.epoch,
         visible_refs=visibility.visible, visibility_guard=visibility.guard, now=clock.utc,
+        canonical_authority=resolve,
+        capture_pipelines={PARSER: trusted_capture},
     )
     return Projection(root, clock, leases, publisher)
+
+
+def trusted_capture(ctx, source, store):
+    _, views, _ = projection_vectors(source)
+    return ingest._prepare_evidence(ctx, source, store, PARSER, lambda _: RANGES, UNIT_IDS, views)
 
 
 def projection_vectors(source: RefV1):
@@ -471,6 +497,17 @@ def prepare(projection: Projection):
     (projection.root / "source.txt").write_bytes(RAW)
     source = capture(projection.root, "source.txt", "project").result["data"]["source_ref"]
     batch, views, event = expected_projection(source)
+    visibility = Visibility()
+
+    def resolve(ctx, revision):
+        _, _, trusted = expected_projection(source)
+        return publication_intent.CanonicalPublication(trusted, trusted.receipt.result["data"]["publication"])
+
+    projection.publisher = Publisher(
+        registered_roots=roots(projection.root), root_id=ROOT_ID, lease_guard=projection.leases,
+        current_epoch=lambda: visibility.epoch, visible_refs=visibility.visible,
+        visibility_guard=visibility.guard, now=projection.clock.utc, canonical_authority=resolve,
+    )
     store = SQLiteCaptureStore(projection.root / "capture.sqlite")
     return batch, views, event, store
 
@@ -591,12 +628,173 @@ def commit_projection(projection: Projection, *, invalid_source=False):
     )
     with closing(connect()) as db:
         [row] = db.execute("SELECT namespace, canonical_rev, event_type, target, digest FROM canonical_outbox")
-        [(stored,)] = db.execute("SELECT result_json FROM receipt WHERE operation='apply_commit'")
+        [(request_digest, stored)] = db.execute(
+            "SELECT request_digest, result_json FROM receipt WHERE operation='apply_commit'"
+        )
     assert tuple(row) == (CTX.namespace, 1, "CANONICAL_COMMITTED", target, digest)
-    assert json.loads(stored) == receipt.result
-    event = OutboxEvent(*row, receipt)
+    reloaded = StoredResult(request_digest, json.loads(stored))
+    assert reloaded == receipt
+    event = OutboxEvent(*row, reloaded)
     evidence = EvidenceReceipt(batch, RAW, UNIT_IDS, views, {k: sha256(v).hexdigest() for k, v in views.items()})
     return workflow, event, evidence
+
+
+def reopen_canonical_publication(projection: Projection, revision: int) -> tuple[Publisher, OutboxEvent]:
+    def connect():
+        return sqlite3.connect((projection.root / "capture.sqlite").as_uri() + "?mode=ro", uri=True)
+
+    def resolve(ctx: AuthorityContext, canonical_rev: int):
+        return publication_intent.load_canonical_publication(ctx, canonical_rev, connect=connect)
+
+    event = resolve(CTX, revision).event
+    visibility = Visibility()
+    publisher = Publisher(
+        registered_roots=roots(projection.root), root_id=ROOT_ID, lease_guard=projection.leases,
+        current_epoch=lambda: visibility.epoch, visible_refs=visibility.visible,
+        visibility_guard=visibility.guard, now=projection.clock.utc, canonical_authority=resolve,
+    )
+    return publisher, event
+
+
+def test_imp3_publishes_reopened_a4_event_once_across_ten_redeliveries(projection: Projection) -> None:
+    _, committed, evidence = commit_projection(projection)
+    publisher, event = reopen_canonical_publication(projection, committed.canonical_rev)
+    assert event == committed
+    lease = projection.claim_publish(event)
+
+    published, = publisher.process(CTX, [(event, evidence, lease)])
+    repeated = publisher.process(CTX, [(event, evidence, lease)] * 10)
+
+    assert published.swapped and publisher.current(CTX) == published.generation
+    assert len(repeated) == 10 and sum(result.swapped for result in repeated) == 0
+    with closing(sqlite3.connect(projection.root / "publication.sqlite")) as db:
+        assert db.execute("SELECT generation FROM publication_generation").fetchall() == [(published.generation,)]
+    assert publisher.canonical_watermark(CTX) == event.canonical_rev  # PROVISIONAL
+
+
+@pytest.mark.parametrize("binding", ["source", "source-revision", "canonical-revision", "target", "digest",
+                                     "inventory", "legacy-receipt"])
+def test_imp3_rejects_altered_canonical_delivery(projection: Projection, binding: str) -> None:
+    _, committed, evidence = commit_projection(projection)
+    publisher, event = reopen_canonical_publication(projection, committed.canonical_rev)
+    data = dict(event.receipt.result["data"])
+    expected = dict(data["publication"])
+    candidate = event
+    altered_evidence = evidence
+    if binding in {"source", "source-revision"}:
+        if binding == "source":
+            (projection.root / "other.txt").write_bytes(RAW)
+            source = capture(projection.root, "other.txt", "other").result["data"]["source_ref"]
+        else:
+            source = {**evidence.batch.source, "revision": evidence.batch.source["revision"] + 1}
+        batch, _, hashes = projection_vectors(source)
+        altered_evidence = replace(evidence, batch=batch)
+        expected.update(source=source, hashes=hashes)
+    elif binding == "canonical-revision":
+        candidate = replace(event, canonical_rev=event.canonical_rev + 1)
+        data["canonical_rev"] = candidate.canonical_rev
+    elif binding == "target":
+        candidate = replace(event, target="altered-target")
+        expected["target"] = candidate.target
+    elif binding == "digest":
+        candidate = replace(event, digest=sha256(b"altered digest").hexdigest())
+        expected["proposal_digest"] = candidate.digest
+    elif binding == "inventory":
+        wiki = b"# Altered projection\n"
+        digest = sha256(wiki).hexdigest()
+        altered_evidence = replace(evidence, files={**evidence.files, "wiki.md": wiki},
+                                   hashes={**evidence.hashes, "wiki.md": digest})
+        expected["hashes"] = {**expected["hashes"], "wiki.md": digest}
+    if binding == "legacy-receipt":
+        del data["publication"]
+    else:
+        data["publication"] = expected
+    candidate = replace(candidate, receipt=StoredResult(event.receipt.request_digest, {"status": "OK", "data": data}))
+    lease = projection.claim_publish(candidate)
+
+    denied, = publisher.process(CTX, [(candidate, altered_evidence, lease)])
+
+    assert not denied.swapped and publisher.current(CTX) is None
+    if (candidate.target, candidate.canonical_rev, candidate.digest) != (event.target, event.canonical_rev, event.digest):
+        lease = projection.claim_publish(event)
+    accepted, = publisher.process(CTX, [(event, evidence, lease)])
+    assert accepted.swapped
+
+
+def test_imp3_mfx23_checks_staged_file_against_durable_intent(projection: Projection) -> None:
+    _, committed, evidence = commit_projection(projection)
+    publisher, event = reopen_canonical_publication(projection, committed.canonical_rev)
+    staged = publisher.stage(CTX, event, evidence)
+    wiki = staged.lexical_path.with_name("wiki.md")
+    wiki.write_bytes(b"# Altered after stage\n")
+    lease = projection.claim_publish(event)
+
+    rejected = publisher.publish(CTX, event, evidence, expected=None, lease=lease)
+
+    assert not rejected.swapped and publisher.current(CTX) is None
+    wiki.write_bytes(evidence.files["wiki.md"])
+    assert publisher.publish(CTX, event, evidence, expected=None, lease=lease).swapped
+
+
+@pytest.mark.parametrize("fault", ["parser", "units", "views"])
+def test_imp3_rejects_altered_first_capture(projection: Projection, fault: str) -> None:
+    (projection.root / "source.txt").write_bytes(RAW)
+    data = capture(projection.root, "source.txt", "first").result["data"]
+    event = CaptureEvent(data["job_id"], data["source_ref"])
+    _, views, _ = projection_vectors(event.source_ref)
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    genuine = dict(store=SQLiteCaptureStore(projection.root / "capture.sqlite"), publisher=projection.publisher,
+                   parser_fp=PARSER, parse=lambda _: RANGES, unit_ids=UNIT_IDS, views=views)
+    altered = {
+        "parser": dict(parse=lambda _: ((0, len(RAW)),), unit_ids={0: "whole"}),
+        "units": dict(unit_ids={**UNIT_IDS, 0: "other"}),
+        "views": dict(views={**views, "wiki.md": b"altered"}),
+    }[fault]
+    with pytest.raises(ValueError, match="Capture mismatch"):
+        workflow.publish_capture(CTX, event, **(genuine | altered))
+    assert projection.publisher.current(CTX, view="evidence") is None
+    assert workflow.publish_capture(CTX, event, **genuine).swapped
+
+
+def test_imp3_mfx02_publishes_durable_capture_without_review(projection: Projection) -> None:
+    (projection.root / "source.txt").write_bytes(RAW)
+    captured = capture(projection.root, "source.txt", "capture-only")
+    [(job_id, source_id, revision)] = capture_rows(
+        projection.root, "SELECT job_id, source_id, source_revision FROM outbox WHERE event_type='SOURCE_CAPTURED'",
+    )
+    source = RefV1(namespace=CTX.namespace, kind="source_version", id=source_id, revision=revision)
+    assert source == captured.result["data"]["source_ref"]
+    before = capture_rows(projection.root, "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+    assert ("approval",) not in before and ("canonical_revision",) not in before
+    store = SQLiteCaptureStore(projection.root / "capture.sqlite")
+    parse = Mock(return_value=RANGES)
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    _, views, _ = projection_vectors(source)
+    arguments = dict(store=store, publisher=projection.publisher, parser_fp=PARSER,
+                     parse=parse, unit_ids=UNIT_IDS, views=views)
+
+    with pytest.raises(NotFound):
+        workflow.publish_capture(CTX, CaptureEvent(job_id + "-fabricated", source), **arguments)
+    parse.assert_not_called()
+    assert projection.publisher.current(CTX, view="evidence") is None
+
+    published = workflow.publish_capture(CTX, CaptureEvent(job_id, source), **arguments)
+
+    assert published.swapped and projection.publisher.current(CTX, view="evidence") == published.generation
+    assert projection.publisher.current(CTX) is None  # PROVISIONAL
+    with projection.publisher.pin(CTX, published.generation, view="evidence") as token:
+        for name, body in views.items():
+            assert projection.publisher.read_pinned(CTX, token, name) == body
+    assert projection.publisher.read_pinned(CTX, token, "wiki.md") is None
+    replay = workflow.publish_capture(CTX, CaptureEvent(job_id, source), **arguments)
+    assert not replay.swapped and replay.generation == published.generation
+    parse.assert_not_called()
+    assert capture_rows(projection.root, "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name") == before
+    assert projection.publisher.canonical_watermark(CTX) == 0  # PROVISIONAL
+    lexical = projection.root / "projections" / published.generation / "lexical.sqlite"
+    with closing(sqlite3.connect(lexical.as_uri() + "?mode=ro", uri=True)) as db:
+        hit, = LexicalIndex(db).lookup(published.generation, "hangul")
+    assert resolve_anchor(hit.anchor, RAW, PARSER) == RAW[:3]
 
 
 def test_imp17_commit_rejects_projection_outside_signed_read_set(projection):
