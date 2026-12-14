@@ -193,7 +193,7 @@ def test_imp7_memory_missing_legacy_allows_corrected_import(memory_startup, monk
             ]
 
 
-@pytest.mark.parametrize("invalid", ["unreadable", "missing-schema"])
+@pytest.mark.parametrize("invalid", ["unreadable", "missing-schema", "corrupt-capture-page"])
 def test_imp7_memory_invalid_legacy_allows_corrected_import(memory_startup, monkeypatch, invalid):
     (private, imports), db = memory_startup
     legacy = imports.with_name("legacy")
@@ -217,8 +217,18 @@ def test_imp7_memory_invalid_legacy_allows_corrected_import(memory_startup, monk
         if path == rejected.as_uri():
             if invalid == "unreadable":
                 source.deserialize(b"invalid database".ljust(4096, b"\x00"))
-            else:
+            elif invalid == "missing-schema":
                 source.execute("DROP TABLE outbox")
+            else:
+                (page_size,) = source.execute("PRAGMA page_size").fetchone()
+                (root_page,) = source.execute(
+                    "SELECT rootpage FROM sqlite_master WHERE name='raw_object'"
+                ).fetchone()
+                assert root_page > 1
+                image = bytearray(source.serialize())
+                image[(root_page - 1) * page_size] = 0  # Invalid b-tree page type.
+                source.deserialize(bytes(image))
+                assert source.execute("PRAGMA table_info(raw_object)").fetchall()
         else:
             assert path == corrected.as_uri()
         return source

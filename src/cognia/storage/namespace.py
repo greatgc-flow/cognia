@@ -178,14 +178,15 @@ def _capture_columns(db: sqlite3.Connection, table: str) -> list[str]:
 
 
 def _preflight_legacy(path: Path) -> None:
-    """Resolve the copy columns before creating an authority or recording intent."""
+    """Read the projected copy rows before creating an authority or recording intent."""
     with closing(sqlite3.connect(":memory:")) as schema:
         schema.executescript(capture._SCHEMA)
         try:
             with _legacy_reader(path) as old:
                 for table in _TABLES:
                     columns = _capture_columns(schema, table)
-                    old.execute(f"SELECT {', '.join(columns)} FROM {table} LIMIT 0")
+                    for _ in old.execute(f"SELECT {', '.join(columns)} FROM {table}"):
+                        pass
         except sqlite3.DatabaseError as exc:
             raise NotFound(_UNAVAILABLE) from exc
 
