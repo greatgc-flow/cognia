@@ -135,28 +135,41 @@ def test_imp8_at27_narrow_replacement_preserves_wide_reader(lab: Lab, monkeypatc
         _check_pin(reader, token, {"B": (3, new.generation)})
 
 
-def test_imp8_mfx23_legacy_digest_matching_wrong_body_blocks_cas(lab: Lab) -> None:
+def _legacy_parent(lab: Lab, *, wrong_body: bool):
     sources = {1: "A", 2: "B"}
     a = _commit(lab, lab.open(sources=sources), 1, "A")
     _, prior = inputs(1, source_id="A")
-    # Model a pre-IMP-5 installation that hashed an already incorrect FTS body.
-    with closing(sqlite3.connect(a.lexical_path)) as db, db:
-        db.execute("UPDATE lexical_fts SET body='wrong' WHERE rowid IN "
-                   "(SELECT row_id FROM lexical_units WHERE unit_id='first')")
+    if wrong_body:
+        # Model a pre-IMP-5 installation that hashed an already incorrect FTS body.
+        with closing(sqlite3.connect(a.lexical_path)) as db, db:
+            db.execute("UPDATE lexical_fts SET body='wrong' WHERE rowid IN "
+                       "(SELECT row_id FROM lexical_units WHERE unit_id='first')")
     digest = sha256(a.lexical_path.read_bytes()).hexdigest()
     legacy = {"source": prior.batch.source, "lexical_hash": digest,
               "files": {name: [prior.hashes[name], len(body)] for name, body in prior.files.items()}}
     with closing(sqlite3.connect(lab.root / "publication.sqlite")) as db, db:
         db.execute("UPDATE publication_generation SET manifest=? WHERE generation=?",
                    (json.dumps(legacy), a.generation))
-    writer = lab.open(sources=sources)
+    return lab.open(sources=sources), a, digest
+
+
+@pytest.mark.parametrize("wrong_body", [False, True], ids=["clean", "digest-matching-wrong-body"])
+def test_imp8_mfx23_legacy_parent_requires_rebuild_before_cas(lab: Lab, wrong_body: bool) -> None:
+    writer, a, digest = _legacy_parent(lab, wrong_body=wrong_body)
     event, evidence = inputs(2, source_id="B")
     writer.stage(CTX, event, evidence)
-    result = writer.publish(CTX, event, evidence, expected=a.generation, lease=_claim_publish(lab.leases, event))
-    assert not result.swapped
-    assert result.corrupt == {"first"}
+    lease = _claim_publish(lab.leases, event)
+    with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
+        writer.publish(CTX, event, evidence, expected=a.generation, lease=lease, before_cas=interrupt)
     assert writer.current(CTX) == a.generation
     assert sha256(a.lexical_path.read_bytes()).hexdigest() == digest
+
+
+def test_imp8_mfx23_pinned_legacy_digest_matching_wrong_body_requires_rebuild(lab: Lab) -> None:
+    reader, a, _ = _legacy_parent(lab, wrong_body=True)
+    with reader.pin(CTX, a.generation) as token:
+        with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
+            reader.lookup_pinned(CTX, token, "wrong")
 
 
 def test_imp8_at27_pinned_replacement_and_source_revocation(lab: Lab, monkeypatch) -> None:
