@@ -701,15 +701,15 @@ class RegisteredPipeline:
     def callback(self, root: Path, leases: LeaseStore):
         receipts = root / "dispatch-receipts"
         workflow = ingest.EvidenceWorkflow(leases, DEADLINE)
-        registration = (HandlerSpec("bytes", "bytes"), 1, self.worker_argv)
         dispatcher = Dispatcher(leases, LabProbe(), receipts, {
-            "evidence": registration, "model": (HandlerSpec("bytes", "bytes"), 1, ()),
+            "evidence": (HandlerSpec("bytes", "bytes"), 1, self.worker_argv),
+            "model": (HandlerSpec("bytes", "bytes"), 1, ()),
         }, run_batch=self.run_batch)
 
         def pipeline(ctx, source, store):
             return workflow.prepare_capture(
                 ctx, source, store=store, parser_fp=PARSER, parse=self.parse, render=self.render,
-                dispatcher=dispatcher, receipt_root=receipts, registration=registration,
+                dispatcher=dispatcher, receipt_root=receipts,
             )
 
         return pipeline
@@ -748,13 +748,15 @@ def test_e2a_capture_join_uses_dispatcher_worker_argv(private_root: Path, monkey
 
     monkeypatch.setattr(Dispatcher, "dispatch_next", counted_dispatch)
     projection = pipeline.reopen(private_root)
+    assert projection.publisher.current(CTX, view="evidence") is None
     published = deliver(projection, event, WF_VIEWS)
     assert published.swapped and projection.publisher.current(CTX, view="evidence") == published.generation
     assert len(list((private_root / "dispatch-receipts").glob("*/complete"))) == 1
     assert len(calls) == 1
-    replay = deliver(pipeline.reopen(private_root), event, WF_VIEWS)
+    restarted = RegisteredPipeline(worker_argv=HEX_WORKER)
+    replay = deliver(restarted.reopen(private_root), event, WF_VIEWS)
     assert not replay.swapped and replay.generation == published.generation
-    assert len(calls) == 1
+    assert len(calls) == 1 and not restarted.attempts
 
 
 def test_mfx32_ingest(private_root: Path) -> None:  # X31

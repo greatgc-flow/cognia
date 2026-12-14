@@ -235,9 +235,10 @@ class EvidenceWorkflow:
         self, ctx: AuthorityContext, source: RefV1, *, store: SQLiteCaptureStore,
         parser_fp: str, parse: Callable[[bytes], Sequence[tuple[int, int]]],
         render: Callable[[SpanBatch, Sequence[bytes]], tuple[Mapping[int, str], Mapping[str, bytes]]],
-        dispatcher: Dispatcher, receipt_root: Path, registration: tuple[HandlerSpec, int, tuple[str, ...]],
+        dispatcher: Dispatcher, receipt_root: Path,
     ) -> EvidenceReceipt:
-        """Join span outputs using the same evidence registration supplied to Dispatcher."""
+        """Use the dispatcher's evidence registration for task identity and receipt lookup."""
+        registration = dispatcher.registration("evidence")
         batch, raw = _parse_capture(ctx, source, store, parser_fp, parse)
         inputs = {i: raw[s.start_byte:s.end_byte] for i, s in enumerate(batch.primary)}
         hashes = [span.quote_hash for span in batch.primary]
