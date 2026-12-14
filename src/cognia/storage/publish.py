@@ -886,7 +886,9 @@ class Publisher:
                 raise NotFound("Publication unavailable")
             request = _canonical_request(event)
             generation = request.generation
-            if not _matches_event_lease(ctx, request, lease, "publish"):
+            # Reject malformed offsets before the lexical fingerprint sorts them.
+            if (not _matches_event_lease(ctx, request, lease, "publish")
+                    or any(type(offset) is not int for offset in evidence.unit_ids)):
                 results.append(PublishResult(generation))
                 continue
             # Poison belongs to this delivery. A genuine receipt can be redelivered

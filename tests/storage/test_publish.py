@@ -1136,6 +1136,74 @@ def test_imp3_process_revocation_after_stage(monkeypatch):
         assert retry.swapped
 
 
+@pytest.fixture
+def imp3_batch(monkeypatch):
+    leases = Mock()
+    leases.claim.side_effect = lambda task, deadline: Mock(task=task)
+    leases.guard.side_effect = lambda lease: nullcontext()
+    publisher = Lab(Path("."), leases).open()
+    staged = []
+    swaps = []
+
+    def swap(root, ctx, request, evidence, expected, lease, before_cas):
+        swaps.append((request.generation, lease))
+        return publish.PublishResult(request.generation, swapped=True)
+
+    monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
+    monkeypatch.setattr(publisher, "_initialize", lambda root: None)
+    monkeypatch.setattr(publisher, "current", lambda ctx: swaps[-1][0] if swaps else None)
+    monkeypatch.setattr(publisher, "_stage", lambda root, ctx, req, evidence, hook: staged.append(req.generation))
+    monkeypatch.setattr(publisher, "_publish", swap)
+    with closing(sqlite3.connect(":memory:")) as db:
+        migrate(db, MIGRATIONS)
+        monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
+        yield publisher, leases, staged, swaps, db
+
+
+def _mixed_offsets(evidence: publish.EvidenceReceipt) -> publish.EvidenceReceipt:
+    first, second = evidence.batch.primary
+    return replace(evidence, unit_ids={
+        first.start_byte: evidence.unit_ids[first.start_byte],
+        str(second.start_byte): evidence.unit_ids[second.start_byte],
+    })
+
+
+def test_imp3_malformed_offset_does_not_abort_publish_batch(imp3_batch) -> None:
+    publisher, leases, staged, swaps, db = imp3_batch
+    event, evidence = inputs(1)
+    successor, valid = inputs(2)
+    first_lease = _claim_publish(leases, event)
+    second_lease = _claim_publish(leases, successor)
+    results = publisher.process(CTX, [
+        (event, _mixed_offsets(evidence), first_lease),
+        (successor, valid, second_lease),
+    ])
+
+    generation = publish._event_key(successor)
+    assert [result.swapped for result in results] == [False, True]
+    assert [result.generation for result in results] == [publish._event_key(event), generation]
+    assert staged == [generation]
+    assert swaps == [(generation, second_lease)]
+    assert publisher.current(CTX) == generation
+    assert db.execute("SELECT count(*) FROM publication_quarantine").fetchone() == (0,)
+
+
+def test_imp3_corrected_delivery_can_publish(imp3_batch) -> None:
+    publisher, leases, staged, swaps, db = imp3_batch
+    event, evidence = inputs(1)
+    lease = _claim_publish(leases, event)
+    rejected, = publisher.process(CTX, [(event, _mixed_offsets(evidence), lease)])
+    assert not rejected.swapped
+    assert publisher.current(CTX) is None
+    assert db.execute("SELECT count(*) FROM publication_quarantine").fetchone() == (0,)
+
+    corrected, = publisher.process(CTX, [(event, evidence, lease)])
+    assert corrected.swapped
+    assert corrected.generation == rejected.generation == publish._event_key(event)
+    assert staged == [corrected.generation]
+    assert swaps == [(corrected.generation, lease)]
+
+
 def test_publish_poison(lab: Lab) -> None:
     publisher = lab.open()
     poison, invalid = inputs(1, poison=True)
