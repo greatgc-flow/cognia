@@ -322,50 +322,95 @@ IMP9_POINTS = ("lexical", "verified", "durable", "superseded")
 IMP9_SOURCES = {1: "S1", 2: "S2", 3: "S1"}
 
 
-def _run_imp9(
-    lab: Lab, point: str, prior: str, stop: Callable[[str, bool | None], None],
-) -> None:
+@dataclass
+class Imp9Observation:
+    ack: str = ""
+    alive_at_ack: bool | None = None
+    returncode: int | None = None
+
+
+def _run_imp9(lab: Lab, point: str, prior: str, stop: Callable[[str], None]) -> None:
     publisher = lab.open(sources=IMP9_SOURCES)
     event, evidence = inputs(3)
+    successor = publish._event_key(event)
+    steps: list[str] = []
+    stage = LexicalIndex.stage
+    inventory = publish._inventory
+    manifest = publish._manifest
+    carry = publisher._carry
+
+    def observe_stage(index, generation, *args, **kwargs):
+        result = stage(index, generation, *args, **kwargs)
+        # These units are still uncommitted and disappear on rollback or death.
+        if generation == successor and not index.verify(generation, evidence.batch, evidence.unit_ids):
+            steps.append("units")
+        return result
+
+    def observe_inventory(*args, **kwargs):
+        result = inventory(*args, **kwargs)
+        if result == publish.PublishResult(successor):
+            steps.append("inventory")
+        return result
+
+    def observe_manifest(root, staged, receipt):
+        result = manifest(root, staged, receipt)
+        if staged.generation == successor and result is not None:
+            steps.append("manifest")
+        return result
+
+    def observe_carry(*args, **kwargs):
+        result = carry(*args, **kwargs)
+        if isinstance(result, dict) and set(result) == {prior}:
+            steps.append("retained S2")
+        return result
+
+    def checkpoint(reached: str, swapped: bool | None = None) -> None:
+        steps.append(reached)
+        if reached == point:
+            stop(json.dumps([steps, swapped]))
+
     # Claim in the publishing worker so its own LeaseStore can enter the guard.
     lease = _claim_publish(lab.leases, event)
-    publisher.stage(
-        CTX, event, evidence,
-        after_lexical_stage=(lambda: stop("lexical", None)) if point == "lexical" else None,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(LexicalIndex, "stage", observe_stage)
+        publisher.stage(CTX, event, evidence, after_lexical_stage=lambda: checkpoint("lexical"))
     if point == "superseded":
         lab.leases = LeaseStore(lab.root / "leases.sqlite", lambda: NOW, lambda: 0.0, lambda _: False, lambda: 0.0)
         lab.leases.recover()
         replacement = _claim_publish(lab.leases, event)
-        assert replacement.fence > lease.fence
+        if replacement.fence > lease.fence:
+            steps.append("replaced")
     if point == "durable":
         # The publication transaction commits before the lease guard exits.
-        lab.before_guard_exit = lambda: stop("durable", None)
+        lab.before_guard_exit = lambda: checkpoint("durable")
     try:
-        result = publisher.publish(
-            CTX, event, evidence, expected=prior, lease=lease,
-            before_cas=(lambda: stop("verified", None)) if point == "verified" else None,
-        )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(publish, "_inventory", observe_inventory)
+            patch.setattr(publish, "_manifest", observe_manifest)
+            patch.setattr(publisher, "_carry", observe_carry)
+            result = publisher.publish(
+                CTX, event, evidence, expected=prior, lease=lease,
+                before_cas=lambda: checkpoint("verified"),
+            )
     finally:
         lab.before_guard_exit = None
     if point == "superseded":
-        stop("superseded", result.swapped)
+        checkpoint("superseded", result.swapped)
     raise AssertionError(f"Publication returned without interruption at {point}")
 
 
-def _interrupt_imp9(lab: Lab, point: str, prior: str) -> tuple[str, bool | None]:
-    def stop(reached: str, swapped: bool | None) -> None:
-        raise Interrupted(reached, swapped)
+def _interrupt_imp9(lab: Lab, point: str, prior: str, observation: Imp9Observation) -> None:
+    def stop(ack: str) -> None:
+        observation.ack = ack
+        raise Interrupted(ack)
 
-    with pytest.raises(Interrupted) as caught:
+    with pytest.raises(Interrupted):
         _run_imp9(lab, point, prior, stop)
-    reached, swapped = caught.value.args
-    return reached, swapped
 
 
 def _assert_imp9_recovery(
-    lab: Lab, point: str, interrupt_at: Callable[[Lab, str, str], tuple[str, bool | None]],
-    request: pytest.FixtureRequest,
+    lab: Lab, point: str, interrupt_at: Callable[[Lab, str, str, Imp9Observation], None],
+    request: pytest.FixtureRequest, *, live: bool = False,
 ) -> None:
     publisher = lab.open(sources=IMP9_SOURCES)
     first = seed_prior(publisher, lab)
@@ -374,6 +419,7 @@ def _assert_imp9_recovery(
     assert publisher.publish(CTX, second, files, expected=first, lease=_claim_publish(lab.leases, second)).swapped
     event, evidence = inputs(3)
     successor = publish._event_key(event)
+    roots = RegisteredRoots({(CTX.namespace, ROOT_ID): lab.root})
 
     def observe():
         with closing(sqlite3.connect((lab.root / "publication.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
@@ -394,8 +440,10 @@ def _assert_imp9_recovery(
                 assert inventory[key]["files"] == {
                     name: [expected.hashes[name], len(body)] for name, body in expected.files.items()
                 }
-                if key == active:
-                    for name, body in expected.files.items():
+                for name, body in expected.files.items():
+                    stored = roots.read(CTX, ROOT_ID, f"projections/{key}/{name}", len(body) + 1)
+                    assert (sha256(stored).hexdigest(), len(stored)) == (expected.hashes[name], len(body))
+                    if key == active:
                         assert reader.read_pinned(CTX, token, name) == body
             for query in ("revision", "second"):
                 hits = reader.lookup_pinned(CTX, token, query)
@@ -403,10 +451,33 @@ def _assert_imp9_recovery(
 
     baseline = observe()
     check_inventory(prior, {first: 1, prior: 2})
-    reached, swapped = interrupt_at(lab, point, prior)
-    interrupted = observe()
-    request.node.add_report_section("call", "MFX38 before retry", repr((reached, swapped, interrupted)))
-    assert (reached, swapped) == (point, False if point == "superseded" else None)
+    observation = Imp9Observation()
+    try:
+        interrupt_at(lab, point, prior, observation)
+    finally:
+        request.node.add_report_section("call", "MFX38 worker", repr(observation))
+        interrupted = observe()
+        request.node.add_report_section("call", "MFX38 before retry", repr(interrupted))
+        directory = lab.root / "projections" / successor
+        staged = {name: (directory / name).is_file() for name in (publish._LEXICAL, *evidence.files)}
+        request.node.add_report_section("call", "MFX38 staging", repr(staged))
+
+    if live:
+        assert observation.alive_at_ack is True
+        assert observation.returncode is not None and observation.returncode != 0
+    steps, swapped = json.loads(observation.ack)
+    expected_steps = ["units", "lexical"]
+    if point == "superseded":
+        expected_steps.append("replaced")
+    if point != "lexical":
+        expected_steps.extend(["inventory", "manifest", "retained S2", "verified"])
+    if point in ("durable", "superseded"):
+        expected_steps.append(point)
+    assert steps == expected_steps
+    assert swapped is (False if point == "superseded" else None)
+    assert staged[publish._LEXICAL]
+    for name in evidence.files:
+        assert staged[name] == (point != "lexical")
 
     def check_successor(state) -> None:
         pointers, rows = state
