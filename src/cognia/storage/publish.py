@@ -282,7 +282,13 @@ def _connect(
         for suffix in ("", "-wal", "-shm", "-journal"):
             candidate = path.with_name(path.name + suffix)
             if _managed_exists(candidate):
-                _qualify(candidate, directory=False)
+                try:
+                    _qualify(candidate, directory=False)
+                except NotFound as exc:
+                    # SQLite can remove a sidecar between lstat and the privacy check.
+                    if (not suffix or not isinstance(exc.__cause__, FileNotFoundError)
+                            or _managed_exists(candidate)):
+                        raise
         if os.name == "nt":
             stack.enter_context(_windows_handle(path, create=create))
         target = path.as_uri() + ("?mode=rwc" if create else "?mode=rw")

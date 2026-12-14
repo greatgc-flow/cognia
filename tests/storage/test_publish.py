@@ -152,6 +152,36 @@ def seed_prior(publisher, lab: Lab) -> str:
     return staged.generation
 
 
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm", ""])
+@pytest.mark.parametrize("vanishes", [True, False])
+def test_imp17_stage_tolerates_only_vanished_sqlite_sidecars(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, suffix: str, vanishes: bool,
+) -> None:
+    candidate = lab.root / ("publication.sqlite" + suffix)
+    candidate.touch(exist_ok=False)
+    private = publish._private
+    checked = False
+
+    def check(path: Path, *, directory: bool, ancestor: bool = False) -> bool:
+        nonlocal checked
+        if path == candidate:
+            checked = True
+            if vanishes:
+                path.unlink()
+                raise FileNotFoundError
+            return False
+        return private(path, directory=directory, ancestor=ancestor)
+
+    monkeypatch.setattr(publish, "_private", check)
+    publisher = lab.open()
+    if suffix and vanishes:
+        assert publisher.stage(CTX, *inputs(1)).lexical_path.is_file()
+    else:
+        with pytest.raises(NotFound):
+            publisher.stage(CTX, *inputs(1))
+    assert checked
+
+
 def test_mfx23_repair(lab: Lab) -> None:  # X18
     publisher = lab.open()
     event, evidence = inputs(1)
