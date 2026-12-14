@@ -172,6 +172,22 @@ def test_imp8_mfx23_pinned_legacy_digest_matching_wrong_body_requires_rebuild(la
             reader.lookup_pinned(CTX, token, "wrong")
 
 
+@pytest.mark.parametrize("legacy", [True, False], ids=["clean-legacy", "verified"])
+def test_imp8_mfx23_pinned_projection_requires_verification_record(lab: Lab, legacy: bool) -> None:
+    if legacy:
+        reader, a, _ = _legacy_parent(lab, wrong_body=False)
+    else:
+        reader = lab.open(sources={1: "A"})
+        a = _commit(lab, reader, 1, "A")
+    with reader.pin(CTX, a.generation) as token:
+        if legacy:
+            with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
+                reader.read_pinned(CTX, token, "wiki.md")
+        else:
+            _, evidence = inputs(1, source_id="A")
+            assert reader.read_pinned(CTX, token, "wiki.md") == evidence.files["wiki.md"]
+
+
 def test_imp8_at27_pinned_replacement_and_source_revocation(lab: Lab, monkeypatch) -> None:
     sources = {1: "A", 2: "B", 3: "B", 4: "C"}
     denied = set()

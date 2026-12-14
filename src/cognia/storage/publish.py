@@ -412,8 +412,8 @@ def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -
 
 
 def _verified_and_intact(staged: StagedGeneration, artifact: Artifact) -> bool:
-    # Even a clean pre-IMP-5 artifact requires explicit re-ingestion before carry or lookup.
-    if artifact.get("verified_lexical_hash") != artifact["lexical_hash"]:
+    # Even a clean pre-IMP-5 artifact requires explicit re-ingestion before carry or serving.
+    if not artifact.get("lexical_hash") or artifact.get("verified_lexical_hash") != artifact["lexical_hash"]:
         raise RuntimeError("rebuild required: re-ingest from source")
     hashes = {name: digest for name, (digest, _) in artifact["files"].items()}
     if hashes.keys() != _VIEWS:
@@ -838,6 +838,8 @@ class Publisher:
         verified = artifacts[pin.generation]
         refs = (verified["source"],)
         if not self._allowed(ctx, refs):
+            return None
+        if not _verified_and_intact(self._staged(root, pin.generation), verified):
             return None
         digest, size = verified["files"][name]
         roots = RegisteredRoots({(ctx.namespace, self._root_id): root})

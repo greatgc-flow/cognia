@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from unittest.mock import Mock
@@ -707,26 +708,46 @@ def test_imp3_gap_completion_keeps_newer_pointer(monkeypatch, mismatch) -> None:
         assert publisher.canonical_watermark(CTX) == (0 if mismatch else 2)
 
 
-def test_imp3_pin_selects_evidence_pointer(monkeypatch) -> None:
+@pytest.mark.parametrize("legacy", [False, True], ids=["verified", "legacy"])
+def test_imp3_pin_selects_evidence_pointer(monkeypatch, legacy) -> None:
     publisher = Lab(Path("."), Mock()).open()
-    monkeypatch.setattr(publisher, "current", lambda ctx, *, view="canonical": view)
+    generation = sha256(b"evidence").hexdigest()
+    monkeypatch.setattr(publisher, "current", lambda ctx, *, view="canonical": generation if view == "evidence" else None)
     with pytest.raises(NotFound):
-        with publisher.pin(CTX, "evidence"):
+        with publisher.pin(CTX, generation):
             pytest.fail("Canonical pin accepted evidence")
     _, evidence = inputs(1)
     body = evidence.files["wiki.md"]
-    manifest = json.dumps({"source": evidence.batch.source, "files": {
-        "wiki.md": [sha256(body).hexdigest(), len(body)],
-    }})
+    files = {**evidence.files, publish._LEXICAL: b"synthetic lexical index"}
+    staged = publish.StagedGeneration(generation, Path(publish._LEXICAL))
+    monkeypatch.setattr(publisher, "_staged", lambda root, key: staged)
+    monkeypatch.setattr(publish, "_file", lambda path, *, writable: BytesIO(files[path.name]))
+    if legacy:
+        manifest = json.dumps({"source": evidence.batch.source, "files": {
+            "wiki.md": [sha256(body).hexdigest(), len(body)],
+        }})
+    else:
+        digest = sha256(files[publish._LEXICAL]).hexdigest()
+        manifest = json.dumps({"source": evidence.batch.source, "lexical_hash": digest,
+                               "verified_lexical_hash": digest, "files": {
+                                   name: [value, len(evidence.files[name])] for name, value in evidence.hashes.items()
+                               }})
     with closing(sqlite3.connect(":memory:")) as db:
         migrate(db, MIGRATIONS)
-        db.execute("INSERT INTO evidence_generation VALUES (?, 'evidence', 1, 7, 1, 1, ?)", (CTX.namespace, manifest))
+        db.execute("INSERT INTO evidence_generation VALUES (?, ?, 1, 7, 1, 1, ?)", (CTX.namespace, generation, manifest))
         monkeypatch.setattr(publisher, "_root", lambda ctx: Path("."))
         monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
         reader = Mock()
         reader.read.return_value = body
         monkeypatch.setattr(publish, "RegisteredRoots", lambda roots: reader)
-        with publisher.pin(CTX, "evidence", view="evidence") as token:
+        with publisher.pin(CTX, generation, view="evidence") as token:
+            if legacy:
+                with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
+                    publisher.read_pinned(CTX, token, "wiki.md")
+                with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
+                    publisher.lookup_pinned(CTX, token, "revision")
+                reader.read.assert_not_called()
+                return
             assert publisher.read_pinned(CTX, token, "wiki.md") == body
             reader.read.return_value = b"changed"
             assert publisher.read_pinned(CTX, token, "wiki.md") is None
