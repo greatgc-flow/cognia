@@ -83,7 +83,7 @@ LEAD DECISION (PROVISIONAL, 2026-12-13): compare job state CANCELLED maps to HTT
 Owner approved the lead's recommended options as implemented (session prompt 2026-12-14). These replace the PROVISIONAL markers they name.
 - Evidence watermark (IMP-3, dev 1bf46b3): contiguous watermark; a late lower revision records its generation without a pointer swap (`swapped=False`); migration 6 backfills historical commits so the watermark cannot stall after upgrade.
 - M2 storage identity (design A) and supported filesystem: Windows/NTFS. POSIX is out of scope until a separate owner decision (O-F).
-- D6 `cognia kb init`: stub-local receipt validated against the frozen generic A1 envelope (LEAD DECISION 2026-12-13 above is now ratified).
+- D6 `cognia kb init` (owner clarified 2026-12-14): configured init returns the stub-local receipt validated against the frozen generic A1 envelope; unconfigured init must not claim success: generic FAILED/UNAVAILABLE envelope, nonzero exit, request id preserved (IMP-11). No contract change.
 - A4 publication intent and A5 deny-ledger ordering (fail closed while an intersecting partition has an unapplied revocation): as merged in IMP-3/IMP-17.
 - Sole startup owner: IMP-7 namespace authority binding (dev 858e705).
 - Owner guidance 2026-12-14: reviews block only on realistic failure paths within the threat model; extreme races, crash windows and hostile local writers are follow-ups.
