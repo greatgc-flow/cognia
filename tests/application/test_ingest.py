@@ -87,7 +87,9 @@ def capture_identical_paths(root: Path) -> tuple[StoredResult, StoredResult]:
 
 def test_mfx01_paths(private_root: Path) -> None:  # AT01
     root = private_root
-    capture_identical_paths(root)
+    first, second = capture_identical_paths(root)
+    assert first.result["status"] == second.result["status"] == "OK"
+    assert capture_rows(root, "SELECT COUNT(*) FROM outbox WHERE event_type='SOURCE_CAPTURED'") == [(2,)]
     assert capture_rows(root, "SELECT COUNT(*) FROM raw_object") == [(1,)]
 
 
@@ -390,6 +392,9 @@ def test_mfx15_capture(private_root: Path) -> None:  # X21
     assert (conflict.result["status"], [(digest, json.loads(result)) for digest, result in stored]) == (
         "CONFLICT", [(original.request_digest, original.result)],
     )
+    path.write_bytes(RAW)
+    assert capture(root, path.name, "same-key") == original
+    assert capture_rows(root, "SELECT (SELECT COUNT(*) FROM capture_receipt), COUNT(*) FROM outbox") == [(1, 1)]
 
 
 @dataclass
@@ -437,7 +442,10 @@ class Projection:
 
 @pytest.fixture
 def projection(publication_root: Path) -> Projection:
-    root = mark_registered(publication_root)
+    return open_projection(mark_registered(publication_root), trusted_capture)
+
+
+def open_projection(root: Path, pipeline) -> Projection:
     clock = Clock()
     visibility = Visibility()
     leases = LeaseStore(root / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.0)
@@ -452,7 +460,7 @@ def projection(publication_root: Path) -> Projection:
         registered_roots=roots(root), root_id=ROOT_ID, lease_guard=leases, current_epoch=lambda: visibility.epoch,
         visible_refs=visibility.visible, visibility_guard=visibility.guard, now=clock.utc,
         canonical_authority=resolve,
-        capture_pipelines={PARSER: trusted_capture},
+        capture_pipelines={PARSER: pipeline},
     )
     return Projection(root, clock, leases, publisher)
 
@@ -512,7 +520,7 @@ def prepare(projection: Projection):
     return batch, views, event, store
 
 
-def test_mfx02_trace(projection: Projection) -> None:  # AT02, AT26
+def test_mfx02_canonical_component_trace(projection: Projection) -> None:  # AT02, AT26
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
     lease = projection.claim_publish(event)
@@ -530,7 +538,7 @@ def test_mfx02_trace(projection: Projection) -> None:  # AT02, AT26
     assert traced == {"hangul": [b"\xea\xb0\x80"], "ascii": [b"A"], "line-ending": [b"\r\n"]}
 
 
-def test_mfx13_capture(projection: Projection) -> None:  # AT11, X02
+def test_mfx13_canonical_component_fence(projection: Projection) -> None:  # AT11, X02
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
     stale = projection.claim_publish(event)
@@ -549,7 +557,7 @@ def test_mfx13_capture(projection: Projection) -> None:  # AT11, X02
     )
 
 
-def test_mfx23_ingest(projection: Projection, monkeypatch: pytest.MonkeyPatch) -> None:  # X18
+def test_mfx23_canonical_component_repair(projection: Projection, monkeypatch: pytest.MonkeyPatch) -> None:  # X18
     publish_evidence = ingest.publish_captured_evidence
     batch, views, event, store = prepare(projection)
     publisher = projection.publisher
@@ -584,6 +592,220 @@ def test_mfx23_ingest(projection: Projection, monkeypatch: pytest.MonkeyPatch) -
 
 
 HANDLERS = {"evidence": HandlerSpec("bytes", "bytes")}
+
+
+def captured_event(root: Path) -> tuple[int, CaptureEvent]:
+    path = root / "source.txt"
+    path.write_bytes(RAW)
+    data = capture(root, path.name, "wf01").result["data"]
+    path.write_bytes(b"changed after capture")
+    [(event_id, job_id, source_id, revision)] = capture_rows(
+        root, "SELECT event_id, job_id, source_id, source_revision FROM outbox WHERE event_type='SOURCE_CAPTURED'",
+    )
+    source = RefV1(namespace=CTX.namespace, kind="source_version", id=source_id, revision=revision)
+    assert (job_id, source) == (data["job_id"], data["source_ref"])
+    return event_id, CaptureEvent(job_id, source)
+
+
+def deliver(projection: Projection, event: CaptureEvent, views: dict[str, bytes]):
+    return ingest.EvidenceWorkflow(projection.leases, DEADLINE).publish_capture(
+        CTX, event, store=SQLiteCaptureStore(projection.root / "capture.sqlite"),
+        publisher=projection.publisher, parser_fp=PARSER, unit_ids=UNIT_IDS, views=views,
+        parse=Mock(side_effect=AssertionError("Caller parser must never run")),
+    )
+
+
+def assert_pinned_trace(root: Path, event: CaptureEvent, generation: str, views: dict[str, bytes]) -> None:
+    publisher = open_projection(root, trusted_capture).publisher
+    assert publisher.current(CTX, view="evidence") == generation
+    store = SQLiteCaptureStore(root / "capture.sqlite")
+    captured = store.get(CTX, store.resolve_source(CTX, event.source_ref).raw_ref, None)
+    assert captured == RAW
+    batch, _, _ = projection_vectors(event.source_ref)
+    with publisher.pin(CTX, generation, view="evidence") as token:
+        for name, body in views.items():
+            assert publisher.read_pinned(CTX, token, name) == body
+        for span in batch.primary:
+            unit = UNIT_IDS[span.start_byte]
+            [(key, hit)] = publisher.lookup_pinned(CTX, token, unit)
+            assert (key, hit.unit_id, hit.anchor) == (generation, unit, span.anchor)
+            assert resolve_anchor(hit.anchor, captured, PARSER) == RAW[span.start_byte:span.end_byte]
+    assert publisher.lookup_pinned(CTX, token, "ascii") == []
+
+
+def test_mfx02_trace(projection: Projection) -> None:  # AT02, AT26
+    _, event = captured_event(projection.root)
+    _, views, _ = projection_vectors(event.source_ref)
+    result = deliver(projection, event, views)
+    assert result.swapped
+    assert_pinned_trace(projection.root, event, result.generation, views)
+
+
+def test_mfx13_capture(projection: Projection, monkeypatch: pytest.MonkeyPatch) -> None:  # AT11, X02
+    event_id, event = captured_event(projection.root)
+    _, views, _ = projection_vectors(event.source_ref)
+    claim = projection.leases.claim
+    leases: list[Lease] = []
+
+    def expire_first_claim(task, deadline):
+        lease = claim(task, deadline)
+        leases.append(lease)
+        if len(leases) == 1:
+            projection.clock.elapsed = (lease.expires_utc - NOW).total_seconds() + 1
+            projection.leases.recover()
+        return lease
+
+    monkeypatch.setattr(projection.leases, "claim", expire_first_claim)
+    stale = deliver(projection, event, views)
+    assert not stale.swapped and projection.publisher.current(CTX, view="evidence") is None
+    successor = deliver(projection, event, views)
+    first, second = leases
+    assert first.task == second.task == execution_task_id(
+        CTX.namespace, "publish", event.job_id, revision=event_id, input_digest=successor.generation,
+    )
+    assert first.fence < second.fence and stale.generation == successor.generation
+    assert successor.swapped and projection.publisher.current(CTX, view="evidence") == successor.generation
+    assert not deliver(projection, event, views).swapped
+
+
+WF_VIEWS = {"wiki.md": b"# Evidence\n" + RAW, "dense.bin": b"eab080|41|0d0a"}
+HEX_WORKER = (INTERPRETER, "-c", "import sys; print(sys.stdin.buffer.read().hex(), end='')")
+
+
+@dataclass
+class RegisteredPipeline:
+    fail_ascii_once: bool = False
+    worker_argv: tuple[str, ...] = ()
+    parsed: list[bytes] = field(default_factory=list)
+    attempts: list[bytes] = field(default_factory=list)
+    rendered: list[SpanBatch] = field(default_factory=list)
+    model: Mock = field(default_factory=lambda: Mock(side_effect=AssertionError("Unexpected model call")))
+
+    def parse(self, raw):
+        self.parsed.append(raw)
+        return RANGES
+
+    def run_batch(self, handler, payload):
+        if handler != "evidence":
+            return self.model(payload)
+        self.attempts.append(payload)
+        if self.fail_ascii_once and payload == b"A" and self.attempts.count(payload) == 1:
+            raise OSError("synthetic batch failure")
+        return payload.hex().encode("ascii")
+
+    def render(self, batch, pieces):
+        self.rendered.append(batch)
+        raw = b"".join(bytes.fromhex(piece.decode("ascii")) for piece in pieces)
+        return UNIT_IDS, {"wiki.md": b"# Evidence\n" + raw, "dense.bin": b"|".join(pieces)}
+
+    def callback(self, root: Path, leases: LeaseStore):
+        receipts = root / "dispatch-receipts"
+        workflow = ingest.EvidenceWorkflow(leases, DEADLINE)
+        dispatcher = Dispatcher(leases, LabProbe(), receipts, {
+            "evidence": (HandlerSpec("bytes", "bytes"), 1, self.worker_argv),
+            "model": (HandlerSpec("bytes", "bytes"), 1, ()),
+        }, run_batch=self.run_batch)
+
+        def pipeline(ctx, source, store):
+            return workflow.prepare_capture(
+                ctx, source, store=store, parser_fp=PARSER, parse=self.parse, render=self.render,
+                dispatcher=dispatcher, receipt_root=receipts,
+            )
+
+        return pipeline
+
+    def reopen(self, root: Path) -> Projection:
+        def pipeline(ctx, source, store):
+            return callback(ctx, source, store)
+
+        projection = open_projection(root, pipeline)
+        callback = self.callback(root, projection.leases)
+        return projection
+
+
+def test_e2a_worker_registration_separates_durable_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source: RefV1 = {"namespace": CTX.namespace, "kind": "source_version", "id": "source", "revision": 1}
+    batch, _, _ = projection_vectors(source)
+    monkeypatch.setattr(ingest, "_parse_capture", lambda *args: (batch, RAW))
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    for argv in (HEX_WORKER, ()):
+        pipeline = RegisteredPipeline(worker_argv=argv)
+        callback = pipeline.callback(tmp_path, leases)
+        callback(CTX, source, Mock(spec=SQLiteCaptureStore))
+        assert pipeline.attempts == [RAW[:3], b"A", b"\r\n"]
+    assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == 2
+
+
+def test_e2a_capture_join_uses_dispatcher_worker_argv(private_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, event = captured_event(private_root)
+    pipeline = RegisteredPipeline(worker_argv=HEX_WORKER)
+    dispatch = Dispatcher.dispatch_next
+    calls = []
+
+    def counted_dispatch(dispatcher):
+        calls.append(dispatcher)
+        return dispatch(dispatcher)
+
+    monkeypatch.setattr(Dispatcher, "dispatch_next", counted_dispatch)
+    projection = pipeline.reopen(private_root)
+    assert projection.publisher.current(CTX, view="evidence") is None
+    published = deliver(projection, event, WF_VIEWS)
+    assert published.swapped and projection.publisher.current(CTX, view="evidence") == published.generation
+    assert len(list((private_root / "dispatch-receipts").glob("*/complete"))) == 1
+    assert len(calls) == 1
+    restarted = RegisteredPipeline(worker_argv=HEX_WORKER)
+    replay = deliver(restarted.reopen(private_root), event, WF_VIEWS)
+    assert not replay.swapped and replay.generation == published.generation
+    assert len(calls) == 1 and not restarted.attempts
+
+
+def test_mfx32_ingest(private_root: Path) -> None:  # X31
+    _, event = captured_event(private_root)
+    pipeline = RegisteredPipeline(fail_ascii_once=True)
+    projection = pipeline.reopen(private_root)
+    receipts = private_root / "dispatch-receipts"
+    with pytest.raises(BlockingIOError):
+        deliver(projection, event, WF_VIEWS)
+    assert pipeline.attempts == [RAW[:3], b"A", b"\r\n"]
+    assert len(list(receipts.glob("*/*.batch"))) == 2
+    assert not list(receipts.glob("*/complete")) and not pipeline.rendered
+    assert projection.publisher.current(CTX, view="evidence") is None
+    projection.clock.elapsed += 2
+    result = deliver(projection, event, WF_VIEWS)
+    assert pipeline.attempts == [RAW[:3], b"A", b"\r\n", b"A"]
+    assert len(list(receipts.glob("*/*.batch"))) == 3
+    assert len(list(receipts.glob("*/complete"))) == len(pipeline.rendered) == 1
+    assert result.swapped and projection.publisher.current(CTX, view="evidence") == result.generation
+    pipeline.model.assert_not_called()
+
+
+def test_mfx23_ingest(private_root: Path) -> None:  # X18
+    event_id, event = captured_event(private_root)
+    pipeline = RegisteredPipeline()
+    projection = pipeline.reopen(private_root)
+    with pytest.raises(NotFound):
+        deliver(projection, CaptureEvent("unrecorded", event.source_ref), WF_VIEWS)
+    assert not pipeline.parsed and not pipeline.attempts
+    published = deliver(projection, event, WF_VIEWS)
+    assert published.swapped and published.lexical_schema_valid
+    assert not (published.missing or published.orphans or published.corrupt)
+    expected, _, _ = projection_vectors(event.source_ref)
+    assert pipeline.parsed == [RAW] and pipeline.rendered == [expected]
+    assert pipeline.attempts == [RAW[:3], b"A", b"\r\n"]
+    reopened = pipeline.reopen(private_root)
+    replay = deliver(reopened, event, WF_VIEWS)
+    assert not replay.swapped and replay.generation == published.generation
+    assert pipeline.attempts == [RAW[:3], b"A", b"\r\n"]
+    pipeline.model.assert_not_called()
+    assert reopened.publisher.current(CTX) is None and reopened.publisher.canonical_watermark(CTX) == 0
+    assert capture_rows(private_root, "SELECT name FROM sqlite_schema WHERE name IN ('approval','canonical_revision')") == []
+    uri = (private_root / "publication.sqlite").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        assert db.execute("SELECT generation, event_id FROM evidence_generation").fetchall() == [
+            (published.generation, event_id),
+        ]
+        assert db.execute("SELECT generation FROM evidence_pointer").fetchall() == [(published.generation,)]
+    assert_pinned_trace(private_root, event, published.generation, WF_VIEWS)
 
 
 def commit_projection(projection: Projection, *, invalid_source=False):
@@ -934,11 +1156,15 @@ class LabProbe:
     ((TaskSpec("a", "evidence", (), 0), TaskSpec("b", "evidence", ("a",), 1)),
      {"a": {}, "b": {0: b"b0", 1: b"surplus"}}, "INVALID_JOIN"),
 ], ids=["cycle", "duplicate-parent", "surplus-batch"])
-def test_mfx31_ingest(tasks, batches, reason) -> None:  # AT39, X28
+def test_mfx31_ingest(tmp_path: Path, tasks, batches, reason) -> None:  # AT39, X28
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    dispatcher = Dispatcher(leases, LabProbe(), tmp_path / "receipts",
+                            {"evidence": (HANDLERS["evidence"], 1, ())}, run_batch=lambda _, data: data)
     enqueued = []
 
     def enqueue(task, definitions):
         enqueued.append((task, definitions))
+        dispatcher.enqueue(task, 1, definitions, ResourceRequest(), DEADLINE)
 
     rejected = None
     try:
@@ -948,9 +1174,10 @@ def test_mfx31_ingest(tasks, batches, reason) -> None:  # AT39, X28
         rejected = str(error)
 
     assert (rejected, len(enqueued)) == (reason, 0)
+    assert dispatcher.dispatch_next() is None
 
 
-def test_mfx32_ingest(projection: Projection) -> None:  # X31
+def test_mfx32_canonical_component_join(projection: Projection) -> None:  # X31
     enqueue_workflow = ingest.enqueue_workflow
     batch, views, event, store = prepare(projection)
     raw_ref = store.resolve_source(CTX, batch.source).raw_ref
