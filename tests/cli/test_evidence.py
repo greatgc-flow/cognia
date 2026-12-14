@@ -266,6 +266,28 @@ def _result_errors(contracts, operation, result):
     return errors
 
 
+@pytest.mark.parametrize("existing", [False, True], ids=["missing", "populated"])
+def test_mfx33_unconfigured_init_cannot_claim_success(cli, contracts, tmp_path, capsys, existing):
+    root = tmp_path / "workspace"
+    marker = root / "fixture.txt"
+    if existing:
+        root.mkdir()
+        marker.write_bytes(b"original")
+
+    code = cli.main(_kb_args(root, ROUTES["init"]))
+    result = json.loads(capsys.readouterr().out)
+    contents = {
+        path: path.read_bytes() if path.is_file() else None
+        for path in tmp_path.rglob("*")
+    }
+    assert (
+        code != 0, result["status"], result["data"], (result["error"] or {}).get("code"),
+        _result_errors(contracts, "init", result), contents,
+    ) == (
+        True, "FAILED", None, "UNAVAILABLE", [], {root: None, marker: b"original"} if existing else {},
+    )
+
+
 def test_cli_init_preserves_request_id(cli, monkeypatch, tmp_path, capsys):
     from cognia.cli import evidence
 
@@ -274,7 +296,8 @@ def test_cli_init_preserves_request_id(cli, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(evidence, "uuid4", lambda: SimpleNamespace(hex=next(ids)))
     code = cli.main(_kb_args(tmp_path, ROUTES["init"]))
     output = capsys.readouterr()
-    assert (code, json.loads(output.out)["request_id"]) == (0, request_id)
+    # Owner D6 2026-12-14: unconfigured init fails (nonzero) but keeps the request id.
+    assert (code != 0, json.loads(output.out)["request_id"]) == (True, request_id)
 
 
 def test_cli_unconfigured_facade_is_unavailable(cli, contracts, tmp_path, capsys):

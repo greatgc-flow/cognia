@@ -101,7 +101,9 @@ def _failure(request_id: str, code: str, message: str, *, retryable: bool = Fals
 
 class _UnconfiguredFacade:
     def init(self, request_id: str) -> dict:
-        return _result(request_id, "OK", {"initialized": True}, None)
+        return _failure(
+            request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
+        )
 
     def dispatch(self, operation: str, request: dict) -> dict:
         return _failure(
