@@ -353,6 +353,7 @@ def _check_db_inventory(sources):
     # Each direct connection must have a reviewed purpose, even for dynamic paths.
     producers = {
         "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},
+        "storage.publish._qualified_path": {"capture.sqlite"},
         "storage.namespace._upgrade": {"capture.sqlite"},
         "storage.capture.SQLiteCaptureStore._standalone": {"capture.sqlite"},
         "runtime.jobs.SQLiteJobStore._conn": {"SQLiteJobStore"},
