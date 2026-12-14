@@ -91,6 +91,16 @@ def _digest(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
+def _snapshot_manifest(
+    conn: sqlite3.Connection, namespace: str, generation: str, *, evidence_view: bool,
+) -> tuple[str, str] | None:
+    table = "evidence_generation" if evidence_view else "publication_generation"
+    return conn.execute(
+        f"SELECT generation, manifest FROM {table} WHERE namespace = ? AND generation = ?",
+        (namespace, generation),
+    ).fetchone()
+
+
 def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
@@ -803,8 +813,16 @@ class Publisher:
             return None
         root = self._root(ctx)
         with _connect(root / _STATE, create=False) as conn:
-            artifacts = snapshot(conn, ctx.namespace, pin.generation, evidence_view=pin.view == "evidence")
-        return None if artifacts is None else (root, pin, artifacts)
+            resolved = _snapshot_manifest(conn, ctx.namespace, pin.generation, evidence_view=pin.view == "evidence")
+        if resolved is None:
+            return None
+        generation, manifest = resolved
+        if generation != pin.generation:
+            return None
+        current = json.loads(manifest)
+        artifacts: dict[str, Artifact] = current.pop("carried", {})
+        artifacts[generation] = current
+        return root, pin, artifacts
 
     def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
         pinned = self._pinned(ctx, token)
@@ -822,7 +840,8 @@ class Publisher:
             if not _verified_and_intact(staged, artifact):
                 return []
             with _connect(staged.lexical_path, root=root, create=False) as db:
-                hits.extend((key, hit) for hit in LexicalIndex(db).lookup(key, query) if hit.anchor["source"] == ref)
+                index = LexicalIndex(db, initialize_schema=False)
+                hits.extend((key, hit) for hit in index.lookup(key, query) if hit.anchor["source"] == ref)
         with self._visibility_guard():
             if self._pins.get(token) != pin or self._now() >= pin.expires:
                 return []

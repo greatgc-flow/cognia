@@ -59,8 +59,10 @@ def _match_expression(query: str) -> str | None:
 class LexicalIndex:
     """Maintain lexical units for one namespace on a caller-owned connection."""
 
-    def __init__(self, db: sqlite3.Connection) -> None:
+    def __init__(self, db: sqlite3.Connection, *, initialize_schema: bool = True) -> None:
         self._db = db
+        if not initialize_schema:
+            return
         db.execute("""
             CREATE TABLE IF NOT EXISTS lexical_units (
                 row_id INTEGER PRIMARY KEY,
