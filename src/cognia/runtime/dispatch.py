@@ -313,6 +313,9 @@ class Dispatcher:
             if active is not None:
                 active.cancelled.set()
 
+    def _receipt_dir(self, task_id: str) -> Path:
+        return self._completion_path(task_id).parent
+
     def _completion_path(self, task_id: str) -> Path:
         return self._receipts / _digest(task_id.encode()) / "complete"
 
