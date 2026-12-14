@@ -73,9 +73,12 @@ class Lab:
             if self.before_guard_exit is not None:
                 self.before_guard_exit()
 
-    def open(self, *, trusted=True, source_id="S1", pending=False):
+    def open(self, *, trusted=True, source_id="S1", pending=False, sources=None):
         def resolve(ctx, revision):
-            event, _ = inputs(revision, source_id=source_id, pending=pending)
+            if sources is not None and revision not in sources:
+                raise NotFound("Unknown synthetic revision")
+            owner = source_id if sources is None else sources[revision]
+            event, _ = inputs(revision, source_id=owner, pending=pending)
             return publish.CanonicalPublication(event, event.receipt.result["data"]["publication"])
 
         return publish.Publisher(
@@ -250,6 +253,52 @@ def test_mfx23_repair(lab: Lab) -> None:  # X18
     assert (before.missing, before.swapped, pointer, after.missing, after.swapped, unrelated_gaps) == (
         {"second"}, False, None, set(), True, {"first"},
     )
+
+
+@pytest.mark.parametrize("fault", ["body", "compact", "anchor", "missing", "duplicate", "orphan"])
+def test_imp8_mfx23_verifies_trusted_content_before_cas(lab: Lab, monkeypatch, fault: str) -> None:
+    publisher = lab.open(sources={1: "A", 2: "B"})
+    first, prior = inputs(1, source_id="A")
+    parent = publisher.stage(CTX, first, prior)
+    assert publisher.publish(CTX, first, prior, expected=None, lease=_claim_publish(lab.leases, first)).swapped
+    event, evidence = inputs(2, source_id="B")
+    staged = publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        row, = db.execute("SELECT row_id FROM lexical_units WHERE unit_id='first'").fetchone()
+        if fault == "duplicate":
+            # Simulate an imported index that lost its uniqueness constraint.
+            db.execute("ALTER TABLE lexical_units RENAME TO original_units")
+            db.execute("CREATE TABLE lexical_units AS SELECT * FROM original_units")
+            db.execute("INSERT INTO lexical_units SELECT * FROM original_units WHERE row_id=?", (row,))
+        elif fault == "orphan":
+            db.execute("INSERT INTO lexical_fts(rowid, body, compact) VALUES(99, 'extra', 'extra')")
+        elif fault == "missing":
+            db.execute("DELETE FROM lexical_fts WHERE rowid=?", (row,))
+        elif fault == "anchor":
+            db.execute("UPDATE lexical_units SET anchor='{}' WHERE row_id=?", (row,))
+        else:
+            db.execute(f"UPDATE lexical_fts SET {fault}='wrong' WHERE rowid=?", (row,))
+
+    verify = LexicalIndex.verify_content
+    findings = []
+
+    def observe(index, generation, batch, raw, unit_ids, *, normalize):
+        issues = verify(index, generation, batch, raw, unit_ids, normalize=normalize)
+        if generation == staged.generation:
+            assert (batch, raw, unit_ids) == (evidence.batch, evidence.raw, evidence.unit_ids)
+            findings.append(issues)
+        return issues
+
+    monkeypatch.setattr(LexicalIndex, "verify_content", observe)
+    result = publisher.publish(CTX, event, evidence, expected=parent.generation, lease=_claim_publish(lab.leases, event))
+    assert not result.swapped
+    assert publisher.current(CTX) == parent.generation
+    if fault in ("missing", "anchor"):
+        assert result.missing == {"first"}
+    if fault == "orphan":
+        assert result.orphans == {"fts-row:99"}
+    key = ("fts-row", 99) if fault == "orphan" else "first"
+    assert {key: frozenset({fault})} in findings
 
 
 def test_publish_orphan(lab: Lab) -> None:
