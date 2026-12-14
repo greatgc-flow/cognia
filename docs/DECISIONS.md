@@ -44,7 +44,7 @@ CONFIRMED by owner 2026-12-13 (was PROVISIONAL 2026-12-12): lead accepts the A1 
 - DTO-04 RefV1 adds approval/receipt/backup/report kinds; opaque ids (no `/` or newline), revision >= 1, lowercase namespace ids.
 - DTO-05 envelope idempotency_key required on all 12 mutations, forbidden on reads; actor/policy_epoch/base_revision only in service-set trusted_context.
 - DTO-06 patch ops closed (set_title, set_text, reorder_items); typed lineage edges per Rev.5 §21.2; separate 8-relation semantic space.
-- DTO-07 per-operation allowed statuses; ACCEPTED requires job_id, PENDING_REVIEW requires proposal; cancel OK => CANCELLED; CANCELLED -> HTTP 409 (provisional).
+- DTO-07 per-operation allowed statuses; ACCEPTED requires job_id, PENDING_REVIEW requires proposal; cancel OK => CANCELLED; CANCELLED errors map to HTTP 409 with retryable=false; successful lab status/cancel receipts return HTTP 200.
 - DTO-08 kb_propose maps only to patch/correct staging; kb_evidence maps to trace; restore requires verify_only and returns activated=false.
 - Timestamps UTC `Z`; standard JSON Schema regex semantics; context max_tokens <= 32768; contracts/ force-included in the wheel; generator moves under `tools/`; ports go to `src/cognia/contracts/ports.py`.
 
@@ -57,26 +57,41 @@ LEAD DECISION (PROVISIONAL, 2026-12-13): D6 `cognia kb init` returns a stub-loca
 - 2026-12-13: owner confirmed DTO-01..08 and the A1 freeze entries (merged A1 at dev 29899ae incl. d843d1e): 18 error codes, typed correction anchors rejecting path-like ids, verified receipts, MFX10 application effects oracle. Deferred by owner: Playwright browser harness (browser-less tests + manual records until D5/U1), cuda12 runtime pin (backlog).
 - A5 (PROVISIONAL, pending owner): reads fail closed while any external deny-ledger partition intersecting the effective scopes of the reader has an unapplied revocation.
 
-## D5 compare composition and lab HTTP mapping - LEAD DECISION (PROVISIONAL), 2026-12-13
+## D5 compare composition and lab HTTP mapping - OWNER RATIFIED, 2026-12-14
 
-LEAD DECISION (PROVISIONAL, 2026-12-13): compare job state CANCELLED maps to HTTP 409, error retryable=false. Owner confirmation pending.
+OWNER RATIFIED (2026-12-14): compare job state CANCELLED maps to HTTP 409, error retryable=false.
 
 - CLI and guarded Web share one durable offline compare job. Its parent receipt links four singleton Q4 jobs run serially in this order over the same frozen cases: `lexical` (lexical baseline), `e5-small` (multilingual-e5-small), `bge-m3` (BGE-M3), and `llm-extract` (QW1 local extraction).
 - Arm cancel stops only the targeted arm. Job cancel closes dispatch, cancels pending arms and signals the active arm. Both preserve committed evidence and report partial coverage when required outputs are missing.
-- Successful lab status and cancel receipts return HTTP 200, including receipts in CANCEL_REQUESTED or CANCELLED state. A CANCELLED error is non-retryable. CKS envelopes and mappings stay unchanged, including the DTO-07 provisional HTTP 409 for CANCELLED errors.
+- Successful lab status and cancel receipts return HTTP 200, including receipts in CANCEL_REQUESTED or CANCELLED state. A successful cancel returns state CANCELLED. A CANCELLED error is non-retryable. CKS envelopes and mappings stay unchanged.
 
 | Lab error | HTTP |
 |---|---|
 | DUPLICATE_CASE | 400 |
 | INVALID_MAPPING | 400 |
 | SPLIT_MISSING | 404 |
-| CANCELLED | 409 (PROVISIONAL) |
+| CANCELLED | 409 |
 | SAMPLE_MISMATCH | 409 |
 | UNPINNED | 422 |
 | UNSUPPORTED_FORMAT | 422 |
 | INTERRUPTED | 503 |
 
 - Owner gates OPEN: approved X-ASSETS pins, a manual browser slot, and authorization for D2/D4/Q4 changes. Playwright remains deferred.
+
+## D8 cursor binding and expiry (OWNER APPROVED, 2026-12-14)
+
+- Bind each search or trace cursor to the authenticated principal, concrete manifest ID, current policy epoch, expiry, and continuation position. Use a versioned SHA-256 digest of the canonical operation, namespace, effective scopes, and query or traversal arguments excluding the cursor, so a continuation cannot change the result set. (Rev.5 lines 460, 556, 1386)
+- Issue an unpadded base64url token carrying a random handle, expiry, and HMAC-SHA-256 tag. Verify the tag in constant time and keep the immutable binding and continuation server-side under the handle, so the token exposes neither result IDs nor query state. (DTO-01, Rev.5 line 460, candidate schema lines 1155–1159 and 1233–1237)
+- Generate a dedicated 32-byte secret in local facade process memory. Rotation or restart replaces the key and clears cursor records, so previous tokens return `CURSOR_INVALID` / 400 and clients restart at page one. (Rev.5 lines 460, 1452)
+- Use a fixed **300-second** TTL from first issue, checked against an injectable service UTC clock. Continuations keep the original expiry. At `now >= expiry`, or if the pinned manifest is retired or its lease ends sooner, return `CURSOR_EXPIRED` / 410. A newer publication alone leaves a usable pin intact. (Rev.5 lines 470, 655, 1452)
+- Principal, query digest, or requested manifest mismatch, tampering, decoding failure, and a continuation naming `latest` all return `CURSOR_INVALID` / 400. Check the token and bindings before looking up the pin. A cursor-free first page may use `latest`; resume with the concrete manifest returned by that page. (DTO-01, Rev.5 lines 460–470)
+- A policy epoch change returns `CURSOR_EXPIRED` / 410. Current denial takes precedence over cursor errors. At final serialization, recheck A5 authorization and return `DENIED` / 403 for a revoked principal, or the ordinary `NOT_FOUND` / 404 response where existence is hidden. Emit zero protected IDs, including in metadata and cursors. (Rev.5 lines 470, 556, 1450)
+- Every rejection above has `retryable=false` and omits `retry_after_ms`. For cursor errors, restart at page one. For denial, restart only after access is restored. (DTO-03, Rev.5 line 470)
+- Follow-ups: multi-process continuity, rotation-key overlap, and clock rollback; D8 race follow-up in `_pkg/briefs/D8.followups.md`.
+
+## O-F partial (OWNER APPROVED, 2026-12-14)
+
+This PC is the IMP-9 NTFS drill host; synthetic data only; the only process kill allowed is of a test-spawned child. Fixture volume: private-storage fixtures under `%LOCALAPPDATA%\cognia-tests` (C: NTFS); OWNER CONFIRMED 2026-12-14 that the C: fixture volume is covered (no drive-letter restriction). Remaining O-F items (Pyright, POSIX, offline install, benchmark host, RPO/RTO etc.) stay owner-gated.
 
 ## O-C persistence and lifecycle - OWNER RATIFIED, 2026-12-14
 
