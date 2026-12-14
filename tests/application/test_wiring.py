@@ -1,6 +1,7 @@
 import hashlib
 import io
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -8,8 +9,12 @@ import pytest
 from cognia.application.models import PlanSelection
 from cognia.contracts.lab import (
     ChatMessage, GenerateEvent, GpuInfo, HostCapabilities, JobState, LabError, LoadedModel, PinnedRepo, PlannedFile,
+    StaleFenceError,
 )
+from cognia.contracts.ports import NotFound
 from cognia.lab.engines.llamacpp_dist import RuntimeRelease
+from cognia.runtime.jobs import SQLiteJobStore
+from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
 def archive(**members):
@@ -57,7 +62,100 @@ def capabilities(**updates):
     return host.model_copy(update=updates)
 
 
-def test_qw1_install_pinned_gguf_through_real_store(tmp_path, monkeypatch):
+@pytest.fixture
+def startup_root(publication_root, monkeypatch):
+    from cognia.application import wiring
+    from cognia.storage import namespace
+
+    registry = publication_root / "registry"
+    root = publication_root / "service"
+    for path in (registry, root):
+        path.mkdir(mode=0o700)
+    monkeypatch.setattr(namespace, "_REGISTRY", registry)
+    monkeypatch.setattr(wiring.SystemHostProbe, "probe", lambda self: capabilities())
+    monkeypatch.setattr(wiring, "HfHubCatalog", object)
+    monkeypatch.setattr(wiring, "HttpsFetcher", object)
+    return root
+
+
+def test_imp13_ui20_restart_fences_both_downloads_once_and_releases_disk(startup_root):
+    from cognia.application import wiring
+
+    digest = "a" * 64
+    with closing(SQLiteJobStore(startup_root / "jobs.sqlite3")) as store:
+        def running(key):
+            job = store.submit_download(key, {"plan_digest": digest}, disk_bytes=5, disk_budget=10)
+            return store.claim(job.job_id)
+
+        first = running("running")
+        second = store.request_cancel(running("stopping").job_id)
+        assert second.state == JobState.CANCEL_REQUESTED
+        with pytest.raises(LabError) as blocked:
+            store.submit_download("next", {}, disk_bytes=1, disk_budget=10)
+        assert blocked.value.info.code == "INSUFFICIENT_DISK"
+        # Simulate process loss without a worker completion or cancellation acknowledgement.
+
+    service = wiring.build_service(startup_root)
+    with closing(service.store) as store:
+        for old in (first, second):
+            receipt = service.install_confirmed(digest, digest, old.idempotency_key)
+            assert receipt.state == JobState.INTERRUPTED
+            assert receipt.job_id == old.job_id and receipt.fence > old.fence
+            assert receipt.seq == old.seq + 1
+            assert receipt.error and receipt.error.retryable
+            assert [e["state"] for e in store.events(old.job_id, old.seq)] == ["INTERRUPTED"]
+            with pytest.raises(StaleFenceError):
+                store.transition(old.job_id, old.fence, JobState.SUCCEEDED, result_ref="late")
+            assert service.job(old.job_id) == receipt
+        queued = store.submit_download("next", {}, disk_bytes=10, disk_budget=10)
+        assert queued.state == JobState.QUEUED
+        snapshot = [(job, store.events(job.job_id)) for job in store.list()]
+
+    restarted = wiring.build_service(startup_root)
+    with closing(restarted.store) as store:
+        assert [(job, store.events(job.job_id)) for job in store.list()] == snapshot
+
+
+def test_imp13_second_client_cannot_interrupt_namespace_owner(startup_root, monkeypatch):
+    from cognia.application import wiring
+    from cognia.storage import namespace
+
+    claims = []
+    claim = namespace._claim
+
+    def observe_claim(stack, name, path):
+        claim(stack, name, path)
+        claims.append(path.parent)
+
+    monkeypatch.setattr(namespace, "_claim", observe_claim)
+    reconcile = SQLiteJobStore.reconcile_startup
+    recoveries = []
+
+    def observe_recovery(store):
+        assert claims == [startup_root.resolve()]
+        recoveries.append(store)
+        return reconcile(store)
+
+    monkeypatch.setattr(SQLiteJobStore, "reconcile_startup", observe_recovery)
+    owner = wiring.build_service(startup_root)
+    with closing(owner.store) as store:
+        job = store.submit_download("active", {}, disk_bytes=1, disk_budget=1)
+        active = store.claim(job.job_id)
+        try:
+            client = wiring.build_service(startup_root)
+        except NotFound:
+            pass  # IMP-7 may refuse a competing startup.
+        else:
+            with closing(client.store):
+                assert client.job(job.job_id) == active
+        assert owner.job(job.job_id) == active
+        done = store.transition(job.job_id, active.fence, JobState.SUCCEEDED, result_ref="installed")
+        assert done.state == JobState.SUCCEEDED
+        assert claims == [startup_root.resolve()]
+        assert recoveries == [store]
+
+
+def test_qw1_install_pinned_gguf_through_real_store(startup_root, monkeypatch):
     from cognia.application import wiring
 
     gguf = b"GGUF fixture"
@@ -96,7 +194,7 @@ def test_qw1_install_pinned_gguf_through_real_store(tmp_path, monkeypatch):
     monkeypatch.setattr(wiring, "HfHubCatalog", Catalog)
     monkeypatch.setattr(wiring, "HttpsFetcher", Fetcher)
     monkeypatch.setattr(wiring, "SystemHostProbe", Host)
-    service = wiring.build_service(tmp_path)
+    service = wiring.build_service(startup_root)
     engine = service.engines.get("llama.cpp")
     assert engine is not None
     monkeypatch.setattr(engine, "version", lambda: "b13171")

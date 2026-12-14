@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Condition
 
@@ -26,6 +28,7 @@ from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.lab.engines.runtime_bundle import RuntimeSource, read_bundles, select_bundle
 from cognia.runtime.admission import ResourceAdmission, Verdict
 from cognia.runtime.jobs import SQLiteJobStore
+from cognia.storage.namespace import open_namespace
 from cognia.system.host import SystemHostProbe
 
 
@@ -104,6 +107,14 @@ class _Jobs(SQLiteJobStore):
         self._admission = ResourceAdmission(caps)
         self._gate = Condition()
         self._gpu_generation = gpu_generation
+        self._ownership: ExitStack | None = None
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            if self._ownership is not None:
+                self._ownership.close()
 
     def submit(self, kind: JobKind, idempotency_key: str, request: dict, resources: ResourceRequest) -> JobReceipt:
         if kind == JobKind.GENERATE and not self._gpu_generation:
@@ -211,6 +222,19 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
                   runtime_archives: Path | None = None) -> _WiredLabService:
     """Build the local service. Runtime acquisition requires an explicit install request."""
     blobs = BlobStore(Path(data_root).absolute())
+    root = blobs.root.resolve(strict=True)
+    name = "lab:" + os.path.normcase(str(root))
+    with ExitStack() as ownership:
+        ownership.enter_context(open_namespace(
+            name, authorities=[(name, root / "publication.sqlite")], import_roots={},
+        ))
+        service = _build_owned_service(blobs, install_llama, runtime_archives)
+        # Keep the namespace claimed until the service closes its job connections.
+        service.store._ownership = ownership.pop_all()
+        return service
+
+
+def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives: Path | None) -> _WiredLabService:
     root = blobs.root
     system = SystemHostProbe(root)
     caps = system.probe()
@@ -233,6 +257,11 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
     for name in ("jobs.sqlite3", "jobs.sqlite3-wal", "jobs.sqlite3-shm", "jobs.sqlite3-journal"):
         blobs.child(root, name)
     jobs = _Jobs(root / "jobs.sqlite3", caps, gpu_generation=release.variant != "cpu")
-    return _WiredLabService(catalog=HfHubCatalog(), planner=_Planner(blobs, host),
-                            installer=_Installer(registry, HttpsFetcher()), registry=registry,
-                            jobs=jobs, engines=_EngineSet(engine), host=host, data_root=root)
+    with ExitStack() as startup:
+        startup.callback(jobs.close)
+        jobs.reconcile_startup()
+        service = _WiredLabService(catalog=HfHubCatalog(), planner=_Planner(blobs, host),
+                                   installer=_Installer(registry, HttpsFetcher()), registry=registry,
+                                   jobs=jobs, engines=_EngineSet(engine), host=host, data_root=root)
+        startup.pop_all()
+        return service
