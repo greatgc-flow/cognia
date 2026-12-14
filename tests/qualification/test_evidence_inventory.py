@@ -336,6 +336,27 @@ def test_cli_plain_abbreviated_verdict_sha_binds_candidate(tmp_path, inventory_c
     }]
 
 
+def test_cli_standalone_verdict_sha_binds_candidate_alongside_file_citation(tmp_path, inventory_cli):
+    review = tmp_path / "rev-imp12-work.out.md"
+    review.write_text(
+        "VERDICT approve 3333333 (see 3333333:src/cognia/storage/commit.py)\n"
+        "Reviewer: r\nImplementer: i\n",
+        encoding="utf-8",
+    )
+
+    report = inventory_cli()
+
+    assert report["packages"]["IMP-12"]["review_observations"] == [{
+        "sha": "3" * 40,
+        "reviewer": "r",
+        "verdict": "PASS",
+        "file": review.name,
+    }]
+    assert report["packages"]["IMP-12"]["review"] == "PASS"
+    assert report["packages"]["IMP-12"]["qualification"] == "PASS"
+    assert report["packages"]["A5"]["qualification"] == "PASS"
+
+
 def test_cli_file_citation_cannot_bind_candidate(tmp_path, inventory_cli):
     review = tmp_path / "rev-imp12-work.out.md"
     review.write_text(

@@ -252,15 +252,17 @@ def read_briefs(briefs, packages, merges):
             if not verdict:
                 file_gap("unreadable_review_verdict")
                 continue
+            citation, file_citations = re.subn(rf"\b{SHA}:\S+", " ", verdict[0].lower())
             # Only fully resolved ranges identify a reviewed tip.
-            citation = RESOLVED_RANGE.sub(r"\1", verdict[0].lower())
+            citation = RESOLVED_RANGE.sub(r"\1", citation)
             if ".." in citation or re.search(rf"\b{SHA}(?:[~^]\d*)+", citation):
                 file_gap("unbound_review_evidence")
                 continue
-            if re.search(rf"\b{SHA}:\S+", citation):
+            verdict_shas = re.findall(rf"\b{SHA}\b", citation)
+            if file_citations and not verdict_shas:
                 file_gap("unbound_review_evidence")
                 continue
-            prefixes.extend(re.findall(rf"\b{SHA}\b", citation))
+            prefixes.extend(verdict_shas)
         prefix = max(prefixes, key=len, default="")
         if any(not prefix.startswith(value) for value in prefixes):
             file_gap("contradictory_candidate_sha")
