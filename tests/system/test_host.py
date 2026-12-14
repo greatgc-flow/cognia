@@ -33,11 +33,31 @@ def test_host_basic_fields(tmp_path):
 def test_host_parses_gpus_mib_to_bytes(tmp_path):
     out = "0, NVIDIA GeForce RTX 3060, 12288, 11000\n1, Tesla, X, Y\n\n2, Name, with, comma, 8192, 100\n"
     c = SystemHostProbe(tmp_path, runner=runner_ok(out)).probe()
+    assert len(c.gpus) == 2
     assert [g.index for g in c.gpus] == [0, 2]
     g = c.gpus[0]
     assert g.name == "NVIDIA GeForce RTX 3060" and g.vram_total_bytes == 12288 * 1024 * 1024
-    assert g.vram_free_bytes == 11000 * 1024 * 1024 and g.backend == "cuda"
+    assert g.vram_free_bytes == 11534336000 and g.backend == "cuda"
     assert c.gpus[1].name == "Name, with, comma"
+
+
+def test_host_preserves_gpu_when_free_vram_unavailable(tmp_path):
+    out = "3, NVIDIA GeForce RTX 3060, 12288, [ n/a ]\n"
+    c = SystemHostProbe(tmp_path, runner=runner_ok(out)).probe()
+    assert len(c.gpus) == 1
+    gpu = c.gpus[0]
+    assert gpu.index == 3
+    assert gpu.name == "NVIDIA GeForce RTX 3060"
+    assert gpu.vram_total_bytes == 12288 * 1024 * 1024
+    assert gpu.vram_free_bytes is None
+    assert gpu.backend == "cuda"
+
+
+@pytest.mark.parametrize("free_vram", ["", "[Unknown Error]", "garbage"])
+def test_host_rejects_gpu_with_invalid_free_vram(tmp_path, free_vram):
+    out = f"3, NVIDIA GeForce RTX 3060, 12288, {free_vram}\n"
+    c = SystemHostProbe(tmp_path, runner=runner_ok(out)).probe()
+    assert c.gpus == ()
 
 
 def test_host_absent_nvidia_smi_gives_hint(tmp_path):
