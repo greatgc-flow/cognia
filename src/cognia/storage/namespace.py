@@ -1,0 +1,156 @@
+"""PROVISIONAL O-C startup for a service-owned namespace."""
+
+import os
+import sqlite3
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import ExitStack, closing, contextmanager
+from pathlib import Path
+from threading import Lock
+from types import MappingProxyType
+
+from cognia.contracts.ports import NotFound
+from cognia.storage import publish
+from cognia.storage.capture import SQLiteCaptureStore, initialize_capture
+from cognia.storage.migrations import MIGRATIONS, migrate
+
+
+_LEGACY = "capture.sqlite"
+_TABLES = ("raw_object", "capture_raw_stage", "source", "source_version", "capture_receipt", "outbox")
+_UNAVAILABLE = "Namespace storage unavailable"
+
+
+def _directory(path: Path) -> Path:
+    if not path.is_absolute() or ".." in path.parts:
+        raise NotFound(_UNAVAILABLE)
+    with publish._directory(path):
+        return path.resolve(strict=True)
+
+
+def _registration(
+    namespace: str, authorities: Iterable[tuple[str, Path]],
+    imports: Mapping[tuple[str, str], Path], legacy: Path | None,
+) -> Path:
+    entries = tuple(authorities)
+    paths = dict(entries)
+    if not namespace or len(paths) != len(entries) or namespace not in paths:
+        raise NotFound(_UNAVAILABLE)
+    roots = {key: _directory(path) for key, path in imports.items()}
+    registered: dict[str, Path] = {}
+    for key, path in paths.items():
+        if not key or path.name != publish._STATE:
+            raise NotFound(_UNAVAILABLE)
+        root = _directory(path.parent)
+        if root in registered.values() or any(
+            root.is_relative_to(other) or other.is_relative_to(root) for other in roots.values()
+        ):
+            raise NotFound(_UNAVAILABLE)
+        registered[key] = root
+    if legacy is not None and not any(
+        ns == namespace and legacy == root / _LEGACY for (ns, _), root in roots.items()
+    ):
+        raise NotFound(_UNAVAILABLE)
+    return registered[namespace] / publish._STATE
+
+
+def _lock(stack: ExitStack, root: Path) -> None:
+    stack.enter_context(publish._directory(root))
+    publish._qualify_tree(root)
+    path = root / ".namespace.lock"
+    if publish._managed_exists(path):
+        publish._qualify(path, directory=False)
+    stream = stack.enter_context(publish._file(path, create=True))
+    publish._qualify(path, directory=False)
+    # Nonblocking, process-independent lock released by closing the file.
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
+    """Only accept an offline, checkpointed, privately controlled legacy file."""
+    publish._qualify_tree(path.parent)
+    publish._qualify(publish._managed(path), directory=False)
+    for suffix in ("-wal", "-shm", "-journal"):
+        if publish._managed_exists(path.with_name(path.name + suffix)):
+            raise NotFound(_UNAVAILABLE)
+    uri = path.as_uri() + "?mode=ro&immutable=1"
+    with publish._file(path, writable=False), closing(sqlite3.connect(uri, uri=True)) as old, db:
+        old.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        for table in _TABLES:
+            if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                raise NotFound(_UNAVAILABLE)
+            columns = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+            rows = old.execute(f"SELECT {', '.join(columns)} FROM {table}")
+            params = ", ".join("?" for _ in columns)
+            db.executemany(f"INSERT INTO {table} VALUES ({params})", rows)
+            if "namespace" in columns and db.execute(
+                f"SELECT 1 FROM {table} WHERE namespace != ? LIMIT 1", (namespace,)
+            ).fetchone():
+                raise NotFound(_UNAVAILABLE)
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise NotFound(_UNAVAILABLE)
+
+
+class _Namespace:
+    purposes = MappingProxyType({
+        publish._STATE: "authority", publish._LEXICAL: "projection", _LEGACY: "legacy_capture",
+    })
+
+    def __init__(self, namespace: str, path: Path, stack: ExitStack):
+        self._path = path
+        self._stack = stack
+        self._guard = Lock()
+        self._active = True
+        self._users = 0
+        self.capture = SQLiteCaptureStore(lambda: self.connect("authority"), namespace=namespace)
+
+    def _close(self) -> None:
+        with self._guard:
+            self._active = False
+            if not self._users:
+                self._stack.close()
+
+    @contextmanager
+    def connect(self, purpose: str) -> Iterator[sqlite3.Connection]:
+        with self._guard:
+            if not self._active or purpose != self.purposes[self._path.name]:
+                raise NotFound(_UNAVAILABLE)
+            self._users += 1
+        try:
+            with publish._connect(self._path, create=False) as db:
+                yield db
+        finally:
+            # Retain the OS lock until even an overlapping operation has closed.
+            with self._guard:
+                self._users -= 1
+                if not self._active and not self._users:
+                    self._stack.close()
+
+
+@contextmanager
+def open_namespace(
+    namespace: str, *, authorities: Iterable[tuple[str, Path]],
+    import_roots: Mapping[tuple[str, str], Path], legacy_capture: Path | None = None,
+) -> Iterator[_Namespace]:
+    with ExitStack() as stack:
+        try:
+            path = _registration(namespace, authorities, import_roots, legacy_capture)
+            _lock(stack, path.parent)
+            with publish._connect(path) as db:
+                migrate(db, MIGRATIONS)
+                initialize_capture(db)
+                if legacy_capture is not None:
+                    _upgrade(db, namespace, legacy_capture)
+        except OSError as exc:
+            raise NotFound(_UNAVAILABLE) from exc
+        owner = _Namespace(namespace, path, stack.pop_all())
+    try:
+        yield owner
+    finally:
+        owner._close()
