@@ -19,9 +19,11 @@ from cognia.domain.anchors import make_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
-from cognia.storage import publish
+from cognia.storage import deny, publish
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.registered_roots import RegisteredRoots
+
+from . import test_deny as a5
 
 
 CTX = AuthorityContext("owner", "fixture", ("lab",), None, "owner", 7)
@@ -100,9 +102,10 @@ def lab(publication_root: Path) -> Lab:
     return Lab(root, leases)
 
 
-def inputs(revision: int, *, poison: bool = False, source_id: str = "S1", pending: bool = False):
+def inputs(revision: int, *, poison: bool = False, source_id: str = "S1", pending: bool = False,
+           namespace: str = CTX.namespace):
     proposal = f"proposal-{source_id}-{revision}"
-    source: RefV1 = {"namespace": CTX.namespace, "kind": "source_version", "id": source_id, "revision": revision}
+    source: RefV1 = {"namespace": namespace, "kind": "source_version", "id": source_id, "revision": revision}
     first = f"revision {revision}\n".encode()
     raw = first + b"second unit\n"
     if pending:
@@ -125,11 +128,11 @@ def inputs(revision: int, *, poison: bool = False, source_id: str = "S1", pendin
     t3 = StoredResult(
         sha256(f"apply {proposal}".encode()).hexdigest(),
         {"status": "OK", "data": {"canonical_rev": revision, "receipt_ref": {
-            "namespace": CTX.namespace, "kind": "receipt", "id": f"receipt-{source_id}-{revision}", "revision": 1,
+            "namespace": namespace, "kind": "receipt", "id": f"receipt-{source_id}-{revision}", "revision": 1,
         }, "publication": {"target": proposal, "proposal_digest": digest, "source": source.copy(),
                            "hashes": {**hashes, "lexical": sha256(lexical.encode()).hexdigest()}}}},
     )
-    event = publish.OutboxEvent(CTX.namespace, revision, "CANONICAL_COMMITTED", proposal, digest, t3)
+    event = publish.OutboxEvent(namespace, revision, "CANONICAL_COMMITTED", proposal, digest, t3)
     evidence = publish.EvidenceReceipt(
         batch=SpanBatch(source, PARSER, tuple(spans), {}),
         raw=raw,
@@ -357,6 +360,153 @@ def test_publish_pin(lab: Lab) -> None:  # AT27, X20
         blocked = publisher.read_pinned(CTX, pin, "wiki.md")
 
     assert (active, old, blocked) == (staged.generation, b"# Revision 1\n", None)
+
+
+@pytest.fixture(params=range(250))
+def revocation_schedule(request, lab: Lab, tmp_path: Path):
+    """Each ordering gets 250 independent authority, lease and publication stores."""
+    ctx = a5._CTX
+    event, evidence = inputs(1, source_id=a5._SOURCE["id"], namespace=ctx.namespace)
+    path = tmp_path / "authority.sqlite3"
+    a5._seed(path, raw=evidence.raw)
+    checks = []
+    commits = []
+    entries = []
+    lease_held = False
+
+    class Scheduler:
+        @contextmanager
+        def guard(self, lease):
+            nonlocal lease_held
+            assert not lab.ledger_guard.locked(), "visibility acquired before lease"
+            with lab.guard(lease):
+                lease_held = True
+                try:
+                    yield
+                finally:
+                    lease_held = False
+                    assert not lab.ledger_guard.locked(), "visibility outlived lease guard"
+
+    class Ledger(a5.FakeLedger):
+        @contextmanager
+        def visibility_guard(self):
+            assert lab.ledger_guard.acquire(timeout=2), "visibility guard deadlock"
+            try:
+                yield
+            finally:
+                lab.ledger_guard.release()
+
+    ledger = Ledger()
+
+    def connect():
+        return a5._connect(path)
+
+    def epoch():
+        with closing(connect()) as conn:
+            return conn.execute(
+                "SELECT policy_epoch FROM namespace_policy WHERE namespace = ?", (ctx.namespace,)
+            ).fetchone()[0]
+
+    def visible(reader, refs):
+        checks.append((lease_held, lab.ledger_guard.locked()))
+        return deny.filter_visible(reader, refs, ledger=ledger, connect=connect)
+
+    def resolve(reader, revision):
+        if revision != event.canonical_rev or reader.namespace != event.namespace:
+            raise NotFound("Unknown revision")
+        return publish.CanonicalPublication(event, event.receipt.result["data"]["publication"])
+
+    publisher = publish.Publisher(
+        registered_roots={(ctx.namespace, ROOT_ID): lab.root}, root_id=ROOT_ID,
+        lease_guard=Scheduler(), current_epoch=epoch, visible_refs=visible,
+        visibility_guard=ledger.visibility_guard, now=lambda: NOW, canonical_authority=resolve,
+    )
+    lease = _claim_publish(lab.leases, event)
+    refs = (evidence.batch.source,)
+    assert visible(ctx, refs) == refs
+
+    def revoke():
+        with ledger.visibility_guard():
+            entries.append(a5._revocation(ledger))
+        assert visible(ctx, refs) == ()
+        # Alternate CAS/read against the unapplied head and the committed policy.
+        if request.param % 2:
+            apply()
+
+    def apply():
+        def trace(sql):
+            if sql == "COMMIT":
+                commits.append(lab.ledger_guard.locked())
+
+        def writer():
+            conn = connect()
+            conn.set_trace_callback(trace)
+            return conn
+
+        entry, = entries
+        deny.apply_revocation(ctx, entry, ledger=ledger, connect=writer)
+        assert epoch() == ctx.policy_epoch + 1
+        assert visible(a5._fresh_context(), refs) == ()
+        assert visible(a5._fresh_context(), (a5._CONTROL,)) == (a5._CONTROL,)
+
+    def finish():
+        if not request.param % 2:
+            apply()
+        assert commits == [True], "policy commit outside shared visibility guard"
+        assert not lab.ledger_guard.locked()
+
+    return publisher, event, evidence, lease, revoke, finish, checks
+
+
+def test_at27_revoke_before_verification(revocation_schedule):
+    publisher, event, evidence, _, revoke, finish, _ = revocation_schedule
+    revoke()
+    with pytest.raises(NotFound):
+        publisher.stage(a5._CTX, event, evidence)
+    finish()
+    assert publisher.current(a5._fresh_context()) is None
+
+
+def test_at27_revoke_between_verification_and_swap(revocation_schedule):
+    publisher, event, evidence, lease, revoke, finish, _ = revocation_schedule
+    publisher.stage(a5._CTX, event, evidence)
+    result = publisher.publish(a5._CTX, event, evidence, expected=None, lease=lease, before_cas=revoke)
+    assert not result.swapped
+    finish()
+    assert publisher.current(a5._fresh_context()) is None
+    assert publisher.canonical_watermark(a5._fresh_context()) == 0
+
+
+def test_at27_revoke_after_swap_before_read(revocation_schedule):
+    publisher, event, evidence, lease, revoke, finish, checks = revocation_schedule
+    publisher.stage(a5._CTX, event, evidence)
+    result = publisher.publish(a5._CTX, event, evidence, expected=None, lease=lease)
+    assert result.swapped and checks[-1] == (True, True)
+    revoke()
+    for reader in (a5._CTX, a5._fresh_context()):
+        try:
+            with publisher.pin(reader, result.generation) as token:
+                assert publisher.read_pinned(reader, token, "wiki.md") is None
+        except NotFound:
+            pass  # The reader may already have lost its epoch.
+    finish()
+
+
+def test_at27_revocation_invalidates_pinned_read(revocation_schedule):
+    publisher, event, evidence, lease, revoke, finish, checks = revocation_schedule
+    staged = publisher.stage(a5._CTX, event, evidence)
+    result = publisher.publish(a5._CTX, event, evidence, expected=None, lease=lease)
+    assert result.swapped and checks[-1] == (True, True)
+    with publisher.pin(a5._CTX, result.generation) as token:
+        checks.clear()
+        assert publisher.read_pinned(a5._CTX, token, "wiki.md") == evidence.files["wiki.md"]
+        _, guarded = checks[-1]
+        revoke()
+        assert publisher.read_pinned(a5._CTX, token, "wiki.md") is None
+        assert staged.lexical_path.with_name("wiki.md").read_bytes() == evidence.files["wiki.md"]
+        assert guarded, "last successful pin authorization outside shared visibility guard"
+        finish()
+        assert publisher.read_pinned(a5._CTX, token, "wiki.md") is None
 
 
 def _stub_capture_store(monkeypatch, connect):

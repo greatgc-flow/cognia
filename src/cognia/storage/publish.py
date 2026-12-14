@@ -761,10 +761,12 @@ class Publisher:
             body = roots.read(ctx, self._root_id, f"{_PROJECTIONS}/{pin.generation}/{name}", size + 1)
         except NotFound:
             return None
-        if (len(body) != size or sha256(body).hexdigest() != digest or not self._allowed(ctx, refs)
-                or self._now() >= pin.expires or token not in self._pins):
+        if len(body) != size or sha256(body).hexdigest() != digest:
             return None
-        return body
+        with self._visibility_guard():
+            if not self._allowed(ctx, refs) or self._now() >= pin.expires or token not in self._pins:
+                return None
+            return body
 
     def process(
         self, ctx: AuthorityContext, batch: Iterable[tuple[OutboxEvent, EvidenceReceipt, Lease]],

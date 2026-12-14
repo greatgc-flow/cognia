@@ -64,14 +64,14 @@ def _connect(path):
     return conn
 
 
-def _seed(path):
+def _seed(path, *, raw=_RAW):
     SQLiteCaptureStore(path)
     with closing(_connect(path)) as conn:
         migrate(conn, MIGRATIONS)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("INSERT INTO namespace_policy VALUES (?, ?)", (_CTX.namespace, _CTX.policy_epoch))
         partition = (_CTX.namespace, '["scope-a"]')
-        for source_id, content in ((_SOURCE["id"], _RAW), ("source-b", b"independent synthetic source")):
+        for source_id, content in ((_SOURCE["id"], raw), ("source-b", b"independent synthetic source")):
             digest = sha256(content).hexdigest()
             conn.execute("INSERT INTO raw_object VALUES (?, ?, ?, ?, ?)", (
                 *partition, digest, len(content), content,
@@ -290,6 +290,53 @@ def test_deny_omitted_applied_partition_gates_read(connect):
     deny.apply_revocation(_CTX, _revocation(ledger), ledger=ledger, connect=open_connection)
     stale = FakeLedger(reader)
     assert deny.filter_visible(reader, (_CONTROL,), ledger=stale, connect=open_connection) == ()
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_imp6_unapplied_head_cannot_hide_behind_stale_snapshot(connect, unavailable):
+    path, open_connection = connect
+    _seed(path)
+
+    class LaggingLedger(FakeLedger):
+        def intersecting_checkpoints(self, namespace, scope_ids):
+            return {scope_ids: 0}
+
+        def current_checkpoint(self, namespace, scope_ids):
+            if unavailable:
+                return None
+            return super().current_checkpoint(namespace, scope_ids)
+
+    ledger = LaggingLedger()
+    _revocation(ledger)
+    assert deny.filter_visible(_CTX, (_SOURCE,), ledger=ledger, connect=open_connection) == ()
+
+
+def test_imp6_revocation_holds_ledger_guard_through_commit(connect):
+    path, open_connection = connect
+    _seed(path)
+    guard = threading.Lock()
+    observed = []
+
+    class CoordinatedLedger(FakeLedger):
+        def visibility_guard(self):
+            return guard
+
+    def trace(statement):
+        if statement in ("BEGIN IMMEDIATE", "COMMIT"):
+            observed.append((statement, guard.locked()))
+
+    def traced_connection():
+        conn = open_connection()
+        conn.set_trace_callback(trace)
+        return conn
+
+    ledger = CoordinatedLedger()
+    with ledger.visibility_guard():
+        entry = _revocation(ledger)
+    receipt = deny.apply_revocation(_CTX, entry, ledger=ledger, connect=traced_connection)
+    assert receipt.policy_epoch == _CTX.policy_epoch + 1
+    assert not guard.locked()
+    assert observed == [("BEGIN IMMEDIATE", True), ("COMMIT", True)]
 
 
 @pytest.mark.parametrize("malformed", [True, False])
