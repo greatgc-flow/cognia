@@ -1,0 +1,39 @@
+{
+  "packages": [
+    {
+      "id": "A4",
+      "source": "original",
+      "predecessors": [],
+      "reviews_required": 1,
+      "required_test_ids": ["MFX14", "AT01"]
+    },
+    {
+      "id": "IMP-12",
+      "source": "improvement",
+      "predecessors": ["A4"],
+      "reviews_required": 2,
+      "required_test_ids": []
+    }
+  ],
+  "dev_merges": [
+    {"package": "A4", "sha": "1111111111111111111111111111111111111111"}
+  ],
+  "receipts": [
+    {
+      "package": "A4",
+      "sha": "1111111111111111111111111111111111111111",
+      "implementer": "synthetic-implementer",
+      "red": {"status": "FAIL", "expected_failure": "capture replay loses the committed record"},
+      "green": {"status": "PASS"},
+      "reviews": [
+        {"reviewer": "synthetic-reviewer", "sha": "1111111111111111111111111111111111111111", "verdict": "PASS"}
+      ],
+      "dispositions": [
+        {"id": "MFX14", "status": "PASS"},
+        {"id": "AT01", "status": "NOT_APPLICABLE", "reason": "Synthetic owner waiver applies to this receipt"}
+      ],
+      "provisional": true,
+      "integration": "NOT_RUN"
+    }
+  ]
+}
