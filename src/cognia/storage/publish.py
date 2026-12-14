@@ -22,7 +22,7 @@ from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publication_intent import (
-    CanonicalPublication, OutboxEvent as OutboxEvent,
+    CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
 )
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -512,28 +512,30 @@ class Publisher:
         return None if pointer is None else pointer[0]
 
     def canonical_watermark(self, ctx: AuthorityContext) -> int:
-        """PROVISIONAL. Count verified generations and explicit T3 no-projection intents."""
+        """PROVISIONAL. Extend the migration baseline with contiguous verified T3 coverage."""
         active = self.current(ctx)
         if ctx.policy_epoch != self._epoch():
             return 0
-        completed: set[int] = set()
+        generations: dict[int, str] = {}
         if active is not None:
             with _connect(self._root(ctx) / _STATE, create=False) as conn:
-                completed = {rev for rev, in conn.execute(
-                    "SELECT canonical_rev FROM publication_generation WHERE namespace=?", (ctx.namespace,),
-                )}
+                generations = dict(conn.execute(
+                    "SELECT canonical_rev, generation FROM publication_generation WHERE namespace=?", (ctx.namespace,),
+                ))
         revision = 1
-        while True:
-            if revision not in completed:
-                if self._canonical_authority is None:
-                    break
-                try:
-                    authority = self._canonical_authority(ctx, revision)
-                except NotFound:
-                    break
-                if (authority.binding is not None or authority.event.namespace != ctx.namespace
-                        or authority.event.canonical_rev != revision):
-                    break
+        while self._canonical_authority is not None:
+            try:
+                authority = self._canonical_authority(ctx, revision)
+            except HistoricalRevision:
+                revision += 1
+                continue
+            except NotFound:
+                break
+            event = authority.event
+            if (event.namespace != ctx.namespace or event.canonical_rev != revision
+                    or event.receipt.result["data"].get("publication") != authority.binding
+                    or (authority.binding is not None and generations.get(revision) != _event_key(event))):
+                break
             revision += 1
         return revision - 1
 
@@ -549,34 +551,39 @@ class Publisher:
 
     def publish_capture(
         self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, parser_fp: str,
-        prepare: Callable[[RefV1], EvidenceReceipt], claim: Callable[[str, int, str], Lease],
+        unit_ids: Mapping[int, str], views: Mapping[str, bytes], claim: Callable[[str, int, str], Lease],
+        batch: SpanBatch | None = None,
     ) -> PublishResult:
         """Bind the trusted parser's inventory to a scoped, durable capture before staging."""
         root = self._root(ctx, writer=True)
         path = root / "capture.sqlite"
         source = event.source_ref.copy()
-        if (store.path != path or source["namespace"] != ctx.namespace or source["kind"] != "source_version"
+        if (type(store) is not SQLiteCaptureStore or store.path != path
+                or source["namespace"] != ctx.namespace or source["kind"] != "source_version"
                 or type(source["revision"]) is not int or not _digest(parser_fp)
                 or not self._allowed(ctx, (source,))):
             raise NotFound("Capture unavailable")
-        with _qualified_path(path, create=False, capture=True), closing(store._connect()) as db:
+        with _qualified_path(path, create=False, capture=True), ExitStack() as stack:
+            authority = SQLiteCaptureStore(path)
+            db = stack.enter_context(closing(authority._connect()))
             row = db.execute("""
-                SELECT o.event_id, v.raw_hash FROM outbox o
+                SELECT o.event_id, v.raw_hash, r.content FROM outbox o
                 JOIN source_version v ON v.source_id=o.source_id AND v.revision=o.source_revision
+                JOIN raw_object r ON r.namespace=v.namespace AND r.scope_ids=v.scope_ids AND r.sha256=v.raw_hash
                 WHERE o.event_type='SOURCE_CAPTURED' AND o.job_id=? AND o.source_id=? AND o.source_revision=?
                   AND v.namespace=? AND v.scope_ids=?
             """, (event.job_id, source["id"], source["revision"], *_scope(ctx))).fetchone()
             if row is None:
                 raise NotFound("Capture unavailable")
-            event_id, raw_hash = row
+            event_id, raw_hash, raw = row
             pipeline = self._capture_pipelines.get(parser_fp)
-            if pipeline is None:
+            if pipeline is None or sha256(raw).hexdigest() != raw_hash:
                 raise _InvalidEvidence("Capture mismatch")
             # Only the composition-time parser and renderer may supply staged bytes.
-            evidence = pipeline(ctx, source.copy(), store)
-            delivered = prepare(source.copy())
-        if (delivered != evidence or evidence.batch.source != source or evidence.batch.parser_fp != parser_fp
-                or sha256(evidence.raw).hexdigest() != raw_hash):
+            evidence = pipeline(ctx, source.copy(), authority)
+        if (evidence.batch.source != source or evidence.batch.parser_fp != parser_fp or evidence.raw != raw
+                or evidence.unit_ids != unit_ids or evidence.files != views
+                or (batch is not None and evidence.batch != batch)):
             raise _InvalidEvidence("Capture mismatch")
         identity = ("SOURCE_CAPTURED", event_id, event.job_id, source, raw_hash, parser_fp,
                     _lexical_receipt(evidence), evidence.hashes)
@@ -802,7 +809,10 @@ class Publisher:
                         ))
                 results.append(PublishResult(generation))
                 continue
-            results.append(self.publish(ctx, event, evidence, expected=expected, lease=lease))
+            try:
+                results.append(self.publish(ctx, event, evidence, expected=expected, lease=lease))
+            except _UnavailableAuthority:
+                results.append(PublishResult(generation))
         return results
 
     def quarantined(self, ctx: AuthorityContext) -> tuple[int, ...]:

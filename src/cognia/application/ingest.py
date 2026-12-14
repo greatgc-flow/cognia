@@ -239,10 +239,9 @@ class EvidenceWorkflow:
                 ctx.namespace, "publish", target, revision=revision, input_digest=digest,
             ))
 
-        def prepare(source: RefV1) -> EvidenceReceipt:
-            return _prepare_evidence(ctx, source, store, parser_fp, parse, unit_ids, views)
-
-        return publisher.publish_capture(ctx, event, store=store, parser_fp=parser_fp, prepare=prepare, claim=claim)
+        # Keep parse for call compatibility. Only the registered pipeline may parse a capture.
+        return publisher.publish_capture(ctx, event, store=store, parser_fp=parser_fp,
+                                         unit_ids=unit_ids, views=views, claim=claim)
 
     def publish_staged(
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,

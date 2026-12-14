@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from cognia.application.ingest import EvidenceWorkflow
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, NotFound, RefV1, StoredResult
 from cognia.domain.anchors import make_anchor
@@ -358,19 +359,79 @@ def test_publish_pin(lab: Lab) -> None:  # AT27, X20
     assert (active, old, blocked) == (staged.generation, b"# Revision 1\n", None)
 
 
+@pytest.mark.parametrize("fault", ["replay", "substitute", "raw"])
+def test_imp3_capture_authority_and_replay(monkeypatch, fault):
+    publisher = Lab(Path("."), Mock()).open()
+    _, evidence = inputs(1)
+    event = CaptureEvent("job", evidence.batch.source)
+    path = Path("capture.sqlite")
+    monkeypatch.setattr(publish.SQLiteCaptureStore, "__init__", lambda self, path: setattr(self, "path", path))
+    store = publish.SQLiteCaptureStore(path)
+
+    def connect(instance):
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE outbox(event_id, event_type, job_id, source_id, source_revision)")
+        db.execute("CREATE TABLE source_version(source_id, revision, namespace, scope_ids, raw_hash)")
+        db.execute("CREATE TABLE raw_object(namespace, scope_ids, sha256, content)")
+        job = "other" if instance is not store and fault == "substitute" else "job"
+        db.execute("INSERT INTO outbox VALUES(1, 'SOURCE_CAPTURED', ?, 'S1', 1)", (job,))
+        key = (*publish._scope(CTX), sha256(evidence.raw).hexdigest())
+        db.execute("INSERT INTO source_version VALUES('S1', 1, ?, ?, ?)", key)
+        db.execute("INSERT INTO raw_object VALUES(?, ?, ?, ?)", (*key, b"changed" if fault == "raw" else evidence.raw))
+        return db
+
+    monkeypatch.setattr(publish.SQLiteCaptureStore, "_connect", connect)
+    monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
+    monkeypatch.setattr(publish, "_qualified_path", lambda *a, **kw: nullcontext())
+    trusted = Mock(return_value=evidence)
+    monkeypatch.setattr(publisher, "_capture_pipelines", {PARSER: trusted})
+    current = Mock(return_value=None)
+    monkeypatch.setattr(publisher, "current", current)
+    stage, claim = Mock(), Mock()
+    monkeypatch.setattr(publisher, "_stage", stage)
+    monkeypatch.setattr(EvidenceWorkflow, "_claim", claim)
+    monkeypatch.setattr(publisher, "_publish", lambda root, ctx, req, *a: publish.PublishResult(req.generation, True))
+    parse = Mock(side_effect=AssertionError("caller parser invoked"))
+    workflow = EvidenceWorkflow(Mock(), DEADLINE)
+
+    def deliver():
+        return workflow.publish_capture(CTX, event, store=store, publisher=publisher, parser_fp=PARSER,
+                                        parse=parse, unit_ids=evidence.unit_ids, views=evidence.files)
+
+    if fault != "replay":
+        with pytest.raises(NotFound if fault == "substitute" else ValueError):
+            deliver()
+        claim.assert_not_called()
+        stage.assert_not_called()
+        return
+    first = deliver()
+    current.return_value = first.generation
+    replay = deliver()
+    assert first.swapped and replay == publish.PublishResult(first.generation)
+    claim.assert_called_once()
+    stage.assert_called_once()
+    parse.assert_not_called()
+    assert trusted.called
+    assert all(call.args[2] is not store for call in trusted.call_args_list)
+
+
 @pytest.mark.parametrize("fault", ["unregistered", "units", "views", "parser"])
 def test_imp3_untrusted_capture_cannot_claim(monkeypatch, fault) -> None:
     publisher = Lab(Path("."), Mock()).open()
     _, evidence = inputs(1)
     event = CaptureEvent("job", evidence.batch.source)
-    store = Mock(path=Path("capture.sqlite"))
+    monkeypatch.setattr(publish.SQLiteCaptureStore, "__init__", lambda self, path: setattr(self, "path", path))
+    store = publish.SQLiteCaptureStore(Path("capture.sqlite"))
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE outbox(event_id, event_type, job_id, source_id, source_revision)")
     db.execute("CREATE TABLE source_version(source_id, revision, namespace, scope_ids, raw_hash)")
     db.execute("INSERT INTO outbox VALUES(1, 'SOURCE_CAPTURED', 'job', 'S1', 1)")
     db.execute("INSERT INTO source_version VALUES('S1', 1, ?, ?, ?)",
                (*publish._scope(CTX), sha256(evidence.raw).hexdigest()))
-    store._connect.return_value = db
+    db.execute("CREATE TABLE raw_object(namespace, scope_ids, sha256, content)")
+    db.execute("INSERT INTO raw_object VALUES(?, ?, ?, ?)",
+               (*publish._scope(CTX), sha256(evidence.raw).hexdigest(), evidence.raw))
+    monkeypatch.setattr(publish.SQLiteCaptureStore, "_connect", lambda self: db)
     monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
     monkeypatch.setattr(publish, "_qualified_path", lambda *a, **kw: nullcontext())
     monkeypatch.setattr(publisher, "current", lambda *a, **kw: None)
@@ -388,7 +449,7 @@ def test_imp3_untrusted_capture_cannot_claim(monkeypatch, fault) -> None:
     with closing(db):
         with pytest.raises(ValueError, match="Capture mismatch"):
             publisher.publish_capture(CTX, event, store=store, parser_fp=PARSER,
-                                      prepare=lambda _: altered, claim=claim)
+                                      batch=altered.batch, unit_ids=altered.unit_ids, views=altered.files, claim=claim)
     claim.assert_not_called()
 
 
@@ -421,22 +482,26 @@ def test_imp3_late_revision_closes_gap(lab: Lab) -> None:
     assert lab.open().canonical_watermark(CTX) == 2
 
 
-def test_imp3_gap_completion_keeps_newer_pointer(monkeypatch) -> None:
+@pytest.mark.parametrize("mismatch", [True, False])
+def test_imp3_gap_completion_keeps_newer_pointer(monkeypatch, mismatch) -> None:
     # Exercise the transaction body against an in-memory publication ledger.
     publisher = Lab(Path("."), Mock()).open()
     with closing(sqlite3.connect(":memory:")) as db:
         migrate(db, MIGRATIONS)
         monkeypatch.setattr(publisher, "_fenced_writer", lambda root, lease: nullcontext(db))
         lease = Mock(epoch=1, fence=1)
-        for rev, expected in ((2, None), (1, "second")):
-            request = publish._Publication("second" if rev == 2 else "first", rev, "target", "digest")
+        second = publish._canonical_request(inputs(2)[0])
+        for rev, expected in ((2, None), (1, second.generation)):
+            request = publish._canonical_request(inputs(rev)[0])
+            if mismatch and rev == 1:
+                request = replace(request, generation="unrelated")
             assert publisher._swap(Path("."), CTX, request, (), "{}", expected, lease) == (rev == 2)
-        assert publish._active(db, CTX.namespace) == ("second", 2)
+        assert publish._active(db, CTX.namespace) == (second.generation, 2)
         assert db.execute("SELECT canonical_rev FROM publication_generation ORDER BY 1").fetchall() == [(1,), (2,)]
-        monkeypatch.setattr(publisher, "current", lambda ctx: "second")
+        monkeypatch.setattr(publisher, "current", lambda ctx: second.generation)
         monkeypatch.setattr(publisher, "_root", lambda ctx: Path("."))
         monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
-        assert publisher.canonical_watermark(CTX) == 2
+        assert publisher.canonical_watermark(CTX) == (0 if mismatch else 2)
 
 
 def test_imp3_pin_selects_evidence_pointer(monkeypatch) -> None:
@@ -462,6 +527,38 @@ def test_imp3_pin_selects_evidence_pointer(monkeypatch) -> None:
             assert publisher.read_pinned(CTX, token, "wiki.md") == body
             reader.read.return_value = b"changed"
             assert publisher.read_pinned(CTX, token, "wiki.md") is None
+
+
+def test_imp3_process_revocation_after_stage(monkeypatch):
+    publisher = Lab(Path("."), Mock()).open()
+    monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
+    monkeypatch.setattr(publisher, "_initialize", lambda root: None)
+    monkeypatch.setattr(publisher, "current", lambda ctx: None)
+    resolve = publisher._canonical_authority
+    staged = []
+
+    def authority(ctx, revision):
+        if revision == 2 and len(staged) == 2:
+            raise NotFound("revoked")
+        return resolve(ctx, revision)
+
+    monkeypatch.setattr(publisher, "_canonical_authority", authority)
+    monkeypatch.setattr(publisher, "_stage", lambda root, ctx, req, evidence, hook: staged.append(req.revision))
+    swap = Mock(side_effect=lambda root, ctx, req, *a: publish.PublishResult(req.generation, swapped=True))
+    monkeypatch.setattr(publisher, "_publish", swap)
+    leases = Mock()
+    leases.claim.side_effect = lambda task, deadline: Mock(task=task)
+    batch = [(event, evidence, _claim_publish(leases, event)) for event, evidence in map(inputs, (1, 2, 3))]
+    with closing(sqlite3.connect(":memory:")) as db:
+        migrate(db, MIGRATIONS)
+        monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
+        results = publisher.process(CTX, batch)
+        assert [result.swapped for result in results] == [True, False, True]
+        assert results[1].generation == publish._event_key(batch[1][0])
+        assert [call.args[2].revision for call in swap.call_args_list] == [1, 3]
+        assert db.execute("SELECT count(*) FROM publication_quarantine").fetchone() == (0,)
+        retry, = publisher.process(CTX, batch[1:2])
+        assert retry.swapped
 
 
 def test_publish_poison(lab: Lab) -> None:

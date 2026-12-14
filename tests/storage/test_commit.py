@@ -6,7 +6,7 @@ import os
 import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -20,7 +20,8 @@ from time import monotonic
 
 import pytest
 
-from cognia.contracts.ports import CaptureContext, Lease, SourceOrigin
+from cognia.contracts.ports import CaptureContext, Lease, NotFound, SourceOrigin
+from cognia.storage import publish
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
@@ -209,19 +210,19 @@ class _Lane:
         ]
 
 
-def _baseline(root, *, legacy=False):
+def _baseline(root, *, legacy=False, v5=False):
     lane = _Lane(root)
     SQLiteCaptureStore(root / "authority.sqlite3")
     with closing(lane.connect()) as conn:
         migrate(conn, MIGRATIONS[:2] if legacy else MIGRATIONS[:5])
-        if not legacy:
+        if not legacy and not v5:
             migrate(conn, MIGRATIONS)
         conn.execute("INSERT INTO canonical_revision (namespace, revision) VALUES (?, 1)", (_NS,))
     return lane
 
 
-def _stage_pair(root, *, left_approval=True, legacy=False):
-    lane = _baseline(root, legacy=legacy)
+def _stage_pair(root, *, left_approval=True, legacy=False, v5=False):
+    lane = _baseline(root, legacy=legacy, v5=v5)
     left = lane.capture("left", b"first origin")
     right = lane.capture("right", b"second origin")
     lane.stage("left", 1, left, approve=left_approval and not legacy)
@@ -570,6 +571,44 @@ def test_imp17_commit_rejects_invalid_projections_without_receipt_or_outbox(comm
 
     assert outcome == "APPROVAL_MISMATCH"
     assert lane.effects() == before
+
+
+def test_imp3_v5_watermark_baseline(commit_path, monkeypatch):
+    lane, source, _ = _stage_pair(commit_path, v5=True)
+    with closing(lane.connect()) as db, db:
+        digest, = db.execute("SELECT digest FROM proposal WHERE proposal_id='left'").fetchone()
+        db.execute("INSERT INTO canonical_revision(namespace, revision, proposal_id) VALUES (?, 2, 'left')", (_NS,))
+        db.execute("""INSERT INTO receipt(namespace, receipt_id, actor, operation, idempotency_key,
+                      request_digest, result_json) VALUES (?, 'old', ?, 'apply_commit', 'old', ?, '{}')""",
+                   (_NS, _AUTHOR, _request_digest("left")))
+        db.execute("""INSERT INTO commit_audit(namespace, canonical_rev, proposal_id, proposal_digest,
+                      approval_id, approval_rev, actor, policy_epoch, receipt_id, disposition)
+                      VALUES (?, 2, 'left', ?, 'approval-left', 1, ?, ?, 'old', 'apply')""",
+                   (_NS, digest, _AUTHOR, _EPOCH))
+        db.execute("INSERT INTO canonical_outbox(namespace, canonical_rev, event_type, target, digest) "
+                   "VALUES (?, 2, 'CANONICAL_COMMITTED', 'left', ?)", (_NS, digest))
+        db.execute("INSERT INTO publication_generation VALUES (?, 'legacy', 2, 7, 1, 1, '{}')", (_NS,))
+        db.execute("INSERT INTO publication_pointer VALUES (?, 'legacy')", (_NS,))
+        migrate(db, MIGRATIONS)
+    lane.stage("next", 2, source)
+    scheduler = lane.scheduler()
+    lane.apply("next", "next", _claim(scheduler, "next"), scheduler)
+
+    def resolve(ctx, rev):
+        return load_canonical_publication(ctx, rev, connect=lane.connect)
+
+    with pytest.raises(NotFound):
+        resolve(lane.ctx, 2)
+    assert resolve(lane.ctx, 3).binding is None
+    publisher = publish.Publisher(
+        registered_roots={(_NS, "root"): commit_path}, root_id="root", lease_guard=scheduler,
+        current_epoch=lambda: _EPOCH, visible_refs=lambda ctx, refs: refs, visibility_guard=nullcontext,
+        now=_now, canonical_authority=resolve,
+    )
+    monkeypatch.setattr(publisher, "current", lambda ctx: "legacy")
+    monkeypatch.setattr(publisher, "_root", lambda ctx: commit_path)
+    monkeypatch.setattr(publish, "_connect", lambda *a, **kw: closing(lane.connect()))
+    assert publisher.canonical_watermark(lane.ctx) == 3
 
 
 def test_imp3_v5_commit_without_projection(commit_path):

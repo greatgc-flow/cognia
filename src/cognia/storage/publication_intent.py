@@ -12,6 +12,15 @@ from cognia.storage.commit import _append_only, _reader
 
 def publication_intent_migration(version: int) -> tuple[int, str, tuple[str, ...]]:
     return _migration(version, (
+        """CREATE TABLE publication_baseline (
+            namespace TEXT NOT NULL, canonical_rev INTEGER NOT NULL,
+            PRIMARY KEY (namespace, canonical_rev),
+            FOREIGN KEY (namespace, canonical_rev) REFERENCES canonical_revision(namespace, revision)
+        )""",
+        """INSERT INTO publication_baseline SELECT namespace, revision FROM canonical_revision""",
+        *(f"""CREATE TRIGGER publication_baseline_{action}_denied BEFORE {action} ON publication_baseline
+              BEGIN SELECT RAISE(ABORT, 'publication baseline is immutable'); END"""
+          for action in ("insert", "update", "delete")),
         """CREATE TABLE publication_intent (
             namespace TEXT NOT NULL, canonical_rev INTEGER NOT NULL,
             receipt_id TEXT NOT NULL, request_digest TEXT NOT NULL, binding_json TEXT NOT NULL,
@@ -30,6 +39,10 @@ def publication_intent_migration(version: int) -> tuple[int, str, tuple[str, ...
             FOREIGN KEY (namespace, generation) REFERENCES evidence_generation(namespace, generation)
         )""",
     ))
+
+
+class HistoricalRevision(NotFound):
+    """Covered by the migration baseline only. Never authorizes a publication."""
 
 
 @dataclass(frozen=True)
@@ -71,6 +84,16 @@ def load_canonical_publication(
               AND a.proposal_id=o.target AND a.proposal_digest=o.digest
               AND r.actor=a.actor AND r.operation='apply_commit'
         """, (ctx.namespace, canonical_rev, ctx.policy_epoch)).fetchone()
+        if row is None and ctx.effective_scope_ids:
+            historical = db.execute("""
+                SELECT c.proposal_id, p.review_scope FROM publication_baseline b
+                JOIN canonical_revision c ON c.namespace=b.namespace AND c.revision=b.canonical_rev
+                JOIN namespace_policy n ON n.namespace=b.namespace
+                LEFT JOIN proposal p ON p.namespace=c.namespace AND p.proposal_id=c.proposal_id
+                WHERE b.namespace=? AND b.canonical_rev=? AND n.policy_epoch=?
+            """, (ctx.namespace, canonical_rev, ctx.policy_epoch)).fetchone()
+            if historical and (historical[0] is None or historical[1] in ctx.effective_scope_ids):
+                raise HistoricalRevision("Publication unavailable")
     if row is None or row[7] not in ctx.effective_scope_ids:
         raise NotFound("Publication unavailable")
     kind, target, digest, receipt_id, request, binding_json, result_json, _ = row

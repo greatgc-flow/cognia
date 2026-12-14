@@ -786,7 +786,9 @@ def test_imp3_mfx02_publishes_durable_capture_without_review(projection: Project
         for name, body in views.items():
             assert projection.publisher.read_pinned(CTX, token, name) == body
     assert projection.publisher.read_pinned(CTX, token, "wiki.md") is None
-    parse.assert_called_once_with(RAW)
+    replay = workflow.publish_capture(CTX, CaptureEvent(job_id, source), **arguments)
+    assert not replay.swapped and replay.generation == published.generation
+    parse.assert_not_called()
     assert capture_rows(projection.root, "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name") == before
     assert projection.publisher.canonical_watermark(CTX) == 0  # PROVISIONAL
     lexical = projection.root / "projections" / published.generation / "lexical.sqlite"
