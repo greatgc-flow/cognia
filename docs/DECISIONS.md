@@ -87,3 +87,7 @@ Owner approved the lead's recommended options as implemented (session prompt 202
 - A4 publication intent and A5 deny-ledger ordering (fail closed while an intersecting partition has an unapplied revocation): as merged in IMP-3/IMP-17.
 - Sole startup owner: IMP-7 namespace authority binding (dev 858e705).
 - Owner guidance 2026-12-14: reviews block only on realistic failure paths within the threat model; extreme races, crash windows and hostile local writers are follow-ups.
+
+## IMP-8 legacy generations (OWNER DECISION, 2026-12-14)
+
+Pre-release and synthetic-only: no compatibility for generations or partitions published before the IMP-5 content verifier. A partition without an IMP-5 verification record is never carried into a successor and never served by `lookup_pinned`; both fail closed with a "rebuild required: re-ingest from source" report. No deletion, no silent rebuild, no raw recovery via capture store or receipts. Owner chose option A over full legacy recovery (round-2 IMP-8 review).
