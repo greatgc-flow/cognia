@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from hashlib import sha256 as hash_bytes
 from pathlib import Path
-from typing import BinaryIO, Iterator
+from typing import BinaryIO, Callable, ContextManager, Iterator
 from uuid import uuid4
 
 from cognia.contracts.ports import (
@@ -107,27 +107,43 @@ def _ref(namespace: str, kind: str, key: str, revision: int = 1) -> RefV1:
     return {"namespace": namespace, "kind": kind, "id": key, "revision": revision}
 
 
-class SQLiteCaptureStore:
-    def __init__(self, path: Path):
-        self.path = path.resolve()
-        with closing(self._connect()) as connection:
-            if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
-                raise RuntimeError("Capture authority requires SQLite WAL mode.")
-            connection.executescript(_SCHEMA)
+def initialize_capture(connection: sqlite3.Connection) -> None:
+    """Install the version-zero baseline on an idle startup connection."""
+    if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+        raise RuntimeError("Capture authority requires SQLite WAL mode.")
+    connection.executescript(_SCHEMA)
 
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, isolation_level=None)
-        try:
+
+class SQLiteCaptureStore:
+    def __init__(
+        self, path: Path | Callable[[], ContextManager[sqlite3.Connection]], *,
+        namespace: str | None = None,
+    ):
+        self._namespace = namespace
+        if callable(path):
+            self._connect = path
+            return
+        # Standalone compatibility for legacy databases.
+        self.path = path.resolve()
+        self._connect = self._standalone
+        with self._connect() as connection:
+            initialize_capture(connection)
+
+    @contextmanager
+    def _standalone(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA synchronous=FULL")
-        except sqlite3.Error:
-            connection.close()
-            raise
-        return connection
+            yield connection
+
+    def _check_namespace(self, ctx: CaptureContext) -> None:
+        if self._namespace is not None and ctx.namespace != self._namespace:
+            raise NotFound("Capture unavailable.")
 
     @contextmanager
     def unit_of_work(self, ctx: CaptureContext) -> Iterator["SQLiteCaptureUnitOfWork"]:
-        with closing(self._connect()) as connection:
+        self._check_namespace(ctx)
+        with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             unit = SQLiteCaptureUnitOfWork(connection, ctx)
             try:
@@ -136,6 +152,7 @@ class SQLiteCaptureStore:
                 unit.rollback()
 
     def put(self, ctx: CaptureContext, sha256: str, stream: BinaryIO, size: int) -> RefV1:
+        self._check_namespace(ctx)
         raw = _read_raw(sha256, stream, size)
         key = (*_scope(ctx), sha256)
         with self._raw_transaction() as connection:
@@ -145,12 +162,13 @@ class SQLiteCaptureStore:
 
     @contextmanager
     def _raw_transaction(self) -> Iterator[sqlite3.Connection]:
-        with closing(self._connect()) as connection, connection:
+        with self._connect() as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             yield connection
 
     @contextmanager
     def stage_capture(self, ctx: CaptureContext, sha256: str, stream: BinaryIO, size: int) -> Iterator[RefV1]:
+        self._check_namespace(ctx)
         raw = _read_raw(sha256, stream, size)
         key = (*_scope(ctx), sha256)
         # Track only objects newly inserted by capture. Durable existing objects are retained.
@@ -191,7 +209,8 @@ class SQLiteCaptureStore:
     def get(self, ctx: CaptureContext, ref: RefV1, byte_range: tuple[int, int] | None) -> bytes:
         if ref["namespace"] != ctx.namespace or ref["kind"] != "raw" or ref["revision"] != 1:
             raise NotFound("Raw object not found.")
-        with closing(self._connect()) as connection:
+        self._check_namespace(ctx)
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT content FROM raw_object WHERE namespace = ? AND scope_ids = ? AND sha256 = ?",
                 (*_scope(ctx), ref["id"]),
@@ -215,7 +234,8 @@ class SQLiteCaptureStore:
     def resolve_source(self, ctx: CaptureContext, ref: RefV1) -> SourceVersion:
         if ref["namespace"] != ctx.namespace or ref["kind"] != "source_version":
             raise NotFound("Source version not found.")
-        with closing(self._connect()) as connection:
+        self._check_namespace(ctx)
+        with self._connect() as connection:
             row = connection.execute(
                 "SELECT s.origin_kind, s.root_id, s.origin_key, v.raw_hash FROM source_version AS v "
                 "JOIN source AS s USING (source_id) WHERE v.namespace = ? AND v.scope_ids = ? "

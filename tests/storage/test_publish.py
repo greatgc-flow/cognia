@@ -359,14 +359,20 @@ def test_publish_pin(lab: Lab) -> None:  # AT27, X20
     assert (active, old, blocked) == (staged.generation, b"# Revision 1\n", None)
 
 
+def _stub_capture_store(monkeypatch, connect):
+    def initialize(instance, path):
+        instance.path = path
+        instance._connect = lambda: connect(instance)
+
+    monkeypatch.setattr(publish.SQLiteCaptureStore, "__init__", initialize)
+    return publish.SQLiteCaptureStore(Path("capture.sqlite"))
+
+
 @pytest.mark.parametrize("fault", ["replay", "substitute", "raw"])
 def test_imp3_capture_authority_and_replay(monkeypatch, fault):
     publisher = Lab(Path("."), Mock()).open()
     _, evidence = inputs(1)
     event = CaptureEvent("job", evidence.batch.source)
-    path = Path("capture.sqlite")
-    monkeypatch.setattr(publish.SQLiteCaptureStore, "__init__", lambda self, path: setattr(self, "path", path))
-    store = publish.SQLiteCaptureStore(path)
 
     def connect(instance):
         db = sqlite3.connect(":memory:")
@@ -378,9 +384,9 @@ def test_imp3_capture_authority_and_replay(monkeypatch, fault):
         key = (*publish._scope(CTX), sha256(evidence.raw).hexdigest())
         db.execute("INSERT INTO source_version VALUES('S1', 1, ?, ?, ?)", key)
         db.execute("INSERT INTO raw_object VALUES(?, ?, ?, ?)", (*key, b"changed" if fault == "raw" else evidence.raw))
-        return db
+        return closing(db)
 
-    monkeypatch.setattr(publish.SQLiteCaptureStore, "_connect", connect)
+    store = _stub_capture_store(monkeypatch, connect)
     monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
     monkeypatch.setattr(publish, "_qualified_path", lambda *a, **kw: nullcontext())
     trusted = Mock(return_value=evidence)
@@ -420,8 +426,6 @@ def test_imp3_untrusted_capture_cannot_claim(monkeypatch, fault) -> None:
     publisher = Lab(Path("."), Mock()).open()
     _, evidence = inputs(1)
     event = CaptureEvent("job", evidence.batch.source)
-    monkeypatch.setattr(publish.SQLiteCaptureStore, "__init__", lambda self, path: setattr(self, "path", path))
-    store = publish.SQLiteCaptureStore(Path("capture.sqlite"))
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE outbox(event_id, event_type, job_id, source_id, source_revision)")
     db.execute("CREATE TABLE source_version(source_id, revision, namespace, scope_ids, raw_hash)")
@@ -431,7 +435,7 @@ def test_imp3_untrusted_capture_cannot_claim(monkeypatch, fault) -> None:
     db.execute("CREATE TABLE raw_object(namespace, scope_ids, sha256, content)")
     db.execute("INSERT INTO raw_object VALUES(?, ?, ?, ?)",
                (*publish._scope(CTX), sha256(evidence.raw).hexdigest(), evidence.raw))
-    monkeypatch.setattr(publish.SQLiteCaptureStore, "_connect", lambda self: db)
+    store = _stub_capture_store(monkeypatch, lambda _: nullcontext(db))
     monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
     monkeypatch.setattr(publish, "_qualified_path", lambda *a, **kw: nullcontext())
     monkeypatch.setattr(publisher, "current", lambda *a, **kw: None)

@@ -565,7 +565,7 @@ class Publisher:
             raise NotFound("Capture unavailable")
         with _qualified_path(path, create=False, capture=True), ExitStack() as stack:
             authority = SQLiteCaptureStore(path)
-            db = stack.enter_context(closing(authority._connect()))
+            db = stack.enter_context(authority._connect())
             row = db.execute("""
                 SELECT o.event_id, v.raw_hash, r.content FROM outbox o
                 JOIN source_version v ON v.source_id=o.source_id AND v.revision=o.source_revision
