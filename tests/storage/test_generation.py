@@ -1,7 +1,9 @@
 """IMP-8 namespace coverage through the storage publisher and its reader pins."""
 
+import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from hashlib import sha256
 
 import pytest
@@ -103,6 +105,58 @@ def test_imp8_restart_retains_100_and_replacement_reuses_99(lab: Lab) -> None:
     replacement = _commit(lab, reopened, 101, sources[50])
     expected[sources[50]] = 101, replacement.generation
     _check_current(lab.open(sources=sources), expected)
+
+
+def test_imp8_at27_narrow_replacement_preserves_wide_reader(lab: Lab, monkeypatch) -> None:
+    narrow = replace(CTX, actor_ref="writer-b", effective_scope_ids=("B",))
+    revoked = set()
+    visible = lab.visible
+
+    def authorized(ctx, refs):
+        return tuple(ref for ref in visible(ctx, refs) if ref["id"] not in revoked
+                     and (ctx != narrow or ref["id"] == "B"))
+
+    monkeypatch.setattr(lab, "visible", authorized)
+    sources = {1: "A", 2: "B", 3: "B"}
+    reader = lab.open(sources=sources)
+    a = _commit(lab, reader, 1, "A")
+    b = _commit(lab, reader, 2, "B")
+    writer = lab.open(sources=sources)
+    event, evidence = inputs(3, source_id="B")
+    new = writer.stage(narrow, event, evidence)
+    assert writer.publish(narrow, event, evidence, expected=b.generation,
+                          lease=_claim_publish(lab.leases, event)).swapped
+    with writer.pin(narrow, new.generation) as token:
+        assert [key for key, _ in writer.lookup_pinned(narrow, token, "revision")] == [new.generation]
+    with reader.pin(CTX, new.generation) as token:
+        _check_pin(reader, token, {"A": (1, a.generation), "B": (3, new.generation)})
+        with lab.freeze_visibility():
+            revoked.add("A")
+        _check_pin(reader, token, {"B": (3, new.generation)})
+
+
+def test_imp8_mfx23_legacy_digest_matching_wrong_body_blocks_cas(lab: Lab) -> None:
+    sources = {1: "A", 2: "B"}
+    a = _commit(lab, lab.open(sources=sources), 1, "A")
+    _, prior = inputs(1, source_id="A")
+    # Model a pre-IMP-5 installation that hashed an already incorrect FTS body.
+    with closing(sqlite3.connect(a.lexical_path)) as db, db:
+        db.execute("UPDATE lexical_fts SET body='wrong' WHERE rowid IN "
+                   "(SELECT row_id FROM lexical_units WHERE unit_id='first')")
+    digest = sha256(a.lexical_path.read_bytes()).hexdigest()
+    legacy = {"source": prior.batch.source, "lexical_hash": digest,
+              "files": {name: [prior.hashes[name], len(body)] for name, body in prior.files.items()}}
+    with closing(sqlite3.connect(lab.root / "publication.sqlite")) as db, db:
+        db.execute("UPDATE publication_generation SET manifest=? WHERE generation=?",
+                   (json.dumps(legacy), a.generation))
+    writer = lab.open(sources=sources)
+    event, evidence = inputs(2, source_id="B")
+    writer.stage(CTX, event, evidence)
+    result = writer.publish(CTX, event, evidence, expected=a.generation, lease=_claim_publish(lab.leases, event))
+    assert not result.swapped
+    assert result.corrupt == {"first"}
+    assert writer.current(CTX) == a.generation
+    assert sha256(a.lexical_path.read_bytes()).hexdigest() == digest
 
 
 def test_imp8_at27_pinned_replacement_and_source_revocation(lab: Lab, monkeypatch) -> None:

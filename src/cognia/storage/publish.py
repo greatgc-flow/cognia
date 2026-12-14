@@ -6,21 +6,21 @@ import sqlite3
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import file_digest, sha256
 from pathlib import Path
 from typing import BinaryIO, ContextManager
 from uuid import uuid4
 
-from cognia.compiler.spans import SpanBatch
+from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
 from cognia.retrieval.lexical import LexicalHit, LexicalIndex, _KOREAN_SPACING
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
-from cognia.storage.generation import Artifact, snapshot
+from cognia.storage.generation import Artifact, captured_raw, has_capture, snapshot, suppressed
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publication_intent import (
     CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
@@ -363,17 +363,21 @@ def _sync_stage(root: Path, staged: StagedGeneration) -> None:
         _sync_directory(path)
 
 
+def _inventory_failed(result: PublishResult) -> bool:
+    return not result.lexical_schema_valid or bool(result.missing or result.orphans or result.corrupt)
+
+
 def _inventory(
-    db: sqlite3.Connection, generation: str, evidence: EvidenceReceipt, units: frozenset[str],
+    db: sqlite3.Connection, generation: str, batch: SpanBatch, raw: bytes, unit_ids: Mapping[int, str],
 ) -> PublishResult:
     tables = dict(db.execute("""
         SELECT name, type FROM pragma_table_list
         WHERE schema = 'main' AND name IN ('lexical_units', 'lexical_fts')
     """))
     if tables != {"lexical_units": "table", "lexical_fts": "virtual"}:
-        return PublishResult(generation, missing=units, lexical_schema_valid=False)
+        return PublishResult(generation, missing=frozenset(unit_ids.values()), lexical_schema_valid=False)
     issues = LexicalIndex(db).verify_content(
-        generation, evidence.batch, evidence.raw, evidence.unit_ids,
+        generation, batch, raw, unit_ids,
         normalize=lambda body: _KOREAN_SPACING.sub("", body),
     )
     missing: set[str] = set()
@@ -393,6 +397,50 @@ def _inventory(
                          corrupt=frozenset(corrupt))
 
 
+def _legacy_raw(root: Path, conn: sqlite3.Connection, source: RefV1) -> bytes | None:
+    if has_capture(conn):
+        return captured_raw(conn, source)
+    # Before namespace import the capture store was separate from publication.
+    path = root / "capture.sqlite"
+    if not _managed_exists(path):
+        return None
+    with _connect(path, create=False) as capture:
+        return captured_raw(capture, source) if has_capture(capture) else None
+
+
+def _legacy_inventory(db: sqlite3.Connection, key: str, source: RefV1, raw: bytes | None) -> PublishResult:
+    # The legacy CAS checked IDs and anchors, but did not check FTS text.
+    rows = db.execute("""
+        SELECT u.unit_id, u.anchor, f.body, f.compact FROM lexical_units u
+        LEFT JOIN lexical_fts f ON f.rowid=u.row_id WHERE u.generation=?
+    """, (key,))
+    spans: list[PrimarySpan] = []
+    ids: dict[int, str] = {}
+    corrupt: set[str] = set()
+    parser = ""
+    for unit, encoded, body, compact in rows:
+        anchor = json.loads(encoded)
+        parser = parser or anchor["parser_fp"]
+        start = anchor["start_byte"]
+        if anchor["source"] != source or anchor["parser_fp"] != parser or start in ids:
+            corrupt.add(unit)
+            continue
+        ids[start] = unit
+        if raw is None:
+            # Diagnose individual faults only. Internal consistency cannot authorize carry.
+            if (not isinstance(body, str) or sha256(body.encode()).hexdigest() != anchor["quote_hash"]
+                    or compact != _KOREAN_SPACING.sub("", body)):
+                corrupt.add(unit)
+            continue
+        spans.append(PrimarySpan(start, anchor["end_byte"], anchor["quote_hash"], "text", anchor))
+    if raw is None or corrupt:
+        return PublishResult(key, corrupt=frozenset(corrupt or ids.values() or {key}))
+    try:
+        return _inventory(db, key, SpanBatch(source, parser, tuple(spans), {}), raw, ids)
+    except InvalidAnchor:
+        return PublishResult(key, corrupt=frozenset(ids.values()))
+
+
 def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -> Artifact | None:
     try:
         for name, digest in evidence.hashes.items():
@@ -403,11 +451,12 @@ def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -
         return None
     _sync_stage(root, staged)
     files = {name: (digest, len(evidence.files[name])) for name, digest in evidence.hashes.items()}
-    return {"source": evidence.batch.source, "lexical_hash": lexical_hash, "files": files}
+    return {"source": evidence.batch.source, "lexical_hash": lexical_hash,
+            "verified_lexical_hash": lexical_hash, "files": files}
 
 
 def _intact(staged: StagedGeneration, artifact: Artifact) -> bool:
-    # A byte-identical partition retains the content verification from its CAS.
+    # Byte integrity alone does not establish legacy content verification.
     hashes = {name: digest for name, (digest, _) in artifact["files"].items()}
     if hashes.keys() != _VIEWS:
         return False
@@ -688,7 +737,7 @@ class Publisher:
 
     def _publish(self, root: Path, ctx: AuthorityContext, request: _Publication, evidence: EvidenceReceipt,
                  expected: str | None, lease: Lease, before_cas: Callable[[], None] | None = None) -> PublishResult:
-        units = _expected_units(evidence)
+        _expected_units(evidence)
         generation = request.generation
         result = PublishResult(generation)
         if not _matches_event_lease(ctx, request, lease, "publish") or ctx.policy_epoch != self._epoch():
@@ -701,38 +750,48 @@ class Publisher:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, request):
                 return result
-            inventory = _inventory(db, generation, evidence, units)
-            if not inventory.lexical_schema_valid or inventory.missing or inventory.orphans or inventory.corrupt:
+            inventory = _inventory(db, generation, evidence.batch, evidence.raw, evidence.unit_ids)
+            if _inventory_failed(inventory):
                 return inventory
             manifest = _manifest(root, staged, evidence)
             if manifest is None:
                 return result
             source = manifest["source"]
             carried = self._carry(root, ctx, request, expected, source)
-            if carried is None:
-                return result
-            refs = (source, *(item["source"] for item in carried.values()))
+            if isinstance(carried, PublishResult):
+                return carried
             if before_cas is not None:
                 before_cas()
-            swapped = self._swap(root, ctx, request, refs, _json({**manifest, "carried": carried}), expected, lease)
+            payload = _json({**manifest, "carried": carried})
+            swapped = self._swap(root, ctx, request, (source,), payload, expected, lease)
         return PublishResult(generation, swapped=swapped)
 
     def _carry(self, root: Path, ctx: AuthorityContext, request: _Publication,
-               expected: str | None, source: RefV1) -> dict[str, Artifact] | None:
+               expected: str | None, source: RefV1) -> dict[str, Artifact] | PublishResult:
         if expected is None:
             return {}
+        carried: dict[str, Artifact] = {}
         with _connect(root / _STATE, create=False) as conn:
             parent = snapshot(conn, ctx.namespace, expected, evidence_view=request.evidence_view)
-        if parent is None:
-            return None
-        carried: dict[str, Artifact] = {}
-        for key, artifact in parent.items():
-            ref = artifact["source"]
-            if ref["id"] == source["id"] or not self._allowed(ctx, (ref,)):
-                continue
-            if not _digest(key) or not _intact(self._staged(root, key), artifact):
-                return None
-            carried[key] = artifact
+            if parent is None:
+                return PublishResult(request.generation)
+            for key, artifact in parent.items():
+                ref = artifact["source"]
+                if ref["id"] == source["id"] or suppressed(conn, ctx.namespace, ref):
+                    continue
+                if not _digest(key) or ref["namespace"] != ctx.namespace:
+                    return PublishResult(request.generation)
+                staged = self._staged(root, key)
+                if not _intact(staged, artifact):
+                    return PublishResult(request.generation)
+                if artifact.get("verified_lexical_hash") != artifact["lexical_hash"]:
+                    raw = _legacy_raw(root, conn, ref)
+                    with _connect(staged.lexical_path, root=root, create=False) as db:
+                        inventory = _legacy_inventory(db, key, ref, raw)
+                    if _inventory_failed(inventory):
+                        return replace(inventory, generation=request.generation)
+                    artifact["verified_lexical_hash"] = artifact["lexical_hash"]
+                carried[key] = artifact
         return carried
 
     @contextmanager
