@@ -2,13 +2,14 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from unittest.mock import Mock
 
 import pytest
@@ -16,7 +17,7 @@ import pytest
 from cognia.application.ingest import EvidenceWorkflow
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, NotFound, RefV1, StoredResult
-from cognia.domain.anchors import make_anchor
+from cognia.domain.anchors import make_anchor, resolve_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
@@ -75,12 +76,13 @@ class Lab:
             if self.before_guard_exit is not None:
                 self.before_guard_exit()
 
-    def open(self, *, trusted=True, source_id="S1", pending=False, sources=None):
+    def open(self, *, trusted=True, source_id="S1", pending=False, sources=None, parts=None, now=lambda: NOW):
         def resolve(ctx, revision):
             if sources is not None and revision not in sources:
                 raise NotFound("Unknown synthetic revision")
             owner = source_id if sources is None else sources[revision]
-            event, _ = inputs(revision, source_id=owner, pending=pending)
+            event, _ = inputs(revision, source_id=owner, pending=pending,
+                              parts=None if parts is None else parts[revision])
             return publish.CanonicalPublication(event, event.receipt.result["data"]["publication"])
 
         return publish.Publisher(
@@ -90,7 +92,7 @@ class Lab:
             current_epoch=lambda: self.epoch,
             visible_refs=self.visible,
             visibility_guard=self.freeze_visibility,
-            now=lambda: NOW,
+            now=now,
             canonical_authority=resolve if trusted else None,
         )
 
@@ -108,20 +110,25 @@ def lab(publication_root: Path) -> Lab:
 
 
 def inputs(revision: int, *, poison: bool = False, source_id: str = "S1", pending: bool = False,
-           namespace: str = CTX.namespace):
+           namespace: str = CTX.namespace, parts: tuple[tuple[str, bytes], ...] | None = None):
     proposal = f"proposal-{source_id}-{revision}"
     source: RefV1 = {"namespace": namespace, "kind": "source_version", "id": source_id, "revision": revision}
-    first = f"revision {revision}\n".encode()
-    raw = first + b"second unit\n"
+    if parts is None:
+        parts = (("first", f"revision {revision}\n".encode()), ("second", b"second unit\n"))
+    raw = b"".join(body for _, body in parts)
     if pending:
         spans = [PrimarySpan(0, len(raw), sha256(raw).hexdigest(), "pending", None)]
         unit_ids = {}
     else:
         spans = []
-        for start, end in ((0, len(first)), (len(first), len(raw))):
+        unit_ids = {}
+        start = 0
+        for unit_id, body in parts:
+            end = start + len(body)
             anchor = make_anchor(source, raw, start, end, PARSER)
             spans.append(PrimarySpan(start, end, anchor["quote_hash"], "text", anchor))
-        unit_ids = {0: "first", len(first): "second"}
+            unit_ids[start] = unit_id
+            start = end
     wiki = f"# Revision {revision}\n".encode()
     dense = f"synthetic dense view {revision}\n".encode()
     hashes = {"wiki.md": sha256(wiki).hexdigest(), "dense.bin": sha256(dense).hexdigest()}
@@ -610,6 +617,145 @@ def test_publish_pin(lab: Lab) -> None:  # AT27, X20
     assert (active, old, blocked) == (staged.generation, b"# Revision 1\n", None)
 
 
+@pytest.fixture
+def lexical_lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lab:
+    # Exercise publication, SQLite and pins without qualifying the M2 ACL boundary.
+    monkeypatch.setattr(publish, "_private", lambda *args, **kwargs: True)
+    (tmp_path / ".cognia-root").write_bytes(b"synthetic lexical root\n")
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0.0, lambda _: False, lambda: 0.0)
+    return Lab(tmp_path, leases)
+
+
+def test_mfx17_pinned_lookup_returns_0012_first(lexical_lab: Lab) -> None:
+    parts = (("12", "가 0012\r\n".encode()), ("0012", b"archive\r\n"))
+    event, evidence = inputs(1, parts=parts)
+    writer = lexical_lab.open(parts={1: parts})
+    staged = writer.stage(CTX, event, evidence)
+    lease = _claim_publish(lexical_lab.leases, event)
+    assert writer.publish(CTX, event, evidence, expected=None, lease=lease).swapped
+
+    # Publisher operations close their connections. This reader starts with no writer state.
+    reader = lexical_lab.open(trusted=False)
+    assert reader.current(CTX) == staged.generation
+    with reader.pin(CTX, staged.generation) as token:
+        hits = reader.lookup_pinned(CTX, token, "0012")
+
+    assert [(generation, hit.unit_id) for generation, hit in hits] == [
+        (staged.generation, "0012"), (staged.generation, "12"),
+    ]
+    assert {hit.unit_id: resolve_anchor(hit.anchor, evidence.raw, PARSER) for _, hit in hits} == dict(parts)
+
+
+def test_pinned_lookup_observes_one_generation_across_pointer_swap(lexical_lab: Lab) -> None:
+    writer = lexical_lab.open()
+    prior = seed_prior(writer, lexical_lab)
+    event, evidence = inputs(2)
+    successor = writer.stage(CTX, event, evidence).generation
+    lease = _claim_publish(lexical_lab.leases, event)
+    ready_to_swap, may_swap = Event(), Event()
+
+    def before_cas() -> None:
+        ready_to_swap.set()
+        assert may_swap.wait(timeout=15), "reader did not release the pointer swap"
+
+    on_clock_read: Callable[[], None] | None = None
+
+    def read_clock() -> datetime:
+        if on_clock_read is not None:
+            on_clock_read()
+        return NOW
+
+    reader = lexical_lab.open(trusted=False, now=read_clock)
+
+    def trace(token: str) -> list[tuple[str, int]]:
+        return [(key, hit.anchor["source"]["revision"]) for key, hit in reader.lookup_pinned(CTX, token, "revision")]
+
+    with reader.pin(CTX, prior) as old_token, ThreadPoolExecutor(max_workers=1) as pool:
+        transition = pool.submit(writer.publish, CTX, event, evidence, expected=prior, lease=lease, before_cas=before_cas)
+
+        def complete_swap() -> None:
+            nonlocal on_clock_read
+            on_clock_read = None
+            may_swap.set()
+            assert transition.result(timeout=15).swapped
+
+        try:
+            assert ready_to_swap.wait(timeout=15), "writer did not reach the pointer swap"
+            before = [trace(old_token) for _ in range(49)]
+            on_clock_read = complete_swap
+            across_swap = trace(old_token)
+            assert on_clock_read is None
+        finally:
+            may_swap.set()
+        assert transition.result(timeout=15).swapped
+        assert reader.current(CTX) == successor
+        with reader.pin(CTX, successor) as new_token:
+            after = [trace(new_token) for _ in range(50)]
+
+    assert before + [across_swap] + after == [[(prior, 1)]] * 50 + [[(successor, 2)]] * 50
+
+
+@pytest.mark.parametrize("invalid", ["expiry", "context", "epoch", "released"])
+def test_pinned_lookup_rejects_invalid_pin(lexical_lab: Lab, invalid: str) -> None:
+    now = NOW
+    reader = lexical_lab.open(now=lambda: now)
+    generation = seed_prior(reader, lexical_lab)
+    with reader.pin(CTX, generation) as token:
+        assert reader.lookup_pinned(CTX, token, "revision")
+        context = CTX
+        if invalid == "expiry":
+            now += publish._PIN_TTL
+        elif invalid == "context":
+            context = replace(CTX, actor_ref="other")
+        elif invalid == "epoch":
+            lexical_lab.epoch += 1
+        if invalid != "released":
+            assert reader.lookup_pinned(context, token, "revision") == []
+    if invalid == "released":
+        assert reader.lookup_pinned(CTX, token, "revision") == []
+
+
+def test_pinned_lookup_rejects_snapshot_for_another_generation(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer = lexical_lab.open()
+    prior = seed_prior(writer, lexical_lab)
+    event, evidence = inputs(2)
+    successor = writer.stage(CTX, event, evidence).generation
+    lease = _claim_publish(lexical_lab.leases, event)
+    with writer.pin(CTX, prior) as token:
+        assert writer.publish(CTX, event, evidence, expected=prior, lease=lease).swapped
+        assert [key for key, _ in writer.lookup_pinned(CTX, token, "revision")] == [prior]
+        # Simulate a snapshot resolver returning the current publication for an old pin.
+        def wrong_snapshot(db, namespace, generation, *, evidence_view):
+            return snapshot(db, namespace, successor, evidence_view=evidence_view)
+
+        monkeypatch.setattr(publish, "snapshot", wrong_snapshot)
+        assert writer.lookup_pinned(CTX, token, "revision") == []
+
+
+def test_pinned_lookup_executes_no_schema_statements(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    writer = lexical_lab.open()
+    generation = seed_prior(writer, lexical_lab)
+    reader = lexical_lab.open(trusted=False)
+    connect = publish._connect
+    statements: list[str] = []
+
+    @contextmanager
+    def trace_sql(path, **options):
+        with connect(path, **options) as db:
+            if path.name == publish._LEXICAL:
+                db.set_trace_callback(statements.append)
+            yield db
+
+    monkeypatch.setattr(publish, "_connect", trace_sql)
+    with reader.pin(CTX, generation) as token:
+        assert reader.lookup_pinned(CTX, token, "revision")
+
+    assert statements, "the lexical connection was not observed"
+    assert [sql for sql in statements if sql.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))] == []
+
+
 @pytest.fixture(params=range(250))
 def revocation_schedule(request, lab: Lab, tmp_path: Path):
     """Each ordering gets 250 independent authority, lease and publication stores."""
@@ -906,8 +1052,8 @@ def test_imp3_gap_completion_keeps_newer_pointer(monkeypatch, mismatch) -> None:
         assert publisher.canonical_watermark(CTX) == (0 if mismatch else 2)
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["verified", "legacy"])
-def test_imp3_pin_selects_evidence_pointer(monkeypatch, legacy) -> None:
+@pytest.mark.parametrize("verification", ["verified", "legacy", "unverified"])
+def test_imp3_pin_selects_evidence_pointer(monkeypatch, verification: str) -> None:
     publisher = Lab(Path("."), Mock()).open()
     generation = sha256(b"evidence").hexdigest()
     monkeypatch.setattr(publisher, "current", lambda ctx, *, view="canonical": generation if view == "evidence" else None)
@@ -920,16 +1066,17 @@ def test_imp3_pin_selects_evidence_pointer(monkeypatch, legacy) -> None:
     staged = publish.StagedGeneration(generation, Path(publish._LEXICAL))
     monkeypatch.setattr(publisher, "_staged", lambda root, key: staged)
     monkeypatch.setattr(publish, "_file", lambda path, *, writable: BytesIO(files[path.name]))
-    if legacy:
-        manifest = json.dumps({"source": evidence.batch.source, "files": {
-            "wiki.md": [sha256(body).hexdigest(), len(body)],
-        }})
-    else:
-        digest = sha256(files[publish._LEXICAL]).hexdigest()
-        manifest = json.dumps({"source": evidence.batch.source, "lexical_hash": digest,
-                               "verified_lexical_hash": digest, "files": {
-                                   name: [value, len(evidence.files[name])] for name, value in evidence.hashes.items()
-                               }})
+    digest = sha256(files[publish._LEXICAL]).hexdigest()
+    manifest_data = {
+        "source": evidence.batch.source,
+        "lexical_hash": digest,
+        "files": {name: [value, len(evidence.files[name])] for name, value in evidence.hashes.items()},
+    }
+    if verification == "verified":
+        manifest_data["verified_lexical_hash"] = digest
+    elif verification == "legacy":
+        manifest_data = {"source": evidence.batch.source, "files": {"wiki.md": [sha256(body).hexdigest(), len(body)]}}
+    manifest = json.dumps(manifest_data)
     with closing(sqlite3.connect(":memory:")) as db:
         migrate(db, MIGRATIONS)
         db.execute("INSERT INTO evidence_generation VALUES (?, ?, 1, 7, 1, 1, ?)", (CTX.namespace, generation, manifest))
@@ -939,7 +1086,7 @@ def test_imp3_pin_selects_evidence_pointer(monkeypatch, legacy) -> None:
         reader.read.return_value = body
         monkeypatch.setattr(publish, "RegisteredRoots", lambda roots: reader)
         with publisher.pin(CTX, generation, view="evidence") as token:
-            if legacy:
+            if verification != "verified":
                 with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):
                     publisher.read_pinned(CTX, token, "wiki.md")
                 with pytest.raises(RuntimeError, match="^rebuild required: re-ingest from source$"):

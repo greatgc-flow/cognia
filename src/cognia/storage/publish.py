@@ -804,7 +804,9 @@ class Publisher:
         root = self._root(ctx)
         with _connect(root / _STATE, create=False) as conn:
             artifacts = snapshot(conn, ctx.namespace, pin.generation, evidence_view=pin.view == "evidence")
-        return None if artifacts is None else (root, pin, artifacts)
+        if artifacts is None or pin.generation not in artifacts:
+            return None
+        return root, pin, artifacts
 
     def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
         pinned = self._pinned(ctx, token)
@@ -822,7 +824,8 @@ class Publisher:
             if not _verified_and_intact(staged, artifact):
                 return []
             with _connect(staged.lexical_path, root=root, create=False) as db:
-                hits.extend((key, hit) for hit in LexicalIndex(db).lookup(key, query) if hit.anchor["source"] == ref)
+                index = LexicalIndex(db, initialize_schema=False)
+                hits.extend((key, hit) for hit in index.lookup(key, query) if hit.anchor["source"] == ref)
         with self._visibility_guard():
             if self._pins.get(token) != pin or self._now() >= pin.expires:
                 return []
