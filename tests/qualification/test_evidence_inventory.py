@@ -236,6 +236,7 @@ def test_cli_rejects_unresolved_dependency_condition(tmp_path, inventory_cli, ro
 @pytest.mark.parametrize("citation", [
     "approve `abcdef0..2222222`", "approve candidate 2222222",
     "approve\nCandidate SHA: 2222222\nCandidate SHA: 3333333",
+    "approve 2222222 (see 3333333:src/cognia/storage/commit.py)\nCandidate SHA: 3333333",
 ])
 def test_cli_rejects_contradictory_review_sha(tmp_path, inventory_cli, citation):
     review = tmp_path / "rev-imp12-work.out.md"
@@ -353,6 +354,27 @@ def test_cli_standalone_verdict_sha_binds_candidate_alongside_file_citation(tmp_
         "file": review.name,
     }]
     assert report["packages"]["IMP-12"]["review"] == "PASS"
+    assert report["packages"]["IMP-12"]["qualification"] == "PASS"
+    assert report["packages"]["A5"]["qualification"] == "PASS"
+
+
+def test_cli_explicit_candidate_sha_binds_review_with_only_file_citation(tmp_path, inventory_cli):
+    review = tmp_path / "rev-imp12-work.out.md"
+    review.write_text(
+        "VERDICT approve 3333333:src/cognia/storage/commit.py\n"
+        "Candidate SHA: 3333333\nReviewer: r\nImplementer: i\n",
+        encoding="utf-8",
+    )
+
+    report = inventory_cli()
+
+    assert report["packages"]["IMP-12"]["review"] == "PASS"
+    assert report["packages"]["IMP-12"]["review_observations"] == [{
+        "sha": "3" * 40,
+        "reviewer": "r",
+        "verdict": "PASS",
+        "file": review.name,
+    }]
     assert report["packages"]["IMP-12"]["qualification"] == "PASS"
     assert report["packages"]["A5"]["qualification"] == "PASS"
 

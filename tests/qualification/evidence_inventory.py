@@ -258,11 +258,7 @@ def read_briefs(briefs, packages, merges):
             if ".." in citation or re.search(rf"\b{SHA}(?:[~^]\d*)+", citation):
                 file_gap("unbound_review_evidence")
                 continue
-            verdict_shas = re.findall(rf"\b{SHA}\b", citation)
-            if file_citations and not verdict_shas:
-                file_gap("unbound_review_evidence")
-                continue
-            prefixes.extend(verdict_shas)
+            prefixes.extend(re.findall(rf"\b{SHA}\b", citation))
         prefix = max(prefixes, key=len, default="")
         if any(not prefix.startswith(value) for value in prefixes):
             file_gap("contradictory_candidate_sha")
@@ -273,12 +269,15 @@ def read_briefs(briefs, packages, merges):
                 implementer_claims[name].add(fields["Implementer"].strip().casefold())
             apply_bound_dispositions(receipt, fields, content)
         if path.name.startswith("rev-"):
-            receipt["reviews"].append({
-                "sha": candidate if bound else prefix or None,
-                "reviewer": fields.get("Reviewer", "").strip().casefold(),
-                "verdict": "PASS" if verdict[1].lower() == "approve" else "FAIL",
-                "file": path.name,
-            })
+            if file_citations and not prefix:
+                file_gap("unbound_review_evidence")
+            else:
+                receipt["reviews"].append({
+                    "sha": candidate if bound else prefix or None,
+                    "reviewer": fields.get("Reviewer", "").strip().casefold(),
+                    "verdict": "PASS" if verdict[1].lower() == "approve" else "FAIL",
+                    "file": path.name,
+                })
             continue
 
         stage = "red" if path.name.endswith(".red.log") else "green"
