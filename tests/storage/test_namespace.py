@@ -4,8 +4,10 @@ import json
 import os
 import sqlite3
 import subprocess
-from contextlib import closing
+import sys
+from contextlib import closing, nullcontext
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -13,7 +15,8 @@ import pytest
 
 from cognia.contracts.ports import NotFound
 from cognia.domain.capture import Capture
-from cognia.storage import publish
+from cognia.storage import capture as capture_storage
+from cognia.storage import namespace, publish
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.namespace import open_namespace
 from cognia.storage.registered_roots import RegisteredRoots
@@ -22,7 +25,10 @@ from .test_capture import _counts, _request, _service
 
 
 @pytest.fixture
-def layout(publication_root):
+def layout(publication_root, monkeypatch):
+    registry = publication_root / "registry"
+    registry.mkdir(mode=0o700)
+    monkeypatch.setattr(namespace, "_REGISTRY", registry)
     private = publication_root / "service"
     imports = publication_root / "imports"
     for path in (private, imports):
@@ -41,6 +47,93 @@ def _open(layout, *, legacy=None, extra=()):
 
 def _forbid_sqlite(monkeypatch):
     monkeypatch.setattr(sqlite3, "connect", Mock(side_effect=AssertionError("SQLite opened")))
+
+
+@pytest.fixture
+def memory_startup(monkeypatch):
+    """Exercise startup transactions without filesystem or OS lock qualification."""
+    root = Path.cwd().anchor
+    layout = Path(root, "private"), Path(root, "imports")
+    files = {}
+    monkeypatch.setattr(namespace, "_REGISTRY", Path(root, "registry"))
+    monkeypatch.setattr(namespace, "_directory", lambda path: path)
+    monkeypatch.setattr(namespace, "_lock", Mock())
+    monkeypatch.setattr(publish, "_qualify_tree", Mock())
+    monkeypatch.setattr(publish, "_qualify", Mock())
+    monkeypatch.setattr(publish, "_managed_exists", lambda path, **kw: path in files)
+    monkeypatch.setattr(publish, "_sync_directory", Mock())
+    monkeypatch.setattr(namespace, "fsync", Mock())
+
+    def stream(path, **kwargs):
+        data = files.setdefault(path, BytesIO())
+        data.seek(0)
+        data.fileno = Mock(return_value=-1)
+        return nullcontext(data)
+
+    monkeypatch.setattr(publish, "_file", stream)
+    connect = sqlite3.connect
+
+    def legacy_db(*args, **kwargs):
+        source = connect(":memory:")
+        source.executescript(capture_storage._SCHEMA)
+        source.execute("INSERT INTO raw_object VALUES ('fixture', '[]', 'key', 1, X'01')")
+        source.commit()
+        return source
+
+    with closing(connect(":memory:", isolation_level=None)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        monkeypatch.setattr(publish, "_connect", lambda *a, **kw: nullcontext(db))
+        monkeypatch.setattr(sqlite3, "connect", legacy_db)
+        monkeypatch.setattr(namespace, "initialize_capture",
+                            lambda conn: conn.executescript(capture_storage._SCHEMA))
+        yield layout, db
+
+
+def test_imp7_memory_registration_rejects_split(memory_startup):
+    layout, _ = memory_startup
+    private, imports = layout
+    with _open(layout):
+        pass
+    with pytest.raises(NotFound), _open((private.with_name("other"), imports)):
+        pytest.fail("split authority")
+    with pytest.raises(NotFound), open_namespace(
+        "other", authorities=[("other", private / "publication.sqlite")], import_roots={}
+    ):
+        pytest.fail("reassigned authority")
+
+
+def test_imp7_memory_import_once(memory_startup):
+    layout, db = memory_startup
+    for _ in range(3):
+        with _open(layout, legacy=layout[1] / "capture.sqlite"):
+            assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (1,)
+    with _open(layout):
+        assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (1,)
+
+
+def test_imp7_memory_pending_before_initialization(memory_startup, monkeypatch):
+    layout, db = memory_startup
+    with monkeypatch.context() as patch:
+        patch.setattr(namespace, "initialize_capture", Mock(side_effect=InterruptedError))
+        with pytest.raises(NotFound), _open(layout, legacy=layout[1] / "capture.sqlite"):
+            pytest.fail("interrupted startup")
+    with pytest.raises(NotFound), _open(layout):
+        pytest.fail("pending import served")
+    # Abort the final statement of the copy and prove both rows and completion roll back.
+    db.execute(
+        "CREATE TRIGGER interrupt_copy BEFORE INSERT ON namespace_import "
+        "BEGIN SELECT RAISE(ABORT, 'copy interrupted'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="copy interrupted"), _open(
+        layout, legacy=layout[1] / "capture.sqlite"
+    ):
+        pytest.fail("interrupted copy served")
+    assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (0,)
+    with pytest.raises(NotFound), _open(layout):
+        pytest.fail("failed import served")
+    db.execute("DROP TRIGGER interrupt_copy")
+    with _open(layout, legacy=layout[1] / "capture.sqlite"):
+        assert db.execute("SELECT count(*) FROM raw_object").fetchone() == (1,)
 
 
 def test_imp7_fresh_namespace_opens_one_private_authority(layout):
@@ -74,7 +167,7 @@ def test_imp7_populated_upgrade_preserves_authority_state(layout):
         db.execute("INSERT INTO publication_quarantine VALUES ('fixture', 'kept', 9)")
         db.commit()
 
-    for upgrade in (legacy, None):
+    for upgrade in (legacy, legacy, legacy, None):
         with _open(layout, legacy=upgrade) as owner:
             version = owner.capture.resolve_source(ctx, source)
             assert owner.capture.get(ctx, version.raw_ref, None) == b"before"
@@ -84,6 +177,49 @@ def test_imp7_populated_upgrade_preserves_authority_state(layout):
                 ]
                 assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     assert legacy.read_bytes() == original
+    assert _counts(private / "publication.sqlite") == (1, 1, 1, 1, 1)
+
+
+def test_imp7_independent_registrations_are_exclusive_and_durable(layout, monkeypatch):
+    private, imports = layout
+    second = private.parent / "second"
+    second.mkdir(mode=0o700)
+    with _open(layout):
+        _forbid_sqlite(monkeypatch)
+        with pytest.raises(NotFound), _open((second, imports)):
+            pytest.fail("concurrent split authority")
+    with pytest.raises(NotFound), _open((second, imports)):
+        pytest.fail("reassigned namespace")
+    with pytest.raises(NotFound), open_namespace(
+        "different", authorities=[("different", private / "publication.sqlite")], import_roots={}
+    ):
+        pytest.fail("reassigned authority")
+
+
+@pytest.mark.parametrize("failure", ["rejected", "interrupted"])
+def test_imp7_unfinished_import_blocks_plain_restart(layout, monkeypatch, failure):
+    private, imports = layout
+    legacy = imports / "capture.sqlite"
+    capture, _, ctx = _service(legacy, imports)
+    (imports / "a.md").write_bytes(b"before")
+    capture.execute(_request(), ctx)
+    with monkeypatch.context() as patch:
+        if failure == "interrupted":
+            patch.setattr(namespace, "initialize_capture", Mock(side_effect=InterruptedError))
+        else:
+            with closing(sqlite3.connect(legacy)) as db:
+                db.execute("UPDATE raw_object SET namespace='other'")
+                db.commit()
+        with pytest.raises(NotFound), _open(layout, legacy=legacy):
+            pytest.fail("invalid import accepted")
+    with pytest.raises(NotFound), _open(layout):
+        pytest.fail("served incomplete import")
+    if failure == "rejected":
+        with closing(sqlite3.connect(legacy)) as db:
+            db.execute("UPDATE raw_object SET namespace='fixture'")
+            db.commit()
+    with _open(layout, legacy=legacy):
+        pass
     assert _counts(private / "publication.sqlite") == (1, 1, 1, 1, 1)
 
 
@@ -106,11 +242,40 @@ def test_imp7_rejects_incompatible_storage_before_open(layout, monkeypatch, case
     target = {"same": imports, "inside": imports / "nested", "contains": imports.parent}.get(
         case, private
     )
+    if case == "inside":
+        target.mkdir(mode=0o700)
+        publish._qualify_tree(target)
+    expected = {imports / ".cognia-root"}
+    if case == "inside":
+        expected.add(target)
     _forbid_sqlite(monkeypatch)
     with pytest.raises(NotFound):
         with _open((target, imports)):
             pytest.fail("incompatible root accepted")
-    assert list(imports.iterdir()) == [imports / ".cognia-root"]
+    assert set(imports.iterdir()) == expected
+    if case == "inside":
+        assert not any(target.iterdir())
+
+
+def test_imp7_release_db_inventory():
+    from cognia.application import ingest
+    from cognia.runtime.jobs import SQLiteJobStore
+    from cognia.runtime.leases import LeaseStore
+
+    filenames = {
+        value for module in (publish, ingest)
+        for value in vars(module).values()
+        if isinstance(value, str) and value.endswith((".sqlite", ".sqlite3", ".db"))
+    }
+    # Runtime producers accept arbitrary filenames, so identify them by producer.
+    assert set(namespace._Namespace.purposes) == filenames | {
+        SQLiteJobStore.__name__, LeaseStore.__name__,
+    }
+    assert namespace._Namespace.purposes == {
+        publish._STATE: "authority", publish._LEXICAL: "projection",
+        ingest._CAPTURE_DB: "legacy_capture", SQLiteJobStore.__name__: "jobs",
+        LeaseStore.__name__: "leases",
+    }
 
 
 def test_imp7_classifies_release_db_purposes_and_rejects_unknown(layout, monkeypatch):
@@ -162,6 +327,29 @@ def test_imp7_replays_100_historical_capture_receipts(layout):
             version = owner.capture.resolve_source(ctx, expected["source_ref"])
             assert owner.capture.get(ctx, version.raw_ref, None) == str(index).encode()
     assert _counts(private / "publication.sqlite") == (100, 1, 100, 100, 100)
+
+
+def test_imp7_recovers_committed_wal_after_process_exit(layout):
+    private, _ = layout
+    with _open(layout):
+        pass
+    path = private / "publication.sqlite"
+    child = subprocess.run([sys.executable, "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA wal_autocheckpoint=0")
+db.execute("INSERT INTO publication_quarantine VALUES ('fixture', 'kept', 9)")
+db.commit()
+db.execute("DELETE FROM publication_quarantine")
+os._exit(17)
+""", str(path)], timeout=30)
+    assert child.returncode == 17
+    assert path.with_name(path.name + "-wal").stat().st_size > 32
+    with _open(layout) as owner, owner.connect("authority") as db:
+        assert db.execute("SELECT * FROM publication_quarantine").fetchall() == [
+            ("fixture", "kept", 9)
+        ]
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
 
 
 def _interrupt_manifest_write(owner):

@@ -4,6 +4,8 @@ import os
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
+from hashlib import sha256
+from os import fsync
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
@@ -17,6 +19,8 @@ from cognia.storage.migrations import MIGRATIONS, migrate
 _LEGACY = "capture.sqlite"
 _TABLES = ("raw_object", "capture_raw_stage", "source", "source_version", "capture_receipt", "outbox")
 _UNAVAILABLE = "Namespace storage unavailable"
+# PROVISIONAL O-C: provision once under the service identity, outside import roots.
+_REGISTRY = Path.home() / ".cognia" / "namespaces"
 
 
 def _directory(path: Path) -> Path:
@@ -35,6 +39,9 @@ def _registration(
     if not namespace or len(paths) != len(entries) or namespace not in paths:
         raise NotFound(_UNAVAILABLE)
     roots = {key: _directory(path) for key, path in imports.items()}
+    registry = _directory(_REGISTRY)
+    if any(registry.is_relative_to(root) or root.is_relative_to(registry) for root in roots.values()):
+        raise NotFound(_UNAVAILABLE)
     registered: dict[str, Path] = {}
     for key, path in paths.items():
         if not key or path.name != publish._STATE:
@@ -52,10 +59,10 @@ def _registration(
     return registered[namespace] / publish._STATE
 
 
-def _lock(stack: ExitStack, root: Path) -> None:
+def _lock(stack: ExitStack, root: Path, name: str = ".namespace.lock") -> None:
     stack.enter_context(publish._directory(root))
     publish._qualify_tree(root)
-    path = root / ".namespace.lock"
+    path = root / name
     if publish._managed_exists(path):
         publish._qualify(path, directory=False)
     stream = stack.enter_context(publish._file(path, create=True))
@@ -69,6 +76,41 @@ def _lock(stack: ExitStack, root: Path) -> None:
         import fcntl
 
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _binding(path: Path, value: str) -> bool:
+    """Check an immutable binding under its OS lock. Fail closed on torn writes."""
+    if not publish._managed_exists(path):
+        return False
+    publish._qualify(path, directory=False)
+    with publish._file(path, writable=False) as stream:
+        if stream.read(33) != sha256(value.encode()).digest():
+            raise NotFound(_UNAVAILABLE)
+    return True
+
+
+def _record(path: Path, value: str) -> None:
+    with publish._file(path, create=True) as stream:
+        publish._qualify(path, directory=False)
+        stream.write(sha256(value.encode()).digest())
+        stream.flush()
+        fsync(stream.fileno())
+    publish._sync_directory(path.parent)
+
+
+def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
+    key = sha256(namespace.encode()).hexdigest()
+    _lock(stack, path.parent)
+    _lock(stack, _REGISTRY, key + ".lock")
+    forward = _REGISTRY / (key + ".binding")
+    reverse = path.parent / ".namespace.binding"
+    location = os.path.normcase(str(path))
+    registered = _binding(forward, location)
+    bound = _binding(reverse, namespace)
+    if not registered:
+        _record(forward, location)
+    if not bound:
+        _record(reverse, namespace)
 
 
 def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
@@ -95,11 +137,13 @@ def _upgrade(db: sqlite3.Connection, namespace: str, path: Path) -> None:
                 raise NotFound(_UNAVAILABLE)
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise NotFound(_UNAVAILABLE)
+        db.execute("INSERT INTO namespace_import VALUES (1, ?)", (str(path),))
 
 
 class _Namespace:
     purposes = MappingProxyType({
         publish._STATE: "authority", publish._LEXICAL: "projection", _LEGACY: "legacy_capture",
+        "SQLiteJobStore": "jobs", "LeaseStore": "leases",
     })
 
     def __init__(self, namespace: str, path: Path, stack: ExitStack):
@@ -141,12 +185,27 @@ def open_namespace(
     with ExitStack() as stack:
         try:
             path = _registration(namespace, authorities, import_roots, legacy_capture)
-            _lock(stack, path.parent)
+            _claim(stack, namespace, path)
+            # Record intent before even creating the database. Completion belongs
+            # to the copy transaction, so no post-commit cleanup is required.
+            intent = path.parent / ".capture-import"
+            if legacy_capture is not None and not _binding(intent, str(legacy_capture)):
+                _record(intent, str(legacy_capture))
             with publish._connect(path) as db:
                 migrate(db, MIGRATIONS)
                 initialize_capture(db)
-                if legacy_capture is not None:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS namespace_import ("
+                    "id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL)"
+                )
+                completed = db.execute("SELECT source FROM namespace_import WHERE id=1").fetchone()
+                if completed:
+                    if not _binding(intent, completed[0]):
+                        raise NotFound(_UNAVAILABLE)
+                elif legacy_capture is not None:
                     _upgrade(db, namespace, legacy_capture)
+                elif publish._managed_exists(intent):
+                    raise NotFound(_UNAVAILABLE)
         except OSError as exc:
             raise NotFound(_UNAVAILABLE) from exc
         owner = _Namespace(namespace, path, stack.pop_all())
