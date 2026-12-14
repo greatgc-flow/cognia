@@ -2,16 +2,18 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import asdict, dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
-from typing import TypedDict
+from typing import TypeVar, TypedDict
 
 from cognia.contracts.ports import RefV1, SourceOrigin, SourceVersion
 
 
 _RefKey = tuple[str, str, str, int]
+_PlanningItem = TypeVar("_PlanningItem")
+_DEFAULT_MAX_PLANNING_WORK = 100_000
 _BUILD_RELATIONS = frozenset(
     {"parsed_from", "chunk_of", "extracted_from", "represents", "derived_from", "renders", "indexes"}
 )
@@ -21,6 +23,10 @@ class LineageEdge(TypedDict):
     from_ref: RefV1
     to_ref: RefV1
     relation: str
+
+
+class PlanningWorkLimitExceeded(ValueError):
+    """Initial dirty planning exhausted its input work limit."""
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,7 @@ def plan_dirty(
     changed: Iterable[RefV1] | None = None,
     *,
     budget: int,
+    max_planning_work: int = _DEFAULT_MAX_PLANNING_WORK,
     visible_refs: Callable[[Iterable[RefV1]], Iterable[RefV1]] | None = None,
     cursor: DirtyCursor | None = None,
     view_token: str | None = None,
@@ -109,6 +116,12 @@ def plan_dirty(
     supply only the cursor, budget, and a freshly resolved token for the current
     view and visibility. The token must change when either snapshot changes.
     The in-process cursor retains the plan after visibility and cycle checks.
+
+    Initial planning shares max_planning_work across iterator advances for
+    changed refs, lineage edges and visibility results, including the advances
+    that detect exhaustion. This bounds the input to both closure walks and
+    the topological sort. Exhausting the budget raises PlanningWorkLimitExceeded
+    before a page is emitted.
     """
     if type(budget) is not int or budget < 1:
         raise ValueError("budget must be a positive integer")
@@ -124,7 +137,23 @@ def plan_dirty(
     if edges is None or changed is None or visible_refs is None:
         raise ValueError("initial planning requires lineage, changed refs and visibility")
 
-    refs = {_ref_key(ref): ref for ref in changed}
+    if type(max_planning_work) is not int or max_planning_work < 1:
+        raise ValueError("max_planning_work must be a positive integer")
+    remaining_work = max_planning_work
+
+    def bounded_input(items: Iterable[_PlanningItem]) -> Iterator[_PlanningItem]:
+        nonlocal remaining_work
+        iterator = iter(items)
+        while remaining_work:
+            remaining_work -= 1
+            try:
+                item = next(iterator)
+            except StopIteration:
+                return
+            yield item
+        raise PlanningWorkLimitExceeded(f"dirty planning work limit of {max_planning_work} exceeded")
+
+    refs = {_ref_key(ref): ref for ref in bounded_input(changed)}
     roots = set(refs)
     namespaces = {key[0] for key in roots}
     if len(namespaces) > 1:
@@ -132,7 +161,7 @@ def plan_dirty(
 
     dependents: dict[_RefKey, set[_RefKey]] = defaultdict(set)
     prerequisites: dict[_RefKey, set[_RefKey]] = defaultdict(set)
-    for edge in edges:
+    for edge in bounded_input(edges):
         if edge["relation"] not in _BUILD_RELATIONS:
             continue
         dependent, prerequisite = edge["from_ref"], edge["to_ref"]
@@ -144,7 +173,8 @@ def plan_dirty(
         prerequisites[child].add(parent)
 
     candidates = _reverse_closure(roots, dependents, refs.keys())
-    visible = {_ref_key(ref) for ref in visible_refs(refs[key] for key in sorted(candidates))}
+    visible_candidates = visible_refs(refs[key] for key in sorted(candidates))
+    visible = {_ref_key(ref) for ref in bounded_input(visible_candidates)}
     affected = _reverse_closure(roots, dependents, candidates & visible)
 
     graph = {key: sorted(prerequisites[key] & affected) for key in sorted(affected)}
@@ -171,8 +201,11 @@ def move_source_alias(
     """Apply an explicit move in a registry scoped and authorized by the caller."""
     source = aliases[old]
     existing = aliases.get(new)
-    if existing is not None and _ref_key(existing)[:3] != _ref_key(source)[:3]:
-        raise ValueError("destination alias belongs to another source")
+    if existing is not None:
+        if _ref_key(existing)[:3] != _ref_key(source)[:3]:
+            raise ValueError("destination alias belongs to another source")
+        if existing["revision"] > source["revision"]:
+            return dict(aliases)
     return {**aliases, new: source}
 
 

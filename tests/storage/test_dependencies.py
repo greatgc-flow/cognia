@@ -69,6 +69,38 @@ def test_mfx11_dirty():
     assert second.cursor is None
 
 
+def test_dirty_planning_work_limit_stops_wide_lineage_before_visibility():
+    source = _ref("source_version", "wide-source")
+    work_limit = 16
+    input_reads = 0
+
+    def changed():
+        nonlocal input_reads
+        input_reads += 1
+        yield source
+
+    def edges():
+        nonlocal input_reads
+        for i in range(256):
+            input_reads += 1
+            yield _edge(_ref("chunk", f"chunk-{i:03}"), source, "chunk_of")
+
+    def visible_refs(_refs):
+        pytest.fail("visibility ran after planning exhausted its work limit")
+
+    with pytest.raises(ValueError, match="planning work limit") as caught:
+        dependencies.plan_dirty(
+            edges(),
+            changed(),
+            budget=1,
+            max_planning_work=work_limit,
+            visible_refs=visible_refs,
+            view_token="lineage-1:visibility-1",
+        )
+    assert isinstance(caught.value, dependencies.PlanningWorkLimitExceeded)
+    assert 0 < input_reads <= work_limit
+
+
 def test_dirty_continuations_do_not_revisit_wide_graph(monkeypatch):
     source = _ref("source_version", "wide-source")
     chunks = tuple(_ref("chunk", f"chunk-{i:03}") for i in range(256))
@@ -97,7 +129,12 @@ def test_dirty_continuations_do_not_revisit_wide_graph(monkeypatch):
 
     view_token = "lineage-1:visibility-1"
     page = dependencies.plan_dirty(
-        WideLineage(), (source,), budget=16, visible_refs=visible_refs, view_token=view_token
+        WideLineage(),
+        (source,),
+        budget=16,
+        max_planning_work=1024,
+        visible_refs=visible_refs,
+        view_token=view_token,
     )
     assert (edge_reads, visibility_reads, sorts) == (256, 257, 1)
     ordered = list(page.ordered)
@@ -162,6 +199,17 @@ def test_mfx36_alias():
 
     assert aliases[old]["id"] == aliases[new]["id"] == source["id"]
     assert aliases[other_root] == unrelated
+
+
+def test_mfx36_alias_move_replay_preserves_newer_destination_revision():
+    old = SourceOrigin(kind="file", root_id="registered", key="old/document.md")
+    new = SourceOrigin(kind="file", root_id="registered", key="new/document.md")
+    source = _ref("source_version", "stable-source")
+    newer = _ref("source_version", "stable-source", 2)
+    aliases = dependencies.move_source_alias({old: source}, old, new)
+    aliases[new] = newer
+
+    assert dependencies.move_source_alias(aliases, old, new) == {old: source, new: newer}
 
 
 def test_mfx36_provenance():
