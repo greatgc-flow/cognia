@@ -117,8 +117,29 @@ def _cmd_prune_preview(lab: LabCompare, args) -> int:
     return 0
 
 
+class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, include_product=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._include_product = include_product
+
+    def add_subparsers(self, **kwargs):
+        commands = super().add_subparsers(**kwargs)
+        if self._include_product:
+            from cognia.cli import product
+
+            product.register(commands)
+        return commands
+
+    def error(self, message):
+        if self.get_default("product_command"):
+            from cognia.cli import product
+
+            raise product.InvalidRequest
+        super().error(message)
+
+
 def make_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="cognia")
+    p = _Parser(prog="cognia")
     p.add_argument("--data-root", default=os.environ.get("COGNIA_HOME", str(Path.home() / ".cognia")))
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -163,14 +184,27 @@ def make_parser() -> argparse.ArgumentParser:
     prune.set_defaults(fn=_cmd_prune_preview)
     from cognia.cli import evidence
 
-    evidence.register(sub.add_parser("kb", help="work with knowledge-base evidence"))
+    evidence.register(sub.add_parser("kb", help="work with knowledge-base evidence", include_product=True))
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = make_parser().parse_args(argv)
+    from cognia.cli import product
+
+    parser = make_parser()
+    try:
+        args, remaining = parser.parse_known_args(argv)
+    except product.InvalidRequest:
+        return product.invalid_request()
+    is_product = getattr(args, "product_command", False)
+    if remaining:
+        if is_product:
+            return product.invalid_request()
+        parser.error(f"unrecognized arguments: {' '.join(remaining)}")
     try:
         if args.cmd == "kb":
+            if is_product:
+                return product.run(args)
             from cognia.cli import evidence
 
             return evidence.run(args)
