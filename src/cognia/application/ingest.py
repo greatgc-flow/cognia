@@ -5,11 +5,12 @@ import os
 import sqlite3
 import stat
 from collections.abc import Callable, Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from threading import RLock
 from uuid import uuid4
 
 from cognia.compiler.spans import SpanBatch, parse_spans
@@ -196,6 +197,35 @@ def enqueue_workflow(
             enqueue(bound, definitions[task_id], identity=identity)
 
 
+@dataclass
+class _CapturePreparation:
+    batch: SpanBatch
+    raw: bytes
+    inputs: dict[int, bytes]
+    identity: ExecutionIdentity
+    task: TaskSpec
+    rendered: tuple[Callable[..., object], list[bytes], EvidenceReceipt] | None = None
+
+
+@dataclass
+class _DispatcherCaptures:
+    lock: RLock = field(default_factory=RLock)
+    preparations: dict[tuple[str, str, str, int, str], _CapturePreparation] = field(default_factory=dict)
+
+
+_capture_state_lock = RLock()
+
+
+def _dispatcher_captures(dispatcher: Dispatcher) -> _DispatcherCaptures:
+    # Keep preparation with the dispatcher so workflows sharing its queue also share its spans.
+    with _capture_state_lock:
+        captures = getattr(dispatcher, "_ingest_captures", None)
+        if captures is None:
+            captures = _DispatcherCaptures()
+            setattr(dispatcher, "_ingest_captures", captures)
+        return captures
+
+
 @dataclass(frozen=True)
 class EvidenceWorkflow:
     """Run owner effects inline, claiming each stage only when its inputs are durable."""
@@ -242,20 +272,39 @@ class EvidenceWorkflow:
         The receipt_root keyword is retained for existing callers.
         """
         registration = dispatcher.registration("evidence")
-        batch, raw = _parse_capture(ctx, source, store, parser_fp, parse)
-        inputs = {i: raw[s.start_byte:s.end_byte] for i, s in enumerate(batch.primary)}
-        hashes = [span.quote_hash for span in batch.primary]
-        digest = sha256(repr((parser_fp, registration, hashes)).encode()).hexdigest()
-        identity = ExecutionIdentity(ctx.namespace, "evidence", source["id"], source["revision"], digest)
-        task = bind_task(identity, "evidence", required_batches=len(inputs))
+        captures = _dispatcher_captures(dispatcher)
+        key = (source["namespace"], source["kind"], source["id"], source["revision"], parser_fp)
+        with captures.lock:
+            prepared = captures.preparations.get(key)
+            if prepared is not None:
+                version = store.resolve_source(ctx, source)
+                if store.get(ctx, version.raw_ref, None) != prepared.raw:
+                    prepared = None
+            if prepared is None:
+                batch, raw = _parse_capture(ctx, source, store, parser_fp, parse)
+                inputs = {i: raw[s.start_byte:s.end_byte] for i, s in enumerate(batch.primary)}
+                hashes = [span.quote_hash for span in batch.primary]
+                digest = sha256(repr((parser_fp, registration, hashes)).encode()).hexdigest()
+                identity = ExecutionIdentity(ctx.namespace, "evidence", source["id"], source["revision"], digest)
+                task = bind_task(identity, "evidence", required_batches=len(inputs))
+                prepared = _CapturePreparation(batch, raw, inputs, identity, task)
 
-        # These inputs are captured spans, not outputs of parent tasks in a workflow graph.
-        dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
+            task, inputs, identity = prepared.task, prepared.inputs, prepared.identity
+            # Enqueue joins a matching queued or active job using the receipt fingerprint.
+            dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
+            captures.preparations[key] = prepared
+
         if not dispatcher.has_completion_marker(task.id):
             dispatcher.dispatch_next()
-        pieces = dispatcher.read_completed(task, registration[1], inputs, identity=identity)
-        unit_ids, views = render(batch, pieces)
-        return _receipt(batch, raw, unit_ids, views)
+        with captures.lock:
+            pieces = dispatcher.read_completed(task, registration[1], inputs, identity=identity)
+            cached = prepared.rendered
+            if cached is not None and cached[0] == render and cached[1] == pieces:
+                return cached[2]
+            unit_ids, views = render(prepared.batch, pieces.copy())
+            receipt = _receipt(prepared.batch, prepared.raw, unit_ids, views)
+            prepared.rendered = (render, pieces, receipt)
+            return receipt
 
     def publish_capture(
         self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, publisher: Publisher,

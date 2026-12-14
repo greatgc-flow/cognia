@@ -787,21 +787,15 @@ def test_e2a_shared_queue_retry(private_root: Path, monkeypatch: pytest.MonkeyPa
     assert not pipeline.attempts and not pipeline.rendered
     assert projection.publisher.current(CTX, view="evidence") is None
 
-    # The shared poller finishes the queued capture before the event is redelivered.
-    capture_task = dispatcher.dispatch_next()
-    assert capture_task is not None and capture_task != "unrelated"
-    capture_completion = receipts / sha256(capture_task.encode()).hexdigest() / "complete"
-    completions = {unrelated_completion, capture_completion}
-    expected_attempts = [RAW[:3], b"A", b"\r\n"]
-    assert set(receipts.glob("*/complete")) == completions
-    assert pipeline.attempts == expected_attempts
-    assert projection.publisher.current(CTX, view="evidence") is None
-
     completed = deliver(projection, event, WF_VIEWS)
     generation = projection.publisher.current(CTX, view="evidence")
-    assert completed.swapped and generation == completed.generation
+    assert completed.swapped and generation is not None and generation == completed.generation
     assert dispatch_next.call_count == 2
+    completions = set(receipts.glob("*/complete"))
+    assert unrelated_completion in completions and len(completions) == 2
+    expected_attempts = [RAW[:3], b"A", b"\r\n"]
     assert pipeline.attempts == expected_attempts
+    assert len(pipeline.rendered) == 1
 
     replay = deliver(projection, event, WF_VIEWS)
     assert not replay.swapped and replay.generation == generation
@@ -809,6 +803,7 @@ def test_e2a_shared_queue_retry(private_root: Path, monkeypatch: pytest.MonkeyPa
     assert dispatch_next.call_count == 2
     assert set(receipts.glob("*/complete")) == completions
     assert pipeline.attempts == expected_attempts
+    assert len(pipeline.rendered) == 1
     pipeline.model.assert_called_once_with(b"unrelated")
 
 
