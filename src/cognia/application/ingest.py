@@ -204,7 +204,6 @@ class _CapturePreparation:
     inputs: dict[int, bytes]
     identity: ExecutionIdentity
     task: TaskSpec
-    rendered: tuple[Callable[..., object], list[bytes], EvidenceReceipt] | None = None
 
 
 @dataclass
@@ -294,17 +293,20 @@ class EvidenceWorkflow:
             dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
             captures.preparations[key] = prepared
 
-        if not dispatcher.has_completion_marker(task.id):
-            dispatcher.dispatch_next()
+        try:
+            if not dispatcher.has_completion_marker(task.id):
+                dispatcher.dispatch_next()
+        finally:
+            with captures.lock:
+                # A shared queue poll may have completed a different capture.
+                for pending_key, pending in tuple(captures.preparations.items()):
+                    if dispatcher.has_completion_marker(pending.task.id):
+                        del captures.preparations[pending_key]
+
         with captures.lock:
             pieces = dispatcher.read_completed(task, registration[1], inputs, identity=identity)
-            cached = prepared.rendered
-            if cached is not None and cached[0] == render and cached[1] == pieces:
-                return cached[2]
-            unit_ids, views = render(prepared.batch, pieces.copy())
-            receipt = _receipt(prepared.batch, prepared.raw, unit_ids, views)
-            prepared.rendered = (render, pieces, receipt)
-            return receipt
+            unit_ids, views = render(prepared.batch, pieces)
+            return _receipt(prepared.batch, prepared.raw, unit_ids, views)
 
     def publish_capture(
         self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, publisher: Publisher,

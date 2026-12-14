@@ -738,6 +738,55 @@ def test_e2a_worker_registration_separates_durable_batches(tmp_path: Path, monke
     assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == 2
 
 
+@pytest.fixture
+def prepared_capture_store(monkeypatch: pytest.MonkeyPatch) -> SQLiteCaptureStore:
+    def parse_capture(ctx, source, store, parser_fp, parse):
+        batch, _, _ = projection_vectors(source)
+        return batch, RAW
+
+    monkeypatch.setattr(ingest, "_parse_capture", parse_capture)
+    store = Mock(spec=SQLiteCaptureStore)
+    store.get.return_value = RAW
+    return store
+
+
+def test_e2a_releases_completed_capture_preparations(tmp_path: Path, prepared_capture_store: SQLiteCaptureStore) -> None:
+    pipeline = RegisteredPipeline()
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    callback = pipeline.callback(tmp_path, leases)
+
+    for source_id in ("source-a", "source-b", "source-c"):
+        source = RefV1(namespace=CTX.namespace, kind="source_version", id=source_id, revision=1)
+        assert callback(CTX, source, prepared_capture_store).batch.source == source
+
+    assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == 3
+    assert not ingest._dispatcher_captures(pipeline.dispatcher).preparations
+
+
+def test_e2a_replay_uses_current_renderer_without_redispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepared_capture_store: SQLiteCaptureStore,
+) -> None:
+    pipeline = RegisteredPipeline()
+    renderer = Mock(return_value=(UNIT_IDS, WF_VIEWS))
+    monkeypatch.setattr(pipeline, "render", renderer)
+    leases = LeaseStore(tmp_path / "leases.sqlite", lambda: NOW, lambda: 0., lambda _: False, lambda: 0.)
+    callback = pipeline.callback(tmp_path, leases)
+    dispatch_next = Mock(wraps=pipeline.dispatcher.dispatch_next)
+    monkeypatch.setattr(pipeline.dispatcher, "dispatch_next", dispatch_next)
+    source = RefV1(namespace=CTX.namespace, kind="source_version", id="source", revision=1)
+
+    first = callback(CTX, source, prepared_capture_store)
+    updated_views = {**WF_VIEWS, "wiki.md": b"# Updated evidence\n" + RAW}
+    renderer.return_value = (UNIT_IDS, updated_views)
+    replay = callback(CTX, source, prepared_capture_store)
+
+    dispatch_next.assert_called_once_with()
+    assert pipeline.attempts == [RAW[:3], b"A", b"\r\n"]
+    assert first.files == WF_VIEWS
+    assert replay.files == updated_views
+    assert renderer.call_count == 2
+
+
 def test_e2a_capture_join_uses_dispatcher_worker_argv(private_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _, event = captured_event(private_root)
     pipeline = RegisteredPipeline(worker_argv=HEX_WORKER)
@@ -795,7 +844,7 @@ def test_e2a_shared_queue_retry(private_root: Path, monkeypatch: pytest.MonkeyPa
     assert unrelated_completion in completions and len(completions) == 2
     expected_attempts = [RAW[:3], b"A", b"\r\n"]
     assert pipeline.attempts == expected_attempts
-    assert len(pipeline.rendered) == 1
+    assert pipeline.parsed == [RAW] and len(pipeline.rendered) == 1
 
     replay = deliver(projection, event, WF_VIEWS)
     assert not replay.swapped and replay.generation == generation
@@ -803,7 +852,6 @@ def test_e2a_shared_queue_retry(private_root: Path, monkeypatch: pytest.MonkeyPa
     assert dispatch_next.call_count == 2
     assert set(receipts.glob("*/complete")) == completions
     assert pipeline.attempts == expected_attempts
-    assert len(pipeline.rendered) == 1
     pipeline.model.assert_called_once_with(b"unrelated")
 
 
