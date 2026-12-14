@@ -254,7 +254,7 @@ def read_briefs(briefs, packages, merges):
                 continue
             # Only fully resolved ranges identify a reviewed tip.
             citation = RESOLVED_RANGE.sub(r"\1", verdict[0].lower())
-            if ".." in citation:
+            if ".." in citation or re.search(rf"\b{SHA}(?:[~^]\d*)+", citation):
                 file_gap("unbound_review_evidence")
                 continue
             prefixes.extend(re.findall(rf"\b{SHA}\b", citation))

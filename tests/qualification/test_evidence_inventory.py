@@ -292,6 +292,50 @@ def test_cli_symbolic_range_cannot_bind_candidate(tmp_path, inventory_cli, citat
     assert any(f["code"] == "unbound_review_evidence" for f in report["findings"])
 
 
+@pytest.mark.parametrize("suffix", ["~1", "^1"])
+def test_cli_ancestry_expression_cannot_bind_candidate(tmp_path, inventory_cli, suffix):
+    review = tmp_path / "rev-imp12-work.out.md"
+    review.write_text(
+        f"VERDICT approve `3333333{suffix}`\nReviewer: r\nImplementer: i\n",
+        encoding="utf-8",
+    )
+
+    report = inventory_cli()
+
+    assert report["packages"]["IMP-12"]["review"] == "REVIEW_PENDING"
+    assert report["packages"]["IMP-12"]["qualification"] == "FAIL"
+    assert sum(
+        finding["code"] == "unbound_review_evidence"
+        and finding.get("file") == review.name
+        for finding in report["findings"]
+    ) == 1
+    assert sum(
+        observation["reviewer"] == "r"
+        for observation in report["packages"]["IMP-12"]["review_observations"]
+    ) == 0
+    assert report["packages"]["A5"]["qualification"] == "FAIL"
+
+
+def test_cli_plain_abbreviated_verdict_sha_binds_candidate(tmp_path, inventory_cli):
+    review = tmp_path / "rev-imp12-work.out.md"
+    review.write_text(
+        "VERDICT approve 3333333\nReviewer: r\nImplementer: i\n",
+        encoding="utf-8",
+    )
+
+    report = inventory_cli()
+
+    assert report["packages"]["IMP-12"]["review"] == "PASS"
+    assert report["packages"]["IMP-12"]["qualification"] == "PASS"
+    assert report["packages"]["A5"]["qualification"] == "PASS"
+    assert report["packages"]["IMP-12"]["review_observations"] == [{
+        "sha": "3" * 40,
+        "reviewer": "r",
+        "verdict": "PASS",
+        "file": review.name,
+    }]
+
+
 def test_cli_classifies_truncated_bound_red(tmp_path, inventory_cli):
     log = tmp_path / "imp12-extra.red.log"
     log.write_text("Candidate SHA: 3333333\ninterrupted\n", encoding="utf-8")
