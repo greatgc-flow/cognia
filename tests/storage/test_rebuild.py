@@ -92,19 +92,25 @@ def test_mfx39_journal() -> None:
     last = _ref("parse", "last")
     deltas = {11: (first, shared), 12: (shared, last)}
     inventory = (first, shared, last)
+    stale_output = StageOutput(shared, "previous-owner", ())
+    cache = {("workspace", "visibility", "shared", 1): stale_output}
     calls: Counter[str] = Counter()
+    builds: Counter[str] = Counter()
 
     def pinned_stage(ref: RefV1, *, use_cache: bool) -> StageOutput:
         assert not use_cache
         return StageOutput(ref, "manual", ())
 
     def run_stage(ref: RefV1, *, use_cache: bool) -> StageOutput:
-        assert use_cache
         calls[ref["id"]] += 1
+        key = (ref["namespace"], ref["kind"], ref["id"], ref["revision"])
+        if use_cache and key in cache:
+            return cache[key]
+        builds[ref["id"]] += 1
         return pinned_stage(ref, use_cache=False)
 
     reference = build_reference(DirtyPlan((), None), inventory=inventory, build_stage=pinned_stage)
-    prior_outputs = (StageOutput(shared, "previous-owner", ()),)
+    prior_outputs = (stale_output,)
     result = catch_up(
         after_revision=10, target_revision=12, deltas=deltas, prior_outputs=prior_outputs,
         inventory=inventory, build_stage=run_stage,
@@ -113,6 +119,7 @@ def test_mfx39_journal() -> None:
     assert result.revision == 12
     assert Counter(output.ref["id"] for output in result.outputs) == calls
     assert compare_builds(reference=reference, incremental=result.outputs) == ()
+    assert builds == calls
 
     before_resume = calls.copy()
     replay = catch_up(

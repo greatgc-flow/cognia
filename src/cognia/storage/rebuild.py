@@ -92,7 +92,7 @@ def catch_up(
         for ref in deltas[revision]:
             key = _stage_key(ref)
             if key in target_keys and key not in rebuilt_keys:
-                outputs_by_key[key] = build_stage(ref, use_cache=True)
+                outputs_by_key[key] = build_stage(ref, use_cache=False)
                 rebuilt_keys.add(key)
 
     return CatchUpResult(target_revision, tuple(outputs_by_key.values()))
