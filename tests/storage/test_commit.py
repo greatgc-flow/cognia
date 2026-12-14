@@ -6,7 +6,7 @@ import os
 import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -20,10 +20,13 @@ from time import monotonic
 
 import pytest
 
-from cognia.contracts.ports import CaptureContext, Lease, SourceOrigin
+from cognia.contracts.ports import CaptureContext, Lease, NotFound, SourceOrigin
+from cognia.storage import publish
+from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.publication_intent import load_canonical_publication
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -92,13 +95,23 @@ class _Lane:
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    def scheduler(self, *, observe_commits=True):
+    def scheduler(self, *, observe_commits=True, elapsed=lambda: 0.0):
         def committed(task):
-            return observe_commits and bool(self.rows(
-                "SELECT 1 FROM commit_audit WHERE namespace = ? AND proposal_id = ?", (_NS, task),
-            ))
+            if not observe_commits:
+                return False
+            rows = self.rows(
+                "SELECT a.namespace, a.proposal_id, r.request_digest "
+                "FROM commit_audit AS a JOIN receipt AS r USING (namespace, receipt_id) "
+                "WHERE a.namespace = ?",
+                (_NS,),
+            )
+            return any(
+                execution_task_id(ns, "commit", proposal_id, input_digest=request_digest) == task
+                for ns, proposal_id, request_digest in rows
+            )
 
-        return LeaseStore(self.root / "tasks.sqlite3", lambda: _CLOCK, lambda: 1.0, committed, lambda: 0.0)
+        return LeaseStore(self.root / "tasks.sqlite3", lambda: _CLOCK + timedelta(seconds=elapsed()),
+                          lambda: 1.0 + elapsed(), committed, lambda: 0.0)
 
     def rows(self, sql, params=()):
         with closing(self.connect()) as conn:
@@ -117,7 +130,7 @@ class _Lane:
             work.commit()
         return ref
 
-    def stage(self, proposal, base, source, *, claim=None, prior_origins=(), approve=True):
+    def stage(self, proposal, base, source, *, claim=None, prior_origins=(), approve=True, projections=()):
         # Provisional fixture encoding for the A2b JSON fields. The signed
         # changes carry their typed lineage and the read set pins source heads.
         if claim is None:
@@ -134,6 +147,8 @@ class _Lane:
                 "origin_id": origin["id"],
             } for origin in origins],
         }]
+        if projections:
+            change = [{**change[0], "projection": projection} for projection in projections]
         expected = {f"source_version:{origin['id']}": origin["revision"] for origin in origins}
         if claim["revision"] <= base:
             expected[f"knowledge_rev:{claim['id']}"] = claim["revision"]
@@ -195,17 +210,19 @@ class _Lane:
         ]
 
 
-def _baseline(root, *, legacy=False):
+def _baseline(root, *, legacy=False, v5=False):
     lane = _Lane(root)
     SQLiteCaptureStore(root / "authority.sqlite3")
     with closing(lane.connect()) as conn:
-        migrate(conn, MIGRATIONS[:2] if legacy else MIGRATIONS)
+        migrate(conn, MIGRATIONS[:2] if legacy else MIGRATIONS[:5])
+        if not legacy and not v5:
+            migrate(conn, MIGRATIONS)
         conn.execute("INSERT INTO canonical_revision (namespace, revision) VALUES (?, 1)", (_NS,))
     return lane
 
 
-def _stage_pair(root, *, left_approval=True, legacy=False):
-    lane = _baseline(root, legacy=legacy)
+def _stage_pair(root, *, left_approval=True, legacy=False, v5=False):
+    lane = _baseline(root, legacy=legacy, v5=v5)
     left = lane.capture("left", b"first origin")
     right = lane.capture("right", b"second origin")
     lane.stage("left", 1, left, approve=left_approval and not legacy)
@@ -224,8 +241,14 @@ def _stage_pair(root, *, left_approval=True, legacy=False):
     return lane, left, right
 
 
+def _request_digest(proposal):
+    request = {"proposal_id": proposal, "approval_id": f"approval-{proposal}", "approval_rev": 1}
+    return sha256(_canonical(request)).hexdigest()
+
+
 def _claim(scheduler, proposal):
-    return scheduler.claim(proposal, _CLOCK + timedelta(minutes=5))
+    task_id = execution_task_id(_NS, "commit", proposal, input_digest=_request_digest(proposal))
+    return scheduler.claim(task_id, _CLOCK + timedelta(minutes=5))
 
 
 def _apply_outcome(lane, proposal, key, lease, guard, **options):
@@ -519,3 +542,254 @@ def test_mfx14_crash(commit_path):
     reopened = _Lane(commit_path)
     replay = reopened.apply("left", "crash-key", Lease(**lease_fields), reopened.scheduler())
     assert (asdict(replay), reopened.receipts()) == (ack["stored"], [ack["stored"]])
+
+
+def test_imp17_commit_rejects_raw_proposal_id_lease(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    raw_lease = scheduler.claim("left", _CLOCK + timedelta(minutes=5))
+    before = lane.effects()
+    outcome = _apply_outcome(lane, "left", "raw-key", raw_lease, scheduler)
+    assert (outcome, lane.effects()) == ("DENIED", before)
+
+
+@pytest.mark.parametrize("fault", ["multiple", "malformed", "missing-key"])
+def test_imp17_commit_rejects_invalid_projections_without_receipt_or_outbox(commit_path, fault):
+    lane, source, _ = _stage_pair(commit_path)
+    hashes = {name: sha256(name.encode()).hexdigest() for name in ("lexical", "wiki.md", "dense.bin")}
+    if fault == "malformed":
+        hashes["lexical"] = "z" * 64
+    if fault == "missing-key":
+        del hashes["wiki.md"]
+    projection = {"source_id": source["id"], "hashes": hashes}
+    projections = (projection, projection) if fault == "multiple" else (projection,)
+    lane.stage("invalid", 1, source, projections=projections)
+    scheduler = lane.scheduler()
+    before = lane.effects()
+
+    outcome = _apply_outcome(lane, "invalid", "invalid", _claim(scheduler, "invalid"), scheduler)
+
+    assert outcome == "APPROVAL_MISMATCH"
+    assert lane.effects() == before
+
+
+def test_imp3_v5_watermark_baseline(commit_path, monkeypatch):
+    lane, source, _ = _stage_pair(commit_path, v5=True)
+    with closing(lane.connect()) as db, db:
+        digest, = db.execute("SELECT digest FROM proposal WHERE proposal_id='left'").fetchone()
+        db.execute("INSERT INTO canonical_revision(namespace, revision, proposal_id) VALUES (?, 2, 'left')", (_NS,))
+        db.execute("""INSERT INTO receipt(namespace, receipt_id, actor, operation, idempotency_key,
+                      request_digest, result_json) VALUES (?, 'old', ?, 'apply_commit', 'old', ?, '{}')""",
+                   (_NS, _AUTHOR, _request_digest("left")))
+        db.execute("""INSERT INTO commit_audit(namespace, canonical_rev, proposal_id, proposal_digest,
+                      approval_id, approval_rev, actor, policy_epoch, receipt_id, disposition)
+                      VALUES (?, 2, 'left', ?, 'approval-left', 1, ?, ?, 'old', 'apply')""",
+                   (_NS, digest, _AUTHOR, _EPOCH))
+        db.execute("INSERT INTO canonical_outbox(namespace, canonical_rev, event_type, target, digest) "
+                   "VALUES (?, 2, 'CANONICAL_COMMITTED', 'left', ?)", (_NS, digest))
+        db.execute("INSERT INTO publication_generation VALUES (?, 'legacy', 2, 7, 1, 1, '{}')", (_NS,))
+        db.execute("INSERT INTO publication_pointer VALUES (?, 'legacy')", (_NS,))
+        migrate(db, MIGRATIONS)
+    lane.stage("next", 2, source)
+    scheduler = lane.scheduler()
+    lane.apply("next", "next", _claim(scheduler, "next"), scheduler)
+
+    def resolve(ctx, rev):
+        return load_canonical_publication(ctx, rev, connect=lane.connect)
+
+    with pytest.raises(NotFound):
+        resolve(lane.ctx, 2)
+    assert resolve(lane.ctx, 3).binding is None
+    publisher = publish.Publisher(
+        registered_roots={(_NS, "root"): commit_path}, root_id="root", lease_guard=scheduler,
+        current_epoch=lambda: _EPOCH, visible_refs=lambda ctx, refs: refs, visibility_guard=nullcontext,
+        now=_now, canonical_authority=resolve,
+    )
+    monkeypatch.setattr(publisher, "current", lambda ctx: "legacy")
+    monkeypatch.setattr(publisher, "_root", lambda ctx: commit_path)
+    monkeypatch.setattr(publish, "_connect", lambda *a, **kw: closing(lane.connect()))
+    assert publisher.canonical_watermark(lane.ctx) == 3
+
+
+def test_imp3_v5_commit_without_projection(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    result = lane.apply("left", "upgrade", _claim(scheduler, "left"), scheduler)
+    assert lane.rows("SELECT canonical_rev, binding_json FROM publication_intent") == [(2, "null")]
+    authority = load_canonical_publication(lane.ctx, 2, connect=lane.connect)
+    assert authority.event.receipt == result and authority.binding is None
+
+
+def test_imp3_mfx14_one_intent_per_commit_after_100_lost_replies(commit_path, monkeypatch):
+    class Interrupted(BaseException):
+        pass
+
+    class InterruptCommit(sqlite3.Connection):
+        def __exit__(self, kind, value, traceback):
+            if kind is None and self.in_transaction:
+                if after_commit:
+                    super().__exit__(kind, value, traceback)
+                raise Interrupted
+            return super().__exit__(kind, value, traceback)
+
+    def connect():
+        db = sqlite3.connect(commit_path / "authority.sqlite3", isolation_level=None, factory=InterruptCommit)
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
+    lane, source, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    hashes = {name: sha256(name.encode()).hexdigest() for name in ("lexical", "wiki.md", "dense.bin")}
+    projection = {"source_id": source["id"], "hashes": hashes}
+    committed = []
+    for base in range(1, 101):
+        proposal = f"intent-{base}"
+        lane.stage(proposal, base, source, claim=_ref("knowledge_rev", proposal, base + 1),
+                   projections=(projection,) if base % 2 else ())
+        lease = _claim(scheduler, proposal)
+        for after_commit in (False, True):
+            with monkeypatch.context() as patch:
+                patch.setattr(lane, "connect", connect)
+                with pytest.raises(Interrupted):
+                    lane.apply(proposal, proposal, lease, scheduler)
+            lane = _Lane(commit_path)
+            # Only the authority connection was interrupted. Its scheduler still holds the lease.
+            for table in ("publication_intent", "receipt", "commit_audit", "canonical_outbox"):
+                assert lane.rows(f"SELECT count(*) FROM {table}") == [(base - 1 + int(after_commit),)]
+        committed.append((proposal, lease))
+
+    # No reply escaped either interruption. Recover exclusively from durable state.
+    reopened = _Lane(commit_path)
+    recovered_scheduler = reopened.scheduler()
+    receipts = reopened.rows("SELECT idempotency_key, request_digest, result_json FROM receipt ORDER BY rowid")
+    expected = {key: (request_digest, json.loads(result)) for key, request_digest, result in receipts}
+    for proposal, lease in committed:
+        replay = reopened.apply(proposal, proposal, lease, recovered_scheduler)
+        assert (replay.request_digest, replay.result) == expected[proposal]
+    assert len(receipts) == 100
+    assert reopened.rows("SELECT idempotency_key, request_digest, result_json FROM receipt ORDER BY rowid") == receipts
+    assert reopened.rows("SELECT canonical_rev FROM canonical_outbox ORDER BY canonical_rev") == [
+        (revision,) for revision in range(2, 102)
+    ]
+    assert reopened.rows("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'publication_intent'"), (
+        "T3 did not persist a canonical intent table"
+    )
+    assert reopened.rows("SELECT canonical_rev FROM publication_intent ORDER BY canonical_rev") == [
+        (revision,) for revision in range(2, 102)
+    ]
+    for revision in range(2, 102, 2):
+        publication = load_canonical_publication(reopened.ctx, revision, connect=reopened.connect)
+        assert publication.event.receipt.result == expected[f"intent-{revision - 1}"][1]
+        assert publication.binding is not None
+        assert publication.binding["source"] == source and publication.binding["hashes"] == hashes
+
+
+def test_imp3_historical_idempotency_response_remains_byte_for_byte(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    legacy = {"status": "OK", "data": {"canonical_rev": 2, "receipt_ref": _ref("receipt", "legacy", 1)}}
+    encoded = json.dumps(legacy, indent=2)
+    request_digest = _request_digest("left")
+    with closing(lane.connect()) as conn:
+        conn.execute(
+            "INSERT INTO receipt(namespace, receipt_id, actor, operation, idempotency_key, request_digest, result_json) "
+            "VALUES (?, 'legacy', ?, 'apply_commit', 'old-key', ?, ?)",
+            (_NS, _AUTHOR, request_digest, encoded),
+        )
+    scheduler = lane.scheduler()
+    before = lane.effects()
+
+    replay = lane.apply("left", "old-key", _claim(scheduler, "left"), scheduler)
+
+    assert (replay.request_digest, replay.result) == (request_digest, legacy)
+    assert lane.rows("SELECT result_json FROM receipt") == [(encoded,)]
+    assert lane.effects() == before
+
+
+def test_imp3_canonical_intent_is_atomic_and_immutable(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    assert lane.rows("SELECT name FROM sqlite_schema WHERE type='table' AND name='publication_intent'"), (
+        "T3 did not persist a canonical intent table"
+    )
+    scheduler = lane.scheduler()
+    lease = _claim(scheduler, "left")
+    before = lane.effects()
+    with closing(lane.connect()) as conn:
+        conn.execute("CREATE TRIGGER reject_intent BEFORE INSERT ON publication_intent "
+                     "BEGIN SELECT RAISE(ABORT, 'fixture rejects intent'); END")
+        assert _apply_outcome(lane, "left", "atomic", lease, scheduler) == "CONFLICT"
+        assert lane.effects() == before
+        assert not lane.rows("SELECT 1 FROM publication_intent")
+        conn.execute("DROP TRIGGER reject_intent")
+
+    lane.apply("left", "atomic", lease, scheduler)
+    stored = lane.rows("SELECT * FROM publication_intent")
+    assert len(stored) == 1
+    with closing(lane.connect()) as conn:
+        for statement in ("UPDATE publication_intent SET canonical_rev = 100", "DELETE FROM publication_intent"):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(statement)
+    assert lane.rows("SELECT * FROM publication_intent") == stored
+
+
+@pytest.mark.parametrize("foreign", ["publish-stage", "repair-stage", "other-namespace", "other-target", "other-digest"])
+def test_imp17_commit_rejects_foreign_stage_and_namespace_leases(commit_path, foreign):
+    lane, _, _ = _stage_pair(commit_path)
+    scheduler = lane.scheduler()
+    req_digest = _request_digest("left")
+    if foreign == "publish-stage":
+        task_id = execution_task_id(_NS, "publish", "left", revision=2, input_digest=req_digest)
+    elif foreign == "repair-stage":
+        task_id = execution_task_id(_NS, "repair", "left", revision=2, input_digest=req_digest)
+    elif foreign == "other-namespace":
+        task_id = execution_task_id("other-ns", "commit", "left", input_digest=req_digest)
+    elif foreign == "other-target":
+        task_id = execution_task_id(_NS, "commit", "right", input_digest=req_digest)
+    else:
+        task_id = execution_task_id(_NS, "commit", "left", input_digest=sha256(b"other").hexdigest())
+    foreign_lease = scheduler.claim(task_id, _CLOCK + timedelta(minutes=5))
+    before = lane.effects()
+    outcome = _apply_outcome(lane, "left", f"foreign-{foreign}", foreign_lease, scheduler)
+    assert (outcome, lane.effects()) == ("DENIED", before)
+
+
+def test_imp17_commit_preserves_business_identity_and_mfx13_mfx14(commit_path):
+    lane, _, _ = _stage_pair(commit_path)
+    elapsed = 0.0
+    scheduler = lane.scheduler(elapsed=lambda: elapsed)
+    req_digest = _request_digest("left")
+    stale_commit = scheduler.claim(
+        execution_task_id(_NS, "commit", "left", input_digest=req_digest), _CLOCK + timedelta(minutes=5),
+    )
+    elapsed = (stale_commit.expires_utc - _CLOCK).total_seconds() + 1
+    publish_lease = scheduler.claim(
+        execution_task_id(_NS, "publish", "left", revision=2, input_digest=req_digest), _CLOCK + timedelta(minutes=5),
+    )
+    repair_lease = scheduler.claim(
+        execution_task_id(_NS, "repair", "left", revision=2, input_digest=req_digest), _CLOCK + timedelta(minutes=5),
+    )
+    assert scheduler.recover() == (stale_commit.task,)
+    fresh_commit = _claim(scheduler, "left")
+    assert fresh_commit.fence > stale_commit.fence
+    before = lane.effects()
+    late_outcome = _apply_outcome(lane, "left", "imp17-key", stale_commit, scheduler)
+    assert (late_outcome, lane.effects()) == ("CANCELLED", before)
+    first = lane.apply("left", "imp17-key", fresh_commit, scheduler)
+    committed = lane.effects()
+    replay = lane.apply("left", "imp17-key", fresh_commit, scheduler)
+    assert lane.effects() == committed != before
+    assert len(lane.receipts()) == 1
+
+    with scheduler.guard(publish_lease):
+        publish_guarded = True
+    with scheduler.guard(repair_lease):
+        repair_guarded = True
+
+    outbox_rows = lane.rows(
+        "SELECT canonical_rev, target FROM canonical_outbox WHERE namespace = ?", (_NS,),
+    )
+    audit_rows = lane.rows(
+        "SELECT proposal_id FROM commit_audit WHERE namespace = ?", (_NS,),
+    )
+    assert (first == replay, outbox_rows, audit_rows, publish_guarded, repair_guarded) == (
+        True, [(2, "left")], [("left",)], True, True,
+    )

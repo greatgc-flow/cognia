@@ -431,7 +431,7 @@ def test_authority_upgrade(db):
     expected = [(number, step[1]) for number, step in enumerate(MIGRATIONS, 1)]
 
     assert (legacy_version, legacy_ledger, version, registered, len(before), _rows(db, _OUTBOX), _checks(db)) == (
-        4, expected[:4], 5, expected, 2, before, ([(1,)], [], [("ok",)]),
+        4, expected[:4], len(MIGRATIONS), expected, 2, before, ([(1,)], [], [("ok",)]),
     )
 
 

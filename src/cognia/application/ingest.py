@@ -2,8 +2,11 @@
 
 import json
 import os
+import sqlite3
 import stat
 from collections.abc import Callable, Mapping, Sequence, Set
+from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -11,6 +14,7 @@ from uuid import uuid4
 
 from cognia.compiler.spans import parse_spans
 from cognia.contracts.ports import (
+    ApprovalVerifier,
     AuthorityContext,
     CaptureContext,
     CaptureEvent,
@@ -23,9 +27,12 @@ from cognia.contracts.ports import (
     StoredResult,
     TaskSpec,
 )
+from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, validate_task_identity
+from cognia.runtime.leases import LeaseStore
 from cognia.runtime.workflow import compile_plan
 from cognia.storage.capture import SQLiteCaptureStore
-from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher, PublishResult
+from cognia.storage.commit import apply_commit
+from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher, PublishResult, qualified_capture_store
 from cognia.storage.registered_roots import RegisteredRoots
 
 
@@ -45,7 +52,7 @@ def _check_component(path: Path, *, directory: bool = False, managed: bool = Fal
 
 
 def _check_source(root: Path, relative_path: str) -> None:
-    # Preflight only. M2 (#1) must fence replacement across SQLite's later opens.
+    # Preflight before the source read. The qualified store fences subsequent opens.
     for name in _STATE_NAMES:
         try:
             _check_component(root / name, managed=True)
@@ -116,10 +123,10 @@ def capture_registered_file(
     request = json.dumps([sorted(set(ctx.effective_scope_ids)), payload], sort_keys=True, ensure_ascii=True)
     digest = sha256(request.encode("ascii")).hexdigest()
 
-    store = SQLiteCaptureStore(root / _CAPTURE_DB)
     scope = (ctx.actor_ref, ctx.namespace, "capture")
     try:
         with (
+            qualified_capture_store(root / _CAPTURE_DB) as store,
             store.stage_capture(ctx, raw_hash, BytesIO(raw), len(raw)) as raw_ref,
             store.unit_of_work(ctx) as unit,
         ):
@@ -149,13 +156,18 @@ def enqueue_workflow(
     handlers: Mapping[str, HandlerSpec],
     batches: Mapping[str, Mapping[int, bytes]],
     *,
-    enqueue: Callable[[TaskSpec, Mapping[int, bytes]], None],
+    enqueue: Callable[..., None],
+    identities: Mapping[str, ExecutionIdentity] | None = None,
     origin: str,
     seen: Set[str],
     depth: int,
     max_depth: int,
 ) -> None:
-    """Validate the plan and all batch definitions before the first enqueue."""
+    """Validate the whole plan before enqueueing.
+
+    Key identities by execution task ID. Queued workers must forward the
+    identity keyword to Dispatcher.enqueue. Inline owners claim the bound ID.
+    """
     order = compile_plan(tasks, handlers, origin=origin, seen=seen, depth=depth, max_depth=max_depth)
     if not order:
         return
@@ -169,8 +181,95 @@ def enqueue_workflow(
     ):
         raise ValueError("INVALID_JOIN")
 
+    bindings = dict(identities or {})
+    for task in tasks:
+        validate_task_identity(task, bindings.get(task.id))
     for task_id in order:
-        enqueue(by_id[task_id], definitions[task_id])
+        task = by_id[task_id]
+        identity = bindings.get(task_id)
+        if identity is None:
+            enqueue(task, definitions[task_id])
+        else:
+            bound = bind_task(identity, task.handler, task.parents, task.required_batches)
+            enqueue(bound, definitions[task_id], identity=identity)
+
+
+@dataclass(frozen=True)
+class EvidenceWorkflow:
+    """Run owner effects inline, claiming each stage only when its inputs are durable."""
+
+    leases: LeaseStore
+    deadline: datetime
+
+    def _claim(self, identity: ExecutionIdentity) -> Lease:
+        task = bind_task(identity, identity.stage, required_batches=0)
+        claimed: list[Lease] = []
+
+        def claim(item: TaskSpec, batches: Mapping[int, bytes], *, identity: ExecutionIdentity) -> None:
+            validate_task_identity(item, identity)
+            claimed.append(self.leases.claim(item.id, self.deadline))
+
+        enqueue_workflow(
+            [task], {task.handler: HandlerSpec("bytes", "bytes")}, {task.id: {}},
+            identities={task.id: identity}, enqueue=claim, origin=task.id, seen=set(), depth=0, max_depth=0,
+        )
+        lease, = claimed
+        return lease
+
+    def commit(
+        self, ctx: AuthorityContext, proposal_id: str, approval_id: str, approval_rev: int, key: str,
+        *, connect: Callable[[], sqlite3.Connection], verify: ApprovalVerifier,
+        canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
+    ) -> StoredResult:
+        request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
+        digest = sha256(canonicalize(request)).hexdigest()
+        lease = self._claim(ExecutionIdentity(ctx.namespace, "commit", proposal_id, input_digest=digest))
+        return apply_commit(
+            ctx, proposal_id, approval_id, approval_rev, key, digest, lease, guard=self.leases,
+            connect=connect, verify=verify, canonicalize=canonicalize, now=now,
+        )
+
+    def publish_capture(
+        self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, publisher: Publisher,
+        parser_fp: str, parse: Callable[[bytes], Sequence[tuple[int, int]]],
+        unit_ids: Mapping[int, str], views: Mapping[str, bytes],
+    ) -> PublishResult:
+        def claim(target: str, revision: int, digest: str) -> Lease:
+            return self._claim(ExecutionIdentity(
+                ctx.namespace, "publish", target, revision=revision, input_digest=digest,
+            ))
+
+        # Keep parse for call compatibility. Only the registered pipeline may parse a capture.
+        return publisher.publish_capture(ctx, event, store=store, parser_fp=parser_fp,
+                                         unit_ids=unit_ids, views=views, claim=claim)
+
+    def publish_staged(
+        self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
+        *, publisher: Publisher, expected: str | None,
+    ) -> PublishResult:
+        """Consume a trusted outbox event and retry the original CAS once after targeted repair."""
+        if event.namespace != ctx.namespace:
+            raise ValueError("INVALID_IDENTITY")
+
+        def claim(stage: str) -> Lease:
+            return self._claim(ExecutionIdentity(
+                event.namespace, stage, event.target, revision=event.canonical_rev, input_digest=event.digest,
+            ))
+
+        lease = claim("publish")
+        result = publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
+        if not result.missing or result.orphans or not result.lexical_schema_valid:
+            return result
+        # Inventory failures return before the publisher reaches its CAS guard.
+        try:
+            with self.leases.guard(lease):
+                pass
+        except ValueError as exc:
+            if str(exc) in {"STALE_FENCE", "COMMITTED", "DEADLINE"}:
+                return result
+            raise
+        publisher.repair(ctx, event, evidence, only=result.missing, lease=claim("repair"))
+        return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
 
 
 def publish_after_join(
@@ -200,11 +299,18 @@ def publish_captured_evidence(
 ) -> PublishResult:
     """Prepare from durable raw bytes and CAS under E1's lease and visibility guards."""
     expected = publisher.current(ctx)
+    evidence = _prepare_evidence(ctx, source, store, parser_fp, parse, unit_ids, views)
+    publisher.stage(ctx, event, evidence)
+    return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
+
+
+def _prepare_evidence(
+    ctx: AuthorityContext, source: RefV1, store: SQLiteCaptureStore, parser_fp: str,
+    parse: Callable[[bytes], Sequence[tuple[int, int]]], unit_ids: Mapping[int, str], views: Mapping[str, bytes],
+) -> EvidenceReceipt:
     batch = parse_spans(ctx, source, authority=store, raw_store=store, parser_fp=parser_fp, parse=parse)
     version = store.resolve_source(ctx, batch.source)
     raw = store.get(ctx, version.raw_ref, None)
     files = dict(views)
     hashes = {name: sha256(body).hexdigest() for name, body in files.items()}
-    evidence = EvidenceReceipt(batch, raw, dict(unit_ids), files, hashes)
-    publisher.stage(ctx, event, evidence)
-    return publisher.publish(ctx, event, evidence, expected=expected, lease=lease)
+    return EvidenceReceipt(batch, raw, dict(unit_ids), files, hashes)
