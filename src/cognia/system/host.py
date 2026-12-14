@@ -38,10 +38,14 @@ def parse_nvidia_smi(out: str) -> list[GpuInfo]:
         name = ", ".join(parts[1:-2])
         if total <= 0 or not name:
             continue
-        try:
-            free = int(parts[-1])
-        except ValueError:
+        free_field = parts[-1]
+        if free_field.casefold().strip(" []\t") == "n/a":
             free = None
+        else:
+            try:
+                free = int(free_field)
+            except ValueError:
+                continue
         if free is not None and free < 0:
             continue
         gpus.append(GpuInfo(index=idx, name=name, vram_total_bytes=total * _MIB,
