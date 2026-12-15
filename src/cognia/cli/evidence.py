@@ -6,9 +6,13 @@ import sys
 from argparse import ArgumentParser, Namespace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from cognia.contracts import cks
+
+if TYPE_CHECKING:
+    from cognia.application.evidence import LocalEvidence
 
 
 def register(parser: ArgumentParser) -> None:
@@ -72,9 +76,10 @@ def _payload(args: Namespace) -> dict:
 
 
 def _request(args: Namespace, request_id: str) -> dict:
+    """Build the frozen request envelope with the caller's namespace selector verbatim."""
     deadline = datetime.now(UTC) + timedelta(seconds=30)
     request = {
-        "version": "1.0", "request_id": request_id, "trace_id": uuid4().hex,
+        "version": cks.REQUEST_VERSION, "request_id": request_id, "trace_id": uuid4().hex,
         "namespace": args.namespace, "scope_ids": args.scope_ids or ["local"],
         "snapshot": "latest", "deadline_at": deadline.isoformat().replace("+00:00", "Z"),
         "budget": {"max_items": 200, "max_bytes": 1048576, "max_tokens": 2000, "max_fanout": 8},
@@ -111,9 +116,11 @@ class _UnconfiguredFacade:
         )
 
 
-def open_evidence(root: Path) -> _UnconfiguredFacade:
-    """Open the D6 facade seam for a data root without touching storage."""
-    return _UnconfiguredFacade()
+def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
+    """Resolve the configured application facade for the D6 data-root selector."""
+    from cognia.application import evidence
+
+    return evidence.open_evidence(root) or _UnconfiguredFacade()
 
 
 def _dispatch(args: Namespace, request_id: str) -> dict:
