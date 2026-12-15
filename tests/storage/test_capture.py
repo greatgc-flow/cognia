@@ -74,6 +74,32 @@ def test_mfx01_at01_deduplicates_bytes_and_preserves_origins_and_versions(captur
     assert _counts(database) == (2, 2, 3, 4, 3)
 
 
+def test_mfx01_capture_plan_persists_the_same_scoped_source_and_revision(capture_files):
+    from cognia.contracts.ports import SourceOrigin
+
+    database, root, raw = capture_files
+    _, store, ctx = _service(database, root)
+    origin = SourceOrigin("path", "fixture", "a.md")
+    other = replace(ctx, effective_scope_ids=("research",))
+    refs = []
+    for identity, content in ((ctx, raw), (ctx, raw), (ctx, b"changed"), (other, raw)):
+        with store.unit_of_work(identity) as unit:
+            plan = unit.plan_capture(origin, sha256(content).hexdigest())
+            assert unit.connection.total_changes == 0
+            unit.persist_capture(plan, raw=content)
+            unit.commit()
+        source = store.resolve_source(identity, plan.source_ref)
+        assert source.origin == origin
+        assert store.get(identity, source.raw_ref, None) == content
+        refs.append(source.source_ref)
+
+    first, duplicate, next_revision, scoped = refs
+    assert duplicate == first
+    assert next_revision == {**first, "revision": 2}
+    assert scoped["id"] != first["id"] and scoped["revision"] == 1
+    assert _counts(database) == (3, 2, 3, 0, 0)
+
+
 def test_mfx01_rejects_scope_outside_effective_scopes(capture_files):
     database, root, _ = capture_files
     capture, _, ctx = _service(database, root)

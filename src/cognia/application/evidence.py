@@ -1,0 +1,384 @@
+"""Application composition for the local evidence workflow."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from time import monotonic
+from typing import Protocol
+
+from cognia.application import evidence_config, ingest
+from cognia.application.dispatch import Dispatcher
+from cognia.application.facade import Facade
+from cognia.application.guard import Policy
+from cognia.compiler.spans import SpanBatch
+from cognia.contracts import cks
+from cognia.contracts.lab import HostCapabilities
+from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, IdempotencyConflict, NotFound, RefV1
+from cognia.domain.anchors import trace_anchor
+from cognia.retrieval.lexical import LexicalHit
+from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
+from cognia.runtime.leases import LeaseStore
+from cognia.storage.capture import SQLiteCaptureStore
+from cognia.storage.namespace import open_namespace
+from cognia.storage.publish import (
+    Publisher,
+    _connect,
+    _directory,
+    _managed,
+    _qualified_path,
+    _qualify_tree,
+    qualified_capture_store,
+)
+
+
+_EMPTY_SNAPSHOT = "evidence-empty"
+_PENDING = {"code": "PROJECTION_PENDING", "ref": None}
+
+
+class LocalConfig(Protocol):
+    service_root: Path
+    identity: AuthorityContext
+    policy: Policy
+    root_id: str
+    registered_roots: Mapping[tuple[str, str], Path]
+    parser_fp: str
+    model_profiles: Sequence[object]
+
+    def current_epoch(self, namespace: str) -> int: ...
+    def parse(self, raw: bytes) -> Sequence[tuple[int, int]]: ...
+    def run_batch(self, handler: str, payload: bytes) -> bytes: ...
+    def render(self, batch: SpanBatch, pieces: Sequence[bytes]) -> tuple[Mapping[int, str], Mapping[str, bytes]]: ...
+
+
+def load_local_config(data_root: Path) -> LocalConfig | None:
+    """Resolve service-provisioned evidence configuration for the selected root."""
+    return evidence_config.load(data_root)
+
+
+def open_evidence(data_root: Path) -> LocalEvidence | None:
+    config = load_local_config(data_root)
+    if config is None or config.service_root != data_root.resolve():
+        return None
+    return LocalEvidence(config)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _result(request_id: str, data: dict, *, status: str = "OK", snapshot: str | None = None,
+            warnings: Sequence[dict] = ()) -> dict:
+    return {
+        "version": cks.RESULT_VERSION, "request_id": request_id, "status": status,
+        "snapshot": snapshot, "data": data, "warnings": list(warnings),
+        "usage": {"wall_ms": 0, "tokens_measured": None}, "error": None,
+    }
+
+
+def _target(hit: LexicalHit) -> RefV1:
+    source = hit.anchor["source"]
+    key = json.dumps([hit.unit_id, hit.anchor], sort_keys=True).encode()
+    return RefV1(namespace=source["namespace"], kind="span", id=sha256(key).hexdigest(),
+                 revision=source["revision"])
+
+
+@contextmanager
+def _existing_database(path: Path) -> Iterator[sqlite3.Connection]:
+    """Open existing qualified state for a read without creating a database."""
+    try:
+        with _connect(path, create=False) as db:
+            db.execute("PRAGMA query_only=ON")
+            yield db
+    except FileNotFoundError:
+        raise NotFound from None
+
+
+class _EvidenceHost:
+    def probe(self) -> HostCapabilities:
+        # Only the inline evidence handler is registered and it requests no external resources.
+        return HostCapabilities(
+            os=sys.platform, python=sys.version.split()[0], cpu_logical=os.cpu_count() or 1,
+            ram_total_bytes=0, ram_free_bytes=0, disk_free_bytes=0,
+        )
+
+
+class LocalEvidence:
+    """The MVP-A routes for a single service-configured namespace."""
+
+    def __init__(self, config: LocalConfig) -> None:
+        self._service_root = config.service_root
+        self._authority = self._service_root / "publication.sqlite"
+        self._config = config
+        self._identity = config.identity
+
+    def init(self, request_id: str) -> dict:
+        return _result(request_id, {"initialized": True})
+
+    def dispatch(self, operation: str, request: dict) -> dict:
+        handlers = {name: self._unsupported for name in cks.operations()}
+        handlers.update(capture=self._capture, status=self._status, doctor=self._doctor,
+                        search=self._search, trace=self._trace)
+
+        # Use the service's identity for admission. The CLI's selector requests
+        # latest and the facade resolves it after checking namespace and scope.
+        identity = replace(self._identity, snapshot="latest")
+        scopes = tuple(request["scope_ids"])
+
+        def resolve_pin(namespace: str, selector: str) -> str | None:
+            generation = _EMPTY_SNAPSHOT
+            if operation in {"search", "trace"}:
+                ctx = replace(identity, effective_scope_ids=scopes)
+                generation = self._publisher(operation).current(ctx, view="evidence") or _EMPTY_SNAPSHOT
+            return generation if selector in {"latest", generation} else None
+
+        facade = Facade(Dispatcher(handlers), policy=self._config.policy,
+                        current_epoch=self._config.current_epoch, resolve_pin=resolve_pin, clock=_now)
+        # Capture has no canonical revision precondition. The capture store assigns source revisions.
+        base_revision = 0 if operation == "capture" else None
+        return facade.execute(
+            operation, request, identity=identity, client="cli", base_revision=base_revision,
+        )[1]
+
+    @staticmethod
+    def _unsupported(context: dict, payload: dict) -> dict:
+        raise ValueError("UNSUPPORTED_CAPABILITY")
+
+    def _context(self, context: dict) -> AuthorityContext:
+        return replace(self._identity, effective_scope_ids=tuple(context["effective_scope_ids"]),
+                       policy_epoch=context["policy_epoch"], snapshot=context["snapshot"])
+
+    def _root(self) -> Path:
+        root = self._config.registered_roots.get((self._identity.namespace, self._config.root_id))
+        if root is None:
+            raise NotFound
+        return root
+
+    def _allowed(self, ctx: AuthorityContext, action: str, ref: RefV1) -> bool:
+        return (ref["namespace"] == ctx.namespace
+                and self._config.current_epoch(ctx.namespace) == ctx.policy_epoch
+                and self._config.policy.authorize(ctx.actor_ref, action, ref, ctx.policy_epoch) is True)
+
+    def _publisher(self, action: str, *, leases=None, pipeline=None) -> Publisher:
+        def visible(ctx: AuthorityContext, refs: tuple[RefV1, ...]) -> tuple[RefV1, ...]:
+            accepted = []
+            for ref in refs:
+                if not self._allowed(ctx, action, ref):
+                    continue
+                if action in {"search", "trace"}:
+                    try:
+                        self._capture_reader().resolve_source(ctx, ref)
+                    except NotFound:
+                        continue
+                accepted.append(ref)
+            return tuple(accepted)
+
+        return Publisher(
+            registered_roots=self._config.registered_roots, root_id=self._config.root_id,
+            lease_guard=leases, current_epoch=lambda: self._config.current_epoch(self._identity.namespace),
+            visible_refs=visible, visibility_guard=nullcontext, now=_now,
+            capture_pipelines={self._config.parser_fp: pipeline} if pipeline is not None else None,
+        )
+
+    def _capture_reader(self) -> SQLiteCaptureStore:
+        # Use the qualified database connector without initializing capture state.
+        return SQLiteCaptureStore(lambda: _existing_database(self._root() / "capture.sqlite"))
+
+    def _capture(self, context: dict, payload: dict) -> dict:
+        ctx = self._context(context)
+        config = self._config
+        if ctx.role != "owner" or payload.get("root_id") != config.root_id:
+            raise NotFound
+        if "relative_path" not in payload:
+            raise ValueError("UNSUPPORTED_CAPABILITY")
+        deadline = datetime.fromisoformat(context["deadline_at"])
+        root = self._root()
+
+        def authorize(ref: RefV1) -> None:
+            if not self._allowed(ctx, "capture", ref):
+                raise PermissionError
+
+        with open_namespace(ctx.namespace, authorities=[(ctx.namespace, self._authority)],
+                            import_roots=config.registered_roots) as owner:
+            stored = ingest.capture_registered_file(
+                ctx, registered_roots=config.registered_roots, root_id=config.root_id,
+                relative_path=payload["relative_path"], idempotency_key=context["idempotency"]["key"],
+                authorize=authorize,
+            )
+            if stored.result["status"] == "CONFLICT":
+                raise IdempotencyConflict
+            data = stored.result["data"]
+            source = data["source_ref"]
+            lease_path = self._service_root / "lease.sqlite3"
+            receipts = self._service_root / "evidence-receipts"
+            _managed(receipts, directory=True)
+            receipts.mkdir(exist_ok=True)
+            _qualify_tree(receipts, root=self._service_root)
+            with _directory(receipts), _qualified_path(lease_path):
+                leases = LeaseStore(lease_path, _now, monotonic, lambda _: False, lambda: 0.0)
+                leases.recover()
+                workflow = ingest.EvidenceWorkflow(leases, deadline)
+                dispatcher = BatchDispatcher(leases, _EvidenceHost(), receipts,
+                                             {"evidence": (HandlerSpec("bytes", "bytes"), 1, ())},
+                                             run_batch=config.run_batch)
+
+                def prepare(identity, ref, store):
+                    return workflow.prepare_capture(
+                        identity, ref, store=store, parser_fp=config.parser_fp, parse=config.parse,
+                        render=config.render, dispatcher=dispatcher, receipt_root=receipts,
+                    )
+
+                with qualified_capture_store(root / "capture.sqlite") as store:
+                    evidence = prepare(ctx, source, store)
+                    # The routing table only supplies lookup terms. A route
+                    # becomes readable through a matching verified pinned hit.
+                    with owner.connect("authority") as db:
+                        self._record_routes(db, evidence.batch, evidence.unit_ids)
+                    publisher = self._publisher("capture", leases=leases, pipeline=prepare)
+                    published = workflow.publish_capture(
+                        ctx, CaptureEvent(data["job_id"], source), store=store, publisher=publisher,
+                        parser_fp=config.parser_fp, parse=config.parse, unit_ids=evidence.unit_ids, views=evidence.files,
+                    )
+                if published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid:
+                    raise ValueError("UNAVAILABLE")
+        return _result(context["request_id"], data, status="ACCEPTED")
+
+    @staticmethod
+    def _record_routes(db: sqlite3.Connection, batch: SpanBatch, unit_ids: Mapping[int, str]) -> None:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS evidence_trace_route (
+                target_id TEXT PRIMARY KEY, source_id TEXT NOT NULL,
+                source_revision INTEGER NOT NULL, unit_id TEXT NOT NULL
+            )
+        """)
+        for span in batch.primary:
+            if span.anchor is not None:
+                unit_id = unit_ids[span.start_byte]
+                target = _target(LexicalHit(unit_id, span.anchor))
+                db.execute("INSERT OR IGNORE INTO evidence_trace_route VALUES (?, ?, ?, ?)",
+                           (target["id"], batch.source["id"], batch.source["revision"], unit_id))
+
+    def _search(self, context: dict, payload: dict) -> dict:
+        if payload["views"] != ["evidence"] or payload["mode"] not in {"exact", "lexical"}:
+            raise ValueError("UNSUPPORTED_CAPABILITY")
+        ctx = self._context(context)
+        snapshot = context["snapshot"]
+        hits = []
+        if snapshot != _EMPTY_SNAPSHOT:
+            publisher = self._publisher("search")
+            query = payload["query"]
+            with publisher.pin(ctx, snapshot, view="evidence") as token:
+                matches = publisher.lookup_pinned(ctx, token, query)
+            if payload["mode"] == "exact":
+                matches = [match for match in matches if match[1].unit_id == query]
+            else:
+                matches.sort(key=lambda item: item[1].unit_id != query)
+            limit = min(payload["top_k"], context["budget"]["max_items"])
+            for _, hit in matches[:limit]:
+                hits.append({"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
+                             "channel": "exact" if hit.unit_id == query else "lexical",
+                             "rank": len(hits) + 1, "anchors": [hit.anchor]})
+        return _result(context["request_id"], {
+            "hits": hits, "coverage": {"required": ["evidence"], "completed": ["evidence"], "missing": []},
+            "next_cursor": None,
+        }, snapshot=snapshot, warnings=({"code": "LEXICAL_ONLY", "ref": None},))
+
+    def _trace(self, context: dict, payload: dict) -> dict:
+        ctx = self._context(context)
+        root = payload["ref"]
+        snapshot = context["snapshot"]
+        if payload["direction"] != "ancestors":
+            raise ValueError("UNSUPPORTED_CAPABILITY")
+        if snapshot == _EMPTY_SNAPSHOT or root["kind"] not in {"span", "source_version"}:
+            raise NotFound
+        with _existing_database(self._authority) as db:
+            if not db.execute("""
+                SELECT 1 FROM sqlite_schema WHERE type='table' AND name='evidence_trace_route'
+            """).fetchone():
+                raise NotFound
+            if root["kind"] == "span":
+                routes = db.execute("SELECT unit_id FROM evidence_trace_route WHERE target_id=?",
+                                    (root["id"],)).fetchall()
+            else:
+                routes = db.execute("""
+                    SELECT unit_id FROM evidence_trace_route WHERE source_id=? AND source_revision=?
+                """, (root["id"], root["revision"])).fetchall()
+        publisher = self._publisher("trace")
+        with publisher.pin(ctx, snapshot, view="evidence") as token:
+            for (unit_id,) in routes:
+                for _, hit in publisher.lookup_pinned(ctx, token, unit_id):
+                    source = hit.anchor["source"]
+                    if hit.unit_id == unit_id and root in (source, _target(hit)):
+                        return self._trace_hit(context, payload, ctx, hit)
+        raise NotFound
+
+    def _trace_hit(self, context: dict, payload: dict, ctx: AuthorityContext, hit: LexicalHit) -> dict:
+        root = payload["ref"]
+        source, span = hit.anchor["source"], _target(hit)
+        nodes, edges = [root], []
+        if (root == span and "parsed_from" in payload["edge_types"]
+                and min(payload["max_nodes"], context["budget"]["max_items"]) >= 2):
+            if not all(self._allowed(ctx, "trace", ref) for ref in (span, source)):
+                raise PermissionError
+            store = self._capture_reader()
+            trace_anchor(ctx, hit.anchor, self._config.parser_fp, store, store)
+            nodes.append(source)
+            edges.append({"edge_id": span["id"], "space": "lineage", "relation": "parsed_from",
+                          "from": span, "to": source})
+        return _result(context["request_id"], {"root": root, "nodes": nodes, "edges": edges, "next_cursor": None},
+                       snapshot=context["snapshot"])
+
+    def _status(self, context: dict, payload: dict) -> dict:
+        ctx = self._context(context)
+        job_id = payload["job_id"]
+        with _existing_database(self._root() / "capture.sqlite") as db:
+            row = db.execute("""
+                SELECT o.source_id, o.source_revision FROM outbox o
+                JOIN source_version v ON v.source_id=o.source_id AND v.revision=o.source_revision
+                WHERE o.job_id=? AND o.event_type='SOURCE_CAPTURED' AND v.namespace=?
+                  AND EXISTS (
+                    SELECT 1 FROM capture_receipt r
+                    WHERE r.source_id=o.source_id AND r.source_revision=o.source_revision
+                      AND r.namespace=v.namespace AND r.actor=?
+                  )
+            """, (job_id, ctx.namespace, ctx.actor_ref)).fetchone()
+        if row is None:
+            raise NotFound
+        source = RefV1(namespace=ctx.namespace, kind="source_version", id=row[0], revision=row[1])
+        self._capture_reader().resolve_source(ctx, source)
+        if not self._allowed(ctx, "status", source):
+            raise PermissionError
+        return _result(context["request_id"], {
+            "job_id": job_id, "workflow": "WF01", "state": "PROJECTING", "stage_receipts": [],
+            "counts": {"total": 2, "succeeded": 1, "failed": 0, "pending": 1, "cancelled": 0},
+            "committed_revision": None, "searchable_snapshot": None,
+        }, warnings=(_PENDING,))
+
+    def _doctor(self, context: dict, payload: dict) -> dict:
+        dependency, check = "DEGRADED", "NOT_RUN"
+        try:
+            with _existing_database(self._authority) as db:
+                available = any(name == "fts5" for (name,) in db.execute("PRAGMA module_list"))
+            dependency, check = ("OK", "PASS") if available else ("FAILED", "FAIL")
+        except NotFound:
+            # Doctor is read-only even when the configured authority has yet to open.
+            pass
+        except sqlite3.OperationalError:
+            dependency, check = "FAILED", "FAIL"
+        return _result(context["request_id"], {
+            "service_mode": "evidence_only", "registry": [],
+            "dependency_status": [
+                {"name": "sqlite-fts5", "required": True, "state": dependency, "detail_code": None},
+                {"name": "model", "required": False, "state": "OK" if self._config.model_profiles else "MISSING",
+                 "detail_code": None},
+            ],
+            "checks": [{"check": "fts", "required": True, "state": check}],
+        })
