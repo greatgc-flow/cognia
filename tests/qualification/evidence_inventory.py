@@ -11,6 +11,7 @@ import subprocess
 
 PACKAGE_ID = r"(?:IMP-\d+|[A-Z]+\d+[a-z]?)(?:-[PF])?"
 SHA = r"[0-9a-f]{7,40}"
+FILE_CITATION = re.compile(rf"`{SHA}:[^`]+`|\b{SHA}:[^\s`,)\]]+")
 RESOLVED_RANGE = re.compile(
     rf"(?<![^\s`'\"(\[]) {SHA} \.{{2,3}} ({SHA}) (?=\.? (?:$|[\s`'\")\],:;]))", re.X
 )
@@ -252,8 +253,9 @@ def read_briefs(briefs, packages, merges):
             if not verdict:
                 file_gap("unreadable_review_verdict")
                 continue
+            citation, file_citations = FILE_CITATION.subn(" ", verdict[0].lower())
             # Only fully resolved ranges identify a reviewed tip.
-            citation = RESOLVED_RANGE.sub(r"\1", verdict[0].lower())
+            citation = RESOLVED_RANGE.sub(r"\1", citation)
             if ".." in citation or re.search(rf"\b{SHA}(?:[~^]\d*)+", citation):
                 file_gap("unbound_review_evidence")
                 continue
@@ -268,12 +270,15 @@ def read_briefs(briefs, packages, merges):
                 implementer_claims[name].add(fields["Implementer"].strip().casefold())
             apply_bound_dispositions(receipt, fields, content)
         if path.name.startswith("rev-"):
-            receipt["reviews"].append({
-                "sha": candidate if bound else prefix or None,
-                "reviewer": fields.get("Reviewer", "").strip().casefold(),
-                "verdict": "PASS" if verdict[1].lower() == "approve" else "FAIL",
-                "file": path.name,
-            })
+            if file_citations and not prefix:
+                file_gap("unbound_review_evidence")
+            else:
+                receipt["reviews"].append({
+                    "sha": candidate if bound else prefix or None,
+                    "reviewer": fields.get("Reviewer", "").strip().casefold(),
+                    "verdict": "PASS" if verdict[1].lower() == "approve" else "FAIL",
+                    "file": path.name,
+                })
             continue
 
         stage = "red" if path.name.endswith(".red.log") else "green"
