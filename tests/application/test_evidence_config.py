@@ -200,5 +200,11 @@ def test_e2_fresh_cli_reopens_provisioned_capture(publication_root):
     assert (code, search["status"]) == (0, "OK")
     [hit] = search["data"]["hits"]
     assert (hit["channel"], hit["anchors"][0]["source"]) == ("lexical", first["data"]["source_ref"])
+    generated_id = hit["unit_id"]
+    code, exact = _fresh_kb(registry, config, service, "search", "search", generated_id, "--mode", "exact")
+    assert code == 0 and exact["status"] == "OK"
+    [exact_hit] = exact["data"]["hits"]
+    assert exact_hit["unit_id"] == generated_id
+    assert exact_hit["channel"] == "exact" and exact_hit["anchors"][0]["source"] == first["data"]["source_ref"]
     code, missing = _fresh_kb(registry, config, publication_root / "other", "doctor", "doctor")
     assert (code, missing["status"], missing["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")

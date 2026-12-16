@@ -307,6 +307,12 @@ def test_mfx02_roundtrip(config, kb, monkeypatch):
 
     monkeypatch.setattr(Publisher, "lookup_pinned", record_lookup)
     store = SQLiteCaptureStore(config.import_root / "capture.sqlite")
+    real_trace_anchor = evidence.trace_anchor if hasattr(evidence, "trace_anchor") else trace_anchor
+    verifier_calls = []
+    def record_verifier(*args, **kwargs):
+        verifier_calls.append(args[1])
+        return real_trace_anchor(*args, **kwargs)
+    monkeypatch.setattr(evidence, "trace_anchor", record_verifier, raising=False)
     position = 0
     for unit_id, quote in zip(("0012", "12", "body"), QUOTES, strict=True):
         search = success(kb(("search", unit_id, "--mode", "exact")))
@@ -321,6 +327,9 @@ def test_mfx02_roundtrip(config, kb, monkeypatch):
         assert trace["data"]["root"] == hit["target"] and source in trace["data"]["nodes"]
         assert any(edge["to"] == source for edge in trace["data"]["edges"])
         position += len(quote)
+
+    assert len(verifier_calls) == 3
+    assert [call for call in verifier_calls] == [anchor for call in verifier_calls for anchor in [call]]
 
     assert pinned
     reader, ctx, generation = pinned[-1]
@@ -392,7 +401,11 @@ def test_mfx23_cli(config, kb, monkeypatch):
     repair_ingest = ingest_args("repair-notes.txt", "review-repair")
     with monkeypatch.context() as fault:
         fault.setattr(Publisher, "_stage", omit_repair_row)
-        kb(repair_ingest)
+        failed = kb(repair_ingest)
+        assert failed[0] == 1
+        assert failed[1]["status"] == "FAILED"
+        assert failed[1]["error"]["code"] == "UNAVAILABLE"
+        assert config.rows(generations, database="publication.sqlite") == [(prior_generation,)]
         assert staged
         broken_generation, broken_source = staged[0]
         assert all(candidate == (broken_generation, broken_source) for candidate in staged)
