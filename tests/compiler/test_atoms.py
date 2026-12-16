@@ -103,6 +103,20 @@ def test_mfx03_necessary():
     assert rule.evidence["start_byte"] == len(HEADING)
 
 
+def test_mfx03_leading_condition_prohibition_is_eligible():
+    quote = b"If approval is missing, do not merge main."
+    generated = ({
+        "action": "merge", "scope": "main", "polarity": "negative", "modality": "prohibition",
+        "conditions": [{"term": "approval is missing", "relation": "sufficient"}],
+        "span_index": 1,
+    },)
+    proposal, raw, batch = compile_fixture((quote,), generated)
+
+    assert proposal.eligible
+    (rule,) = proposal.atoms
+    assert_evidence(rule, raw, batch, 1, quote)
+
+
 @pytest.fixture
 def grouped_policy():
     generated = (
@@ -212,8 +226,9 @@ def test_mfx09_rejects_dropped_rule():
         {"polarity": "positive", "modality": "permission"},
         {"conditions": [{"term": "approval", "relation": "sufficient"}]},
         {"conditions": []},
+        {"action": "main", "scope": "merge"},
     ],
-    ids=["permission", "sufficient-condition", "missing-condition"],
+    ids=["permission", "sufficient-condition", "missing-condition", "swapped-action-scope"],
 )
 def test_mfx03_rejects_changed_prohibition(changes):
     generated = ({
@@ -239,6 +254,31 @@ def test_mfx04_rejects_and_changed_to_or():
     assert proposal.eligible is False
     gap = next(gap for gap in proposal.coverage_gaps if gap.kind == "unsupported_claim")
     assert_evidence(gap, raw, batch, 1, ROLLBACK)
+
+
+@pytest.mark.parametrize(
+    ("qualifier", "relation", "eligible"),
+    [
+        ("only if", "necessary", True),
+        ("only if", "sufficient", False),
+        ("if", "sufficient", True),
+        ("if", "necessary", False),
+    ],
+    ids=["necessary", "necessary-to-sufficient", "sufficient", "sufficient-to-necessary"],
+)
+def test_mfx04_requires_matching_group_relation(qualifier, relation, eligible):
+    quote = f"Deploy {qualifier} QA and security approve.".encode("utf-8")
+    generated = ({
+        "action": "deploy", "scope": "", "polarity": "positive", "modality": "requirement",
+        "groups": [{"operator": "AND", "terms": ["QA", "security approve"], "relation": relation}],
+        "span_index": 1,
+    },)
+    proposal, raw, batch = compile_fixture((quote,), generated)
+
+    assert proposal.eligible is eligible
+    if not eligible:
+        gap = next(gap for gap in proposal.coverage_gaps if gap.kind == "unsupported_claim")
+        assert_evidence(gap, raw, batch, 1, quote)
 
 
 @pytest.mark.parametrize("archive_has_exception", [False, True], ids=["missing", "complete"])

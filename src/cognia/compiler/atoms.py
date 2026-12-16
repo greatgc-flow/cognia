@@ -8,17 +8,20 @@ from typing import Literal, NotRequired, TypedDict
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.domain.anchors import Anchor, resolve_anchor
 
+_ConditionRelation = Literal["necessary", "sufficient"]
+
 
 @dataclass(frozen=True)
 class Condition:
     term: str
-    relation: Literal["necessary", "sufficient"]
+    relation: _ConditionRelation
 
 
 @dataclass(frozen=True)
 class ConditionGroup:
     operator: Literal["AND", "OR"]
     terms: tuple[str, ...]
+    relation: _ConditionRelation = "necessary"
 
     def is_satisfied(self, terms: Set[str]) -> bool:
         if self.operator == "AND":
@@ -64,12 +67,13 @@ class Proposal:
 
 class _GeneratedCondition(TypedDict):
     term: str
-    relation: Literal["necessary", "sufficient"]
+    relation: _ConditionRelation
 
 
 class _GeneratedGroup(TypedDict):
     operator: Literal["AND", "OR"]
     terms: list[str]
+    relation: NotRequired[_ConditionRelation]
 
 
 class _GeneratedQuantity(TypedDict):
@@ -98,6 +102,7 @@ _MODALITY = {
     "require": "requirement", "requires": "requirement",
 }
 _QUALIFIER = re.compile(r"\b(without|unless|only if|if|within)\s+")
+_LEADING_CONDITION = re.compile(r"^(only if|if)\s+([^,]+),\s*(.+)$")
 _CONNECTIVE = re.compile(r"\s+(and|or)\s+")
 _QUANTITY = re.compile(r"(?<![\w.+-])([+-]?\d+(?:\.\d+)?)\s*([^\W\d_]+)(?!\w)")
 
@@ -109,20 +114,20 @@ def _normalize(text: str) -> str:
 @dataclass(frozen=True)
 class _SourceRule:
     text: str
-    subject: str
+    action: str
+    scope: str
     modality: str
     conditions: frozenset[Condition]
-    groups: frozenset[tuple[str, frozenset[str]]]
+    groups: frozenset[tuple[str, frozenset[str], _ConditionRelation]]
     quantities: frozenset[Quantity]
     exceptions: tuple[str, ...]
 
     def matches(self, atom: Atom) -> bool:
-        action, scope = _normalize(atom.action), _normalize(atom.scope)
-        subjects = {f"{action} {scope}".strip(), f"{scope} {action}".strip()}
         polarity = "negative" if self.modality == "prohibition" else "positive"
         return (
-            bool(action)
-            and self.subject in subjects
+            bool(self.action)
+            and self.action == _normalize(atom.action)
+            and self.scope == _normalize(atom.scope)
             and self.modality == atom.modality
             and polarity == atom.polarity
             and self.conditions == {
@@ -130,7 +135,7 @@ class _SourceRule:
                 for condition in atom.conditions
             }
             and self.groups == {
-                (group.operator, frozenset(_normalize(term) for term in group.terms))
+                (group.operator, frozenset(_normalize(term) for term in group.terms), group.relation)
                 for group in atom.groups
             }
         )
@@ -143,16 +148,24 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         text = clause.strip()
         if not text or (terminator in {"\r", "\n", "\r\n"} and text.isalpha() and text.istitle()):
             continue
-        subject, *qualifiers = _QUALIFIER.split(_normalize(text))
+        normalized = _normalize(text)
+        leading = _LEADING_CONDITION.match(normalized)
+        subject, *qualifiers = _QUALIFIER.split(leading[3] if leading else normalized)
+        if leading:
+            qualifiers[:0] = [leading[1], leading[2]]
         modal = _MODAL.search(subject)
         modality = _MODALITY[modal[0]] if modal else "requirement"
         if modal:
             before, after = subject[:modal.start()].strip(), subject[modal.end():].strip()
             if modal[0] in {"require", "requires"}:
-                subject = before
+                scope, _, action = before.rpartition(" ")
                 qualifiers[:0] = ["only if", after]
+            elif before:
+                scope, action = before, after
             else:
-                subject = " ".join(filter(None, (before, after)))
+                action, _, scope = after.partition(" ")
+        else:
+            action, _, scope = subject.strip().partition(" ")
 
         conditions = set()
         groups = set()
@@ -165,20 +178,19 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
                 if qualifier == "within":
                     term = f"within {term}"
                 terms = _CONNECTIVE.split(term)
+                relation: _ConditionRelation = "sufficient" if qualifier == "if" else "necessary"
                 if len(terms) == 1:
-                    relation: Literal["necessary", "sufficient"]
-                    relation = "sufficient" if qualifier == "if" else "necessary"
                     conditions.add(Condition(term, relation))
                 else:
                     # A mixed connective cannot be represented by one flat group.
                     operator = "/".join(sorted(set(terms[1::2]))).upper()
-                    groups.add((operator, frozenset(terms[::2])))
+                    groups.add((operator, frozenset(terms[::2]), relation))
         quantities = frozenset(
             Quantity(float(value) if "." in value else int(value), unit)
-            for value, unit in _QUANTITY.findall(_normalize(text))
+            for value, unit in _QUANTITY.findall(normalized)
         )
         yield _SourceRule(
-            text, subject.strip(), modality, frozenset(conditions), frozenset(groups),
+            text, action, scope, modality, frozenset(conditions), frozenset(groups),
             quantities, tuple(exceptions),
         )
 
@@ -242,7 +254,9 @@ def compile_proposal(
             evidence=anchor,
             conditions=tuple(Condition(**condition) for condition in record.get("conditions", [])),
             groups=tuple(
-                ConditionGroup(group["operator"], tuple(group["terms"]))
+                ConditionGroup(
+                    group["operator"], tuple(group["terms"]), group.get("relation", "necessary"),
+                )
                 for group in record.get("groups", [])
             ),
             quantities=tuple(Quantity(**quantity) for quantity in record.get("quantities", [])),
