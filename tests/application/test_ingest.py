@@ -470,15 +470,15 @@ def trusted_capture(ctx, source, store):
     return ingest._prepare_evidence(ctx, source, store, PARSER, lambda _: RANGES, UNIT_IDS, views)
 
 
-def projection_vectors(source: RefV1):
+def projection_vectors(source: RefV1, raw: bytes = RAW):
     # These vectors come from the fixed input, without consulting parser output or the stage database.
     spans = tuple(
-        PrimarySpan(start, end, sha256(RAW[start:end]).hexdigest(), "text", make_anchor(source, RAW, start, end, PARSER))
-        for start, end in RANGES
+        PrimarySpan(start, end, sha256(raw[start:end]).hexdigest(), "text", make_anchor(source, raw, start, end, PARSER))
+        for start, end in (*RANGES[:-1], (RANGES[-1][0], len(raw)))
     )
     views = {"wiki.md": b"# Synthetic evidence\n", "dense.bin": b"synthetic projection\n"}
     inventory = {
-        "raw_hash": sha256(RAW).hexdigest(), "parser_fp": PARSER, "units": sorted(UNIT_IDS.items()),
+        "raw_hash": sha256(raw).hexdigest(), "parser_fp": PARSER, "units": sorted(UNIT_IDS.items()),
         "spans": [[span.start_byte, span.end_byte, span.quote_hash, span.disposition, span.anchor] for span in spans],
     }
     lexical_hash = sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -739,15 +739,127 @@ def test_e2a_worker_registration_separates_durable_batches(tmp_path: Path, monke
 
 
 @pytest.fixture
-def prepared_capture_store(monkeypatch: pytest.MonkeyPatch) -> SQLiteCaptureStore:
+def prepared_capture_store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> SQLiteCaptureStore:
+    raw = getattr(request, "param", RAW)
+
     def parse_capture(ctx, source, store, parser_fp, parse):
-        batch, _, _ = projection_vectors(source)
-        return batch, RAW
+        batch, _, _ = projection_vectors(source, raw)
+        return batch, raw
 
     monkeypatch.setattr(ingest, "_parse_capture", parse_capture)
     store = Mock(spec=SQLiteCaptureStore)
-    store.get.return_value = RAW
+    store.get.return_value = raw
     return store
+
+
+_RETENTION_BUDGET = 32_768
+_RETENTION_RAW = RAW + b"Evidence line.\r\n" * 800
+_OVERSIZED_RAW = _RETENTION_RAW + b"Supplemental evidence.\r\n" * 200
+
+
+@pytest.fixture
+def retention_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ingest, "_MAX_RETAINED_PREPARATION_BYTES", _RETENTION_BUDGET, raising=False)
+    clock = Clock()
+    leases = LeaseStore(tmp_path / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.)
+    pipeline = RegisteredPipeline()
+    run_batch = pipeline.run_batch
+
+    def fail_ascii(handler, payload):
+        if handler == "evidence" and payload == b"A":
+            pipeline.attempts.append(payload)
+            raise OSError("synthetic batch failure")
+        return run_batch(handler, payload)
+
+    worker = Mock(wraps=run_batch, side_effect=fail_ascii)
+    monkeypatch.setattr(pipeline, "run_batch", worker)
+    return pipeline, pipeline.callback(tmp_path, leases), clock, worker
+
+
+def _retained_payload_bytes(preparations) -> int:
+    total = 0
+    for prepared in preparations.values():
+        total += len(prepared.raw) + sum(len(piece) for piece in prepared.inputs.values())
+        for span in prepared.batch.primary:
+            data = (span.start_byte, span.end_byte, span.quote_hash, span.disposition, span.anchor)
+            total += len(json.dumps(data, separators=(",", ":")).encode("utf-8"))
+    return total
+
+
+@pytest.mark.parametrize("prepared_capture_store", [_RETENTION_RAW], indirect=True, ids=["three-captures"])
+def test_e2a_retention_bounds_incomplete_captures(tmp_path, prepared_capture_store, retention_pipeline) -> None:
+    pipeline, callback, _, _ = retention_pipeline
+    captures = ingest._dispatcher_captures(pipeline.dispatcher)
+    retained_bytes = []
+    assert _RETENTION_BUDGET // 2 <= 2 * len(_RETENTION_RAW) < _RETENTION_BUDGET
+
+    for source_id in ("source-a", "source-b", "source-c"):
+        source = RefV1(namespace=CTX.namespace, kind="source_version", id=source_id, revision=1)
+        with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+            callback(CTX, source, prepared_capture_store)
+        retained_bytes.append(_retained_payload_bytes(captures.preparations))
+
+    assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == len(pipeline.rendered) == 0
+    assert max(retained_bytes) <= _RETENTION_BUDGET
+
+
+@pytest.mark.parametrize("prepared_capture_store", [_OVERSIZED_RAW], indirect=True, ids=["oversized"])
+def test_e2a_retention_skips_oversized_capture(tmp_path, prepared_capture_store, retention_pipeline) -> None:
+    pipeline, callback, _, _ = retention_pipeline
+    source = RefV1(namespace=CTX.namespace, kind="source_version", id="source-large", revision=1)
+    assert len(_OVERSIZED_RAW) < _RETENTION_BUDGET < 2 * len(_OVERSIZED_RAW)
+
+    with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+        callback(CTX, source, prepared_capture_store)
+
+    assert len(list((tmp_path / "dispatch-receipts").glob("*/complete"))) == len(pipeline.rendered) == 0
+    assert len(ingest._dispatcher_captures(pipeline.dispatcher).preparations) == 0
+
+
+@pytest.mark.parametrize("prepared_capture_store", [_RETENTION_RAW], indirect=True, ids=["redelivery"])
+def test_e2a_evicted_capture_redelivery(tmp_path, monkeypatch, prepared_capture_store, retention_pipeline) -> None:
+    pipeline, callback, clock, worker = retention_pipeline
+    parse_capture = Mock(wraps=ingest._parse_capture)
+    monkeypatch.setattr(ingest, "_parse_capture", parse_capture)
+    enqueue = Mock(wraps=pipeline.dispatcher.enqueue)
+    monkeypatch.setattr(pipeline.dispatcher, "enqueue", enqueue)
+    first = RefV1(namespace=CTX.namespace, kind="source_version", id="source-a", revision=1)
+    second = RefV1(namespace=CTX.namespace, kind="source_version", id="source-b", revision=1)
+    captures = ingest._dispatcher_captures(pipeline.dispatcher)
+    receipts = tmp_path / "dispatch-receipts"
+
+    with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+        callback(CTX, first, prepared_capture_store)
+    first_task = enqueue.call_args.args[0].id
+    assert first_task in {prepared.task.id for prepared in captures.preparations.values()}
+    first_receipts = receipts / sha256(first_task.encode()).hexdigest()
+    assert len(list(first_receipts.glob("*.batch"))) == 2
+
+    with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+        callback(CTX, second, prepared_capture_store)
+    assert len(list(receipts.glob("*/complete"))) == len(pipeline.rendered) == 0
+    assert parse_capture.call_count == 2
+    evicted = first_task not in {prepared.task.id for prepared in captures.preparations.values()}
+
+    worker.side_effect = None
+    clock.elapsed += 2
+    attempts_before_redelivery = len(pipeline.attempts)
+    completed = callback(CTX, first, prepared_capture_store)
+    assert [call.args[1]["id"] for call in parse_capture.call_args_list] == ["source-a", "source-b", "source-a"]
+    assert evicted
+    assert enqueue.call_args.args[0].id == first_task
+    assert completed.batch.source == first
+    assert completed.files["wiki.md"] == b"# Evidence\n" + _RETENTION_RAW
+    assert pipeline.attempts[attempts_before_redelivery:] == [b"A"]
+    assert set(receipts.glob("*/complete")) == {first_receipts / "complete"}
+    assert len(pipeline.rendered) == 1
+
+    attempts = len(pipeline.attempts)
+    replay = callback(CTX, first, prepared_capture_store)
+    assert enqueue.call_args.args[0].id == first_task
+    assert len(pipeline.attempts) == attempts
+    assert replay == completed
+    assert set(receipts.glob("*/complete")) == {first_receipts / "complete"}
 
 
 def test_e2a_releases_completed_capture_preparations(tmp_path: Path, prepared_capture_store: SQLiteCaptureStore) -> None:
