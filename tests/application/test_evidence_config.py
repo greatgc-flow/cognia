@@ -190,7 +190,8 @@ def test_e2_fresh_cli_reopens_provisioned_capture(publication_root):
     config = publication_root / "service.toml"
     config.write_text(entry(service, documents), encoding="utf-8")
     (documents / ".cognia-root").write_bytes(b"synthetic E2 import root\n")
-    (documents / "notes.txt").write_text("검토 watermark\n", encoding="utf-8")
+    notes = "검토 watermark\n".encode("utf-8")  # bytes: write_text would emit CRLF on Windows
+    (documents / "notes.txt").write_bytes(notes)
     command = ("ingest", "--root-id", "documents", "--relative-path", "notes.txt", "--idempotency-key", "restart")
     code, first = _fresh_kb(registry, config, service, "capture", *command)
     assert (code, first["status"], first["error"]) == (0, "ACCEPTED", None)
@@ -199,12 +200,19 @@ def test_e2_fresh_cli_reopens_provisioned_capture(publication_root):
     code, search = _fresh_kb(registry, config, service, "search", "search", "watermark")
     assert (code, search["status"]) == (0, "OK")
     [hit] = search["data"]["hits"]
-    assert (hit["channel"], hit["anchors"][0]["source"]) == ("lexical", first["data"]["source_ref"])
+    assert hit["channel"] == "lexical"
     generated_id = hit["unit_id"]
     code, exact = _fresh_kb(registry, config, service, "search", "search", generated_id, "--mode", "exact")
     assert code == 0 and exact["status"] == "OK"
     [exact_hit] = exact["data"]["hits"]
     assert exact_hit["unit_id"] == generated_id
-    assert exact_hit["channel"] == "exact" and exact_hit["anchors"][0]["source"] == first["data"]["source_ref"]
+    assert exact_hit["channel"] == "exact"
+    assert exact_hit["anchors"] == hit["anchors"]
+    spans = [{key: anchor[key] for key in ("source", "start_byte", "end_byte")} for anchor in exact_hit["anchors"]]
+    assert spans == [{
+        "source": first["data"]["source_ref"],
+        "start_byte": 0,
+        "end_byte": len(notes),
+    }]
     code, missing = _fresh_kb(registry, config, publication_root / "other", "doctor", "doctor")
     assert (code, missing["status"], missing["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
