@@ -307,16 +307,39 @@ def test_mfx02_roundtrip(config, kb, monkeypatch):
 
     monkeypatch.setattr(Publisher, "lookup_pinned", record_lookup)
     store = SQLiteCaptureStore(config.import_root / "capture.sqlite")
+    real_trace_anchor = evidence.trace_anchor if hasattr(evidence, "trace_anchor") else trace_anchor
+    verifier_calls = []
+    def record_verifier(*args, **kwargs):
+        anchor = args[1]
+        verified = real_trace_anchor(*args, **kwargs)
+        verifier_calls.append((anchor, verified))
+        return verified
+    monkeypatch.setattr(evidence, "trace_anchor", record_verifier, raising=False)
     position = 0
     for unit_id, quote in zip(("0012", "12", "body"), QUOTES, strict=True):
         search = success(kb(("search", unit_id, "--mode", "exact")))
         hit = search["data"]["hits"][0]
         [anchor] = hit["anchors"]
+        expected_anchor = {
+            "source": source,
+            "start_byte": position,
+            "end_byte": position + len(quote),
+        }
         assert (hit["unit_id"], anchor["source"], anchor["start_byte"], anchor["end_byte"]) == (
             unit_id, source, position, position + len(quote),
         )
         assert trace_anchor(config.identity, anchor, PARSER_FP, store, store) == quote
+        before = len(verifier_calls)
         trace = success(kb(trace_args(hit["target"])))
+        calls_for_trace = verifier_calls[before:]
+        assert len(calls_for_trace) == 1
+        recorded_anchor, verified_bytes = calls_for_trace[0]
+        assert {
+            "source": recorded_anchor["source"],
+            "start_byte": recorded_anchor["start_byte"],
+            "end_byte": recorded_anchor["end_byte"],
+        } == expected_anchor
+        assert verified_bytes == quote
         assert trace["snapshot"] == search["snapshot"]
         assert trace["data"]["root"] == hit["target"] and source in trace["data"]["nodes"]
         assert any(edge["to"] == source for edge in trace["data"]["edges"])
@@ -390,9 +413,22 @@ def test_mfx23_cli(config, kb, monkeypatch):
         return candidate
 
     repair_ingest = ingest_args("repair-notes.txt", "review-repair")
+    emitted = []
+    invoke = kb
+    def record_envelope(command, **scope):
+        response = invoke(command, **scope)
+        emitted.append(response[1])
+        return response
+
     with monkeypatch.context() as fault:
         fault.setattr(Publisher, "_stage", omit_repair_row)
-        kb(repair_ingest)
+        failed = record_envelope(repair_ingest)
+        assert failed[0] == 1
+        assert failed[1]["status"] == "FAILED"
+        assert failed[1]["error"]["code"] == "UNAVAILABLE"
+        assert len(emitted) == 1
+        assert emitted[0] is failed[1]
+        assert config.rows(generations, database="publication.sqlite") == [(prior_generation,)]
         assert staged
         broken_generation, broken_source = staged[0]
         assert all(candidate == (broken_generation, broken_source) for candidate in staged)
