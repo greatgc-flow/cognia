@@ -47,7 +47,7 @@ class Atom:
 
 @dataclass(frozen=True)
 class CoverageGap:
-    kind: Literal["omitted_exception", "unsupported_claim"]
+    kind: Literal["omitted_rule", "omitted_exception", "unsupported_claim"]
     detail: str
     evidence: Anchor
 
@@ -89,24 +89,133 @@ class _GeneratedAtom(TypedDict):
     exceptions: NotRequired[list[str]]
 
 
-_EXCEPTION = re.compile(r"\bunless\s+([^.;!?\r\n]+)", re.IGNORECASE)
+_CLAUSE = re.compile(r"(\.(?=\s|$)|[;!?]|\r\n?|\n)")
+_MODAL = re.compile(r"\b(do not|must not|shall not|may not|must|shall|may|can|requires?)\b")
+_MODALITY = {
+    "do not": "prohibition", "must not": "prohibition", "shall not": "prohibition",
+    "may not": "prohibition",
+    "must": "requirement", "shall": "requirement", "may": "permission", "can": "permission",
+    "require": "requirement", "requires": "requirement",
+}
+_QUALIFIER = re.compile(r"\b(without|unless|only if|if|within)\s+")
+_CONNECTIVE = re.compile(r"\s+(and|or)\s+")
+_QUANTITY = re.compile(r"(?<![\w.+-])([+-]?\d+(?:\.\d+)?)\s*([^\W\d_]+)(?!\w)")
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+@dataclass(frozen=True)
+class _SourceRule:
+    text: str
+    subject: str
+    modality: str
+    conditions: frozenset[Condition]
+    groups: frozenset[tuple[str, frozenset[str]]]
+    quantities: frozenset[Quantity]
+    exceptions: tuple[str, ...]
+
+    def matches(self, atom: Atom) -> bool:
+        action, scope = _normalize(atom.action), _normalize(atom.scope)
+        subjects = {f"{action} {scope}".strip(), f"{scope} {action}".strip()}
+        polarity = "negative" if self.modality == "prohibition" else "positive"
+        return (
+            bool(action)
+            and self.subject in subjects
+            and self.modality == atom.modality
+            and polarity == atom.polarity
+            and self.conditions == {
+                Condition(_normalize(condition.term), condition.relation)
+                for condition in atom.conditions
+            }
+            and self.groups == {
+                (group.operator, frozenset(_normalize(term) for term in group.terms))
+                for group in atom.groups
+            }
+        )
+
+
+def _source_rules(quote: str) -> Iterator[_SourceRule]:
+    """Read literal clauses, modal verbs, and qualifiers from anchored policy text."""
+    parts = _CLAUSE.split(quote)
+    for clause, terminator in zip(parts[::2], [*parts[1::2], ""], strict=True):
+        text = clause.strip()
+        if not text or (terminator in {"\r", "\n", "\r\n"} and text.isalpha() and text.istitle()):
+            continue
+        subject, *qualifiers = _QUALIFIER.split(_normalize(text))
+        modal = _MODAL.search(subject)
+        modality = _MODALITY[modal[0]] if modal else "requirement"
+        if modal:
+            before, after = subject[:modal.start()].strip(), subject[modal.end():].strip()
+            if modal[0] in {"require", "requires"}:
+                subject = before
+                qualifiers[:0] = ["only if", after]
+            else:
+                subject = " ".join(filter(None, (before, after)))
+
+        conditions = set()
+        groups = set()
+        exceptions = []
+        for qualifier, term in zip(qualifiers[::2], qualifiers[1::2], strict=True):
+            term = term.strip(" ,")
+            if qualifier == "unless":
+                exceptions.append(term)
+            elif qualifier != "within" or not _QUANTITY.fullmatch(term):
+                if qualifier == "within":
+                    term = f"within {term}"
+                terms = _CONNECTIVE.split(term)
+                if len(terms) == 1:
+                    relation: Literal["necessary", "sufficient"]
+                    relation = "sufficient" if qualifier == "if" else "necessary"
+                    conditions.add(Condition(term, relation))
+                else:
+                    # A mixed connective cannot be represented by one flat group.
+                    operator = "/".join(sorted(set(terms[1::2]))).upper()
+                    groups.add((operator, frozenset(terms[::2])))
+        quantities = frozenset(
+            Quantity(float(value) if "." in value else int(value), unit)
+            for value, unit in _QUANTITY.findall(_normalize(text))
+        )
+        yield _SourceRule(
+            text, subject.strip(), modality, frozenset(conditions), frozenset(groups),
+            quantities, tuple(exceptions),
+        )
+
+
+def _qualifier_gaps(rule: _SourceRule, atom: Atom, anchor: Anchor) -> Iterator[CoverageGap]:
+    quantities = {Quantity(q.value, _normalize(q.unit)) for q in atom.quantities}
+    exceptions = {_normalize(exception) for exception in atom.exceptions}
+    for exception in rule.exceptions:
+        if exception not in exceptions:
+            yield CoverageGap("omitted_exception", exception, anchor)
+    for exception in sorted(exceptions.difference(rule.exceptions)):
+        yield CoverageGap("unsupported_claim", exception, anchor)
+    for quantity in atom.quantities:
+        if Quantity(quantity.value, _normalize(quantity.unit)) not in rule.quantities:
+            yield CoverageGap("unsupported_claim", f"{quantity.value}{quantity.unit}", anchor)
+    if not rule.quantities <= quantities:
+        yield CoverageGap("omitted_rule", rule.text, anchor)
 
 
 def _coverage_gaps(quote: str, anchor: Anchor, atoms: Sequence[Atom]) -> Iterator[CoverageGap]:
-    generated_exceptions = {
-        exception.casefold() for atom in atoms for exception in atom.exceptions
-    }
-    for match in _EXCEPTION.finditer(quote):
-        exception = match[1].strip()
-        if exception.casefold() not in generated_exceptions:
-            yield CoverageGap("omitted_exception", exception, anchor)
-
+    rules = tuple(_source_rules(quote))
+    matched = set()
     for atom in atoms:
-        for quantity in atom.quantities:
-            value = re.escape(str(quantity.value))
-            unit = re.escape(quantity.unit)
-            if not re.search(rf"(?<![\w.+-]){value}\s*{unit}(?!\w)", quote):
-                yield CoverageGap("unsupported_claim", f"{quantity.value}{quantity.unit}", anchor)
+        candidates = [
+            (index, tuple(_qualifier_gaps(rule, atom, anchor)))
+            for index, rule in enumerate(rules) if rule.matches(atom)
+        ]
+        if not candidates:
+            yield CoverageGap("unsupported_claim", f"{atom.action} {atom.scope}".strip(), anchor)
+            continue
+        _, gaps = min(candidates, key=lambda candidate: len(candidate[1]))
+        matched.update(index for index, issues in candidates if len(issues) == len(gaps))
+        yield from gaps
+
+    for index, rule in enumerate(rules):
+        if index not in matched:
+            yield CoverageGap("omitted_rule", rule.text, anchor)
 
 
 def compile_proposal(
@@ -115,7 +224,7 @@ def compile_proposal(
     *,
     generate: Callable[[bytes, tuple[PrimarySpan, ...]], Iterable[_GeneratedAtom]],
 ) -> Proposal:
-    """Build typed atoms and check explicit exceptions and quantity support."""
+    """Build typed atoms and verify coverage and support for each cited rule."""
     atoms = []
     atoms_by_span: dict[int, list[Atom]] = {}
     for record in generate(raw, batch.primary):

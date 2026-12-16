@@ -83,6 +83,7 @@ def test_mfx03_necessary():
     },)
     proposal, raw, batch = compile_fixture((APPROVAL,), generated)
 
+    assert proposal.eligible
     (rule,) = proposal.atoms
     assert isinstance(rule, atoms.Atom)
     assert (rule.action, rule.scope, rule.polarity, rule.modality) == (
@@ -119,6 +120,7 @@ def test_mfx04_and(grouped_policy):
     raw, batch, generate, calls = grouped_policy
     proposal = atoms.compile_proposal(raw, batch, generate=generate)
     assert calls == [(raw, batch.primary)]
+    assert proposal.eligible
     rollback, _ = proposal.atoms
     (group,) = rollback.groups
 
@@ -136,6 +138,7 @@ def test_mfx04_or(grouped_policy):
     raw, batch, generate, calls = grouped_policy
     proposal = atoms.compile_proposal(raw, batch, generate=generate)
     assert calls == [(raw, batch.primary)]
+    assert proposal.eligible
     _, review = proposal.atoms
     (group,) = review.groups
 
@@ -192,3 +195,85 @@ def test_mfx09_complete_proposal_is_eligible_with_zero_coverage_gaps():
     assert (limit.value, limit.unit) == (8, "h")
     assert tuple(rule.exceptions) == ("emergency",)
     assert_evidence(rule, raw, batch, 1, RETENTION)
+
+
+def test_mfx09_rejects_dropped_rule():
+    proposal, raw, batch = compile_fixture((APPROVAL,), ())
+
+    assert proposal.eligible is False
+    (gap,) = proposal.coverage_gaps
+    assert gap.kind == "omitted_rule"
+    assert_evidence(gap, raw, batch, 1, APPROVAL)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"polarity": "positive", "modality": "permission"},
+        {"conditions": [{"term": "approval", "relation": "sufficient"}]},
+        {"conditions": []},
+    ],
+    ids=["permission", "sufficient-condition", "missing-condition"],
+)
+def test_mfx03_rejects_changed_prohibition(changes):
+    generated = ({
+        "action": "merge", "scope": "main", "polarity": "negative", "modality": "prohibition",
+        "conditions": [{"term": "approval", "relation": "necessary"}], "span_index": 1,
+        **changes,
+    },)
+    proposal, raw, batch = compile_fixture((APPROVAL,), generated)
+
+    assert proposal.eligible is False
+    gap = next(gap for gap in proposal.coverage_gaps if gap.kind == "unsupported_claim")
+    assert_evidence(gap, raw, batch, 1, APPROVAL)
+
+
+def test_mfx04_rejects_and_changed_to_or():
+    generated = ({
+        "action": "rollback", "scope": "emergency", "polarity": "positive",
+        "modality": "requirement", "groups": [{"operator": "OR", "terms": ["owner", "ticket"]}],
+        "span_index": 1,
+    },)
+    proposal, raw, batch = compile_fixture((ROLLBACK,), generated)
+
+    assert proposal.eligible is False
+    gap = next(gap for gap in proposal.coverage_gaps if gap.kind == "unsupported_claim")
+    assert_evidence(gap, raw, batch, 1, ROLLBACK)
+
+
+@pytest.mark.parametrize("archive_has_exception", [False, True], ids=["missing", "complete"])
+def test_mfx09_exception_must_qualify_its_own_rule(archive_has_exception):
+    quote = RETENTION + b" Verify release logs unless emergency."
+    generated = (
+        {"action": "archive", "scope": "release logs", "polarity": "positive",
+         "modality": "requirement", "quantities": [{"value": 8, "unit": "h"}],
+         "exceptions": ["emergency"] if archive_has_exception else [], "span_index": 1},
+        {"action": "verify", "scope": "release logs", "polarity": "positive",
+         "modality": "requirement", "exceptions": ["emergency"], "span_index": 1},
+    )
+    proposal, raw, batch = compile_fixture((quote,), generated)
+
+    assert proposal.eligible is archive_has_exception
+    if not archive_has_exception:
+        (gap,) = proposal.coverage_gaps
+        assert (gap.kind, gap.detail) == ("omitted_exception", "emergency")
+        assert_evidence(gap, raw, batch, 1, quote)
+
+
+def test_mfx09_rejects_quantity_borrowed_from_sibling_rule():
+    quote = RETENTION + b" Verify release logs within 24h."
+    generated = (
+        {"action": "archive", "scope": "release logs", "polarity": "positive",
+         "modality": "requirement",
+         "quantities": [{"value": 8, "unit": "h"}, {"value": 24, "unit": "h"}],
+         "exceptions": ["emergency"], "span_index": 1},
+        {"action": "verify", "scope": "release logs", "polarity": "positive",
+         "modality": "requirement", "quantities": [{"value": 24, "unit": "h"}],
+         "span_index": 1},
+    )
+    proposal, raw, batch = compile_fixture((quote,), generated)
+
+    assert proposal.eligible is False
+    (gap,) = proposal.coverage_gaps
+    assert (gap.kind, gap.detail) == ("unsupported_claim", "24h")
+    assert_evidence(gap, raw, batch, 1, quote)
