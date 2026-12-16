@@ -4,13 +4,15 @@ import json
 import os
 import sqlite3
 import stat
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence, Set
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from sys import getsizeof
 from threading import RLock
 from uuid import uuid4
 
@@ -44,6 +46,7 @@ _ROOT_MARKER = ".cognia-root"
 _CAPTURE_DB = "capture.sqlite"
 _STATE_NAMES = frozenset(_CAPTURE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 _MAX_CAPTURE_BYTES = 1_048_576
+_MAX_RETAINED_PREPARATION_BYTES = 8 * 1_048_576
 
 
 def _check_component(path: Path, *, directory: bool = False, managed: bool = False) -> None:
@@ -207,6 +210,26 @@ def enqueue_workflow(
             enqueue(bound, definitions[task_id], identity=identity)
 
 
+def _retained_size(value: object, seen: set[int]) -> int:
+    """Estimate storage for a preparation, counting shared objects once per entry."""
+    address = id(value)
+    if address in seen:
+        return 0
+    seen.add(address)
+    size = getsizeof(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        size += getsizeof(getattr(value, "__dict__", None))
+        return size + sum(_retained_size(getattr(value, item.name), seen) for item in fields(value))
+    if isinstance(value, Mapping):
+        return size + sum(_retained_size(key, seen) + _retained_size(item, seen) for key, item in value.items())
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return size + sum(_retained_size(item, seen) for item in value)
+    return size
+
+
+_PreparationKey = tuple[str, str, str, int, str]
+
+
 @dataclass
 class _CapturePreparation:
     batch: SpanBatch
@@ -214,12 +237,32 @@ class _CapturePreparation:
     inputs: dict[int, bytes]
     identity: ExecutionIdentity
     task: TaskSpec
+    retained_bytes: int
 
 
 @dataclass
 class _DispatcherCaptures:
     lock: RLock = field(default_factory=RLock)
-    preparations: dict[tuple[str, str, str, int, str], _CapturePreparation] = field(default_factory=dict)
+    preparations: OrderedDict[_PreparationKey, _CapturePreparation] = field(default_factory=OrderedDict)
+    retained_bytes: int = 0
+
+    def discard(self, key: _PreparationKey) -> None:
+        self.retained_bytes -= self.preparations.pop(key).retained_bytes
+
+    def retain(self, key: _PreparationKey, prepared: _CapturePreparation) -> None:
+        if self.preparations.get(key) is prepared:
+            return
+        if key in self.preparations:
+            self.discard(key)
+        size = prepared.retained_bytes
+        if size > _MAX_RETAINED_PREPARATION_BYTES:
+            return
+        # Active deliveries keep their own preparation reference through receipt rendering.
+        while self.retained_bytes + size > _MAX_RETAINED_PREPARATION_BYTES:
+            _, oldest = self.preparations.popitem(last=False)
+            self.retained_bytes -= oldest.retained_bytes
+        self.preparations[key] = prepared
+        self.retained_bytes += size
 
 
 _capture_state_lock = RLock()
@@ -296,12 +339,13 @@ class EvidenceWorkflow:
                 digest = sha256(repr((parser_fp, registration, hashes)).encode()).hexdigest()
                 identity = ExecutionIdentity(ctx.namespace, "evidence", source["id"], source["revision"], digest)
                 task = bind_task(identity, "evidence", required_batches=len(inputs))
-                prepared = _CapturePreparation(batch, raw, inputs, identity, task)
+                size = _retained_size((key, batch, raw, inputs, identity, task), set())
+                prepared = _CapturePreparation(batch, raw, inputs, identity, task, size)
 
             task, inputs, identity = prepared.task, prepared.inputs, prepared.identity
             # Enqueue joins a matching queued or active job using the receipt fingerprint.
             dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
-            captures.preparations[key] = prepared
+            captures.retain(key, prepared)
 
         try:
             if not dispatcher.has_completion_marker(task.id):
@@ -311,7 +355,7 @@ class EvidenceWorkflow:
                 # A shared queue poll may have completed a different capture.
                 for pending_key, pending in tuple(captures.preparations.items()):
                     if dispatcher.has_completion_marker(pending.task.id):
-                        del captures.preparations[pending_key]
+                        captures.discard(pending_key)
 
         with captures.lock:
             pieces = dispatcher.read_completed(task, registration[1], inputs, identity=identity)
