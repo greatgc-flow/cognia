@@ -23,6 +23,9 @@ _TOKENIZER_ASSETS = frozenset({
 _TOKENIZER_FILES = _TOKENIZER_ASSETS | {"tokenizer_config.json", "special_tokens_map.json", "added_tokens.json", "chat_template.jinja"}
 _CONFIG_FILES = frozenset({"config.json", "generation_config.json", "processor_config.json", "preprocessor_config.json"})
 _INDEX = "model.safetensors.index.json"
+EMBEDDING_REPOS = frozenset({"intfloat/multilingual-e5-small", "BAAI/bge-m3"})
+EMBEDDING_WEIGHTS = "model.safetensors"
+EMBEDDING_INDEX = _INDEX
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,24 @@ def discover_variants(files: Sequence[PlannedFile], *, indexes: Mapping[str, obj
     return tuple(sorted(variants, key=lambda variant: variant.key))
 
 
+def embedding_variants(files: Sequence[PlannedFile], indexes: Mapping[str, object]) -> tuple[Variant, ...]:
+    """Select the root XLM-R model and its offline tokenizer for the approved arms."""
+    by_path = {file.path: file for file in files}
+    if len(by_path) != len(files) or not {"tokenizer.json", "sentencepiece.bpe.model"} & by_path.keys():
+        return ()
+    paths = (_TOKENIZER_FILES - {"chat_template.jinja"}) | {"config.json"}
+    if EMBEDDING_WEIGHTS in by_path:
+        paths |= {EMBEDDING_WEIGHTS}
+    elif _INDEX in by_path:
+        paths |= {_INDEX} | _index_shards(PurePosixPath("."), indexes.get(_INDEX))
+    variants = discover_variants([by_path[path] for path in paths & by_path.keys()], indexes=indexes)
+    pooling = by_path.get("1_Pooling/config.json")
+    if pooling is None:
+        return variants
+    companion = pooling.model_copy(update={"role": "config"})
+    return tuple(Variant(v.key, (*v.files, companion), v.compatibility) for v in variants)
+
+
 def _fits(variant: Variant, host: HostCapabilities) -> bool:
     # Model files plus headroom for context, workspace, and runtime. Treat device
     # capacities separately and avoid assuming that multiple GPUs can be pooled.
@@ -190,6 +211,9 @@ def build_plan(catalog: HubCatalog, ref: RepoRef | PinnedRepo, store: BlobStore,
                                  _compatible("none", False))
                          for file in sorted(files, key=lambda file: file.path)
                          if PurePosixPath(file.path).suffix.lower() in {".parquet", ".json", ".jsonl", ".csv", ".tsv", ".txt", ".arrow"})
+    elif repo.repo_id in EMBEDDING_REPOS:
+        variants = embedding_variants(files, indexes or {})
+        host = host.model_copy(update={"gpus": ()})
     else:
         task = card.get("pipeline_tag")
         variants = discover_variants(files, indexes=indexes,
