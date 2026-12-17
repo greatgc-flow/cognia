@@ -180,19 +180,22 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
             term = term.strip(" ,")
             if qualifier == "unless":
                 exceptions.append(term)
-            elif qualifier == "within" and _QUANTITY.fullmatch(term):
-                action_quantity_text.append(term)
+                continue
+            if qualifier == "within":
+                deadline_quantity = _QUANTITY.match(term)
+                if deadline_quantity:
+                    action_quantity_text.append(deadline_quantity[0])
+                    if deadline_quantity.end() == len(term):
+                        continue
+                term = f"within {term}"
+            terms = _CONNECTIVE.split(term)
+            relation: _ConditionRelation = "sufficient" if qualifier == "if" else "necessary"
+            if len(terms) == 1:
+                conditions.add(Condition(term, relation))
             else:
-                if qualifier == "within":
-                    term = f"within {term}"
-                terms = _CONNECTIVE.split(term)
-                relation: _ConditionRelation = "sufficient" if qualifier == "if" else "necessary"
-                if len(terms) == 1:
-                    conditions.add(Condition(term, relation))
-                else:
-                    # A mixed connective cannot be represented by one flat group.
-                    operator = "/".join(sorted(set(terms[1::2]))).upper()
-                    groups.add((operator, frozenset(terms[::2]), relation))
+                # A mixed connective cannot be represented by one flat group.
+                operator = "/".join(sorted(set(terms[1::2]))).upper()
+                groups.add((operator, frozenset(terms[::2]), relation))
         quantities = frozenset(
             Quantity(float(value) if "." in value else int(value), unit)
             for part in action_quantity_text
