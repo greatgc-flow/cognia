@@ -317,3 +317,37 @@ def test_mfx09_rejects_quantity_borrowed_from_sibling_rule():
     (gap,) = proposal.coverage_gaps
     assert (gap.kind, gap.detail) == ("unsupported_claim", "24h")
     assert_evidence(gap, raw, batch, 1, quote)
+
+
+def archive_with_outage_exception(*action_hours):
+    quote = b"Archive release logs within 8h unless an outage lasts 24h."
+    generated = ({
+        "action": "archive", "scope": "release logs", "polarity": "positive",
+        "modality": "requirement", "span_index": 1,
+        "quantities": [{"value": hours, "unit": "h"} for hours in action_hours],
+        "exceptions": ["an outage lasts 24h"],
+    },)
+    proposal, raw, batch = compile_fixture((quote,), generated)
+    return proposal, raw, batch, quote
+
+
+def test_s1_quantity_exception_boundary():
+    proposal, raw, batch, quote = archive_with_outage_exception(8, 24)
+
+    assert [(gap.kind, gap.detail) for gap in proposal.coverage_gaps] == [
+        ("unsupported_claim", "24h"),
+    ]
+    assert proposal.eligible is False
+    (gap,) = proposal.coverage_gaps
+    assert_evidence(gap, raw, batch, 1, quote)
+
+
+def test_s1_quantity_action_only():
+    proposal, raw, batch, quote = archive_with_outage_exception(8)
+
+    assert proposal.coverage_gaps == ()
+    assert proposal.eligible is True
+    (rule,) = proposal.atoms
+    assert rule.quantities == (atoms.Quantity(8, "h"),)
+    assert rule.exceptions == ("an outage lasts 24h",)
+    assert_evidence(rule, raw, batch, 1, quote)

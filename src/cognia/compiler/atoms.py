@@ -101,7 +101,8 @@ _MODALITY = {
     "must": "requirement", "shall": "requirement", "may": "permission", "can": "permission",
     "require": "requirement", "requires": "requirement",
 }
-_QUALIFIER = re.compile(r"\b(without|unless|only if|if|within)\s+")
+_QUALIFIER = re.compile(r"\b(without|unless|only if|if)\s+")
+_WITHIN = re.compile(r"\b(within)\s+")
 _LEADING_CONDITION = re.compile(r"^(only if|if)\s+([^,]+),\s*(.+)$")
 _CONNECTIVE = re.compile(r"\s+(and|or)\s+")
 _QUANTITY = re.compile(r"(?<![\w.+-])([+-]?\d+(?:\.\d+)?)\s*([^\W\d_]+)(?!\w)")
@@ -150,31 +151,38 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
             continue
         normalized = _normalize(text)
         leading = _LEADING_CONDITION.match(normalized)
-        subject, *qualifiers = _QUALIFIER.split(leading[3] if leading else normalized)
+        action_clause, *qualifiers = _QUALIFIER.split(leading[3] if leading else normalized)
         if leading:
             qualifiers[:0] = [leading[1], leading[2]]
+        subject, *subject_qualifiers = _WITHIN.split(action_clause)
         modal = _MODAL.search(subject)
         modality = _MODALITY[modal[0]] if modal else "requirement"
-        if modal:
+        if modal and modal[0] in {"require", "requires"}:
+            # The entire predicate after "requires" is a necessary condition.
+            subject = subject[:modal.start()].strip()
+            scope, _, action = subject.rpartition(" ")
+            subject_qualifiers = ["only if", action_clause[modal.end():]]
+        elif modal:
             before, after = subject[:modal.start()].strip(), subject[modal.end():].strip()
-            if modal[0] in {"require", "requires"}:
-                scope, _, action = before.rpartition(" ")
-                qualifiers[:0] = ["only if", after]
-            elif before:
+            if before:
                 scope, action = before, after
             else:
                 action, _, scope = after.partition(" ")
         else:
             action, _, scope = subject.strip().partition(" ")
+        qualifiers[:0] = subject_qualifiers
 
         conditions = set()
         groups = set()
         exceptions = []
+        action_quantity_text = [subject]
         for qualifier, term in zip(qualifiers[::2], qualifiers[1::2], strict=True):
             term = term.strip(" ,")
             if qualifier == "unless":
                 exceptions.append(term)
-            elif qualifier != "within" or not _QUANTITY.fullmatch(term):
+            elif qualifier == "within" and _QUANTITY.fullmatch(term):
+                action_quantity_text.append(term)
+            else:
                 if qualifier == "within":
                     term = f"within {term}"
                 terms = _CONNECTIVE.split(term)
@@ -187,7 +195,8 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
                     groups.add((operator, frozenset(terms[::2]), relation))
         quantities = frozenset(
             Quantity(float(value) if "." in value else int(value), unit)
-            for value, unit in _QUANTITY.findall(normalized)
+            for part in action_quantity_text
+            for value, unit in _QUANTITY.findall(part)
         )
         yield _SourceRule(
             text, action, scope, modality, frozenset(conditions), frozenset(groups),
