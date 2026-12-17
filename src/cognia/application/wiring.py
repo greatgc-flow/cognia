@@ -416,11 +416,16 @@ class _WiredLabService(LabService):
         if sel.files is not None and (len(sel.files) != len(chosen.files)
                                       or set(sel.files) != {file.path for file in chosen.files}):
             raise _err("BAD_REQUEST", "plan", "Select the exact files from the embedding variant.")
-        preview = build_plan(self.catalog, info.repo, self.registry.store, self.host.probe(),
+        host = self.host.probe()
+        preview = build_plan(self.catalog, info.repo, self.registry.store, host,
                              selection=chosen.variant_id, indexes=indexes)
         plan = preview.plan
         if plan is None or plan.files != chosen.files:
             raise _err("INTEGRITY_FAILED", "plan", "The pinned embedding inventory changed during planning.")
+        # The approved embedding inventory has one CPU variant. B1 only
+        # recommends it when it fits and the runtime is available.
+        if preview.recommended is None and host.engines.get(plan.engine) != "missing":
+            raise _err("INSUFFICIENT_MEMORY", "plan", "The embedding estimate exceeds available RAM.", retryable=True)
         plan = plan.model_copy(update={"license": info.card.get("license")})
         with self._lock:
             self._plans[plan.plan_digest] = plan
@@ -460,24 +465,35 @@ class _WiredLabService(LabService):
                     profile = profile.model_copy(update={"artifact_id": artifact.artifact_id})
                     blobs = self.registry.store
                     path = _pin_path(blobs, profile.profile_id)
-                    try:
-                        prior = path.read_bytes()
-                    except FileNotFoundError:
-                        prior = None
                     record = _pin_record(profile, artifact, license_id)
                     payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
                     self.store.update(job_id, fence, stage="registered")
-                    _replace_arm_pin(blobs, path, payload)
+                    try:
+                        prior = path.read_bytes()
+                    except FileNotFoundError:
+                        backup = None
+                    else:
+                        backup = blobs.child(path.parent, f".{uuid4().hex}.bak")
+                        _replace_arm_pin(blobs, backup, prior)
+                    try:
+                        _replace_arm_pin(blobs, path, payload)
+                    except Exception:
+                        if backup is not None:
+                            blobs.checked(backup).unlink()
+                        raise
                     try:
                         self.store.transition(job_id, fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
                     except Exception:
-                        # Restore the selection before releasing the publication gate.
-                        # Keep the registered view available for a retry.
-                        if prior is None:
+                        # Restore the selection using the staged bytes even if
+                        # the job write failed because the disk is full.
+                        if backup is None:
                             blobs.checked(path).unlink()
                         else:
-                            _replace_arm_pin(blobs, path, prior)
+                            os.replace(blobs.checked(backup), blobs.checked(path))
                         raise
+                    else:
+                        if backup is not None:
+                            blobs.checked(backup).unlink()
         except LabError as exc:
             if cancel.cancelled():
                 self._finish(job_id, fence, JobState.CANCELLED)

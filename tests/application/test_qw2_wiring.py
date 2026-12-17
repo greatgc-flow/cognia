@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import sys
@@ -125,13 +126,16 @@ def wired_fix1(tmp_path, monkeypatch):
     yield from wired_service(tmp_path / "data", monkeypatch, build)
 
 
-@pytest.mark.parametrize("has_prior", [False, True])
-def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1, has_prior):
+@pytest.mark.parametrize(("has_prior", "disk_full"), [(False, False), (True, False), (True, True)],
+                         ids=["False", "True", "prior-pin-disk-full"])
+def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1, monkeypatch, has_prior, disk_full):
     service, root, catalog, transport, _ = wired_fix1
+    pin_dir = root / "qw2" / "pins"
+    pin = pin_dir / "llm-extract.json"
     plan = service.plan(QW1)
     if has_prior:
         assert install(service, plan, "old-revision").state == JobState.SUCCEEDED
-        prior = wiring.read_arm_pins(root, "llm-extract")
+        prior = pin.read_bytes()
         catalog.revisions[QW1] = "f" * 40
         plan = service.plan(QW1)
 
@@ -139,21 +143,54 @@ def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1,
     conn.execute("""CREATE TRIGGER fail_success BEFORE UPDATE OF state ON jobs
                     WHEN NEW.state = 'SUCCEEDED'
                     BEGIN SELECT RAISE(ABORT, 'injected job write failure'); END""")
+    original_open = Path.open
+    transition = service.store.transition
+    reject_pin_writes = False
+
+    def open_pin(path, mode="r", *args, **kwargs):
+        if reject_pin_writes and path.parent == pin_dir and any(flag in mode for flag in "wax+"):
+            raise OSError(errno.ENOSPC, "injected pin write failure")
+        return original_open(path, mode, *args, **kwargs)
+
+    def complete(job_id, fence, state, **kwargs):
+        nonlocal reject_pin_writes
+        if state == JobState.SUCCEEDED:
+            assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
+            reject_pin_writes = True
+        return transition(job_id, fence, state, **kwargs)
+
     try:
-        failed = install(service, plan, "write-failure")
+        with monkeypatch.context() as fault:
+            if disk_full:
+                fault.setattr(Path, "open", open_pin)
+                fault.setattr(service.store, "transition", complete)
+            failed = install(service, plan, "write-failure")
+        assert not disk_full or reject_pin_writes
         assert failed.state == JobState.FAILED and failed.result_ref is None
         assert "SUCCEEDED" not in [event["state"] for event in service.store.events(failed.job_id, 0)]
         assert Path(service.registry.get(plan.plan_digest).local_dir).is_dir()
         if has_prior:
-            assert wiring.read_arm_pins(root, "llm-extract") == prior
+            assert pin.read_bytes() == prior
+            assert list(pin_dir.iterdir()) == [pin]
         else:
-            assert not (root / "qw2" / "pins" / "llm-extract.json").exists()
+            assert not pin.exists()
     finally:
         conn.execute("DROP TRIGGER fail_success")
     transfer_count = len(transport.transfers)
     assert install(service, plan, "write-retry").state == JobState.SUCCEEDED
     assert len(transport.transfers) == transfer_count
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
+
+
+def test_qw2_embedding_plan_rejects_insufficient_cpu_ram(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    assert service.plan(E5).engine == "transformers"
+    low_ram = fake_host().model_copy(update={"ram_free_bytes": 512 << 20})
+    monkeypatch.setattr(wiring.SystemHostProbe, "probe", lambda self: low_ram)
+    with pytest.raises(LabError) as exc:
+        service.plan(E5)
+    assert (exc.value.info.code, exc.value.info.stage) == ("INSUFFICIENT_MEMORY", "plan")
+    assert not transport.transfers
 
 
 def test_qw2_rejects_transformers_recommendations_for_unapproved_repo(wired_fix1, monkeypatch):
