@@ -4,6 +4,7 @@ import json
 import re
 import socket
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
 from importlib.resources import files
@@ -16,7 +17,9 @@ import pytest
 
 from cognia.application import wiring
 from cognia.application.compare_live import CompareLive
+from cognia.application.lab_compare import open_lab_compare
 from cognia.application.lab_service import LabService
+from cognia.application.qw2_compare import OfflineComparison
 from cognia.cli import main as cli
 from cognia.contracts.lab import (
     Compatibility, ErrorInfo, GenerateEvent, InstalledArtifact, JobState, LabError,
@@ -174,9 +177,11 @@ class _Engine:
             raise LabError(ErrorInfo(
                 code="BAD_REQUEST", stage="evaluate", message="Injected extraction error.", retryable=False,
             ))
-        yield GenerateEvent(seq=0, type="delta", text=f"entity-{ordinal}")
+        chunks = self.lab.generation_chunks.get(ordinal, (f"entity-{ordinal}",))
+        for seq, chunk in enumerate(chunks):
+            yield GenerateEvent(seq=seq, type="delta", text=chunk)
         self.lab.completed_generations += 1
-        yield GenerateEvent(seq=1, type="done")
+        yield GenerateEvent(seq=len(chunks), type="done")
 
 
 class OfflineLab:
@@ -193,6 +198,7 @@ class OfflineLab:
         self.q4_calls = []
         self.embeddings = {arm: [] for arm in ARMS[1:3]}
         self.generations = []
+        self.generation_chunks = {}
         self.completed_generations = 0
         self.fail_generation = None
         self.block_e5 = False
@@ -485,3 +491,68 @@ def test_qw2_partial_evidence(qw2_lab, capsys):
         before = qw2_lab.lifecycle.copy()
         replay_code, _, _ = qw2_lab.compare(capsys, "--manifest", str(destination))
         assert replay_code != 0 and qw2_lab.lifecycle == before
+
+
+@pytest.mark.parametrize("scope", ["parent", "child"])
+def test_qw2_lab_compare_cancel_scope(qw2_lab, monkeypatch, scope):
+    qw2_lab.block_e5 = True
+    original_cancel = OfflineComparison.cancel
+    dispatched = Mock(side_effect=original_cancel)
+    monkeypatch.setattr(OfflineComparison, "cancel", lambda self, job_id: dispatched(self, job_id))
+
+    with qw2_lab.jobs() as jobs, qw2_lab.jobs() as cancel_jobs, ThreadPoolExecutor(max_workers=1) as worker:
+        lab = open_lab_compare(qw2_lab.root, jobs=jobs)
+        canceller = open_lab_compare(qw2_lab.root, jobs=cancel_jobs)
+        pending = worker.submit(lab.offline_smoke, offline=True, manifest=None, export_manifest=None)
+        try:
+            assert qw2_lab.e5_entered.wait(10), "The second arm did not begin evaluating."
+            receipts = cancel_jobs.list()
+            [parent] = [job for job in receipts if "qw2" in cancel_jobs.request(job.job_id)]
+            [child] = [
+                job for job in receipts if job.job_id != parent.job_id and job.state == JobState.RUNNING
+            ]
+            target = parent if scope == "parent" else child
+            cancelled = canceller.cancel(target.job_id)
+            assert cancelled.job_id == target.job_id and cancelled.state == JobState.CANCEL_REQUESTED
+            assert cancel_jobs.get(child.job_id).state == JobState.CANCEL_REQUESTED
+            assert [call.args[1] for call in dispatched.call_args_list] == [target.job_id]
+        finally:
+            qw2_lab.release_e5.set()
+
+        result = pending.result(timeout=15)
+        assert cancel_jobs.get(child.job_id).state == JobState.CANCELLED
+        assert result["partial"] is True
+        assert result["coverage"]["completed"] == (20 if scope == "parent" else 60)
+        assert result["state"] == ("CANCELLED" if scope == "parent" else "SUCCEEDED")
+
+
+def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypatch):
+    def fail_write(self, job_id, ledger):
+        assert self.jobs.get(job_id).state in (JobState.PLANNED, JobState.QUEUED)
+        raise OSError("Injected initial ledger write error.")
+
+    monkeypatch.setattr(OfflineComparison, "_write", fail_write)
+    code, _, error = qw2_lab.compare(capsys)
+    assert code != 0
+    with qw2_lab.jobs() as jobs:
+        [parent] = jobs.list()
+        assert parent.state == JobState.FAILED
+        assert parent.error is not None and parent.error.code == "INTERNAL"
+        assert "ledger" in parent.error.message and parent.error.message in error
+        assert parent.result_ref is None
+    assert not qw2_lab.q4_calls and not qw2_lab.lifecycle
+
+
+def test_qw2_control_markers_record_error_and_block_manifest(qw2_lab, capsys):
+    qw2_lab.generation_chunks[5] = ("<thi", "nk>", "</think>")
+    destination = qw2_lab.root / "manifest.json"
+    code, result, error = qw2_lab.compare(capsys, "--export-manifest", str(destination))
+    assert result is not None, error
+    rows = qw2_lab.report(capsys, result["job_id"])
+    sample, _ = source_sample()
+    assert len(rows) == 80 and qw2_lab.completed_generations == 20
+    [failure] = [row for row in rows if row["status"] == "ERROR"]
+    assert (failure["profile_id"], failure["case_id"]) == ("llm-extract", sample.row_ids[4])
+    assert failure["output_ref"] is None
+    assert code != 0 and result["partial"] is True and result["coverage"]["completed"] == 79
+    assert not destination.exists()

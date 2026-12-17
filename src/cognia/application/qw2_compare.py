@@ -35,6 +35,7 @@ _SOURCE_SHA = "b2e88559584482c78c8a8c7cef76b25d8d4f54f5ec54b2ede139096097c7383c"
 _REVISION = "2856f0919d7c72dee6768c7da214525921ab59ce"
 _LICENSE = "original, authored for this project"
 _SAMPLING = SamplingParams(temperature=0, seed=7, max_tokens=32)
+_EXTRACTION_CONTROL_MARKER = re.compile(r"</?think>|<\|(?:im_start|im_end|endoftext)\|>")
 _LIMITS = {"budget_seconds": 300, "max_output_tokens": 32}
 _GATE = Lock()
 _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
@@ -148,7 +149,12 @@ def _evaluate(arm, pool):
             messages = [ChatMessage(role="user", content=EXTRACTION_TEMPLATE.format(source_text=text))]
             events = list(engine.generate(model, messages, _SAMPLING, cancel))
             output = "".join(event.text for event in events if event.type == "delta").strip()
-            if not output or not output.isprintable() or [e.type for e in events].count("done") != 1 or events[-1].type != "done":
+            if (
+                not _EXTRACTION_CONTROL_MARKER.sub("", output).strip()
+                or not output.isprintable()
+                or [e.type for e in events].count("done") != 1
+                or events[-1].type != "done"
+            ):
                 raise _error("BAD_REQUEST", "The extraction generation was incomplete or unusable.")
             result = {"extraction": output}
         else:
@@ -386,10 +392,15 @@ class OfflineComparison:
         receipt = self.jobs.submit(
             JobKind.EXPERIMENT, f"qw2:{uuid4().hex}", {"qw2": sample}, ResourceRequest(),
         )
-        self._write(receipt.job_id, {
-            "identity": identity,
-            "arms": [{"arm_id": arm, "job_id": None, "error": None} for arm in ARMS],
-        })
+        try:
+            self._write(receipt.job_id, {
+                "identity": identity,
+                "arms": [{"arm_id": arm, "job_id": None, "error": None} for arm in ARMS],
+            })
+        except (LabError, OSError):
+            error = _error("INTERNAL", "The comparison ledger could not be initialized.")
+            self._finish_failure(receipt.job_id, error, ledger_created=False)
+            raise error from None
         return receipt
 
     def _cancelled(self, parent):
@@ -466,18 +477,18 @@ class OfflineComparison:
             _write_manifest(target, _bytes(identity))
         return result
 
-    def _finish_failure(self, parent, exc):
+    def _finish_failure(self, parent, exc, *, ledger_created=True):
         info = exc.info if isinstance(exc, LabError) else _error("INTERNAL", "The comparison ledger is unavailable.").info
         with _GATE:
             job = self.jobs.get(parent)
-            if job.state == JobState.PLANNED:
+            if job.state in (JobState.PLANNED, JobState.QUEUED):
                 job = self.jobs.claim(parent)
             if job.state in (JobState.RUNNING, JobState.CANCEL_REQUESTED):
                 state = JobState.CANCELLED if job.state == JobState.CANCEL_REQUESTED else JobState.FAILED
-                self.jobs.transition(
-                    parent, job.fence, state, error=info,
-                    result_ref=self._path(parent).relative_to(self.evidence_root).as_posix(),
+                result_ref = (
+                    self._path(parent).relative_to(self.evidence_root).as_posix() if ledger_created else None
                 )
+                self.jobs.transition(parent, job.fence, state, error=info, result_ref=result_ref)
 
     def _background(self, parent):
         try:
@@ -513,14 +524,26 @@ class OfflineComparison:
         Thread(target=self._background, args=(parent.job_id,), daemon=True).start()
         return {**parent.model_dump(mode="json"), "arm_ids": list(ARMS)}
 
+    def owns_job(self, job_id: str) -> bool:
+        return "qw2" in self.jobs.request(job_id) or self._is_linked_child(job_id)
+
+    def _is_linked_child(self, job_id: str) -> bool:
+        key = self.jobs.get(job_id).idempotency_key.split(":")
+        if len(key) != 3 or key[0] != "qw2" or key[2] not in ARMS:
+            return False
+        try:
+            ledger = self._read(key[1])
+        except LabError as exc:
+            if exc.info.code == "NOT_FOUND":
+                return False
+            raise
+        return any(slot["job_id"] == job_id for slot in ledger["arms"])
+
     def cancel(self, job_id):
         with _GATE:
             request = self.jobs.request(job_id)
             if "qw2" not in request:
-                key = self.jobs.get(job_id).idempotency_key.split(":")
-                if len(key) != 3 or key[0] != "qw2" or not any(
-                    slot["job_id"] == job_id for slot in self._read(key[1])["arms"]
-                ):
+                if not self._is_linked_child(job_id):
                     raise _error("NOT_FOUND", "The comparison arm was not found.")
                 return self._cancel_child(job_id).model_dump(mode="json")
             ledger = self._read(job_id)

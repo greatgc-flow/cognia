@@ -102,6 +102,8 @@ class LabCompare:
             return self._runner.run(receipt.job_id, spec, bound_pins, profiles, evaluate=evaluate)
 
     def cancel(self, job_id: str) -> JobReceipt:
+        if self._offline.owns_job(job_id):
+            return JobReceipt.model_validate(self._offline.cancel(job_id))
         return self._runner.cancel(job_id)
 
     def report(self, job_id: str, format: Literal["jsonl", "csv", "html"]) -> str:
