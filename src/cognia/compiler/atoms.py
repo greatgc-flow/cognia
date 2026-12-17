@@ -101,7 +101,7 @@ _MODALITY = {
     "must": "requirement", "shall": "requirement", "may": "permission", "can": "permission",
     "require": "requirement", "requires": "requirement",
 }
-_QUALIFIER = re.compile(r"\b(without|unless|only if|if)\s+")
+_QUALIFIER = re.compile(r"\b(without|unless|except|only if|if|provided(?: that)?)\s+")
 _WITHIN = re.compile(r"\b(within)\s+")
 _LEADING_CONDITION = re.compile(r"^(only if|if)\s+([^,]+),\s*(.+)$")
 _CONNECTIVE = re.compile(r"\s+(and|or)\s+")
@@ -152,6 +152,7 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         normalized = _normalize(text)
         leading = _LEADING_CONDITION.match(normalized)
         action_clause, *qualifiers = _QUALIFIER.split(leading[3] if leading else normalized)
+        action_quantity_text = action_clause
         if leading:
             qualifiers[:0] = [leading[1], leading[2]]
         subject, *subject_qualifiers = _WITHIN.split(action_clause)
@@ -160,6 +161,7 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         if modal and modal[0] in {"require", "requires"}:
             # The entire predicate after "requires" is a necessary condition.
             subject = subject[:modal.start()].strip()
+            action_quantity_text = subject
             scope, _, action = subject.rpartition(" ")
             subject_qualifiers = ["only if", action_clause[modal.end():]]
         elif modal:
@@ -175,18 +177,14 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         conditions = set()
         groups = set()
         exceptions = []
-        action_quantity_text = [subject]
         for qualifier, term in zip(qualifiers[::2], qualifiers[1::2], strict=True):
             term = term.strip(" ,")
-            if qualifier == "unless":
+            if qualifier in {"unless", "except"}:
                 exceptions.append(term)
                 continue
             if qualifier == "within":
-                deadline_quantity = _QUANTITY.match(term)
-                if deadline_quantity:
-                    action_quantity_text.append(deadline_quantity[0])
-                    if deadline_quantity.end() == len(term):
-                        continue
+                if _QUANTITY.fullmatch(term):
+                    continue
                 term = f"within {term}"
             terms = _CONNECTIVE.split(term)
             relation: _ConditionRelation = "sufficient" if qualifier == "if" else "necessary"
@@ -198,8 +196,7 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
                 groups.add((operator, frozenset(terms[::2]), relation))
         quantities = frozenset(
             Quantity(float(value) if "." in value else int(value), unit)
-            for part in action_quantity_text
-            for value, unit in _QUANTITY.findall(part)
+            for value, unit in _QUANTITY.findall(action_quantity_text)
         )
         yield _SourceRule(
             text, action, scope, modality, frozenset(conditions), frozenset(groups),

@@ -354,24 +354,35 @@ def test_s1_quantity_action_only():
 
 
 @pytest.mark.parametrize(
-    ("deadline", "unit", "exceptions"),
+    ("deadline", "action_quantities", "qualifier"),
     [
-        ("within 8 hours of receipt", "hours", ["an outage lasts 24 hours"]),
-        ("within 8h of publication", "h", []),
+        ("within 8 hours of receipt", [(8, "hours")], "unless"),
+        ("within 8h of publication", [(8, "h")], ""),
+        ("within 1 hour 30 minutes of receipt", [(1, "hour"), (30, "minutes")], "unless"),
+        ("within the first 8 hours after receipt", [(8, "hours")], "unless"),
+        ("within 8 hours of receipt", [(8, "hours")], "except"),
+        ("within 8 hours of receipt", [(8, "hours")], "provided that"),
     ],
-    ids=["receipt-with-exception", "publication"],
+    ids=["receipt-with-exception", "publication", "compound-duration", "qualified-duration",
+         "except", "provided-that"],
 )
 @pytest.mark.parametrize("include_unsupported", [False, True], ids=["supported", "unsupported"])
-def test_s1_quantity_deadline_context(deadline, unit, exceptions, include_unsupported):
-    exception_clause = f" unless {exceptions[0]}" if exceptions else ""
-    quote = f"Archive release logs {deadline}{exception_clause}.".encode("utf-8")
-    quantities = [{"value": 8, "unit": unit}]
+def test_s1_quantity_deadline_context(deadline, action_quantities, qualifier, include_unsupported):
+    outage = "an outage lasts 24 hours"
+    qualifier_clause = f" {qualifier} {outage}" if qualifier else ""
+    quote = f"Archive release logs {deadline}{qualifier_clause}.".encode("utf-8")
+    exceptions = [outage] if qualifier in {"unless", "except"} else []
+    conditions = [{"term": deadline, "relation": "necessary"}]
+    if qualifier == "provided that":
+        conditions.append({"term": outage, "relation": "necessary"})
+    quantities = [{"value": value, "unit": unit} for value, unit in action_quantities]
+    unit = "hours" if qualifier else "h"
     if include_unsupported:
         quantities.append({"value": 24, "unit": unit})
     generated = ({
         "action": "archive", "scope": "release logs", "polarity": "positive",
         "modality": "requirement", "span_index": 1, "quantities": quantities,
-        "conditions": [{"term": deadline, "relation": "necessary"}],
+        "conditions": conditions,
         "exceptions": exceptions,
     },)
     proposal, raw, batch = compile_fixture((quote,), generated)
@@ -384,7 +395,7 @@ def test_s1_quantity_deadline_context(deadline, unit, exceptions, include_unsupp
         assert_evidence(gap, raw, batch, 1, quote)
     else:
         (rule,) = proposal.atoms
-        assert rule.quantities == (atoms.Quantity(8, unit),)
-        assert rule.conditions == (atoms.Condition(deadline, "necessary"),)
+        assert rule.quantities == tuple(atoms.Quantity(*item) for item in action_quantities)
+        assert rule.conditions == tuple(atoms.Condition(**condition) for condition in conditions)
         assert rule.exceptions == tuple(exceptions)
         assert_evidence(rule, raw, batch, 1, quote)
