@@ -1,0 +1,444 @@
+import errno
+import json
+import os
+import sys
+from hashlib import sha256
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from cognia.application import wiring
+from cognia.application.models import PlanSelection
+from cognia.contracts.lab import DownloadPlan, GpuInfo, HostCapabilities, JobState, LabError, ModelProfile, RepoRef, canonical_digest
+from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
+from cognia.lab.engines import llamacpp
+from cognia.lab.engines.llamacpp import LlamaCppEngine
+from cognia.lab.engines.runtime_bundle import read_bundles
+from cognia.lab.engines.transformers_engine import TransformersEngine
+from cognia.storage import namespace
+from tests.lab.artifacts.test_qw2_planner import BGE, E5, GGUF, INDEX, QW1, Catalog, hf_files
+from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
+
+
+MODELS = [
+    ("e5-small", E5, "transformers", "embedding", "cpu"),
+    ("bge-m3", BGE, "transformers", "embedding", "cpu"),
+    ("llm-extract", QW1, "llama.cpp", "chat", "cuda:0+cpu"),
+]
+
+
+def no_load(*args, **kwargs):
+    pytest.fail("Factory or acquisition attempted to load a model")
+
+
+class NeverCancelled:
+    def cancelled(self):
+        return False
+
+
+def fake_host():
+    return HostCapabilities(os="Windows 11", python="3.12", cpu_logical=8,
+                            ram_total_bytes=16 << 30, ram_free_bytes=12 << 30,
+                            disk_free_bytes=16 << 30, engines={"cuda": "13.5"},
+                            gpus=tuple(GpuInfo(index=i, name=f"fixture GPU {i}", backend="cuda",
+                                               vram_total_bytes=16 << 30, vram_free_bytes=12 << 30)
+                                       for i in (1, 0)))
+
+
+def runtime_receipt(root):
+    bundle = read_bundles()["cuda13"]
+    release = bundle.release
+    runtime = root / "runtimes" / "llama.cpp" / "b13171-cuda13"
+    runtime.mkdir(parents=True)
+    binary = runtime / "llama-server.exe"
+    binary.write_bytes(b"fixture executable")
+    (runtime / "fixture.dll").write_bytes(b"fixture CUDA companion")
+    (runtime / ".cognia-runtime.json").write_text(json.dumps({
+        "executable": binary.name, "sha256": release.sha256, "size": release.size, "asset": release.asset,
+    }), encoding="utf-8")
+    (runtime / ".cognia-cuda.json").write_text(json.dumps({
+        "sha256": bundle.dll_sha256, "files": ["fixture.dll"],
+    }), encoding="utf-8")
+    return binary
+
+
+def wired_service(root, monkeypatch, build):
+    catalog = Catalog({
+        E5: {**hf_files(E5), "pytorch_model.bin": b"pickle", "model.onnx": b"onnx"},
+        BGE: hf_files(BGE),
+        QW1: {GGUF: b"GGUF fixture", "README.md": b"readme"},
+    })
+
+    class Transport:
+        def __init__(self):
+            self.transfers = []
+            self.index_reads = []
+            self.on_transfer = None
+
+        def inspect_index(self, repo, file, cancel):
+            assert file.path == INDEX and not cancel.cancelled()
+            self.index_reads.append((repo, file.path))
+            return json.loads(catalog.content(repo)[file.path])
+
+        def fetch(self, repo, path, dest, expected, cancel):
+            assert not cancel.cancelled()
+            self.transfers.append((repo, path))
+            Path(dest).write_bytes(catalog.content(repo)[path])
+            if self.on_transfer is not None:
+                self.on_transfer()
+
+    transport = Transport()
+    binary = runtime_receipt(root)
+    monkeypatch.setattr(wiring.SystemHostProbe, "probe", lambda self: fake_host())
+    monkeypatch.setattr(llamacpp, "local_host", lambda root: fake_host())
+    monkeypatch.setattr(wiring.constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(wiring, "HfHubCatalog", lambda: catalog)
+    monkeypatch.setattr(wiring, "HttpsFetcher", lambda: transport)
+    monkeypatch.setattr(TransformersEngine, "version", lambda self: "fixture")
+    monkeypatch.setitem(sys.modules, "sentencepiece", ModuleType("sentencepiece"))
+    monkeypatch.setitem(sys.modules, "google.protobuf", ModuleType("google.protobuf"))
+    monkeypatch.setattr(TransformersEngine, "load", no_load)
+    monkeypatch.setattr(LlamaCppEngine, "load", no_load)
+    service = build(root)
+    try:
+        yield service, root.resolve(), catalog, transport, binary.resolve()
+    finally:
+        service.wait_idle()
+        service.store.close()
+
+
+@pytest.fixture
+def wired(publication_root, monkeypatch):
+    claims = publication_root / "namespace"
+    claims.mkdir(mode=0o700)
+    monkeypatch.setattr(namespace, "_REGISTRY", claims)
+    yield from wired_service(publication_root / "data", monkeypatch, wiring.build_service)
+
+
+@pytest.fixture
+def wired_fix1(tmp_path, monkeypatch):
+    # Exercise the real wired service after namespace acquisition, which is
+    # covered separately by the publication_root fixture.
+    def build(root):
+        return wiring._build_owned_service(wiring.BlobStore(root), False, None)
+
+    yield from wired_service(tmp_path / "data", monkeypatch, build)
+
+
+@pytest.mark.parametrize(("has_prior", "disk_full"), [(False, False), (True, False), (True, True)],
+                         ids=["False", "True", "prior-pin-disk-full"])
+def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1, monkeypatch, has_prior, disk_full):
+    service, root, catalog, transport, _ = wired_fix1
+    pin_dir = root / "qw2" / "pins"
+    pin = pin_dir / "llm-extract.json"
+    plan = service.plan(QW1)
+    if has_prior:
+        assert install(service, plan, "old-revision").state == JobState.SUCCEEDED
+        prior = pin.read_bytes()
+        catalog.revisions[QW1] = "f" * 40
+        plan = service.plan(QW1)
+
+    conn = service.store._conn()
+    conn.execute("""CREATE TRIGGER fail_success BEFORE UPDATE OF state ON jobs
+                    WHEN NEW.state = 'SUCCEEDED'
+                    BEGIN SELECT RAISE(ABORT, 'injected job write failure'); END""")
+    original_open = Path.open
+    transition = service.store.transition
+    reject_pin_writes = False
+
+    def open_pin(path, mode="r", *args, **kwargs):
+        if reject_pin_writes and path.parent == pin_dir and any(flag in mode for flag in "wax+"):
+            raise OSError(errno.ENOSPC, "injected pin write failure")
+        return original_open(path, mode, *args, **kwargs)
+
+    def complete(job_id, fence, state, **kwargs):
+        nonlocal reject_pin_writes
+        if state == JobState.SUCCEEDED:
+            assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
+            reject_pin_writes = True
+        return transition(job_id, fence, state, **kwargs)
+
+    try:
+        with monkeypatch.context() as fault:
+            if disk_full:
+                fault.setattr(Path, "open", open_pin)
+                fault.setattr(service.store, "transition", complete)
+            failed = install(service, plan, "write-failure")
+        assert not disk_full or reject_pin_writes
+        assert failed.state == JobState.FAILED and failed.result_ref is None
+        assert "SUCCEEDED" not in [event["state"] for event in service.store.events(failed.job_id, 0)]
+        assert Path(service.registry.get(plan.plan_digest).local_dir).is_dir()
+        if has_prior:
+            assert pin.read_bytes() == prior
+            assert list(pin_dir.iterdir()) == [pin]
+        else:
+            assert not pin.exists()
+    finally:
+        conn.execute("DROP TRIGGER fail_success")
+    transfer_count = len(transport.transfers)
+    assert install(service, plan, "write-retry").state == JobState.SUCCEEDED
+    assert len(transport.transfers) == transfer_count
+    assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
+
+
+def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(wired_fix1, monkeypatch):
+    service, root, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    pin = root / "qw2" / "pins" / "llm-extract.json"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(wiring, "_arm_profile", lambda *args: None)
+        old = install(service, plan, "legacy-install")
+    assert old.state == JobState.SUCCEEDED and old.result_ref == plan.plan_digest
+    assert not service.registry.get(plan.plan_digest).pinned and not pin.exists()
+    transfer_count = len(transport.transfers)
+    assert install(service, plan, "legacy-install") == old
+    assert not pin.exists()
+
+    fresh = install(service, plan, "pin-legacy-install")
+    assert fresh.state == JobState.SUCCEEDED and fresh.job_id != old.job_id
+    assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
+    assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == old.result_ref
+
+
+def test_qw2_embedding_plan_rejects_insufficient_cpu_ram(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    assert service.plan(E5).engine == "transformers"
+    low_ram = fake_host().model_copy(update={"ram_free_bytes": 512 << 20})
+    monkeypatch.setattr(wiring.SystemHostProbe, "probe", lambda self: low_ram)
+    with pytest.raises(LabError) as exc:
+        service.plan(E5)
+    assert (exc.value.info.code, exc.value.info.stage) == ("INSUFFICIENT_MEMORY", "plan")
+    assert not transport.transfers
+
+
+def test_qw2_rejects_transformers_recommendations_for_unapproved_repo(wired_fix1, monkeypatch):
+    service, _, catalog, _, _ = wired_fix1
+    other = "fixture/other-model"
+    catalog.inventories[other] = hf_files(E5)
+    catalog.revisions[other] = "e" * 40
+    info = service.inspect(other)
+    assert info.compatibility.status == "UNSUPPORTED"
+    assert info.variants and all(not variant.recommended for variant in info.variants)
+    monkeypatch.setattr(service, "planner", lambda *args, **kwargs: pytest.fail("Planner reached"))
+    for selection in (None, PlanSelection(files=list(hf_files(E5)))):
+        with pytest.raises(LabError) as exc:
+            service.plan(other, selection)
+        assert exc.value.info.code == "UNSUPPORTED"
+
+
+def test_qw2_rejects_slow_only_tokenizer_without_protobuf(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    monkeypatch.setitem(sys.modules, "google.protobuf", None)
+    info = service.inspect(BGE)
+    assert info.compatibility.status == "UNSUPPORTED"
+    assert any("protobuf" in reason for reason in info.compatibility.reasons)
+    with pytest.raises(LabError) as exc:
+        service.plan(BGE)
+    assert exc.value.info.code == "UNSUPPORTED"
+    assert not transport.transfers
+
+
+def install(service, plan, key):
+    receipt = service.install_confirmed(plan.plan_digest, plan.plan_digest, key)
+    return service.wait(receipt.job_id)
+
+
+def inventory_digest(files):
+    return canonical_digest([
+        {"path": f.path, "size": f.size, "sha256": f.sha256}
+        for f in sorted(files, key=lambda f: f.path)
+    ])
+
+
+def expected_pin(model, artifact, license_id):
+    profile_id, repo_id, engine, task, device = model
+    hf = task == "embedding"
+    asset = inventory_digest(artifact.files)
+    return {
+        "profile_id": profile_id, "artifact_id": artifact.artifact_id, "repo_id": repo_id,
+        "revision": artifact.repo.commit, "license": license_id, "asset_sha256": asset,
+        "engine": engine, "task": task, "entry_file": "" if hf else GGUF,
+        "quantization": "" if hf else "Q4_K_M",
+        "tokenizer": inventory_digest(f for f in artifact.files if f.role == "tokenizer") if hf else asset,
+        "pooling": {"e5-small": "mean", "bge-m3": "cls"}.get(profile_id, "none"),
+        "prefix": '{"passage":"passage: ","query":"query: "}' if profile_id == "e5-small" else "",
+        "normalize": "true" if hf else "none",
+        "dimensions": {"e5-small": "384", "bge-m3": "1024"}.get(profile_id, "none"),
+        "device": device, "runtime": "transformers" if hf else "llama.cpp/b13171",
+    }
+
+
+@pytest.mark.parametrize("model", MODELS, ids=[model[0] for model in MODELS])
+def test_qw2_web_plan_install(wired, model):
+    service, root, catalog, transport, _ = wired
+    profile_id, repo_id, engine, task, _ = model
+    info = service.inspect(repo_id)
+    [variant] = [item for item in info.variants if item.recommended]
+    assert variant.compatibility.engine == engine
+    plan = service.plan(repo_id, PlanSelection(variant=variant.variant_id))
+    assert plan.repo == info.repo and plan.repo.commit == catalog.revisions[repo_id]
+    expected_paths = hf_files(repo_id).keys() if task == "embedding" else {GGUF}
+    assert {item.path for item in plan.files} == expected_paths
+    inspected_paths = {item.path for item in variant.files}
+    # D1's existing GGUF inspection may show repository documentation.
+    assert (inspected_paths if task == "embedding" else inspected_paths - {"README.md"}) == expected_paths
+    if repo_id == BGE:
+        assert transport.index_reads and set(transport.index_reads) == {(plan.repo, INDEX)}
+    if repo_id == E5:
+        with pytest.raises(LabError):
+            service.plan(repo_id, PlanSelection(files=(*sorted(expected_paths), "pytorch_model.bin")))
+    with pytest.raises(LabError, match="STALE_CONSENT"):
+        service.install_confirmed(plan.plan_digest, "0" * 64, profile_id)
+    assert transport.transfers == []
+    done = install(service, plan, profile_id)
+    assert done.state == JobState.SUCCEEDED, done.error
+    assert install(service, plan, profile_id) == done
+    [artifact] = service.registry.list()
+    assert artifact.artifact_id == done.result_ref == plan.plan_digest
+    assert artifact.repo == plan.repo and artifact.pinned
+    assert len(transport.transfers) == len(expected_paths)
+    for item in artifact.files:
+        data = (Path(artifact.local_dir) / item.path).read_bytes()
+        assert data == catalog.content(plan.repo)[item.path]
+        assert (item.size, item.sha256) == (len(data), sha256(data).hexdigest())
+        if item.path == "added_tokens.json":
+            assert item.digest_source == "local"
+    expected = expected_pin(model, artifact, catalog.card(plan.repo)["license"])
+    path = root / "qw2" / "pins" / f"{profile_id}.json"
+    assert json.loads(path.read_bytes()) == expected
+    assert path.read_bytes() == json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+    service.wait_idle()
+    service.store.close()
+    reopened = wiring.build_service(root)
+    try:
+        assert reopened.registry.get(artifact.artifact_id) == artifact
+        assert reopened.install_confirmed(plan.plan_digest, plan.plan_digest, profile_id) == done
+        pins = wiring.read_arm_pins(root, profile_id)
+        assert pins == expected
+        pins["license"] = "mutated caller copy"
+        assert wiring.read_arm_pins(root, profile_id) == expected
+        if task == "embedding":
+            try:
+                profile = reopened.default_profile(artifact.artifact_id)
+            except LabError as exc:
+                assert exc.info.code == "UNSUPPORTED"
+            else:
+                assert profile.task == "embedding"
+        path.write_text(json.dumps({**expected, "revision": "f" * 40}), encoding="utf-8")
+        with pytest.raises(LabError, match="INTEGRITY_FAILED"):
+            wiring.read_arm_pins(root, profile_id)
+        incomplete = {key: value for key, value in expected.items() if key != "license"}
+        path.write_text(json.dumps(incomplete), encoding="utf-8")
+        with pytest.raises(LabError, match="UNPINNED"):
+            wiring.read_arm_pins(root, profile_id)
+    finally:
+        reopened.store.close()
+
+
+@pytest.mark.parametrize("case", ["cached", "cancel", "metadata", "replace"])
+def test_qw2_pin_publication(wired, monkeypatch, case):
+    service, root, catalog, transport, _ = wired
+    plan = service.plan(QW1)
+    pin = root / "qw2" / "pins" / "llm-extract.json"
+    prior = None
+    if case == "cached":
+        # Seed the registry through the B1 installer, as with a pre-QW2 installation.
+        cached = service.installer.install(plan, lambda *args: None, NeverCancelled())
+        assert not cached.pinned and not pin.exists()
+        transport.transfers.clear()
+    elif case == "cancel":
+        def stop_transfer():
+            [running] = [job for job in service.store.list() if job.state == JobState.RUNNING]
+            service.cancel(running.job_id)
+
+        transport.on_transfer = stop_transfer
+    elif case == "replace":
+        assert install(service, plan, "old-revision").state == JobState.SUCCEEDED
+        prior = pin.read_bytes()
+        catalog.revisions[QW1] = "f" * 40
+        plan = service.plan(QW1)
+
+    original_replace = os.replace
+
+    def fail_replace(src, dst, *args, **kwargs):
+        if Path(dst).name == pin.name:
+            raise OSError("injected companion replacement failure")
+        return original_replace(src, dst, *args, **kwargs)
+
+    def fail_pin(self, artifact_id, pinned):
+        raise OSError("injected registry pin failure")
+
+    with monkeypatch.context() as fault:
+        if case == "metadata":
+            fault.setattr(SQLiteArtifactRegistry, "set_pinned", fail_pin)
+        if case == "replace":
+            fault.setattr(os, "replace", fail_replace)
+        first = install(service, plan, f"{case}-first")
+        service.wait_idle()
+    transport.on_transfer = None
+    if case == "cached":
+        assert first.state == JobState.SUCCEEDED
+        assert first.result_ref == cached.artifact_id and not transport.transfers
+    else:
+        assert first.state == (JobState.CANCELLED if case == "cancel" else JobState.FAILED)
+        assert first.result_ref is None
+        assert "SUCCEEDED" not in [event["state"] for event in service.store.events(first.job_id, 0)]
+        assert all(Path(artifact.local_dir).is_dir() for artifact in service.registry.list())
+        if prior is None:
+            assert not pin.exists()
+        else:
+            assert pin.read_bytes() == prior
+        if case in {"metadata", "replace"}:
+            assert Path(service.registry.get(plan.plan_digest).local_dir).is_dir()
+        transfer_count = len(transport.transfers)
+        repaired = install(service, plan, f"{case}-retry")
+        assert repaired.state == JobState.SUCCEEDED, repaired.error
+        if case in {"metadata", "replace"}:
+            assert len(transport.transfers) == transfer_count
+    assert len(service.registry.list()) == (2 if prior else 1)
+    artifact = service.registry.get(plan.plan_digest)
+    assert artifact.pinned and Path(artifact.local_dir).is_dir()
+    assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == artifact.artifact_id
+
+
+@pytest.mark.parametrize("model", MODELS, ids=[model[0] for model in MODELS])
+def test_qw2_arm_engine(wired, monkeypatch, model):
+    service, root, catalog, transport, binary = wired
+    profile_id, repo_id, engine_id, task, device = model
+    repo = catalog.resolve(RepoRef(kind="model", repo_id=repo_id, revision="main"))
+    paths = hf_files(repo_id).keys() if task == "embedding" else {GGUF}
+    role_files = tuple(
+        item.model_copy(update={"role": "tokenizer"})
+        if "token" in item.path or item.path.endswith(".model") else item
+        for item in catalog.list_files(repo) if item.path in paths
+    )
+    plan = DownloadPlan(repo=repo, engine=engine_id, files=role_files, license=catalog.card(repo)["license"],
+                        gated=False, adapter_version="fixture")
+    fixture = service.installer.install(plan, lambda *args: None, NeverCancelled())
+    artifact = service.registry.set_pinned(fixture.artifact_id, True)
+    profile = ModelProfile(profile_id=profile_id, artifact_id=artifact.artifact_id, task=task, engine=engine_id,
+                           entry_file=GGUF if task == "chat" else None,
+                           quantization="Q4_K_M" if task == "chat" else None)
+    counts = len(transport.transfers), len(transport.index_reads)
+    engine = wiring.resolve_arm_engine(profile, artifact, data_root=root, device=device)
+    assert engine.engine_id == engine_id
+    if task == "embedding":
+        assert isinstance(engine, TransformersEngine) and not engine._models
+    else:
+        assert isinstance(engine, LlamaCppEngine) and not engine._servers
+        assert (engine.version(), engine._binary, engine._variant) == ("b13171", binary, "cuda13")
+        assert [gpu.index for gpu in engine._host().gpus if gpu.backend == "cuda"] == [0]
+    wrong_repo = artifact.repo.model_copy(update={"repo_id": "fixture/wrong"})
+    for invalid in (artifact.model_copy(update={"repo": wrong_repo}),
+                    artifact.model_copy(update={"pinned": False})):
+        with pytest.raises(LabError):
+            wiring.resolve_arm_engine(profile, invalid, data_root=root, device=device)
+    with pytest.raises(LabError):
+        wiring.resolve_arm_engine(profile, artifact, data_root=root,
+                                  device="cpu" if task == "chat" else "cuda:0")
+    if task == "chat":
+        monkeypatch.setattr(type(read_bundles()["cuda13"]), "installed", lambda self, root: None)
+        with pytest.raises(LabError, match="ENGINE_MISSING"):
+            wiring.resolve_arm_engine(profile, artifact, data_root=root, device=device)
+    assert (len(transport.transfers), len(transport.index_reads)) == counts

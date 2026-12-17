@@ -1,9 +1,11 @@
 """Offline transformers adapter for registered safetensors artifacts."""
 
 import json
+import math
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from queue import Empty
@@ -125,17 +127,26 @@ def _validate_artifact(directory: Path, files: list[PlannedFile]) -> dict[str, P
     return paths
 
 
-def _pooling(card: dict, paths: dict[str, Path]) -> str:
+def _pooling(card: dict, paths: dict[str, Path], expected: str | None = None) -> str:
     mode = card.get("pooling")
-    if mode is None and "1_Pooling/config.json" in paths:
+    if (mode is None or expected is not None) and "1_Pooling/config.json" in paths:
         config = _document(paths["1_Pooling/config.json"])
-        active = [key for key, value in config.items() if key.startswith("pooling_mode_") and value is True]
+        modes = {key: value for key, value in config.items() if key.startswith("pooling_mode_")}
+        active = [key for key, value in modes.items() if value is True]
+        if expected is not None and (
+            ("pooling_mode" in config and config["pooling_mode"] != expected) or (modes and not active)
+        ):
+            raise error("UNSUPPORTED", "load", "Pooling metadata conflicts with the embedding profile.")
         if active == ["pooling_mode_cls_token"]:
             mode = "cls"
         elif active == ["pooling_mode_mean_tokens"]:
             mode = "mean"
         elif active:
             raise error("UNSUPPORTED", "load", "The embedding artifact requires an unsupported pooling mode.")
+    if expected is not None:
+        if any(value is not None and value != expected for value in (mode, card.get("pooling"))):
+            raise error("UNSUPPORTED", "load", "Pooling metadata conflicts with the embedding profile.")
+        return expected
     if mode is None:
         return "mean"
     if mode not in ("mean", "cls"):
@@ -165,10 +176,12 @@ class TransformersEngine:
     engine_id: EngineId = "transformers"
 
     def __init__(self, data_root: Path, *, host: Callable[[], HostCapabilities] | None = None,
-                 card_for: Callable[[InstalledArtifact], dict] | None = None) -> None:
+                 card_for: Callable[[InstalledArtifact], dict] | None = None,
+                 cpu_embedding: tuple[str, int] | None = None) -> None:
         self._root = data_root.resolve()
         self._host = host
         self._card_for = card_for
+        self._cpu_embedding = cpu_embedding
         self._models: dict[str, _Loaded] = {}
         self._lock = Lock()
 
@@ -179,6 +192,19 @@ class TransformersEngine:
             return version("transformers")
         except PackageNotFoundError:
             return None
+
+    @staticmethod
+    def embedding_tokenizer_issue(paths: set[str]) -> str | None:
+        if "tokenizer.json" in paths:
+            return None
+        if "sentencepiece.bpe.model" not in paths:
+            return "A registered tokenizer.json or SentencePiece model is required."
+        try:
+            import_module("sentencepiece")
+            import_module("google.protobuf")
+        except (ImportError, OSError, RuntimeError):
+            return "Offline fast tokenizer conversion requires importable SentencePiece and protobuf."
+        return None
 
     def compatibility(self, files: list[PlannedFile], card: dict) -> Compatibility:
         paths = {item.path for item in files}
@@ -213,7 +239,7 @@ class TransformersEngine:
 
     def estimate(self, files: list[PlannedFile], profile: ModelProfile, host: HostCapabilities) -> ResourceRequest:
         needed = _memory(files, profile)
-        gpu = _cuda_device(host, needed)
+        gpu = _cuda_device(host, needed) if self._cpu_embedding is None else None
         return ResourceRequest(ram_bytes=needed, vram_bytes=needed if gpu else 0, gpu_exclusive=gpu is not None)
 
     def load(self, profile: ModelProfile, artifact: InstalledArtifact) -> LoadedModel:
@@ -234,7 +260,12 @@ class TransformersEngine:
         config = _document(paths["config.json"])
         if not isinstance(config.get("model_type"), str) or config.get("quantization_config") is not None:
             raise error("UNSUPPORTED", "load", "A built-in architecture and standard safetensors weights are required.")
-        pooling = _pooling(card, paths) if profile.task == "embedding" else "mean"
+        expected_pooling = self._cpu_embedding[0] if self._cpu_embedding else None
+        pooling = _pooling(card, paths, expected_pooling) if profile.task == "embedding" else "mean"
+        if self._cpu_embedding is not None:
+            issue = self.embedding_tokenizer_issue(set(paths))
+            if issue is not None:
+                raise error("UNSUPPORTED", "load", issue)
 
         try:
             import torch
@@ -248,12 +279,14 @@ class TransformersEngine:
         start = monotonic()
         device = "cpu"
         try:
-            if self._host is None:
-                host = host.model_copy(update={"gpus": _cuda_gpus(torch)})
-            gpu = _cuda_device(host, needed)
-            device = f"cuda:{gpu.index}" if gpu is not None else "cpu"
+            if self._cpu_embedding is None:
+                if self._host is None:
+                    host = host.model_copy(update={"gpus": _cuda_gpus(torch)})
+                gpu = _cuda_device(host, needed)
+                device = f"cuda:{gpu.index}" if gpu is not None else "cpu"
             config_obj = transformers.AutoConfig.from_pretrained(str(directory), **_LOCAL)
-            tokenizer = transformers.AutoTokenizer.from_pretrained(str(directory), **_LOCAL)
+            tokenizer_options = {"use_fast": True} if self._cpu_embedding is not None else {}
+            tokenizer = transformers.AutoTokenizer.from_pretrained(str(directory), **_LOCAL, **tokenizer_options)
             loader = transformers.AutoModel if profile.task == "embedding" else transformers.AutoModelForCausalLM
             model = loader.from_pretrained(str(directory), config=config_obj, use_safetensors=True,
                                            weights_only=True, torch_dtype="auto", **_LOCAL).to(device).eval()
@@ -400,6 +433,15 @@ class TransformersEngine:
                 return []
             with _map_oom(backend.torch, state.device, "embed"):
                 values = self._embedding_vectors(backend, state, texts)
+                if self._cpu_embedding is not None:
+                    dimensions = self._cpu_embedding[1]
+                    normalized = []
+                    for vector in values:
+                        norm = math.hypot(*vector)
+                        if len(vector) != dimensions or not math.isfinite(norm) or norm == 0:
+                            raise error("INTEGRITY_FAILED", "embed", "The embedding vector is invalid.")
+                        normalized.append([value / norm for value in vector])
+                    values = normalized
             if state.revoked.is_set():
                 raise error("CANCELLED", "embed", "The model was unloaded.")
             return values
