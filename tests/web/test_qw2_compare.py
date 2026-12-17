@@ -3,11 +3,13 @@
 import json
 from contextlib import contextmanager
 from copy import deepcopy
+from threading import Event
 from time import monotonic, sleep
 
 import pytest
 from fastapi.testclient import TestClient
 
+from cognia.application.qw2_compare import OfflineComparison
 from cognia.contracts.lab import JobState
 from cognia.web.app import create_app
 from tests.application.test_qw2_compare import (
@@ -185,3 +187,60 @@ def test_qw2_cancel_scope(qw2_lab, monkeypatch, scope):
         else:
             assert complete == {"lexical", "bge-m3", "llm-extract"}
             assert [arm for action, arm in qw2_lab.lifecycle if action == "load"] == list(ARMS[1:])
+
+
+def test_qw2_cancel_before_dispatch_persists_all_arm_dispositions(qw2_lab, monkeypatch):
+    qw2_lab.block_e5 = True
+    waiting = Event()
+    dispatch = Event()
+    returned = Event()
+    run = OfflineComparison._run
+
+    def observe_run(self, parent, arms, pool):
+        if not qw2_lab.e5_entered.is_set():
+            return run(self, parent, arms, pool)
+        waiting.set()
+        try:
+            assert dispatch.wait(15)
+            return run(self, parent, arms, pool)
+        finally:
+            returned.set()
+
+    monkeypatch.setattr(OfflineComparison, "_run", observe_run)
+    with _client(qw2_lab, monkeypatch) as client:
+        _session(client)
+        body = _start_body(_preview(client))
+        try:
+            try:
+                first = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
+                assert qw2_lab.e5_entered.wait(10)
+                queued = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
+                assert waiting.wait(10)
+                cancel = client.post(f"{API}/cancel", json={"job_id": queued}).raise_for_status().json()
+                assert cancel["state"] == "CANCELLED"
+            finally:
+                qw2_lab.release_e5.set()
+            assert _finished(client, first)["state"] == "SUCCEEDED"
+        finally:
+            dispatch.set()
+
+        assert returned.wait(10)
+        status = client.get(f"{API}/status/{queued}").raise_for_status().json()
+        history = client.get(f"{API}/history", params={"job_id": queued}).raise_for_status().json()
+
+    with qw2_lab.jobs() as jobs:
+        assert not any(job.idempotency_key.startswith(f"qw2:{queued}:") for job in jobs.list())
+    assert status["state"] == "CANCELLED"
+    assert status["coverage"] == {"completed": 0, "total": 80, "unavailable": 80, "completed_arms": 0}
+    ledger = json.loads((qw2_lab.root / "evidence" / "qw2" / f"{queued}.json").read_bytes())
+    assert [slot["arm_id"] for slot in status["arms"]] == list(ARMS)
+    for slot, saved in zip(status["arms"], ledger["arms"], strict=True):
+        assert slot["job_id"] is None and saved["job_id"] is None
+        assert saved["error"] is not None and saved["error"]["code"] == "CANCELLED"
+        assert slot["error"] == saved["error"]
+    sample, _ = source_sample()
+    assert ordered_cases(history["cases"]) == dict.fromkeys(ARMS, list(sample.row_ids))
+    assert history["partial"] and all(
+        row["status"] == "NOT_RUN" and row["reason"].startswith("CANCELLED:") and row["output_ref"] is None
+        for row in history["cases"]
+    )

@@ -546,8 +546,13 @@ def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypat
     assert not qw2_lab.q4_calls and not qw2_lab.lifecycle
 
 
-def test_qw2_control_markers_record_error_and_block_manifest(qw2_lab, capsys):
-    qw2_lab.generation_chunks[5] = ("<thi", "nk>", "</think>")
+@pytest.mark.parametrize("reasoning, trailing", [
+    pytest.param("", "", id="empty-block"),
+    pytest.param("Dana is the entity.", "", id="reasoning-only"),
+    pytest.param("Dana is the entity.", "Dana", id="reasoning-with-answer"),
+])
+def test_qw2_control_markers_record_error_and_block_manifest(qw2_lab, capsys, reasoning, trailing):
+    qw2_lab.generation_chunks[5] = ("<thi", f"nk>{reasoning}</thi", f"nk>{trailing}")
     destination = qw2_lab.root / "manifest.json"
     code, result, error = qw2_lab.compare(capsys, "--export-manifest", str(destination))
     assert result is not None, error

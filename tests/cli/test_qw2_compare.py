@@ -1,10 +1,14 @@
 """CLI coverage and immutable replay for the real offline smoke composition."""
 
 import json
+from contextlib import contextmanager
 from hashlib import sha256
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from cognia.application import qw2_compare
 from tests.application.test_qw2_compare import (
     ARMS, C1_PATH, canonical_bytes, completed_comparison, make_qw2, ordered_cases,
     qw2_lab, source_sample,
@@ -87,8 +91,6 @@ def test_qw2_export_replay(qw2_lab, make_qw2, capsys, monkeypatch):
     unknown_field.write_bytes(canonical_bytes({**json.loads(frozen), "unexpected": 1}))
     reject(qw2_lab, unknown_field, "BAD_REQUEST")
 
-    from cognia.application import qw2_compare
-
     with monkeypatch.context() as changed:
         changed.setattr(qw2_compare, "EXTRACTION_TEMPLATE", qw2_compare.EXTRACTION_TEMPLATE + "\n")
         reject(qw2_lab, first_path, "INTEGRITY_FAILED")
@@ -104,3 +106,37 @@ def test_qw2_export_replay(qw2_lab, make_qw2, capsys, monkeypatch):
     imported = changed_inventory.root / "first.json"
     imported.write_bytes(frozen)
     reject(changed_inventory, imported, "INTEGRITY_FAILED")
+
+
+def test_qw2_replay_rejects_oversized_manifest_before_parsing(qw2_lab, capsys, monkeypatch):
+    selected = qw2_lab.root / "accidental.gguf"
+    size = 2 * 1024 * 1024
+    selected.write_bytes(b"GGUF" + bytes(size - 4))
+    original_open = Path.open
+    reads = []
+
+    @contextmanager
+    def track_stream(stream):
+        with stream:
+            stream = Mock(wraps=stream)
+            reads.append(stream.read)
+            yield stream
+
+    def track_open(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        return track_stream(stream) if path == selected else stream
+
+    parser = Mock(wraps=json)
+    monkeypatch.setattr(Path, "open", track_open)
+    monkeypatch.setattr(qw2_compare, "json", parser)
+
+    code, result, error = qw2_lab.compare(capsys, "--manifest", str(selected))
+
+    [read] = reads
+    read.assert_called_once()
+    assert read.call_args.args and 0 < read.call_args.args[0] < size
+    parser.loads.assert_not_called()
+    assert code != 0 and result is None and "BAD_REQUEST" in error and "size limit" in error
+    with qw2_lab.jobs() as jobs:
+        assert jobs.list() == []
+    assert not qw2_lab.lifecycle

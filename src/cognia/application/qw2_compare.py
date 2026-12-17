@@ -36,7 +36,12 @@ _REVISION = "2856f0919d7c72dee6768c7da214525921ab59ce"
 _LICENSE = "original, authored for this project"
 _SAMPLING = SamplingParams(temperature=0, seed=7, max_tokens=32)
 _EXTRACTION_CONTROL_MARKER = re.compile(r"</?think>|<\|(?:im_start|im_end|endoftext)\|>")
+# The frozen four-arm manifest holds 80 case IDs and their associated pins.
+_MAX_REPLAY_BYTES = 1024 * 1024
 _LIMITS = {"budget_seconds": 300, "max_output_tokens": 32}
+_DISPATCH_CANCELLED = ErrorInfo(
+    code="CANCELLED", stage="comparison", message="Comparison dispatch was cancelled.", retryable=False,
+)
 _GATE = Lock()
 _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
 _APPROVED = {
@@ -90,11 +95,14 @@ def _inventory(records):
 
 def _read_replay(path):
     try:
-        raw = path.read_bytes()
+        with path.open("rb") as manifest:
+            raw = manifest.read(_MAX_REPLAY_BYTES + 1)
     except FileNotFoundError:
         raise _error("NOT_FOUND", "The comparison manifest was not found.") from None
     except OSError:
         raise _error("BAD_REQUEST", "The comparison manifest could not be read.") from None
+    if len(raw) > _MAX_REPLAY_BYTES:
+        raise _error("BAD_REQUEST", "The comparison manifest exceeds the size limit.")
     try:
         value = json.loads(raw)
         if (
@@ -150,7 +158,8 @@ def _evaluate(arm, pool):
             events = list(engine.generate(model, messages, _SAMPLING, cancel))
             output = "".join(event.text for event in events if event.type == "delta").strip()
             if (
-                not _EXTRACTION_CONTROL_MARKER.sub("", output).strip()
+                not output
+                or _EXTRACTION_CONTROL_MARKER.search(output) is not None
                 or not output.isprintable()
                 or [e.type for e in events].count("done") != 1
                 or events[-1].type != "done"
@@ -439,7 +448,7 @@ class OfflineComparison:
             for index, arm in enumerate(arms):
                 try:
                     if self._cancelled(parent):
-                        error = _error("CANCELLED", "Comparison dispatch was cancelled.").info
+                        error = _DISPATCH_CANCELLED
                     elif isinstance(arm, ErrorInfo):
                         error = arm
                     else:
@@ -550,6 +559,11 @@ class OfflineComparison:
             if job.state.terminal and job.result_ref is None:
                 return job.model_dump(mode="json")
             ledger = self._read(job_id)
+            if job.state in (JobState.PLANNED, JobState.QUEUED):
+                error = _DISPATCH_CANCELLED.model_dump(mode="json")
+                for slot in ledger["arms"]:
+                    slot["error"] = error
+                self._write(job_id, ledger)
             job = self.runner.cancel(job_id)
             for slot in ledger["arms"]:
                 child = slot["job_id"]
