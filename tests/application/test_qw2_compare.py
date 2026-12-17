@@ -11,8 +11,10 @@ from importlib.resources import files
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import huggingface_hub
 import pytest
 
 from cognia.application import wiring
@@ -22,9 +24,10 @@ from cognia.application.lab_service import LabService
 from cognia.application.qw2_compare import OfflineComparison
 from cognia.cli import main as cli
 from cognia.contracts.lab import (
-    Compatibility, ErrorInfo, GenerateEvent, InstalledArtifact, JobState, LabError,
+    Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, InstalledArtifact, JobState, LabError,
     LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, canonical_digest,
 )
+from cognia.lab.artifacts.planner import ADAPTER_VERSION
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.artifacts.store import BlobStore
 from cognia.lab.datasets.sample import build_sample
@@ -46,7 +49,7 @@ EXTRACTION_TEMPLATE = (
 MODEL_PINS = {
     "e5-small": ("intfloat/multilingual-e5-small", "2", "mit", "mean", "384"),
     "bge-m3": ("BAAI/bge-m3", "3", "mit", "cls", "1024"),
-    "llm-extract": ("unsloth/Qwen3-1.7B-GGUF", "4", "apache-2.0", "none", "0"),
+    "llm-extract": ("unsloth/Qwen3-1.7B-GGUF", "4", "apache-2.0", "none", "none"),
 }
 
 
@@ -81,10 +84,8 @@ def _register(store, arm, *, changed=False):
     inventory = [(entry, "weights")] if gguf else [
         ("tokenizer.json", "tokenizer"), ("model.safetensors", "weights"), ("config.json", "config"),
     ]
-    artifact_id = f"registered-{arm}"
-    view = store.root / "artifacts" / artifact_id
-    view.mkdir(parents=True)
     records = []
+    plan_files = []
     for filename, role in inventory:
         suffix = ":changed" if changed and role == "weights" else ""
         data = f"offline fixture:{arm}:{filename}{suffix}".encode()
@@ -92,24 +93,34 @@ def _register(store, arm, *, changed=False):
         blob = store.blob_path(digest)
         blob.parent.mkdir(parents=True, exist_ok=True)
         blob.write_bytes(data)
-        (view / filename).write_bytes(data)
-        records.append(PlannedFile(
-            path=filename, size=len(data), sha256=digest, digest_source="local", role=role,
-        ))
+        plan_file = PlannedFile(path=filename, size=len(data), digest_source="none", role=role)
+        plan_files.append(plan_file)
+        records.append(plan_file.model_copy(update={"sha256": digest, "digest_source": "local"}))
+    repo = PinnedRepo(kind="model", repo_id=repo_id, commit=revision_digit * 40)
+    engine = "llama.cpp" if gguf else "transformers"
+    plan = DownloadPlan(
+        repo=repo, files=tuple(plan_files), license=license_name, gated=False,
+        engine=engine, adapter_version=ADAPTER_VERSION,
+    )
+    artifact_id = plan.plan_digest
+    view = store.root / "artifacts" / artifact_id
+    view.mkdir(parents=True)
+    for record in records:
+        assert record.sha256 is not None
+        (view / record.path).write_bytes(store.blob_path(record.sha256).read_bytes())
     digest = _inventory(records)
     artifact = InstalledArtifact(
-        artifact_id=artifact_id, plan_digest=digest, pinned=True, verified="local",
-        repo=PinnedRepo(kind="model", repo_id=repo_id, commit=revision_digit * 40),
+        artifact_id=artifact_id, plan_digest=artifact_id, pinned=True, verified="local", repo=repo,
         files=tuple(records), local_dir=str(view), installed_at="2026-12-17T00:00:00Z",
     )
     SQLiteArtifactRegistry(store).register(artifact)
     pins = {
         "profile_id": arm, "artifact_id": artifact_id, "repo_id": repo_id,
         "revision": artifact.repo.commit, "license": license_name, "asset_sha256": digest,
-        "engine": "llama.cpp" if gguf else "transformers",
+        "engine": engine,
         "task": "chat" if gguf else "embedding", "entry_file": entry,
         "quantization": "Q4_K_M" if gguf else "",
-        "tokenizer": records[0].sha256 if gguf else _inventory(records[:1]),
+        "tokenizer": digest if gguf else _inventory(records[:1]),
         "pooling": pooling, "prefix": '{"passage":"passage: ","query":"query: "}' if arm == "e5-small" else "",
         "normalize": "none" if gguf else "true", "dimensions": dimensions,
         "device": "cuda:0+cpu" if gguf else "cpu",
@@ -315,13 +326,73 @@ def qw2_lab(make_qw2):
 
 def completed_comparison(lab, capsys, *options):
     code, result, error = lab.compare(capsys, *options)
-    assert code == 0, error
+    assert code == 0, error or (result and result["arms"])
     assert result["state"] == "SUCCEEDED"
     return result
 
 
 def ordered_cases(rows):
     return {arm: [row["case_id"] for row in rows if row["profile_id"] == arm] for arm in ARMS}
+
+
+def test_qw2_integrated_factory(tmp_path, monkeypatch, capsys):
+    forbidden = Mock(side_effect=AssertionError("The offline comparison attempted Hub or network I/O."))
+    for name in ("connect", "connect_ex", "sendto", "sendmsg"):
+        if hasattr(socket.socket, name):
+            monkeypatch.setattr(socket.socket, name, forbidden)
+    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+    monkeypatch.setattr(wiring, "HfHubCatalog", forbidden)
+    monkeypatch.setattr(wiring, "HttpsFetcher", forbidden)
+    monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", forbidden)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", forbidden)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", forbidden)
+
+    lab = OfflineLab(tmp_path)
+    lab.register_models()
+    pin_dir = lab.root / "qw2" / "pins"
+    pin_dir.mkdir(parents=True)
+    for arm, pins in lab.pins.items():
+        (pin_dir / f"{arm}.json").write_bytes(canonical_bytes(pins))
+    assert {arm: wiring.read_arm_pins(lab.root, arm) for arm in ARMS[1:]} == lab.pins
+    resolutions = []
+
+    def embedding(root, *, cpu_embedding):
+        assert root == lab.root
+        arm = {("mean", 384): "e5-small", ("cls", 1024): "bge-m3"}[cpu_embedding]
+        resolutions.append(arm)
+        return _Engine(lab, arm, lab.pins[arm], "cpu")
+
+    def extraction(root, binary, version, *, variant, host):
+        assert (root, binary, version, variant) == (lab.root, executable, "b13171", "cuda13")
+        resolutions.append("llm-extract")
+        return _Engine(lab, "llm-extract", lab.pins["llm-extract"], "cuda:0+cpu")
+
+    executable = lab.root / "llama-server.exe"
+    installed = Mock(return_value=executable)
+    bundle = SimpleNamespace(release=SimpleNamespace(tag="b13171", variant="cuda13"), installed=installed)
+    monkeypatch.setattr(wiring, "TransformersEngine", embedding)
+    monkeypatch.setattr(wiring, "LlamaCppEngine", extraction)
+    monkeypatch.setattr(wiring, "read_bundles", lambda: {"cuda13": bundle})
+
+    exported = lab.root / "first.json"
+    replayed = lab.root / "replay.json"
+    first = completed_comparison(lab, capsys, "--export-manifest", str(exported))
+    replay = completed_comparison(lab, capsys, "--manifest", str(exported), "--export-manifest", str(replayed))
+    assert resolutions == list(ARMS[1:]) * 2
+    assert installed.call_args_list == [((lab.root,), {})] * 2
+
+    assert first["job_id"] != replay["job_id"]
+    frozen = exported.read_bytes()
+    assert replayed.read_bytes() == frozen
+    assert first["manifest_digest"] == replay["manifest_digest"] == sha256(frozen).hexdigest()
+    sample, _ = source_sample()
+    for result in (first, replay):
+        assert result["coverage"] == {"completed": 80, "total": 80, "unavailable": 0, "completed_arms": 4}
+        assert [arm["arm_id"] for arm in result["arms"]] == list(ARMS)
+        rows = lab.report(capsys, result["job_id"])
+        assert len(rows) == 80 and all(row["status"] == "PASS" and row["output_ref"] for row in rows)
+        assert ordered_cases(rows) == dict.fromkeys(ARMS, list(sample.row_ids))
+    forbidden.assert_not_called()
 
 
 def test_qw2_c1_frozen(qw2_lab, capsys):

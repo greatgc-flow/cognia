@@ -47,7 +47,7 @@ _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
 _APPROVED = {
     "e5-small": ("intfloat/multilingual-e5-small", "transformers", "mean", "384", "cpu"),
     "bge-m3": ("BAAI/bge-m3", "transformers", "cls", "1024", "cpu"),
-    "llm-extract": ("unsloth/Qwen3-1.7B-GGUF", "llama.cpp", "none", "0", "cuda:0+cpu"),
+    "llm-extract": ("unsloth/Qwen3-1.7B-GGUF", "llama.cpp", "none", "none", "cuda:0+cpu"),
 }
 
 
@@ -316,10 +316,10 @@ class OfflineComparison:
         entry = pin["entry_file"]
         tokenizer = [item for item in artifact.files if item.role == "tokenizer"]
         if extract:
-            model_files = {item.path: item.sha256 for item in artifact.files if item.role == "weights"}
+            model_files = {item.path for item in artifact.files if item.role == "weights"}
             tokenizer_valid = (
                 re.fullmatch(r"Qwen3-1\.7B-Q4_K_M(?:-00001-of-\d{5})?\.gguf", entry) is not None
-                and model_files.get(entry) == pin["tokenizer"]
+                and entry in model_files and pin["tokenizer"] == pin["asset_sha256"]
             )
         else:
             tokenizer_valid = not entry and bool(tokenizer) and _inventory(tokenizer) == pin["tokenizer"]
