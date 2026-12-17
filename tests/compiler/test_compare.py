@@ -179,3 +179,74 @@ def test_at32_pending(approval_rule: Candidate) -> None:
         ) and not result.uncompared_reasons.get(rival["id"], "").strip()
     }
     assert (result.pending_reason, missing_reasons) == ("mandatory_overflow", set())
+
+
+def test_mfx28_linked_origins_count_once_in_both_candidate_id_orders(approval_rule: Candidate) -> None:
+    text = "Approval required to merge main"
+    comparator = compare.Comparator()
+    counts = []
+    for second_id, bridge_id in (("rival-2", "rival-3"), ("rival-3", "rival-2")):
+        first = _candidate("rival-1", text, origin_id="A")
+        second = _candidate(second_id, text, origin_id="B")
+        bridge = _candidate(bridge_id, text, origin_id="A")
+        first["turn_id"] = "turn-1"
+        second["turn_id"] = bridge["turn_id"] = "turn-2"
+        result = comparator.compare_overlay(approval_rule, _overlay(first, second, bridge))
+        counts.append(len(result.corroborating_origin_ids))
+
+    assert counts == [1, 1]
+
+
+def test_mfx05_mixed_intervals_keep_mandatory_comparisons(approval_rule: Candidate) -> None:
+    text = "Approval required to merge main"
+    date_only = _candidate("a-date-only", text, mandatory=True)
+    date_only["effective_interval"] = ("2026-01-01", "2027-01-01")
+    offset_free = _candidate("b-offset-free", text)
+    offset_free["effective_interval"] = ("2026-01-01T00:00:00", "2027-01-01T00:00:00")
+    offset = _candidate("c-offset", text)
+    offset["effective_interval"] = ("2026-01-01T09:00:00+09:00", "2027-01-01T09:00:00+09:00")
+    malformed = _candidate("d-malformed", text, mandatory=True)
+    malformed["effective_interval"] = ("invalid", "2027-01-01")
+    reversed_interval = _candidate("e-reversed", text)
+    reversed_interval["effective_interval"] = ("2027-01-01", "2026-01-01")
+    mandatory_conflict = _candidate("f-conflict", "Merge without approval", condition="no approval", mandatory=True)
+
+    result = compare.Comparator().compare_overlay(
+        approval_rule, _overlay(date_only, offset_free, offset, malformed, reversed_interval, mandatory_conflict),
+    )
+
+    assert result.relations == {
+        (source, target): relation
+        for rival, relation in (
+            (date_only, "equivalent"), (offset_free, "equivalent"),
+            (offset, "equivalent"), (mandatory_conflict, "contradicts"),
+        )
+        for source, target in ((approval_rule["id"], rival["id"]), (rival["id"], approval_rule["id"]))
+    }
+    assert (result.status, result.pending_reason, result.uncompared_reasons) == (
+        "pending", "invalid_interval", {malformed["id"]: "invalid_interval", reversed_interval["id"]: "invalid_interval"},
+    )
+
+
+def test_mfx05_invalid_source_interval_names_blocked_mandatory_rivals(approval_rule: Candidate) -> None:
+    approval_rule["effective_interval"] = ("invalid", "2027-01-01")
+    (mandatory,) = _exceptions(1)
+    result = compare.Comparator().compare_overlay(approval_rule, _overlay(mandatory))
+
+    assert result.relations == {}
+    assert (result.status, result.pending_reason, result.uncompared_reasons) == (
+        "pending", "invalid_interval", {approval_rule["id"]: "invalid_interval", mandatory["id"]: "invalid_interval"},
+    )
+
+
+def test_mfx29_pending_entity_labels_are_sorted(approval_rule: Candidate) -> None:
+    labels = ("Zhang", "Park", "Kim", "Choi", "Ahn")
+    rivals = tuple(_candidate(f"review-{index}", "Approval required to merge main") for index in range(len(labels)))
+    for rival, label in zip(rivals, labels, strict=True):
+        rival["entity_label"] = label
+    overlay = _overlay(*rivals)
+    overlay["entity_ids_by_label"] = {label: (f"{label}-2", f"{label}-1") for label in labels}
+
+    result = compare.Comparator().compare_overlay(approval_rule, overlay)
+
+    assert list(result.pending_entity_ids) == ["Ahn", "Choi", "Kim", "Park", "Zhang"]

@@ -1,17 +1,24 @@
 """Compare S1 policy atoms against preauthorized authority candidates."""
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal, NotRequired, TypedDict
 
 from cognia.compiler.atoms import Atom, Condition
 
 Direction = Literal["forward", "reverse"]
 Relation = Literal["equivalent", "contradicts", "unrelated"]
+PendingReason = Literal["mandatory_overflow", "invalid_interval", "ambiguous_entity"]
+_Interval = tuple[datetime, datetime]
 _CANDIDATE_LIMIT = 32
 
 
 class Candidate(TypedDict):
+    """A policy candidate with a half-open effective interval of ISO dates or datetimes.
+
+    Dates begin at midnight UTC. Datetimes without an offset are interpreted as UTC.
+    """
+
     id: str
     atom: Atom
     effective_interval: tuple[str, str]
@@ -33,7 +40,7 @@ class ComparisonResult:
     pending_entity_ids: dict[str, tuple[str, ...]]
     uncompared_reasons: dict[str, str]
     status: Literal["complete", "pending"]
-    pending_reason: Literal["mandatory_overflow", "ambiguous_entity"] | None
+    pending_reason: PendingReason | None
     transitive_merges: tuple[()] = field(default=(), init=False)
     irreversible_merges: tuple[()] = field(default=(), init=False)
 
@@ -62,16 +69,62 @@ def _opposed_conditions(left: set[Condition], right: set[Condition]) -> bool:
     )
 
 
+def _utc_datetime(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _effective_interval(endpoints: tuple[str, str]) -> _Interval | None:
+    try:
+        start, end = map(_utc_datetime, endpoints)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return (start, end) if start < end else None
+
+
+def _independent_origins(candidate: Candidate, equivalents: list[Candidate]) -> tuple[str, ...]:
+    parents: dict[str, str] = {}
+    origin_by_turn: dict[str, str] = {}
+
+    def root(origin: str) -> str:
+        while parents[origin] != origin:
+            origin = parents[origin]
+        return origin
+
+    for item in (candidate, *equivalents):
+        origin = item["origin_id"]
+        parents.setdefault(origin, origin)
+        turn = item.get("turn_id")
+        if turn is not None:
+            origin_root = root(origin)
+            turn_root = root(origin_by_turn.setdefault(turn, origin))
+            parents[max(origin_root, turn_root)] = min(origin_root, turn_root)
+
+    # Each component uses its smallest origin ID. The candidate's component is self-corroboration.
+    return tuple(sorted({root(origin) for origin in parents} - {root(candidate["origin_id"])}))
+
+
 class Comparator:
     def compare(self, pair: tuple[Candidate, Candidate], direction: Direction) -> Relation:
-        """Classify the selected direction using only the two supplied atoms."""
+        """Classify the selected direction, treating unusable intervals as unrelated."""
         source, target = pair if direction == "forward" else pair[::-1]
+        source_interval = _effective_interval(source["effective_interval"])
+        target_interval = _effective_interval(target["effective_interval"])
+        if source_interval is None or target_interval is None:
+            return "unrelated"
+        return self._compare(source, target, source_interval, target_interval)
+
+    def _compare(
+        self, source: Candidate, target: Candidate, source_interval: _Interval, target_interval: _Interval,
+    ) -> Relation:
         a, b = source["atom"], target["atom"]
         if (a.action, a.scope, source.get("entity_label")) != (b.action, b.scope, target.get("entity_label")):
             return "unrelated"
 
-        start_a, end_a = map(datetime.fromisoformat, source["effective_interval"])
-        start_b, end_b = map(datetime.fromisoformat, target["effective_interval"])
+        start_a, end_a = source_interval
+        start_b, end_b = target_interval
         if max(start_a, start_b) >= min(end_a, end_b):
             return "unrelated"
         if (
@@ -93,7 +146,11 @@ class Comparator:
         return "unrelated"
 
     def compare_overlay(self, candidate: Candidate, overlay: Overlay) -> ComparisonResult:
-        """Compare bounded subsets with one independent origin per corroboration."""
+        """Compare bounded subsets with one independent origin per corroboration.
+
+        An unusable interval records a reason for each blocked rival and for the
+        candidate itself when its interval is unusable.
+        """
         mandatory: list[Candidate] = []
         optional: list[Candidate] = []
         for rival in sorted(overlay["candidates"], key=lambda rival: rival["id"]):
@@ -103,39 +160,41 @@ class Comparator:
         uncompared_reasons = {rival["id"]: "mandatory_overflow" for rival in mandatory[_CANDIDATE_LIMIT:]}
         labels = {item["entity_label"] for item in (candidate, *selected) if "entity_label" in item}
         bindings = overlay["entity_ids_by_label"]
-        resolved_options = {label: set(bindings.get(label, ())) for label in labels}
+        resolved_options = {label: set(bindings.get(label, ())) for label in sorted(labels)}
         pending_entity_ids = {
             label: tuple(sorted(ids)) for label, ids in resolved_options.items() if len(ids) > 1
         }
 
         relations: dict[tuple[str, str], Relation] = {}
-        origins: set[str] = set()
-        seen_origins = {candidate["origin_id"]}
-        seen_turns = {candidate["turn_id"]} if "turn_id" in candidate else set()
+        equivalents: list[Candidate] = []
+        candidate_interval = _effective_interval(candidate["effective_interval"])
+        if candidate_interval is None:
+            uncompared_reasons[candidate["id"]] = "invalid_interval"
         for rival in selected:
-            pair = (candidate, rival)
-            forward, reverse = self.compare(pair, "forward"), self.compare(pair, "reverse")
+            rival_interval = _effective_interval(rival["effective_interval"])
+            if candidate_interval is None or rival_interval is None:
+                uncompared_reasons[rival["id"]] = "invalid_interval"
+                continue
+            forward = self._compare(candidate, rival, candidate_interval, rival_interval)
+            reverse = self._compare(rival, candidate, rival_interval, candidate_interval)
             relations[candidate["id"], rival["id"]] = forward
             relations[rival["id"], candidate["id"]] = reverse
             if forward != "equivalent" or reverse != "equivalent":
                 continue
             if candidate.get("entity_label") in pending_entity_ids or rival.get("entity_label") in pending_entity_ids:
                 continue
-            origin, turn = rival["origin_id"], rival.get("turn_id")
-            if origin not in seen_origins and (turn is None or turn not in seen_turns):
-                origins.add(origin)
-            seen_origins.add(origin)
-            if turn is not None:
-                seen_turns.add(turn)
+            equivalents.append(rival)
 
-        pending_reason: Literal["mandatory_overflow", "ambiguous_entity"] | None = None
-        if uncompared_reasons:
+        pending_reason: PendingReason | None = None
+        if len(mandatory) > _CANDIDATE_LIMIT:
             pending_reason = "mandatory_overflow"
+        elif uncompared_reasons:
+            pending_reason = "invalid_interval"
         elif pending_entity_ids:
             pending_reason = "ambiguous_entity"
         return ComparisonResult(
             relations=relations,
-            corroborating_origin_ids=tuple(sorted(origins)),
+            corroborating_origin_ids=_independent_origins(candidate, equivalents),
             pending_entity_ids=pending_entity_ids,
             uncompared_reasons=uncompared_reasons,
             status="pending" if pending_reason else "complete",
