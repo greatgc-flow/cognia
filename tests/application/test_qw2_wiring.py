@@ -182,6 +182,25 @@ def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1,
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
 
 
+def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(wired_fix1, monkeypatch):
+    service, root, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    pin = root / "qw2" / "pins" / "llm-extract.json"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(wiring, "_arm_profile", lambda *args: None)
+        old = install(service, plan, "legacy-install")
+    assert old.state == JobState.SUCCEEDED and old.result_ref == plan.plan_digest
+    assert not service.registry.get(plan.plan_digest).pinned and not pin.exists()
+    transfer_count = len(transport.transfers)
+    assert install(service, plan, "legacy-install") == old
+    assert not pin.exists()
+
+    fresh = install(service, plan, "pin-legacy-install")
+    assert fresh.state == JobState.SUCCEEDED and fresh.job_id != old.job_id
+    assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
+    assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == old.result_ref
+
+
 def test_qw2_embedding_plan_rejects_insufficient_cpu_ram(wired_fix1, monkeypatch):
     service, _, _, transport, _ = wired_fix1
     assert service.plan(E5).engine == "transformers"

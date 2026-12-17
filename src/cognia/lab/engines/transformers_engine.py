@@ -133,7 +133,9 @@ def _pooling(card: dict, paths: dict[str, Path], expected: str | None = None) ->
         config = _document(paths["1_Pooling/config.json"])
         modes = {key: value for key, value in config.items() if key.startswith("pooling_mode_")}
         active = [key for key, value in modes.items() if value is True]
-        if expected is not None and modes and not active:
+        if expected is not None and (
+            ("pooling_mode" in config and config["pooling_mode"] != expected) or (modes and not active)
+        ):
             raise error("UNSUPPORTED", "load", "Pooling metadata conflicts with the embedding profile.")
         if active == ["pooling_mode_cls_token"]:
             mode = "cls"

@@ -230,14 +230,16 @@ def test_qw2_embedding_semantics(tmp_path, embedding_backend, profile_id, repo_i
     ("bge-m3", BGE, {"pooling_mode_mean_tokens": True, "pooling_mode_cls_token": False}),
     ("bge-m3", BGE, {"pooling_mode_cls_token": False}),
     ("e5-small", E5, {"pooling_mode_mean_tokens": False, "pooling_mode_cls_token": False}),
-], ids=["wrong-mode", "cls-disabled", "all-disabled"])
+    ("bge-m3", BGE, {"pooling_mode": "mean"}),
+], ids=["wrong-mode", "cls-disabled", "all-disabled", "wrong-selector"])
 def test_qw2_embedding_semantics_rejects_conflicting_pooling(tmp_path, embedding_backend, profile_id, repo_id, metadata):
     artifact = registered_embedding(tmp_path, repo_id, pooling_metadata=metadata)
     profile = ModelProfile(profile_id=profile_id, artifact_id=artifact.artifact_id,
                            engine="transformers", task="embedding")
-    with pytest.raises(LabError):
+    with pytest.raises(LabError, match="Pooling metadata conflicts") as exc:
         engine = wiring.resolve_arm_engine(profile, artifact, data_root=tmp_path, device="cpu")
         engine.load(profile, artifact)
+    assert exc.value.info.code == "UNSUPPORTED"
     assert not embedding_backend.calls
 
 
