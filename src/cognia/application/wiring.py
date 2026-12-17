@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -9,38 +10,198 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Condition
+from uuid import uuid4
 
 from huggingface_hub import constants
 
-from cognia.application.lab_service import LabService, _StoreCancel, log
+from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
+from cognia.application.models import InspectResult, PlanSelection, VariantInfo
 from cognia.application.ports import ProgressFn
 from cognia.application.redact import redact, redact_info
+from cognia.application.refs import parse_ref
 from cognia.contracts.lab import (
-    CancelToken, DownloadPlan, Engine, EngineId, ErrorInfo, HostCapabilities, HubCatalog, InstalledArtifact,
-    JobKind, JobReceipt, JobState, LabError, PinnedRepo, RepoRef, ResourceRequest,
+    CancelToken, Compatibility, DownloadPlan, Engine, EngineId, ErrorInfo, HostCapabilities, HubCatalog,
+    InstalledArtifact, JobKind, JobReceipt, JobState, LabError, ModelProfile, PinnedRepo, PlannedFile,
+    RepoRef, ResourceRequest, canonical_digest,
 )
 from cognia.lab.artifacts.hub import HfHubCatalog
 from cognia.lab.artifacts.install import HttpsFetcher, install
-from cognia.lab.artifacts.planner import build_plan, discover_variants
+from cognia.lab.artifacts.planner import (
+    ADAPTER_VERSION, EMBEDDING_INDEX, EMBEDDING_REPOS, EMBEDDING_WEIGHTS,
+    build_plan, discover_variants, embedding_variants,
+)
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.artifacts.store import BlobStore, check_cancelled
 from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.lab.engines.runtime_bundle import RuntimeSource, read_bundles, select_bundle
+from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.runtime.admission import ResourceAdmission, Verdict
 from cognia.runtime.jobs import SQLiteJobStore
 from cognia.storage.namespace import open_namespace
 from cognia.system.host import SystemHostProbe
 
 
+_EMBEDDINGS = {
+    "e5-small": ("intfloat/multilingual-e5-small", "mean", 384, '{"passage":"passage: ","query":"query: "}'),
+    "bge-m3": ("BAAI/bge-m3", "cls", 1024, ""),
+}
+_EXTRACT_REPO = "unsloth/Qwen3-1.7B-GGUF"
+_EXTRACT_DEVICE = "cuda:0+cpu"
+_LICENSES = frozenset({"apache-2.0", "mit"})
+_ARM_PROFILE_FIELDS = {"context_tokens", "params", "gpu_layers"}
+_PIN_KEYS = frozenset({
+    "profile_id", "artifact_id", "repo_id", "revision", "license", "asset_sha256", "engine", "task",
+    "entry_file", "quantization", "tokenizer", "pooling", "prefix", "normalize", "dimensions", "device", "runtime",
+})
+
+
+def _arm_profile(artifact_id: str, repo: PinnedRepo, files: Sequence[PlannedFile]) -> ModelProfile | None:
+    if repo.kind != "model":
+        return None
+    for profile_id, (repo_id, _, _, _) in _EMBEDDINGS.items():
+        if repo.repo_id == repo_id:
+            return ModelProfile(profile_id=profile_id, artifact_id=artifact_id, engine="transformers", task="embedding")
+    if repo.repo_id == _EXTRACT_REPO:
+        for variant in discover_variants(files):
+            if (variant.quantization == "Q4_K_M" and variant.compatibility.status == "SUPPORTED"
+                    and {file.path for file in variant.files} == {file.path for file in files}):
+                entry = variant.files[0].path
+                if re.fullmatch(r"Qwen3-1\.7B-Q4_K_M(?:-00001-of-\d{5})?\.gguf", entry):
+                    return ModelProfile(profile_id="llm-extract", artifact_id=artifact_id, engine="llama.cpp",
+                                        entry_file=entry, quantization="Q4_K_M")
+    return None
+
+
+def resolve_arm_engine(profile: ModelProfile, artifact: InstalledArtifact, *,
+                       data_root: Path, device: str) -> Engine:
+    if not artifact.pinned:
+        raise _err("UNPINNED", "load", "The comparison artifact must be pinned.")
+    expected = _arm_profile(artifact.artifact_id, artifact.repo, artifact.files)
+    if expected is None or profile.model_dump(exclude=_ARM_PROFILE_FIELDS) != expected.model_dump(
+        exclude=_ARM_PROFILE_FIELDS
+    ):
+        raise _err("UNSUPPORTED", "load", "The artifact does not match the comparison profile.")
+    if profile.task == "embedding" and device == "cpu":
+        _, pooling, dimensions, _ = _EMBEDDINGS[profile.profile_id]
+        return TransformersEngine(data_root, cpu_embedding=(pooling, dimensions))
+    if profile.task != "chat" or device != _EXTRACT_DEVICE or profile.gpu_layers == 0:
+        raise _err("UNSUPPORTED", "load", "The comparison profile requires its pinned device.")
+    bundle = read_bundles()["cuda13"]
+    binary = bundle.installed(data_root.resolve()) if bundle.release.tag == "b13171" else None
+    if binary is None:
+        raise _err("ENGINE_MISSING", "load", "The pinned b13171 CUDA runtime is unavailable.")
+    probe = SystemHostProbe(data_root)
+
+    def gpu_zero() -> HostCapabilities:
+        caps = probe.probe()
+        return caps.model_copy(update={"gpus": tuple(gpu for gpu in caps.gpus
+                                                     if gpu.backend == "cuda" and gpu.index == 0)})
+
+    return LlamaCppEngine(data_root, binary, bundle.release.tag, variant=bundle.release.variant, host=gpu_zero)
+
+
+def _inventory_digest(files: Sequence[PlannedFile]) -> str:
+    if not files or len({file.path for file in files}) != len(files) or any(not file.sha256 for file in files):
+        raise _err("INTEGRITY_FAILED", "pins", "The registered inventory is incomplete or ambiguous.")
+    return canonical_digest([{"path": f.path, "size": f.size, "sha256": f.sha256}
+                             for f in sorted(files, key=lambda f: f.path)])
+
+
+def _pin_record(profile: ModelProfile, artifact: InstalledArtifact, license_id: str) -> dict[str, str]:
+    asset = _inventory_digest(artifact.files)
+    hf = profile.task == "embedding"
+    _, pooling, dimensions, prefix = _EMBEDDINGS.get(profile.profile_id, ("", "none", "none", ""))
+    return {
+        "profile_id": profile.profile_id, "artifact_id": artifact.artifact_id, "repo_id": artifact.repo.repo_id,
+        "revision": artifact.repo.commit, "license": license_id, "asset_sha256": asset,
+        "engine": profile.engine, "task": profile.task, "entry_file": profile.entry_file or "",
+        "quantization": profile.quantization or "", "pooling": pooling, "prefix": prefix,
+        "tokenizer": _inventory_digest([f for f in artifact.files if f.role == "tokenizer"]) if hf else asset,
+        "normalize": "true" if hf else "none", "dimensions": str(dimensions),
+        "device": "cpu" if hf else _EXTRACT_DEVICE, "runtime": "transformers" if hf else "llama.cpp/b13171",
+    }
+
+
+def _pin_path(blobs: BlobStore, profile_id: str) -> Path:
+    if profile_id not in _EMBEDDINGS and profile_id != "llm-extract":
+        raise _err("UNPINNED", "pins", "There is no pin for this comparison profile.")
+    return blobs.child(blobs.root, f"qw2/pins/{profile_id}.json")
+
+
+def _write_arm_pin(blobs: BlobStore, profile: ModelProfile, artifact: InstalledArtifact, license_id: str) -> None:
+    path = _pin_path(blobs, profile.profile_id)
+    record = _pin_record(profile, artifact, license_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = blobs.child(path.parent, f".{uuid4().hex}.tmp")
+    stream = temp.open("xb")
+    try:
+        with stream:
+            stream.write(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(blobs.checked(temp), blobs.checked(path))
+    except Exception:
+        blobs.checked(temp).unlink(missing_ok=True)
+        raise
+
+
+def read_arm_pins(data_root: Path, profile_id: str) -> dict[str, str]:
+    root = data_root.absolute()
+    if not root.is_dir():
+        raise _err("UNPINNED", "pins", "There is no pin for this comparison profile.")
+    blobs = BlobStore(root)
+    path = _pin_path(blobs, profile_id)
+    try:
+        def unique_object(pairs: list[tuple[str, str]]) -> dict[str, str]:
+            obj = dict(pairs)
+            if len(obj) != len(pairs):
+                raise ValueError("Duplicate pin fields.")
+            return obj
+
+        record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    except FileNotFoundError:
+        raise _err("UNPINNED", "pins", "There is no pin for this comparison profile.") from None
+    except (OSError, ValueError, RecursionError):
+        raise _err("INTEGRITY_FAILED", "pins", "The comparison pin is unreadable.") from None
+    if not isinstance(record, dict) or not _PIN_KEYS <= record.keys():
+        raise _err("UNPINNED", "pins", "The comparison pin is incomplete.")
+    if any(not isinstance(value, str) for value in record.values()) or record["license"] not in _LICENSES:
+        raise _err("INTEGRITY_FAILED", "pins", "The comparison pin has invalid fields.")
+    registry = SQLiteArtifactRegistry(blobs)
+    try:
+        artifact = registry.get(record["artifact_id"])
+    except LabError as exc:
+        if exc.info.code != "NOT_FOUND":
+            raise
+        raise _err("INTEGRITY_FAILED", "pins", "The comparison artifact is no longer registered.") from None
+    if not artifact.pinned:
+        raise _err("UNPINNED", "pins", "The comparison artifact is no longer pinned.")
+    profile = _arm_profile(artifact.artifact_id, artifact.repo, artifact.files)
+    if profile is None or profile.profile_id != profile_id or record != _pin_record(profile, artifact, record["license"]):
+        raise _err("INTEGRITY_FAILED", "pins", "The comparison pin differs from the registered artifact.")
+    # B1 retains the planned ordering and marks hashes computed during acquisition as local.
+    # Rebuild the consent identity to check the recorded license against that original plan.
+    files = tuple(f.model_copy(update={"sha256": None, "digest_source": "none"})
+                  if f.digest_source == "local" else f for f in artifact.files)
+    if artifact.artifact_id != artifact.plan_digest or not any(
+        DownloadPlan(repo=artifact.repo, files=files, license=record["license"], gated=gated,
+                     engine=profile.engine, adapter_version=ADAPTER_VERSION).plan_digest == artifact.plan_digest
+        for gated in (False, True)
+    ):
+        raise _err("INTEGRITY_FAILED", "pins", "The comparison pin differs from the approved acquisition plan.")
+    registry._validate_files(artifact)
+    return record
+
+
 class _EngineSet:
-    def __init__(self, engine: Engine) -> None:
-        self._engine = engine
+    def __init__(self, *engines: Engine) -> None:
+        self._engines: dict[str, Engine] = {engine.engine_id: engine for engine in engines}
 
     def all(self) -> list[Engine]:
-        return [self._engine]
+        return list(self._engines.values())
 
     def get(self, engine_id: str) -> Engine | None:
-        return self._engine if engine_id == self._engine.engine_id else None
+        return self._engines.get(engine_id)
 
 
 class _Host:
@@ -48,9 +209,11 @@ class _Host:
         self.system = system
         self.cuda = cuda
         self.engine: Engine | None = None
+        self.transformers: Engine | None = None
 
     def snapshot(self, caps: HostCapabilities) -> HostCapabilities:
         engines = {**caps.engines, "llama.cpp": (self.engine.version() if self.engine else None) or "missing"}
+        engines["transformers"] = (self.transformers.version() if self.transformers else None) or "missing"
         if self.cuda:
             engines["cuda"] = self.cuda
         return caps.model_copy(update={"engines": engines, "online": False if constants.HF_HUB_OFFLINE else caps.online})
@@ -99,6 +262,11 @@ class _Planner:
             raise LabError(ErrorInfo(code="UNSUPPORTED", stage="plan", retryable=False,
                                      message="The selected GGUF variant is incomplete."))
         return plan.model_copy(update={"license": redact(plan.license)[:2000]}) if plan.license else plan
+
+
+class _MetadataRead:
+    def cancelled(self) -> bool:
+        return False
 
 
 class _Jobs(SQLiteJobStore):
@@ -172,9 +340,10 @@ class _Installer:
 
 class _Publication(SQLiteArtifactRegistry):
     def __init__(self, registry: SQLiteArtifactRegistry, jobs: _Jobs, job_id: str, fence: int,
-                 cancel: CancelToken) -> None:
+                 cancel: CancelToken, *, complete: bool) -> None:
         super().__init__(registry.store)
         self._jobs, self._job_id, self._fence, self._cancel = jobs, job_id, fence, cancel
+        self._complete = complete
 
     def publish(self, artifact_id: str, materialize: Callable[[], InstalledArtifact]) -> InstalledArtifact:
         # B1 calls this for both lookup and final publication. Transfer runs outside this
@@ -182,8 +351,9 @@ class _Publication(SQLiteArtifactRegistry):
         with self._jobs._gate:
             check_cancelled(self._cancel)
             artifact = super().publish(artifact_id, materialize)
-            self._jobs.update(self._job_id, self._fence, stage="registered")
-            self._jobs.transition(self._job_id, self._fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
+            if self._complete:
+                self._jobs.update(self._job_id, self._fence, stage="registered")
+                self._jobs.transition(self._job_id, self._fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
             return artifact
 
 
@@ -191,6 +361,72 @@ class _WiredLabService(LabService):
     store: _Jobs
     registry: SQLiteArtifactRegistry
     installer: _Installer
+
+    def _inspect_embedding(self, ref: RepoRef) -> tuple[InspectResult, dict[str, object]]:
+        repo = self.catalog.resolve(ref)
+        files = self.catalog.list_files(repo)
+        card = _safe_card(self.catalog.card(repo))
+        indexes: dict[str, object] = {}
+        if all(file.path != EMBEDDING_WEIGHTS for file in files):
+            index = next((file for file in files if file.path == EMBEDDING_INDEX), None)
+            if index is not None:
+                indexes[index.path] = self.installer.fetcher.inspect_index(repo, index, _MetadataRead())
+        variants = []
+        for variant in embedding_variants(files, indexes):
+            compat = variant.compatibility
+            if compat.status == "SUPPORTED":
+                engine = self.engines.get("transformers")
+                assert engine is not None
+                compat = engine.compatibility(list(variant.files), card)
+                if (compat.status == "SUPPORTED"
+                        and all(file.path != "tokenizer.json" for file in variant.files)
+                        and not TransformersEngine.sentencepiece_available()):
+                    compat = Compatibility(status="UNSUPPORTED", engine="transformers",
+                                           reasons=("The local tokenizer requires SentencePiece.",))
+            variants.append(VariantInfo(variant_id=variant.key, label=variant.key, files=variant.files,
+                                        total_bytes=sum(file.size for file in variant.files), compatibility=compat,
+                                        recommended=compat.status == "SUPPORTED"))
+        compat = variants[0].compatibility if variants else Compatibility(
+            status="UNSUPPORTED", engine="transformers", reasons=("No complete embedding variant.",))
+        return InspectResult(ref=ref, repo=repo, card=card, variants=tuple(variants), compatibility=compat), indexes
+
+    @_guard
+    def inspect(self, ref_text: str) -> InspectResult:
+        ref = parse_ref(ref_text)
+        if ref.kind == "model" and ref.repo_id in EMBEDDING_REPOS:
+            info, _ = self._inspect_embedding(ref)
+            return info
+        return super().inspect(ref_text)
+
+    @_guard
+    def plan(self, ref_text: str, selection: PlanSelection | None = None) -> DownloadPlan:
+        ref = parse_ref(ref_text)
+        if ref.kind != "model" or ref.repo_id not in EMBEDDING_REPOS:
+            return super().plan(ref_text, selection)
+        info, indexes = self._inspect_embedding(ref)
+        sel = selection or PlanSelection()
+        chosen = next((v for v in info.variants if v.recommended
+                       and (sel.variant is None or v.variant_id == sel.variant)), None)
+        if chosen is None:
+            raise _err("UNSUPPORTED", "plan", "Select a complete supported embedding variant.")
+        if sel.files is not None and (len(sel.files) != len(chosen.files)
+                                      or set(sel.files) != {file.path for file in chosen.files}):
+            raise _err("BAD_REQUEST", "plan", "Select the exact files from the embedding variant.")
+        preview = build_plan(self.catalog, info.repo, self.registry.store, self.host.probe(),
+                             selection=chosen.variant_id, indexes=indexes)
+        plan = preview.plan
+        if plan is None or plan.files != chosen.files:
+            raise _err("INTEGRITY_FAILED", "plan", "The pinned embedding inventory changed during planning.")
+        plan = plan.model_copy(update={"license": info.card.get("license")})
+        with self._lock:
+            self._plans[plan.plan_digest] = plan
+        return plan
+
+    def default_profile(self, artifact_id: str) -> ModelProfile:
+        artifact = self.registry.get(artifact_id)
+        if artifact.repo.kind == "model" and artifact.repo.repo_id in EMBEDDING_REPOS:
+            raise _err("UNSUPPORTED", "load", "This model is reserved for embedding.")
+        return super().default_profile(artifact_id)
 
     def _run_install(self, job_id: str, plan: DownloadPlan) -> None:
         # B1 owns verified publication. The base worker is for stage-only installers.
@@ -205,8 +441,22 @@ class _WiredLabService(LabService):
                 self.store.update(job_id, fence, stage=stage, progress_bytes=done, total_bytes=total)
 
         try:
-            publication = _Publication(self.registry, self.store, job_id, fence, cancel)
-            self.installer.run(plan, progress, cancel, job_id=job_id, registry=publication)
+            profile = _arm_profile(plan.plan_digest, plan.repo, plan.files)
+            license_id = plan.license
+            needs_pin = profile is not None and profile.engine == plan.engine and license_id in _LICENSES
+            publication = _Publication(self.registry, self.store, job_id, fence, cancel, complete=not needs_pin)
+            artifact = self.installer.run(plan, progress, cancel, job_id=job_id, registry=publication)
+            if needs_pin:
+                assert profile is not None and license_id is not None
+                # Registration has committed. A failed companion can be retried
+                # against this view without entering B1's materialization cleanup.
+                with self.store._gate:
+                    check_cancelled(cancel)
+                    artifact = self.registry.set_pinned(artifact.artifact_id, True)
+                    profile = profile.model_copy(update={"artifact_id": artifact.artifact_id})
+                    _write_arm_pin(self.registry.store, profile, artifact, license_id)
+                    self.store.update(job_id, fence, stage="registered")
+                    self.store.transition(job_id, fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
         except LabError as exc:
             if cancel.cancelled():
                 self._finish(job_id, fence, JobState.CANCELLED)
@@ -253,6 +503,8 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
                 binary, release = fallback, cpu.release
     engine = LlamaCppEngine(root, binary or root, release.tag, variant=release.variant, host=host.probe)
     host.engine = engine
+    transformers = TransformersEngine(root, host=host.probe)
+    host.transformers = transformers
     registry = SQLiteArtifactRegistry(blobs)
     for name in ("jobs.sqlite3", "jobs.sqlite3-wal", "jobs.sqlite3-shm", "jobs.sqlite3-journal"):
         blobs.child(root, name)
@@ -262,6 +514,6 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
         jobs.reconcile_startup()
         service = _WiredLabService(catalog=HfHubCatalog(), planner=_Planner(blobs, host),
                                    installer=_Installer(registry, HttpsFetcher()), registry=registry,
-                                   jobs=jobs, engines=_EngineSet(engine), host=host, data_root=root)
+                                   jobs=jobs, engines=_EngineSet(engine, transformers), host=host, data_root=root)
         startup.pop_all()
         return service
