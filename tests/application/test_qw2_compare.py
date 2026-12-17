@@ -540,6 +540,9 @@ def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypat
         assert parent.error is not None and parent.error.code == "INTERNAL"
         assert "ledger" in parent.error.message and parent.error.message in error
         assert parent.result_ref is None
+        lab = open_lab_compare(qw2_lab.root, jobs=jobs)
+        assert lab.cancel(parent.job_id) == parent
+        assert jobs.get(parent.job_id) == parent
     assert not qw2_lab.q4_calls and not qw2_lab.lifecycle
 
 

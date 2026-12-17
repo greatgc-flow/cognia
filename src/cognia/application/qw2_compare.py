@@ -546,6 +546,9 @@ class OfflineComparison:
                 if not self._is_linked_child(job_id):
                     raise _error("NOT_FOUND", "The comparison arm was not found.")
                 return self._cancel_child(job_id).model_dump(mode="json")
+            job = self.jobs.get(job_id)
+            if job.state.terminal and job.result_ref is None:
+                return job.model_dump(mode="json")
             ledger = self._read(job_id)
             job = self.runner.cancel(job_id)
             for slot in ledger["arms"]:
