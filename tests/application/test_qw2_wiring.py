@@ -1,7 +1,9 @@
 import json
 import os
+import sys
 from hashlib import sha256
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -60,11 +62,7 @@ def runtime_receipt(root):
     return binary
 
 
-@pytest.fixture
-def wired(publication_root, monkeypatch):
-    claims = publication_root / "namespace"
-    claims.mkdir(mode=0o700)
-    root = publication_root / "data"
+def wired_service(root, monkeypatch, build):
     catalog = Catalog({
         E5: {**hf_files(E5), "pytorch_model.bin": b"pickle", "model.onnx": b"onnx"},
         BGE: hf_files(BGE),
@@ -91,22 +89,98 @@ def wired(publication_root, monkeypatch):
 
     transport = Transport()
     binary = runtime_receipt(root)
-    monkeypatch.setattr(namespace, "_REGISTRY", claims)
     monkeypatch.setattr(wiring.SystemHostProbe, "probe", lambda self: fake_host())
     monkeypatch.setattr(llamacpp, "local_host", lambda root: fake_host())
     monkeypatch.setattr(wiring.constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(wiring, "HfHubCatalog", lambda: catalog)
     monkeypatch.setattr(wiring, "HttpsFetcher", lambda: transport)
     monkeypatch.setattr(TransformersEngine, "version", lambda self: "fixture")
-    monkeypatch.setattr(TransformersEngine, "sentencepiece_available", staticmethod(lambda: True))
+    monkeypatch.setitem(sys.modules, "sentencepiece", ModuleType("sentencepiece"))
+    monkeypatch.setitem(sys.modules, "google.protobuf", ModuleType("google.protobuf"))
     monkeypatch.setattr(TransformersEngine, "load", no_load)
     monkeypatch.setattr(LlamaCppEngine, "load", no_load)
-    service = wiring.build_service(root)
+    service = build(root)
     try:
         yield service, root.resolve(), catalog, transport, binary.resolve()
     finally:
         service.wait_idle()
         service.store.close()
+
+
+@pytest.fixture
+def wired(publication_root, monkeypatch):
+    claims = publication_root / "namespace"
+    claims.mkdir(mode=0o700)
+    monkeypatch.setattr(namespace, "_REGISTRY", claims)
+    yield from wired_service(publication_root / "data", monkeypatch, wiring.build_service)
+
+
+@pytest.fixture
+def wired_fix1(tmp_path, monkeypatch):
+    # Exercise the real wired service after namespace acquisition, which is
+    # covered separately by the publication_root fixture.
+    def build(root):
+        return wiring._build_owned_service(wiring.BlobStore(root), False, None)
+
+    yield from wired_service(tmp_path / "data", monkeypatch, build)
+
+
+@pytest.mark.parametrize("has_prior", [False, True])
+def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1, has_prior):
+    service, root, catalog, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    if has_prior:
+        assert install(service, plan, "old-revision").state == JobState.SUCCEEDED
+        prior = wiring.read_arm_pins(root, "llm-extract")
+        catalog.revisions[QW1] = "f" * 40
+        plan = service.plan(QW1)
+
+    conn = service.store._conn()
+    conn.execute("""CREATE TRIGGER fail_success BEFORE UPDATE OF state ON jobs
+                    WHEN NEW.state = 'SUCCEEDED'
+                    BEGIN SELECT RAISE(ABORT, 'injected job write failure'); END""")
+    try:
+        failed = install(service, plan, "write-failure")
+        assert failed.state == JobState.FAILED and failed.result_ref is None
+        assert "SUCCEEDED" not in [event["state"] for event in service.store.events(failed.job_id, 0)]
+        assert Path(service.registry.get(plan.plan_digest).local_dir).is_dir()
+        if has_prior:
+            assert wiring.read_arm_pins(root, "llm-extract") == prior
+        else:
+            assert not (root / "qw2" / "pins" / "llm-extract.json").exists()
+    finally:
+        conn.execute("DROP TRIGGER fail_success")
+    transfer_count = len(transport.transfers)
+    assert install(service, plan, "write-retry").state == JobState.SUCCEEDED
+    assert len(transport.transfers) == transfer_count
+    assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
+
+
+def test_qw2_rejects_transformers_recommendations_for_unapproved_repo(wired_fix1, monkeypatch):
+    service, _, catalog, _, _ = wired_fix1
+    other = "fixture/other-model"
+    catalog.inventories[other] = hf_files(E5)
+    catalog.revisions[other] = "e" * 40
+    info = service.inspect(other)
+    assert info.compatibility.status == "UNSUPPORTED"
+    assert info.variants and all(not variant.recommended for variant in info.variants)
+    monkeypatch.setattr(service, "planner", lambda *args, **kwargs: pytest.fail("Planner reached"))
+    for selection in (None, PlanSelection(files=list(hf_files(E5)))):
+        with pytest.raises(LabError) as exc:
+            service.plan(other, selection)
+        assert exc.value.info.code == "UNSUPPORTED"
+
+
+def test_qw2_rejects_slow_only_tokenizer_without_protobuf(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    monkeypatch.setitem(sys.modules, "google.protobuf", None)
+    info = service.inspect(BGE)
+    assert info.compatibility.status == "UNSUPPORTED"
+    assert any("protobuf" in reason for reason in info.compatibility.reasons)
+    with pytest.raises(LabError) as exc:
+        service.plan(BGE)
+    assert exc.value.info.code == "UNSUPPORTED"
+    assert not transport.transfers
 
 
 def install(service, plan, key):

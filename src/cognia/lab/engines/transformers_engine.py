@@ -5,6 +5,7 @@ import math
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from queue import Empty
@@ -130,7 +131,10 @@ def _pooling(card: dict, paths: dict[str, Path], expected: str | None = None) ->
     mode = card.get("pooling")
     if (mode is None or expected is not None) and "1_Pooling/config.json" in paths:
         config = _document(paths["1_Pooling/config.json"])
-        active = [key for key, value in config.items() if key.startswith("pooling_mode_") and value is True]
+        modes = {key: value for key, value in config.items() if key.startswith("pooling_mode_")}
+        active = [key for key, value in modes.items() if value is True]
+        if expected is not None and modes and not active:
+            raise error("UNSUPPORTED", "load", "Pooling metadata conflicts with the embedding profile.")
         if active == ["pooling_mode_cls_token"]:
             mode = "cls"
         elif active == ["pooling_mode_mean_tokens"]:
@@ -188,12 +192,17 @@ class TransformersEngine:
             return None
 
     @staticmethod
-    def sentencepiece_available() -> bool:
+    def embedding_tokenizer_issue(paths: set[str]) -> str | None:
+        if "tokenizer.json" in paths:
+            return None
+        if "sentencepiece.bpe.model" not in paths:
+            return "A registered tokenizer.json or SentencePiece model is required."
         try:
-            version("sentencepiece")
-        except PackageNotFoundError:
-            return False
-        return True
+            import_module("sentencepiece")
+            import_module("google.protobuf")
+        except (ImportError, OSError, RuntimeError):
+            return "Offline fast tokenizer conversion requires importable SentencePiece and protobuf."
+        return None
 
     def compatibility(self, files: list[PlannedFile], card: dict) -> Compatibility:
         paths = {item.path for item in files}
@@ -251,6 +260,10 @@ class TransformersEngine:
             raise error("UNSUPPORTED", "load", "A built-in architecture and standard safetensors weights are required.")
         expected_pooling = self._cpu_embedding[0] if self._cpu_embedding else None
         pooling = _pooling(card, paths, expected_pooling) if profile.task == "embedding" else "mean"
+        if self._cpu_embedding is not None:
+            issue = self.embedding_tokenizer_issue(set(paths))
+            if issue is not None:
+                raise error("UNSUPPORTED", "load", issue)
 
         try:
             import torch
@@ -270,7 +283,8 @@ class TransformersEngine:
                 gpu = _cuda_device(host, needed)
                 device = f"cuda:{gpu.index}" if gpu is not None else "cpu"
             config_obj = transformers.AutoConfig.from_pretrained(str(directory), **_LOCAL)
-            tokenizer = transformers.AutoTokenizer.from_pretrained(str(directory), **_LOCAL)
+            tokenizer_options = {"use_fast": True} if self._cpu_embedding is not None else {}
+            tokenizer = transformers.AutoTokenizer.from_pretrained(str(directory), **_LOCAL, **tokenizer_options)
             loader = transformers.AutoModel if profile.task == "embedding" else transformers.AutoModelForCausalLM
             model = loader.from_pretrained(str(directory), config=config_obj, use_safetensors=True,
                                            weights_only=True, torch_dtype="auto", **_LOCAL).to(device).eval()

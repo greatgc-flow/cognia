@@ -4,7 +4,7 @@ import sys
 from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -95,6 +95,8 @@ def embedding_backend(monkeypatch):
             if component == "model":
                 assert options["use_safetensors"] is True
                 assert options["weights_only"] is True
+            if component == "tokenizer":
+                assert options["use_fast"] is True
             state.calls.append((component, directory))
             return value
 
@@ -152,16 +154,18 @@ def embedding_backend(monkeypatch):
         AutoConfig=pretrained("config", object()), AutoTokenizer=pretrained("tokenizer", tokenize),
         AutoModel=pretrained("model", Model()),
     ))
+    monkeypatch.setitem(sys.modules, "sentencepiece", ModuleType("sentencepiece"))
+    monkeypatch.setitem(sys.modules, "google.protobuf", ModuleType("google.protobuf"))
     monkeypatch.setattr(tf, "local_host", lambda root: fake_host())
     monkeypatch.setattr(wiring.SystemHostProbe, "probe", lambda self: fake_host())
     monkeypatch.setattr(tf.TransformersEngine, "version", lambda self: "fixture")
     return state
 
 
-def registered_embedding(root, repo_id, *, conflicting_pooling):
+def registered_embedding(root, repo_id, *, pooling_metadata=None):
     files = hf_files(repo_id)
-    if conflicting_pooling:
-        files[POOLING] = b'{"pooling_mode_mean_tokens":true,"pooling_mode_cls_token":false}'
+    if pooling_metadata is not None:
+        files[POOLING] = json.dumps(pooling_metadata).encode()
     elif repo_id == BGE:
         # Explicit CLS is required even without a pooling metadata file.
         files.pop(POOLING)
@@ -192,7 +196,7 @@ def registered_embedding(root, repo_id, *, conflicting_pooling):
 @pytest.mark.parametrize("profile_id,repo_id,dimensions", [("e5-small", E5, 384), ("bge-m3", BGE, 1024)])
 def test_qw2_embedding_semantics(tmp_path, embedding_backend, profile_id, repo_id, dimensions):
     state = embedding_backend
-    artifact = registered_embedding(tmp_path, repo_id, conflicting_pooling=False)
+    artifact = registered_embedding(tmp_path, repo_id)
     profile = ModelProfile(profile_id=profile_id, artifact_id=artifact.artifact_id,
                            engine="transformers", task="embedding")
     engine = wiring.resolve_arm_engine(profile, artifact, data_root=tmp_path, device="cpu")
@@ -222,11 +226,28 @@ def test_qw2_embedding_semantics(tmp_path, embedding_backend, profile_id, repo_i
         engine.unload(loaded)
 
 
-def test_qw2_embedding_semantics_rejects_conflicting_pooling(tmp_path, embedding_backend):
-    artifact = registered_embedding(tmp_path, BGE, conflicting_pooling=True)
-    profile = ModelProfile(profile_id="bge-m3", artifact_id=artifact.artifact_id,
+@pytest.mark.parametrize("profile_id,repo_id,metadata", [
+    ("bge-m3", BGE, {"pooling_mode_mean_tokens": True, "pooling_mode_cls_token": False}),
+    ("bge-m3", BGE, {"pooling_mode_cls_token": False}),
+    ("e5-small", E5, {"pooling_mode_mean_tokens": False, "pooling_mode_cls_token": False}),
+], ids=["wrong-mode", "cls-disabled", "all-disabled"])
+def test_qw2_embedding_semantics_rejects_conflicting_pooling(tmp_path, embedding_backend, profile_id, repo_id, metadata):
+    artifact = registered_embedding(tmp_path, repo_id, pooling_metadata=metadata)
+    profile = ModelProfile(profile_id=profile_id, artifact_id=artifact.artifact_id,
                            engine="transformers", task="embedding")
     with pytest.raises(LabError):
         engine = wiring.resolve_arm_engine(profile, artifact, data_root=tmp_path, device="cpu")
         engine.load(profile, artifact)
+    assert not embedding_backend.calls
+
+
+def test_qw2_embedding_load_rejects_slow_only_tokenizer_without_protobuf(tmp_path, embedding_backend, monkeypatch):
+    artifact = registered_embedding(tmp_path, BGE)
+    profile = ModelProfile(profile_id="bge-m3", artifact_id=artifact.artifact_id,
+                           engine="transformers", task="embedding")
+    monkeypatch.setitem(sys.modules, "google.protobuf", None)
+    engine = wiring.resolve_arm_engine(profile, artifact, data_root=tmp_path, device="cpu")
+    with pytest.raises(LabError, match="protobuf") as exc:
+        engine.load(profile, artifact)
+    assert exc.value.info.code == "UNSUPPORTED"
     assert not embedding_backend.calls

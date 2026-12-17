@@ -128,15 +128,13 @@ def _pin_path(blobs: BlobStore, profile_id: str) -> Path:
     return blobs.child(blobs.root, f"qw2/pins/{profile_id}.json")
 
 
-def _write_arm_pin(blobs: BlobStore, profile: ModelProfile, artifact: InstalledArtifact, license_id: str) -> None:
-    path = _pin_path(blobs, profile.profile_id)
-    record = _pin_record(profile, artifact, license_id)
+def _replace_arm_pin(blobs: BlobStore, path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = blobs.child(path.parent, f".{uuid4().hex}.tmp")
     stream = temp.open("xb")
     try:
         with stream:
-            stream.write(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(blobs.checked(temp), blobs.checked(path))
@@ -362,6 +360,13 @@ class _WiredLabService(LabService):
     registry: SQLiteArtifactRegistry
     installer: _Installer
 
+    def _compat(self, files: list[PlannedFile], card: dict) -> Compatibility:
+        # Ordinary acquisition uses the GGUF planner. Approved embedding
+        # repositories use their own inventory and compatibility checks.
+        engine = self.engines.get("llama.cpp")
+        assert engine is not None
+        return engine.compatibility(files, card)
+
     def _inspect_embedding(self, ref: RepoRef) -> tuple[InspectResult, dict[str, object]]:
         repo = self.catalog.resolve(ref)
         files = self.catalog.list_files(repo)
@@ -378,11 +383,10 @@ class _WiredLabService(LabService):
                 engine = self.engines.get("transformers")
                 assert engine is not None
                 compat = engine.compatibility(list(variant.files), card)
-                if (compat.status == "SUPPORTED"
-                        and all(file.path != "tokenizer.json" for file in variant.files)
-                        and not TransformersEngine.sentencepiece_available()):
-                    compat = Compatibility(status="UNSUPPORTED", engine="transformers",
-                                           reasons=("The local tokenizer requires SentencePiece.",))
+                if compat.status == "SUPPORTED":
+                    issue = TransformersEngine.embedding_tokenizer_issue({file.path for file in variant.files})
+                    if issue is not None:
+                        compat = Compatibility(status="UNSUPPORTED", engine="transformers", reasons=(issue,))
             variants.append(VariantInfo(variant_id=variant.key, label=variant.key, files=variant.files,
                                         total_bytes=sum(file.size for file in variant.files), compatibility=compat,
                                         recommended=compat.status == "SUPPORTED"))
@@ -454,9 +458,26 @@ class _WiredLabService(LabService):
                     check_cancelled(cancel)
                     artifact = self.registry.set_pinned(artifact.artifact_id, True)
                     profile = profile.model_copy(update={"artifact_id": artifact.artifact_id})
-                    _write_arm_pin(self.registry.store, profile, artifact, license_id)
+                    blobs = self.registry.store
+                    path = _pin_path(blobs, profile.profile_id)
+                    try:
+                        prior = path.read_bytes()
+                    except FileNotFoundError:
+                        prior = None
+                    record = _pin_record(profile, artifact, license_id)
+                    payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
                     self.store.update(job_id, fence, stage="registered")
-                    self.store.transition(job_id, fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
+                    _replace_arm_pin(blobs, path, payload)
+                    try:
+                        self.store.transition(job_id, fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
+                    except Exception:
+                        # Restore the selection before releasing the publication gate.
+                        # Keep the registered view available for a retry.
+                        if prior is None:
+                            blobs.checked(path).unlink()
+                        else:
+                            _replace_arm_pin(blobs, path, prior)
+                        raise
         except LabError as exc:
             if cancel.cancelled():
                 self._finish(job_id, fence, JobState.CANCELLED)
