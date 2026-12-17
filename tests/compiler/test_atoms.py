@@ -317,3 +317,85 @@ def test_mfx09_rejects_quantity_borrowed_from_sibling_rule():
     (gap,) = proposal.coverage_gaps
     assert (gap.kind, gap.detail) == ("unsupported_claim", "24h")
     assert_evidence(gap, raw, batch, 1, quote)
+
+
+def archive_with_outage_exception(*action_hours):
+    quote = b"Archive release logs within 8h unless an outage lasts 24h."
+    generated = ({
+        "action": "archive", "scope": "release logs", "polarity": "positive",
+        "modality": "requirement", "span_index": 1,
+        "quantities": [{"value": hours, "unit": "h"} for hours in action_hours],
+        "exceptions": ["an outage lasts 24h"],
+    },)
+    proposal, raw, batch = compile_fixture((quote,), generated)
+    return proposal, raw, batch, quote
+
+
+def test_s1_quantity_exception_boundary():
+    proposal, raw, batch, quote = archive_with_outage_exception(8, 24)
+
+    assert [(gap.kind, gap.detail) for gap in proposal.coverage_gaps] == [
+        ("unsupported_claim", "24h"),
+    ]
+    assert proposal.eligible is False
+    (gap,) = proposal.coverage_gaps
+    assert_evidence(gap, raw, batch, 1, quote)
+
+
+def test_s1_quantity_action_only():
+    proposal, raw, batch, quote = archive_with_outage_exception(8)
+
+    assert proposal.coverage_gaps == ()
+    assert proposal.eligible is True
+    (rule,) = proposal.atoms
+    assert rule.quantities == (atoms.Quantity(8, "h"),)
+    assert rule.exceptions == ("an outage lasts 24h",)
+    assert_evidence(rule, raw, batch, 1, quote)
+
+
+@pytest.mark.parametrize(
+    ("deadline", "action_quantities", "qualifier"),
+    [
+        ("within 8 hours of receipt", [(8, "hours")], "unless"),
+        ("within 8h of publication", [(8, "h")], ""),
+        ("within 1 hour 30 minutes of receipt", [(1, "hour"), (30, "minutes")], "unless"),
+        ("within the first 8 hours after receipt", [(8, "hours")], "unless"),
+        ("within 8 hours of receipt", [(8, "hours")], "except"),
+        ("within 8 hours of receipt", [(8, "hours")], "provided that"),
+    ],
+    ids=["receipt-with-exception", "publication", "compound-duration", "qualified-duration",
+         "except", "provided-that"],
+)
+@pytest.mark.parametrize("include_unsupported", [False, True], ids=["supported", "unsupported"])
+def test_s1_quantity_deadline_context(deadline, action_quantities, qualifier, include_unsupported):
+    outage = "an outage lasts 24 hours"
+    qualifier_clause = f" {qualifier} {outage}" if qualifier else ""
+    quote = f"Archive release logs {deadline}{qualifier_clause}.".encode("utf-8")
+    exceptions = [outage] if qualifier in {"unless", "except"} else []
+    conditions = [{"term": deadline, "relation": "necessary"}]
+    if qualifier == "provided that":
+        conditions.append({"term": outage, "relation": "necessary"})
+    quantities = [{"value": value, "unit": unit} for value, unit in action_quantities]
+    unit = "hours" if qualifier else "h"
+    if include_unsupported:
+        quantities.append({"value": 24, "unit": unit})
+    generated = ({
+        "action": "archive", "scope": "release logs", "polarity": "positive",
+        "modality": "requirement", "span_index": 1, "quantities": quantities,
+        "conditions": conditions,
+        "exceptions": exceptions,
+    },)
+    proposal, raw, batch = compile_fixture((quote,), generated)
+
+    expected_gaps = [("unsupported_claim", f"24{unit}")] if include_unsupported else []
+    assert [(gap.kind, gap.detail) for gap in proposal.coverage_gaps] == expected_gaps
+    assert proposal.eligible is not include_unsupported
+    if include_unsupported:
+        (gap,) = proposal.coverage_gaps
+        assert_evidence(gap, raw, batch, 1, quote)
+    else:
+        (rule,) = proposal.atoms
+        assert rule.quantities == tuple(atoms.Quantity(*item) for item in action_quantities)
+        assert rule.conditions == tuple(atoms.Condition(**condition) for condition in conditions)
+        assert rule.exceptions == tuple(exceptions)
+        assert_evidence(rule, raw, batch, 1, quote)
