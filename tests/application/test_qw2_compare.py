@@ -1,0 +1,487 @@
+"""Offline QW2b oracles at the real comparison and Q4 boundaries."""
+
+import json
+import re
+import socket
+from collections import Counter
+from contextlib import contextmanager
+from hashlib import sha256
+from importlib.resources import files
+from ipaddress import ip_address
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
+
+import pytest
+
+from cognia.application import wiring
+from cognia.application.compare_live import CompareLive
+from cognia.application.lab_service import LabService
+from cognia.cli import main as cli
+from cognia.contracts.lab import (
+    Compatibility, ErrorInfo, GenerateEvent, InstalledArtifact, JobState, LabError,
+    LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, canonical_digest,
+)
+from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
+from cognia.lab.artifacts.store import BlobStore
+from cognia.lab.datasets.sample import build_sample
+from cognia.lab.experiments import smoke
+from cognia.lab.experiments.runner import ExperimentRunner
+from cognia.runtime.jobs import SQLiteJobStore
+
+
+ARMS = ("lexical", "e5-small", "bge-m3", "llm-extract")
+C1_PATH = "datasets/synthetic_cks/examples.jsonl"
+C1_SHA = "b2e88559584482c78c8a8c7cef76b25d8d4f54f5ec54b2ede139096097c7383c"
+C1_REVISION = "2856f0919d7c72dee6768c7da214525921ab59ce"
+C1_LICENSE = "original, authored for this project"
+C1_SOURCE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic_cks"
+EXTRACTION_TEMPLATE = (
+    "/no_think\nExtract one named entity or identifier from the passage. "
+    "Reply with its text only.\n{source_text}"
+)
+MODEL_PINS = {
+    "e5-small": ("intfloat/multilingual-e5-small", "2", "mit", "mean", "384"),
+    "bge-m3": ("BAAI/bge-m3", "3", "mit", "cls", "1024"),
+    "llm-extract": ("unsloth/Qwen3-1.7B-GGUF", "4", "apache-2.0", "none", "0"),
+}
+
+
+def canonical_bytes(document):
+    return json.dumps(
+        document, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+    ).encode("utf-8")
+
+
+def source_sample():
+    rows = [json.loads(line) for line in (C1_SOURCE / "examples.jsonl").read_bytes().splitlines()]
+    repo = PinnedRepo(kind="dataset", repo_id="cognia/synthetic-cks", commit=C1_REVISION)
+    sample = build_sample(
+        repo, "synthetic", "test", 7, [("examples.jsonl", rows)], {"text": "source_text"},
+        n=20, id_column="id", stratify_by="language",
+    )
+    by_id = {f"id:{row['id']}": row["source_text"] for row in rows}
+    return sample, {case_id: by_id[case_id] for case_id in sample.row_ids}
+
+
+def _inventory(files):
+    return canonical_digest([
+        {"path": file.path, "size": file.size, "sha256": file.sha256}
+        for file in sorted(files, key=lambda file: file.path)
+    ])
+
+
+def _register(store, arm, *, changed=False):
+    repo_id, revision_digit, license_name, pooling, dimensions = MODEL_PINS[arm]
+    gguf = arm == "llm-extract"
+    entry = "Qwen3-1.7B-Q4_K_M.gguf" if gguf else ""
+    inventory = [(entry, "weights")] if gguf else [
+        ("tokenizer.json", "tokenizer"), ("model.safetensors", "weights"), ("config.json", "config"),
+    ]
+    artifact_id = f"registered-{arm}"
+    view = store.root / "artifacts" / artifact_id
+    view.mkdir(parents=True)
+    records = []
+    for filename, role in inventory:
+        suffix = ":changed" if changed and role == "weights" else ""
+        data = f"offline fixture:{arm}:{filename}{suffix}".encode()
+        digest = sha256(data).hexdigest()
+        blob = store.blob_path(digest)
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_bytes(data)
+        (view / filename).write_bytes(data)
+        records.append(PlannedFile(
+            path=filename, size=len(data), sha256=digest, digest_source="local", role=role,
+        ))
+    digest = _inventory(records)
+    artifact = InstalledArtifact(
+        artifact_id=artifact_id, plan_digest=digest, pinned=True, verified="local",
+        repo=PinnedRepo(kind="model", repo_id=repo_id, commit=revision_digit * 40),
+        files=tuple(records), local_dir=str(view), installed_at="2026-12-17T00:00:00Z",
+    )
+    SQLiteArtifactRegistry(store).register(artifact)
+    pins = {
+        "profile_id": arm, "artifact_id": artifact_id, "repo_id": repo_id,
+        "revision": artifact.repo.commit, "license": license_name, "asset_sha256": digest,
+        "engine": "llama.cpp" if gguf else "transformers",
+        "task": "chat" if gguf else "embedding", "entry_file": entry,
+        "quantization": "Q4_K_M" if gguf else "",
+        "tokenizer": records[0].sha256 if gguf else _inventory(records[:1]),
+        "pooling": pooling, "prefix": '{"passage":"passage: ","query":"query: "}' if arm == "e5-small" else "",
+        "normalize": "none" if gguf else "true", "dimensions": dimensions,
+        "device": "cuda:0+cpu" if gguf else "cpu",
+        "runtime": "llama.cpp/b13171" if gguf else "transformers",
+    }
+    return artifact, pins
+
+
+def _embedding_index(text, dimensions):
+    text = text.removeprefix("passage: ").removeprefix("query: ")
+    first_word = re.search(r"[^\W_]+", text).group().casefold()
+    return int(sha256(first_word.encode()).hexdigest(), 16) % dimensions
+
+
+class _Engine:
+    def __init__(self, lab, arm, pins, device):
+        self.lab = lab
+        self.arm = arm
+        self.pins = pins
+        self.device = device
+        self.engine_id = pins["engine"]
+
+    def version(self):
+        return self.pins["runtime"].rsplit("/", 1)[-1]
+
+    def compatibility(self, files, card):
+        return Compatibility(status="SUPPORTED", engine=self.engine_id)
+
+    def estimate(self, files, profile, host):
+        return ResourceRequest(
+            ram_bytes=1_048_576, vram_bytes=1_048_576 if self.device.startswith("cuda:") else 0,
+            gpu_exclusive=self.device.startswith("cuda:"), network=False,
+        )
+
+    def load(self, profile, artifact):
+        self.lab.active.add(self.arm)
+        self.lab.peak = max(self.lab.peak, len(self.lab.active))
+        self.lab.lifecycle.append(("load", self.arm))
+        return LoadedModel(handle=self.arm, profile_id=profile.profile_id, engine=self.engine_id, device=self.device)
+
+    def unload(self, model):
+        self.lab.active.remove(model.profile_id)
+        self.lab.lifecycle.append(("unload", model.profile_id))
+
+    def embed(self, model, texts):
+        assert model.profile_id in self.lab.active
+        self.lab.embeddings[self.arm].extend(texts)
+        if self.lab.block_e5 and self.arm == "e5-small":
+            self.lab.e5_entered.set()
+            if not self.lab.release_e5.wait(15):
+                raise AssertionError("The cancellation test did not release E5.")
+        dimensions = int(self.pins["dimensions"])
+        output = []
+        for text in texts:
+            vector = [0.0] * dimensions
+            vector[_embedding_index(text, dimensions)] = 1.0
+            output.append(vector)
+        return output
+
+    def generate(self, model, messages, params, cancel):
+        assert model.profile_id in self.lab.active
+        self.lab.generations.append((tuple(messages), params))
+        ordinal = len(self.lab.generations)
+        if ordinal == self.lab.fail_generation:
+            raise LabError(ErrorInfo(
+                code="BAD_REQUEST", stage="evaluate", message="Injected extraction error.", retryable=False,
+            ))
+        yield GenerateEvent(seq=0, type="delta", text=f"entity-{ordinal}")
+        self.lab.completed_generations += 1
+        yield GenerateEvent(seq=1, type="done")
+
+
+class OfflineLab:
+    def __init__(self, root):
+        self.root = root.resolve()
+        self.store = BlobStore(self.root)
+        self.pins = {}
+        self.artifacts = {}
+        self.pin_reads = []
+        self.resolutions = []
+        self.lifecycle = []
+        self.active = set()
+        self.peak = 0
+        self.q4_calls = []
+        self.embeddings = {arm: [] for arm in ARMS[1:3]}
+        self.generations = []
+        self.completed_generations = 0
+        self.fail_generation = None
+        self.block_e5 = False
+        self.e5_entered = Event()
+        self.release_e5 = Event()
+
+    def register_models(self, *, changed_arm=None):
+        for arm in ARMS[1:]:
+            self.artifacts[arm], self.pins[arm] = _register(self.store, arm, changed=arm == changed_arm)
+
+    def read_arm_pins(self, data_root, profile_id):
+        assert Path(data_root).resolve() == self.root
+        self.pin_reads.append(profile_id)
+        if profile_id not in self.pins:
+            raise LabError(ErrorInfo(code="UNPINNED", stage="pins", message="Model pin absent.", retryable=False))
+        return self.pins[profile_id].copy()
+
+    def resolve_arm_engine(self, profile, artifact, *, data_root, device):
+        assert Path(data_root).resolve() == self.root
+        self.resolutions.append((profile, artifact, device))
+        assert artifact == self.artifacts[profile.profile_id]
+        return _Engine(self, profile.profile_id, self.pins[profile.profile_id], device)
+
+    def args(self):
+        return ["--data-root", str(self.root)]
+
+    def compare(self, capsys, *options):
+        code = cli.main([*self.args(), "lab", "compare", "--suite", "smoke", "--offline", "--json", *options])
+        captured = capsys.readouterr()
+        return code, json.loads(captured.out) if captured.out.strip() else None, captured.err
+
+    def report(self, capsys, job_id):
+        code = cli.main([*self.args(), "lab", "report", job_id, "--format", "jsonl"])
+        captured = capsys.readouterr()
+        assert code == 0, captured.err
+        return [json.loads(line) for line in captured.out.splitlines()]
+
+    @contextmanager
+    def jobs(self):
+        jobs = SQLiteJobStore(self.root / "jobs.sqlite3")
+        try:
+            yield jobs
+        finally:
+            jobs.close()
+
+    def web(self, monkeypatch):
+        served = []
+        service = Mock(spec=LabService)
+        monkeypatch.setattr(cli, "build_service", lambda root: service)
+        monkeypatch.setattr(cli, "serve", lambda svc, **options: served.append((svc, options)))
+        assert cli.main([*self.args(), "serve", "--no-browser"]) == 0
+        [(actual_service, options)] = served
+        assert actual_service is service and options["open_browser"] is False
+        assert isinstance(options.get("compare"), CompareLive), "serve must receive the real CompareLive"
+        return service, options["compare"]
+
+
+@pytest.fixture
+def make_qw2(tmp_path, monkeypatch):
+    attempts = []
+
+    def check(host):
+        try:
+            allowed = ip_address(host).is_loopback
+        except ValueError:
+            allowed = host in (None, "localhost")
+        if not allowed:
+            attempts.append(host)
+            raise AssertionError("The offline comparison attempted outbound network I/O.")
+
+    def guard_connect(method):
+        def guarded(sock, address):
+            if sock.family in (socket.AF_INET, socket.AF_INET6):
+                check(address[0])
+            return method(sock, address)
+        return guarded
+
+    getaddrinfo = socket.getaddrinfo
+
+    def guarded_lookup(host, *args, **kwargs):
+        check(host)
+        return getaddrinfo(host, *args, **kwargs)
+
+    for name in ("connect", "connect_ex"):
+        monkeypatch.setattr(socket.socket, name, guard_connect(getattr(socket.socket, name)))
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_lookup)
+    run_smoke = smoke.run_smoke
+
+    def make(*, models=True, changed_arm=None):
+        root = tmp_path / f"lab-{len(tuple(tmp_path.glob('lab-*')))}"
+        root.mkdir()
+        lab = OfflineLab(root)
+        if models:
+            lab.register_models(changed_arm=changed_arm)
+        monkeypatch.setattr(wiring, "read_arm_pins", lab.read_arm_pins, raising=False)
+        monkeypatch.setattr(wiring, "resolve_arm_engine", lab.resolve_arm_engine, raising=False)
+
+        def observe(jobs, runner, spec, pins, profiles, **options):
+            receipt, manifest = run_smoke(jobs, runner, spec, pins, profiles, **options)
+            lab.q4_calls.append((spec, dict(pins), tuple(profiles), options["resources"], receipt, manifest))
+            return receipt, manifest
+
+        monkeypatch.setattr(smoke, "run_smoke", observe)
+        return lab
+
+    yield make
+    assert attempts == []
+
+
+@pytest.fixture
+def qw2_lab(make_qw2):
+    return make_qw2()
+
+
+def completed_comparison(lab, capsys, *options):
+    code, result, error = lab.compare(capsys, *options)
+    assert code == 0, error
+    assert result["state"] == "SUCCEEDED"
+    return result
+
+
+def ordered_cases(rows):
+    return {arm: [row["case_id"] for row in rows if row["profile_id"] == arm] for arm in ARMS}
+
+
+def test_qw2_c1_frozen(qw2_lab, capsys):
+    source = (C1_SOURCE / "examples.jsonl").read_bytes()
+    original = json.loads((C1_SOURCE / "MANIFEST.json").read_bytes())
+    rows = [json.loads(line) for line in source.splitlines()]
+    assert sha256(source).hexdigest() == original["files"]["examples.jsonl"]["sha256"] == C1_SHA
+    assert len(rows) == len({row["id"] for row in rows}) == original["count"] == 20
+    assert len({row["category"] for row in rows}) == 6
+    assert original["license"] == C1_LICENSE
+    package = files("cognia.application").joinpath("qw2_data")
+    assert package.joinpath("examples.jsonl").is_file(), "The runtime package must contain the frozen C1 bytes"
+    assert package.joinpath("examples.jsonl").read_bytes() == source
+    manifest = json.loads(package.joinpath("MANIFEST.json").read_bytes())
+    assert (manifest["count"], manifest["license"], manifest["revision"]) == (20, C1_LICENSE, C1_REVISION)
+    assert manifest["source_path"] == "tests/fixtures/synthetic_cks/examples.jsonl"
+    assert manifest["source_sha256"] == C1_SHA
+
+    completed_comparison(qw2_lab, capsys)
+    staged = qw2_lab.root / C1_PATH
+    assert staged.read_bytes() == source
+    sample, _ = source_sample()
+    assert sample.sample_digest != C1_SHA
+    assert [spec.dataset for spec, *_ in qw2_lab.q4_calls] == [sample] * 4
+    for _, pins, *_ in qw2_lab.q4_calls:
+        assert (pins["dataset_path"], pins["dataset_sha256"], pins["dataset_license"], pins["dataset_revision"]) == (
+            C1_PATH, C1_SHA, C1_LICENSE, C1_REVISION,
+        )
+    drifted = source[:-1] + bytes([source[-1] ^ 1])
+    staged.write_bytes(drifted)
+    before = qw2_lab.lifecycle.copy()
+    code, _, error = qw2_lab.compare(capsys)
+    assert code != 0 and "INTEGRITY_FAILED" in error
+    assert qw2_lab.lifecycle == before and staged.read_bytes() == drifted
+
+
+def test_qw2_four_serial(qw2_lab, capsys):
+    result = completed_comparison(qw2_lab, capsys)
+    parent_id = result["job_id"]
+    assert result["partial"] is False
+    assert len(qw2_lab.q4_calls) == 4
+    assert [spec.profiles for spec, *_ in qw2_lab.q4_calls] == [(arm,) for arm in ARMS]
+    assert [spec.task for spec, *_ in qw2_lab.q4_calls] == ["retrieval"] * 3 + ["extraction"]
+    assert [profile.profile_id for profile, _, _ in qw2_lab.resolutions] == list(ARMS[1:])
+    assert qw2_lab.pin_reads == list(ARMS[1:])
+    assert qw2_lab.lifecycle == [(action, arm) for arm in ARMS[1:] for action in ("load", "unload")]
+    assert qw2_lab.peak == 1 and not qw2_lab.active
+    child_ids = [receipt.job_id for *_, receipt, _ in qw2_lab.q4_calls]
+    assert [(arm["arm_id"], arm["job_id"]) for arm in result["arms"]] == list(zip(ARMS, child_ids, strict=True))
+    sample, pool = source_sample()
+    with qw2_lab.jobs() as jobs:
+        parent = jobs.get(parent_id)
+        assert parent.result_ref and parent.kind.value == "experiment"
+        assert {job.job_id for job in jobs.list()} == {parent_id, *child_ids}
+        runner = ExperimentRunner(jobs, qw2_lab.root / "evidence")
+        for arm, (spec, pins, profiles, resources, receipt, manifest) in zip(ARMS, qw2_lab.q4_calls, strict=True):
+            assert len(profiles) == 1 and not resources.network
+            engine, profile, artifact = profiles[0]
+            assert (profile.profile_id, profile.engine) == (arm, engine.engine_id)
+            assert receipt.state == JobState.SUCCEEDED and jobs.get(receipt.job_id) == receipt
+            assert manifest["manifest_version"] == 1 and manifest["cases"] == list(sample.row_ids)
+            assert pins.keys() >= {
+                "revision", "tokenizer", "pooling", "prefix", "chunk", "prompt", "evaluator", "code", "device", "limits",
+            }
+            assert json.loads(pins["limits"]) == {
+                "budget_seconds": spec.budget_seconds, "max_output_tokens": spec.max_output_tokens,
+            }
+            if arm == "lexical":
+                assert engine.engine_id == "none" and artifact.repo.commit == C1_REVISION
+                assert artifact.pinned and [file.sha256 for file in artifact.files] == [C1_SHA]
+            else:
+                assert resources.ram_bytes > 0
+                for key in ("license", "revision", "asset_sha256"):
+                    assert pins[f"profile.{arm}.{key}"] == qw2_lab.pins[arm][key]
+            evidence = runner.read_evidence(receipt.job_id)
+            assert [row.case_id for row in evidence] == list(sample.row_ids)
+            for row in evidence:
+                assert row.status == "PASS" and row.output_ref
+                path = qw2_lab.root / "evidence" / row.output_ref
+                assert path.is_file()
+                if arm == "lexical":
+                    output = json.loads(path.read_bytes())
+                    assert row.case_id in output["exact"] and row.case_id in output["fts5"]
+                    assert set(output["exact"]) | set(output["fts5"]) <= pool.keys()
+
+    rows = qw2_lab.report(capsys, parent_id)
+    assert len(rows) == 80 and ordered_cases(rows) == dict.fromkeys(ARMS, list(sample.row_ids))
+
+
+def test_qw2_embedding_inputs(qw2_lab, capsys):
+    completed_comparison(qw2_lab, capsys)
+    sample, pool = source_sample()
+    queries_by_arm = {}
+    with qw2_lab.jobs() as jobs:
+        runner = ExperimentRunner(jobs, qw2_lab.root / "evidence")
+        for arm, dimensions in (("e5-small", 384), ("bge-m3", 1024)):
+            inputs = qw2_lab.embeddings[arm]
+            assert len(inputs) == 40
+            passages, queries = inputs[:20], inputs[20:]
+            if arm == "e5-small":
+                assert Counter(passages) == Counter("passage: " + text for text in pool.values())
+                assert all(text.startswith("query: ") and not text[7:].startswith("query: ") for text in queries)
+                queries = [text.removeprefix("query: ") for text in queries]
+            else:
+                assert Counter(passages) == Counter(pool.values())
+                assert not any(text.startswith(("query: ", "passage: ")) for text in inputs)
+            queries_by_arm[arm] = queries
+            _, pins, profiles, _, receipt, _ = qw2_lab.q4_calls[ARMS.index(arm)]
+            assert int(profiles[0][0].pins["dimensions"]) == dimensions
+            assert pins["pooling"] == qw2_lab.pins[arm]["pooling"] and pins["device"] == "cpu"
+            evidence = runner.read_evidence(receipt.job_id)
+            assert [row.case_id for row in evidence] == list(sample.row_ids)
+            for row, query in zip(evidence, queries, strict=True):
+                output = json.loads((qw2_lab.root / "evidence" / row.output_ref).read_bytes())
+                query_index = _embedding_index(query, dimensions)
+                expected = sorted(pool, key=lambda doc: (_embedding_index(pool[doc], dimensions) != query_index, doc))
+                assert output["cosine"] == expected
+    assert queries_by_arm["e5-small"] == queries_by_arm["bge-m3"]
+
+
+def test_qw2_extract_pins(qw2_lab, capsys):
+    manifest_path = qw2_lab.root / "extract-manifest.json"
+    completed_comparison(qw2_lab, capsys, "--export-manifest", str(manifest_path))
+    _, pool = source_sample()
+    expected_hash = sha256(EXTRACTION_TEMPLATE.encode("utf-8")).hexdigest()
+    assert expected_hash == "05be82601871c67f67abcaccd51ad841982d7f5ab01e266cd1544f011d50c9f2"
+    spec, pins, profiles, resources, receipt, manifest = qw2_lab.q4_calls[-1]
+    assert expected_hash in pins.values()
+    assert manifest["device"] == "cuda:0+cpu" and manifest["limits"]["max_output_tokens"] == 32
+    assert spec.task == "extraction" and spec.max_output_tokens == 32 and spec.seed == 7
+    assert spec.prompt_version and resources.vram_bytes > 0
+    engine, profile, artifact = profiles[0]
+    assert engine.version() == "b13171" and profile.quantization == "Q4_K_M" and profile.task == "chat"
+    assert profile.entry_file == "Qwen3-1.7B-Q4_K_M.gguf"
+    assert artifact.repo.repo_id == "unsloth/Qwen3-1.7B-GGUF"
+    assert len(qw2_lab.generations) == qw2_lab.completed_generations == 20
+    for (messages, params), text in zip(qw2_lab.generations, pool.values(), strict=True):
+        assert [(message.role, message.content) for message in messages] == [
+            ("user", EXTRACTION_TEMPLATE.format(source_text=text)),
+        ]
+        assert (params.temperature, params.seed, params.max_tokens) == (0, 7, 32)
+    with qw2_lab.jobs() as jobs:
+        runner = ExperimentRunner(jobs, qw2_lab.root / "evidence")
+        outputs = [
+            json.loads((qw2_lab.root / "evidence" / row.output_ref).read_bytes())["extraction"]
+            for row in runner.read_evidence(receipt.job_id)
+        ]
+    assert outputs == [f"entity-{number}" for number in range(1, 21)]
+
+
+def test_qw2_partial_evidence(qw2_lab, capsys):
+    qw2_lab.fail_generation = 5
+    destination = qw2_lab.root / "manifest.json"
+    code, result, error = qw2_lab.compare(capsys, "--export-manifest", str(destination))
+    assert result is not None, error
+    assert code != 0 and result["partial"] is True
+    assert qw2_lab.q4_calls[-1][-2].state == JobState.SUCCEEDED
+    rows = qw2_lab.report(capsys, result["job_id"])
+    sample, _ = source_sample()
+    assert len(rows) == 80 and ordered_cases(rows) == dict.fromkeys(ARMS, list(sample.row_ids))
+    assert sum(bool(row["output_ref"]) for row in rows) == 79
+    [failure] = [row for row in rows if row["status"] == "ERROR"]
+    assert (failure["profile_id"], failure["case_id"]) == ("llm-extract", sample.row_ids[4])
+    assert "Injected extraction error." in failure["reason"]
+    if destination.exists():
+        assert json.loads(destination.read_bytes())["complete"] is False
+        before = qw2_lab.lifecycle.copy()
+        replay_code, _, _ = qw2_lab.compare(capsys, "--manifest", str(destination))
+        assert replay_code != 0 and qw2_lab.lifecycle == before

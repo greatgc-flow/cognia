@@ -1,0 +1,187 @@
+"""Exercise the guarded QW2 routes with the actual CLI-injected comparison."""
+
+import json
+from contextlib import contextmanager
+from copy import deepcopy
+from time import monotonic, sleep
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cognia.contracts.lab import JobState
+from cognia.web.app import create_app
+from tests.application.test_qw2_compare import (
+    ARMS, C1_REVISION, C1_SOURCE, completed_comparison, make_qw2, ordered_cases,
+    qw2_lab, source_sample,
+)
+
+
+ORIGIN = "http://127.0.0.1:8765"
+API = "/api/compare"
+
+
+@contextmanager
+def _client(lab, monkeypatch):
+    service, compare = lab.web(monkeypatch)
+    app = create_app(service, session_token="qw2-test-session", port=8765, compare=compare)
+    with TestClient(app, base_url=ORIGIN) as client:
+        yield client
+
+
+def _session(client):
+    client.get("/compare").raise_for_status()
+    session = client.get("/api/session").raise_for_status().json()
+    client.headers.update({"Origin": ORIGIN, "X-CSRF-Token": session["csrf"]})
+
+
+def _preview(client):
+    dataset = {
+        "repo": {"kind": "dataset", "repo_id": "cognia/synthetic-cks", "revision": C1_REVISION},
+        "config": "synthetic", "split": "test",
+    }
+    raw = client.post(f"{API}/preview", json=dataset).raise_for_status().json()
+    assert "source_text" in raw["columns"] and raw["rows"]
+    sample, pool = source_sample()
+    assert all(row["source_text"] in pool.values() for row in raw["rows"])
+    mapping = {**dataset, "seed": 7, "field_map": {"query": "source_text"}}
+    pinned = client.post(f"{API}/preview", json=mapping).raise_for_status().json()["sample"]
+    assert pinned["row_ids"] == list(sample.row_ids)
+    return pinned
+
+
+def _start_body(pinned):
+    return {
+        "mode": "basic",
+        "spec": {
+            "task": "retrieval", "profiles": list(ARMS), "dataset": pinned, "seed": 7,
+            "prompt_version": "retrieval-v1", "evaluator": "recall", "max_output_tokens": 32,
+            "network_policy": "offline",
+        },
+    }
+
+
+def _finished(client, parent):
+    deadline = monotonic() + 15
+    while monotonic() < deadline:
+        state = client.get(f"{API}/status/{parent}").raise_for_status().json()
+        if JobState(state["state"]).terminal:
+            return state
+        sleep(0.025)
+    pytest.fail(f"Comparison {parent} did not finish within 15 seconds.")
+
+
+def test_qw2_web_cli_parity(qw2_lab, monkeypatch, tmp_path, capsys):
+    canonical = tmp_path / "canonical"
+    canonical.mkdir()
+    original = (C1_SOURCE / "examples.jsonl").read_bytes()
+    protected = canonical / "examples.jsonl"
+    protected.write_bytes(original)
+
+    with _client(qw2_lab, monkeypatch) as client:
+        assert client.get(f"{API}/history").status_code == 401
+        _session(client)
+        pinned = _preview(client)
+        body = _start_body(pinned)
+        assert client.post(f"{API}/start", json=body, headers={"X-CSRF-Token": "invalid"}).status_code == 403
+        for field, value in (
+            ("row_ids", pinned["row_ids"][::-1]),
+            ("split", "train"),
+            ("seed", 8),
+            ("field_map", {"query": "unknown"}),
+            ("model_path", "../canonical/examples.jsonl"),
+        ):
+            invalid = deepcopy(body)
+            invalid["spec"]["dataset"].pop("sample_digest", None)
+            invalid["spec"]["dataset"][field] = value
+            response = client.post(f"{API}/start", json=invalid)
+            assert 400 <= response.status_code < 500, response.text
+        invalid = deepcopy(body)
+        invalid["spec"]["profiles"][-1] = "unapproved"
+        assert 400 <= client.post(f"{API}/start", json=invalid).status_code < 500
+        assert client.get(f"{API}/history").raise_for_status().json()["runs"] == []
+        assert qw2_lab.lifecycle == []
+
+        receipt = client.post(f"{API}/start", json=body).raise_for_status().json()
+        parent = receipt["job_id"]
+        assert receipt["arm_ids"] == list(ARMS)
+        finished = _finished(client, parent)
+        assert finished["state"] == "SUCCEEDED"
+        links = [(arm["arm_id"], arm["job_id"]) for arm in finished["arms"]]
+        assert [arm_id for arm_id, _ in links] == list(ARMS)
+        assert len({job_id for _, job_id in links if job_id}) == 4
+
+    with _client(qw2_lab, monkeypatch) as reopened:
+        _session(reopened)
+        [run] = reopened.get(f"{API}/history").raise_for_status().json()["runs"]
+        assert run["job_id"] == parent
+        status = reopened.get(f"{API}/status/{parent}").raise_for_status().json()
+        assert [(arm["arm_id"], arm["job_id"]) for arm in status["arms"]] == links
+        cases = reopened.get(f"{API}/history", params={"job_id": parent}).raise_for_status().json()["cases"]
+        rankings = reopened.get(f"{API}/rankings/{parent}").raise_for_status().json()["arms"]
+        assert [arm["arm_id"] for arm in rankings] == list(ARMS)
+        assert all(len(arm["rows"]) == 20 for arm in rankings)
+        _, pool = source_sample()
+        case_id = next(iter(pool))
+        evidence = reopened.get(
+            f"{API}/evidence/{parent}", params={"case_id": case_id},
+        ).raise_for_status().json()
+        assert evidence["text"] == pool[case_id]
+        vote = {"run_id": parent, "case_id": case_id, "vote": "accept"}
+        assert reopened.post(f"{API}/feedback", json=vote).raise_for_status().json() == {"ok": True}
+        exported = reopened.get(f"{API}/export/{parent}", params={"format": "jsonl"}).raise_for_status()
+        assert ordered_cases([json.loads(line) for line in exported.text.splitlines()]) == ordered_cases(cases)
+
+    assert len(cases) == 80
+    assert [json.loads(line) for line in (qw2_lab.root / "feedback.jsonl").read_bytes().splitlines()] == [vote]
+    assert list(canonical.iterdir()) == [protected] and protected.read_bytes() == original
+    cli = completed_comparison(qw2_lab, capsys)
+    assert cli["job_id"] != parent
+    cli_order = ordered_cases(qw2_lab.report(capsys, cli["job_id"]))
+    assert cli_order == ordered_cases(qw2_lab.report(capsys, parent)) == ordered_cases(cases)
+    assert cli_order == dict.fromkeys(ARMS, list(pool))
+
+
+@pytest.mark.parametrize("scope", ["arm", "parent"])
+def test_qw2_cancel_scope(qw2_lab, monkeypatch, scope):
+    qw2_lab.block_e5 = True
+    with _client(qw2_lab, monkeypatch) as client:
+        _session(client)
+        body = _start_body(_preview(client))
+        try:
+            started = client.post(f"{API}/start", json=body).raise_for_status().json()
+            assert not JobState(started["state"]).terminal
+            parent = started["job_id"]
+            assert qw2_lab.e5_entered.wait(10), "The second arm never began its first evaluation."
+            status = client.get(f"{API}/status/{parent}").raise_for_status().json()
+            assert [slot["arm_id"] for slot in status["arms"]] == list(ARMS)
+            lexical_id, e5_id = (slot["job_id"] for slot in status["arms"][:2])
+            assert lexical_id and e5_id and len({parent, lexical_id, e5_id}) == 3
+            with qw2_lab.jobs() as jobs:
+                assert jobs.get(lexical_id).state == JobState.SUCCEEDED
+                assert jobs.get(e5_id).state == JobState.RUNNING
+            target = e5_id if scope == "arm" else parent
+            cancel = client.post(f"{API}/cancel", json={"job_id": target}).raise_for_status().json()
+            assert cancel["job_id"] == target and cancel["state"] in ("CANCEL_REQUESTED", "CANCELLED")
+        finally:
+            qw2_lab.release_e5.set()
+
+        finished = _finished(client, parent)
+        assert finished["partial"] is True
+        sample, _ = source_sample()
+        history = client.get(f"{API}/history", params={"job_id": parent}).raise_for_status().json()
+        cases = history["cases"]
+        assert len(cases) == 80 and ordered_cases(cases) == dict.fromkeys(ARMS, list(sample.row_ids))
+        complete = {arm for arm in ARMS if all(
+            row["output_ref"] for row in cases if row["profile_id"] == arm
+        )}
+        with qw2_lab.jobs() as jobs:
+            assert jobs.get(lexical_id).state == JobState.SUCCEEDED
+            assert jobs.get(e5_id).state == JobState.CANCELLED
+        if scope == "parent":
+            assert finished["state"] == "CANCELLED"
+            assert complete == {"lexical"}
+            assert all(slot["job_id"] is None for slot in finished["arms"][2:])
+            assert [arm for action, arm in qw2_lab.lifecycle if action == "load"] == ["e5-small"]
+        else:
+            assert complete == {"lexical", "bge-m3", "llm-extract"}
+            assert [arm for action, arm in qw2_lab.lifecycle if action == "load"] == list(ARMS[1:])
