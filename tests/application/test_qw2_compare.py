@@ -624,6 +624,17 @@ def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypat
 ])
 def test_qw2_control_markers_record_error_and_block_manifest(qw2_lab, capsys, reasoning, trailing):
     qw2_lab.generation_chunks[5] = ("<thi", f"nk>{reasoning}</thi", f"nk>{trailing}")
+    _assert_unusable_extraction(qw2_lab, capsys)
+
+
+def test_qw2_punctuation_records_error_and_blocks_manifest(qw2_lab, capsys):
+    qw2_lab.generation_chunks[5] = ("...",)
+    qw2_lab.generation_chunks[6] = ("서울",)
+    qw2_lab.generation_chunks[7] = ("١",)
+    _assert_unusable_extraction(qw2_lab, capsys)
+
+
+def _assert_unusable_extraction(qw2_lab, capsys):
     destination = qw2_lab.root / "manifest.json"
     code, result, error = qw2_lab.compare(capsys, "--export-manifest", str(destination))
     assert result is not None, error

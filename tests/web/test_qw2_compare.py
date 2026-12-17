@@ -3,14 +3,15 @@
 import json
 from contextlib import contextmanager
 from copy import deepcopy
-from threading import Event
+from threading import Event, Thread
 from time import monotonic, sleep
 
 import pytest
 from fastapi.testclient import TestClient
 
+from cognia.application import qw2_compare, wiring
 from cognia.application.qw2_compare import OfflineComparison
-from cognia.contracts.lab import JobState
+from cognia.contracts.lab import JobState, SampleManifest
 from cognia.web.app import create_app
 from tests.application.test_qw2_compare import (
     ARMS, C1_REVISION, C1_SOURCE, completed_comparison, make_qw2, ordered_cases,
@@ -86,7 +87,6 @@ def test_qw2_web_cli_parity(qw2_lab, monkeypatch, tmp_path, capsys):
         body = _start_body(pinned)
         assert client.post(f"{API}/start", json=body, headers={"X-CSRF-Token": "invalid"}).status_code == 403
         for field, value in (
-            ("row_ids", pinned["row_ids"][::-1]),
             ("split", "train"),
             ("seed", 8),
             ("field_map", {"query": "unknown"}),
@@ -143,6 +143,85 @@ def test_qw2_web_cli_parity(qw2_lab, monkeypatch, tmp_path, capsys):
     assert cli_order == dict.fromkeys(ARMS, list(pool))
 
 
+def test_qw2_web_rejects_reordered_frozen_sample(qw2_lab, monkeypatch):
+    with _client(qw2_lab, monkeypatch) as client:
+        _session(client)
+        pinned = SampleManifest.model_validate(_preview(client))
+        reordered = pinned.model_copy(update={"row_ids": pinned.row_ids[::-1]})
+        assert reordered.sample_digest != pinned.sample_digest
+        response = client.post(f"{API}/start", json=_start_body(reordered.model_dump(mode="json")))
+        assert response.status_code == 400, response.text
+        assert "differs from the frozen comparison sample" in response.text
+    with qw2_lab.jobs() as jobs:
+        assert jobs.list() == []
+
+
+@pytest.mark.parametrize("cancel_first", [False, True], ids=["double-start", "cancel-during-prep"])
+def test_qw2_web_preparation_is_serial_and_cancellable(qw2_lab, monkeypatch, cancel_first):
+    entered = Event()
+    release = Event()
+    workers = []
+    reader = qw2_lab.read_arm_pins
+
+    def block_first_read(root, arm):
+        pin = reader(root, arm)
+        if arm == "e5-small" and qw2_lab.pin_reads == ["e5-small"]:
+            entered.set()
+            assert release.wait(15)
+        return pin
+
+    def track_worker(**kwargs):
+        worker = Thread(**kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(wiring, "read_arm_pins", block_first_read)
+    monkeypatch.setattr(qw2_compare, "Thread", track_worker)
+    with _client(qw2_lab, monkeypatch) as client:
+        _session(client)
+        body = _start_body(_preview(client))
+        try:
+            first = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
+            assert entered.wait(10)
+            if cancel_first:
+                cancel = client.post(f"{API}/cancel", json={"job_id": first}).raise_for_status().json()
+                assert cancel["state"] == "CANCELLED"
+            else:
+                second = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
+                finished = _finished(client, second)
+                assert qw2_lab.pin_reads == ["e5-small"]
+                assert finished["state"] == "FAILED" and finished["error"]["code"] == "BUSY"
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(15)
+                assert not worker.is_alive()
+        assert _finished(client, first)["state"] == ("CANCELLED" if cancel_first else "SUCCEEDED")
+    if cancel_first:
+        assert qw2_lab.pin_reads == ["e5-small"]
+        assert not qw2_lab.q4_calls
+
+
+def test_qw2_web_dispatch_failure_terminalizes_receipt(qw2_lab, monkeypatch):
+    class FailingThread:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("Injected thread start failure.")
+
+    monkeypatch.setattr(qw2_compare, "Thread", FailingThread)
+    with _client(qw2_lab, monkeypatch) as client:
+        _session(client)
+        response = client.post(f"{API}/start", json=_start_body(_preview(client)))
+        with qw2_lab.jobs() as jobs:
+            [job] = jobs.list()
+        assert job.state == JobState.FAILED
+        assert job.error.code == "INTERNAL" and "dispatch" in job.error.message
+        assert response.raise_for_status().json()["state"] == "FAILED"
+    assert not qw2_lab.pin_reads and not qw2_lab.q4_calls
+
+
 @pytest.mark.parametrize("scope", ["arm", "parent"])
 def test_qw2_cancel_scope(qw2_lab, monkeypatch, scope):
     qw2_lab.block_e5 = True
@@ -194,19 +273,19 @@ def test_qw2_cancel_before_dispatch_persists_all_arm_dispositions(qw2_lab, monke
     waiting = Event()
     dispatch = Event()
     returned = Event()
-    run = OfflineComparison._run
+    background = OfflineComparison._background
 
-    def observe_run(self, parent, arms, pool):
+    def observe_dispatch(self, parent):
         if not qw2_lab.e5_entered.is_set():
-            return run(self, parent, arms, pool)
+            return background(self, parent)
         waiting.set()
         try:
             assert dispatch.wait(15)
-            return run(self, parent, arms, pool)
+            return background(self, parent)
         finally:
             returned.set()
 
-    monkeypatch.setattr(OfflineComparison, "_run", observe_run)
+    monkeypatch.setattr(OfflineComparison, "_background", observe_dispatch)
     with _client(qw2_lab, monkeypatch) as client:
         _session(client)
         body = _start_body(_preview(client))

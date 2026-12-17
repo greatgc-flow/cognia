@@ -140,3 +140,24 @@ def test_qw2_replay_rejects_oversized_manifest_before_parsing(qw2_lab, capsys, m
     with qw2_lab.jobs() as jobs:
         assert jobs.list() == []
     assert not qw2_lab.lifecycle
+
+
+def test_qw2_replay_rejects_context_drift_before_dispatch(qw2_lab, capsys, monkeypatch):
+    path = qw2_lab.root / "context.json"
+    completed_comparison(qw2_lab, capsys, "--export-manifest", str(path))
+    with qw2_lab.jobs() as jobs:
+        prior = jobs.list()
+    loaded = qw2_lab.lifecycle.copy()
+    resolutions = qw2_lab.resolutions.copy()
+
+    # Simulate a new effective context setting in the comparison.
+    monkeypatch.setattr(qw2_compare, "_EXTRACTION_CONTEXT_TOKENS", 8192, raising=False)
+    code, result, error = qw2_lab.compare(capsys, "--manifest", str(path))
+    assert code != 0 and result is None and "INTEGRITY_FAILED" in error
+    assert qw2_lab.lifecycle == loaded and qw2_lab.resolutions == resolutions
+    with qw2_lab.jobs() as jobs:
+        assert jobs.list() == prior
+
+    pins = json.loads(path.read_bytes())["children"][-1]["pins"]
+    assert pins["context_tokens"] == "4096"
+    assert resolutions[-1][0].context_tokens == 4096

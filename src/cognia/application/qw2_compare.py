@@ -35,6 +35,7 @@ _SOURCE_SHA = "b2e88559584482c78c8a8c7cef76b25d8d4f54f5ec54b2ede139096097c7383c"
 _REVISION = "2856f0919d7c72dee6768c7da214525921ab59ce"
 _LICENSE = "original, authored for this project"
 _SAMPLING = SamplingParams(temperature=0, seed=7, max_tokens=32)
+_EXTRACTION_CONTEXT_TOKENS = 4096
 _EXTRACTION_CONTROL_MARKER = re.compile(r"</?think>|<\|(?:im_start|im_end|endoftext)\|>")
 # The frozen four-arm manifest holds 80 case IDs and their associated pins.
 _MAX_REPLAY_BYTES = 1024 * 1024
@@ -158,7 +159,7 @@ def _evaluate(arm, pool):
             events = list(engine.generate(model, messages, _SAMPLING, cancel))
             output = "".join(event.text for event in events if event.type == "delta").strip()
             if (
-                not output
+                not any(character.isalpha() or character.isdigit() for character in output)
                 or _EXTRACTION_CONTROL_MARKER.search(output) is not None
                 or not output.isprintable()
                 or [e.type for e in events].count("done") != 1
@@ -329,9 +330,10 @@ class OfflineComparison:
             profile_id=arm, artifact_id=artifact.artifact_id, engine=engine, task=pin["task"],
             entry_file=entry or None, quantization=pin["quantization"] or None,
             gpu_layers=-1 if extract else None, params=_SAMPLING,
+            **({"context_tokens": _EXTRACTION_CONTEXT_TOKENS} if extract else {}),
         ), artifact, pin
 
-    def _arm(self, arm, path, sample):
+    def _arm(self, arm, path, sample, parent):
         if arm == "lexical":
             profile = ModelProfile(profile_id=arm, artifact_id="qw2-c1", engine="none")
             artifact = InstalledArtifact(
@@ -346,6 +348,7 @@ class OfflineComparison:
         asset = {"profile_id": arm, "asset_sha256": _inventory(artifact.files), "revision": artifact.repo.commit}
         root = Path(artifact.local_dir)
         for item in artifact.files:
+            self._check_preparing(parent)
             checked = self.store.child(root, item.path)
             smoke._verify_file(self.store.root, checked.relative_to(self.store.root).as_posix(), item.sha256 or "", size=item.size)
         extract = arm == "llm-extract"
@@ -360,6 +363,8 @@ class OfflineComparison:
             "prompt": sha256(EXTRACTION_TEMPLATE.encode("utf-8")).hexdigest() if extract else spec.prompt_version,
             "limits": _bytes(_LIMITS).decode(), "model_identity": _bytes(profile.model_dump(mode="json")).decode(),
         }
+        if extract:
+            pins["context_tokens"] = str(profile.context_tokens)
         if arm != "lexical":
             for field in ("license", "revision", "asset_sha256"):
                 pins[f"profile.{arm}.{field}"] = pin[field]
@@ -372,16 +377,22 @@ class OfflineComparison:
         }
         return _Arm(profile, artifact, spec, pins, manifest)
 
-    def _prepare(self, supplied):
+    def _check_preparing(self, parent):
+        if parent is not None and self._cancelled(parent):
+            raise LabError(_DISPATCH_CANCELLED)
+
+    def _prepare(self, supplied, parent=None):
+        self._check_preparing(parent)
         data, _, sample, pool = _dataset()
         path = self._stage(data)
         arms = []
         children = []
         for arm in ARMS:
+            self._check_preparing(parent)
             try:
-                prepared = self._arm(arm, path, sample)
+                prepared = self._arm(arm, path, sample, parent)
             except LabError as exc:
-                if arm == "lexical":
+                if arm == "lexical" or exc.info.code == "CANCELLED":
                     raise
                 arms.append(exc.info)
                 children.append({"arm_id": arm, "unavailable": exc.info.code})
@@ -440,45 +451,45 @@ class OfflineComparison:
         return None
 
     def _run(self, parent, arms, pool):
-        with self.store.job_lock("qw2-comparison"):
-            with _GATE:
+        with _GATE:
+            if self._cancelled(parent):
+                return
+            claim = self.jobs.claim(parent)
+        for index, arm in enumerate(arms):
+            try:
                 if self._cancelled(parent):
-                    return
-                claim = self.jobs.claim(parent)
-            for index, arm in enumerate(arms):
-                try:
-                    if self._cancelled(parent):
-                        error = _DISPATCH_CANCELLED
-                    elif isinstance(arm, ErrorInfo):
-                        error = arm
-                    else:
-                        error = self._execute_arm(parent, index, arm, pool)
-                except LabError as exc:
-                    error = exc.info
-                except MemoryError:
-                    error = _error("INSUFFICIENT_MEMORY", "The model exceeded available memory.").info
-                except Exception:
-                    error = _error("INTERNAL", "The arm could not be evaluated.").info
-                with _GATE:
-                    ledger = self._read(parent)
-                    ledger["arms"][index]["error"] = error.model_dump(mode="json") if error else None
-                    self._write(parent, ledger)
-                    self.jobs.update(parent, claim.fence, stage=f"arm-{index + 1}-of-{len(ARMS)}")
+                    error = _DISPATCH_CANCELLED
+                elif isinstance(arm, ErrorInfo):
+                    error = arm
+                else:
+                    error = self._execute_arm(parent, index, arm, pool)
+            except LabError as exc:
+                error = exc.info
+            except MemoryError:
+                error = _error("INSUFFICIENT_MEMORY", "The model exceeded available memory.").info
+            except Exception:
+                error = _error("INTERNAL", "The arm could not be evaluated.").info
             with _GATE:
-                state = JobState.CANCELLED if self._cancelled(parent) else JobState.SUCCEEDED
-                self.jobs.transition(
-                    parent, claim.fence, state, result_ref=self._path(parent).relative_to(self.evidence_root).as_posix(),
-                )
+                ledger = self._read(parent)
+                ledger["arms"][index]["error"] = error.model_dump(mode="json") if error else None
+                self._write(parent, ledger)
+                self.jobs.update(parent, claim.fence, stage=f"arm-{index + 1}-of-{len(ARMS)}")
+        with _GATE:
+            state = JobState.CANCELLED if self._cancelled(parent) else JobState.SUCCEEDED
+            self.jobs.transition(
+                parent, claim.fence, state, result_ref=self._path(parent).relative_to(self.evidence_root).as_posix(),
+            )
 
     def run_cli(self, source, target):
         supplied = _read_replay(source) if source is not None else None
-        identity, arms, pool = self._prepare(supplied)
-        parent = self._submit(identity["sample"], identity)
-        try:
-            self._run(parent.job_id, arms, pool)
-        except (LabError, OSError) as exc:
-            self._finish_failure(parent.job_id, exc)
-            raise
+        with self.store.job_lock("qw2-comparison"):
+            identity, arms, pool = self._prepare(supplied)
+            parent = self._submit(identity["sample"], identity)
+            try:
+                self._run(parent.job_id, arms, pool)
+            except (LabError, OSError) as exc:
+                self._finish_failure(parent.job_id, exc)
+                raise
         result = self.status(parent.job_id)
         if target is not None and not result["partial"]:
             from cognia.application.lab_compare import _write_manifest
@@ -501,17 +512,15 @@ class OfflineComparison:
 
     def _background(self, parent):
         try:
-            with _GATE:
-                if self._cancelled(parent):
-                    return
-            identity, arms, pool = self._prepare(None)
-            with _GATE:
-                if self._cancelled(parent):
-                    return
-                ledger = self._read(parent)
-                ledger["identity"] = identity
-                self._write(parent, ledger)
-            self._run(parent, arms, pool)
+            with self.store.job_lock("qw2-comparison"):
+                identity, arms, pool = self._prepare(None, parent)
+                with _GATE:
+                    if self._cancelled(parent):
+                        return
+                    ledger = self._read(parent)
+                    ledger["identity"] = identity
+                    self._write(parent, ledger)
+                self._run(parent, arms, pool)
         except (LabError, OSError) as exc:
             self._finish_failure(parent, exc)
 
@@ -530,7 +539,11 @@ class OfflineComparison:
         ):
             raise _error("BAD_REQUEST", "The request differs from the frozen comparison sample or settings.")
         parent = self._submit(sample.model_dump(mode="json"))
-        Thread(target=self._background, args=(parent.job_id,), daemon=True).start()
+        try:
+            Thread(target=self._background, args=(parent.job_id,), daemon=True).start()
+        except (RuntimeError, OSError, MemoryError):
+            self._finish_failure(parent.job_id, _error("INTERNAL", "Comparison worker dispatch failed."))
+            parent = self.jobs.get(parent.job_id)
         return {**parent.model_dump(mode="json"), "arm_ids": list(ARMS)}
 
     def owns_job(self, job_id: str) -> bool:
