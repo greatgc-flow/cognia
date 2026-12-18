@@ -43,7 +43,7 @@ from cognia.system.host import SystemHostProbe
 
 _EMBEDDINGS = {
     "e5-small": ("intfloat/multilingual-e5-small", "mean", 384, '{"passage":"passage: ","query":"query: "}'),
-    "bge-m3": ("BAAI/bge-m3", "cls", 1024, ""),
+    "e5-large": ("intfloat/multilingual-e5-large", "mean", 1024, '{"passage":"passage: ","query":"query: "}'),
 }
 _EXTRACT_REPO = "unsloth/Qwen3-1.7B-GGUF"
 _EXTRACT_DEVICE = "cuda:0+cpu"

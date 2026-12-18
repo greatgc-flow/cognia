@@ -23,7 +23,7 @@ _TOKENIZER_ASSETS = frozenset({
 _TOKENIZER_FILES = _TOKENIZER_ASSETS | {"tokenizer_config.json", "special_tokens_map.json", "added_tokens.json", "chat_template.jinja"}
 _CONFIG_FILES = frozenset({"config.json", "generation_config.json", "processor_config.json", "preprocessor_config.json"})
 _INDEX = "model.safetensors.index.json"
-EMBEDDING_REPOS = frozenset({"intfloat/multilingual-e5-small", "BAAI/bge-m3"})
+EMBEDDING_REPOS = frozenset({"intfloat/multilingual-e5-small", "intfloat/multilingual-e5-large"})
 EMBEDDING_WEIGHTS = "model.safetensors"
 EMBEDDING_INDEX = _INDEX
 

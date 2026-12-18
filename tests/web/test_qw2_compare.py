@@ -384,7 +384,7 @@ def test_qw2_cancel_scope(qw2_lab, monkeypatch, scope):
             assert all(slot["job_id"] is None for slot in finished["arms"][2:])
             assert [arm for action, arm in qw2_lab.lifecycle if action == "load"] == ["e5-small"]
         else:
-            assert complete == {"lexical", "bge-m3", "llm-extract"}
+            assert complete == {"lexical", "e5-large", "llm-extract"}
             assert [arm for action, arm in qw2_lab.lifecycle if action == "load"] == list(ARMS[1:])
 
 

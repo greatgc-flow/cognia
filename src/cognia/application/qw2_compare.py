@@ -25,7 +25,7 @@ from cognia.lab.experiments.runner import ExperimentRunner
 from cognia.lab.experiments.score import _fts_ranking, score
 from cognia.lab.experiments.spec import freeze_run
 
-ARMS = ("lexical", "e5-small", "bge-m3", "llm-extract")
+ARMS = ("lexical", "e5-small", "e5-large", "llm-extract")
 EXTRACTION_TEMPLATE = (
     "/no_think\nExtract one named entity or identifier from the passage. "
     "Reply with its text only.\n{source_text}"
@@ -47,7 +47,7 @@ _GATE = Lock()
 _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
 _APPROVED = {
     "e5-small": ("intfloat/multilingual-e5-small", "transformers", "mean", "384", "cpu"),
-    "bge-m3": ("BAAI/bge-m3", "transformers", "cls", "1024", "cpu"),
+    "e5-large": ("intfloat/multilingual-e5-large", "transformers", "mean", "1024", "cpu"),
     "llm-extract": ("unsloth/Qwen3-1.7B-GGUF", "llama.cpp", "none", "none", "cuda:0+cpu"),
 }
 
@@ -284,7 +284,7 @@ class OfflineComparison:
         pin = reader(self.store.root, arm)
         repo, engine, pooling, dimensions, device = _APPROVED[arm]
         extract = arm == "llm-extract"
-        prefix = '{"passage":"passage: ","query":"query: "}' if arm == "e5-small" else ""
+        prefix = "" if extract else '{"passage":"passage: ","query":"query: "}'
         expected = {
             "profile_id": arm, "repo_id": repo, "engine": engine, "pooling": pooling, "dimensions": dimensions,
             "device": device, "task": "chat" if extract else "embedding", "prefix": prefix,

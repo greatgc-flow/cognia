@@ -15,7 +15,7 @@ from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.artifacts.store import BlobStore
 from cognia.lab.engines import transformers_engine as tf
 from tests.application.test_qw2_wiring import fake_host
-from tests.lab.artifacts.test_qw2_planner import BGE, E5, POOLING, hf_files
+from tests.lab.artifacts.test_qw2_planner import E5_LARGE, E5, POOLING, hf_files
 
 
 class Rows:
@@ -166,9 +166,6 @@ def registered_embedding(root, repo_id, *, pooling_metadata=None):
     files = hf_files(repo_id)
     if pooling_metadata is not None:
         files[POOLING] = json.dumps(pooling_metadata).encode()
-    elif repo_id == BGE:
-        # Explicit CLS is required even without a pooling metadata file.
-        files.pop(POOLING)
     repo = PinnedRepo(kind="model", repo_id=repo_id, commit="1" * 40)
     plan = DownloadPlan(repo=repo, engine="transformers", license="apache-2.0" if repo_id == E5 else "mit",
                         gated=False, adapter_version="fixture", files=tuple(
@@ -193,7 +190,7 @@ def registered_embedding(root, repo_id, *, pooling_metadata=None):
     return registry.set_pinned(installed.artifact_id, True)
 
 
-@pytest.mark.parametrize("profile_id,repo_id,dimensions", [("e5-small", E5, 384), ("bge-m3", BGE, 1024)])
+@pytest.mark.parametrize("profile_id,repo_id,dimensions", [("e5-small", E5, 384), ("e5-large", E5_LARGE, 1024)])
 def test_qw2_embedding_semantics(tmp_path, embedding_backend, profile_id, repo_id, dimensions):
     state = embedding_backend
     artifact = registered_embedding(tmp_path, repo_id)
@@ -207,14 +204,14 @@ def test_qw2_embedding_semantics(tmp_path, embedding_backend, profile_id, repo_i
         assert state.calls == [(component, artifact.local_dir) for component in ("config", "tokenizer", "model")]
         state.tokens = [[3.0, 0.0], [0.0, 4.0], [100.0, 100.0]]
         state.tokens = [token + [0.0] * (dimensions - len(token)) for token in state.tokens]
-        texts = ["query: 질문", "passage: 문서"] if repo_id == E5 else ["질문", "문서"]
+        texts = ["query: 질문", "passage: 문서"]
         vectors = engine.embed(loaded, texts)
         assert state.texts == texts
         assert len(vectors) == 2
         for vector in vectors:
             assert len(vector) == dimensions and all(math.isfinite(value) for value in vector)
             assert math.hypot(*vector) == pytest.approx(1.0, abs=1e-6)
-            assert vector[:2] == pytest.approx([0.6, 0.8] if repo_id == E5 else [1.0, 0.0], abs=1e-6)
+            assert vector[:2] == pytest.approx([0.6, 0.8], abs=1e-6)
             assert vector[2:] == [0.0] * (dimensions - 2)
 
         for bad in ([0.0] * dimensions, [float("nan")] * dimensions,
@@ -227,11 +224,11 @@ def test_qw2_embedding_semantics(tmp_path, embedding_backend, profile_id, repo_i
 
 
 @pytest.mark.parametrize("profile_id,repo_id,metadata", [
-    ("bge-m3", BGE, {"pooling_mode_mean_tokens": True, "pooling_mode_cls_token": False}),
-    ("bge-m3", BGE, {"pooling_mode_cls_token": False}),
+    ("e5-large", E5_LARGE, {"pooling_mode_mean_tokens": False, "pooling_mode_cls_token": True}),
+    ("e5-large", E5_LARGE, {"pooling_mode_mean_tokens": False}),
     ("e5-small", E5, {"pooling_mode_mean_tokens": False, "pooling_mode_cls_token": False}),
-    ("bge-m3", BGE, {"pooling_mode": "mean"}),
-], ids=["wrong-mode", "cls-disabled", "all-disabled", "wrong-selector"])
+    ("e5-large", E5_LARGE, {"pooling_mode": "cls"}),
+], ids=["wrong-mode", "mean-disabled", "all-disabled", "wrong-selector"])
 def test_qw2_embedding_semantics_rejects_conflicting_pooling(tmp_path, embedding_backend, profile_id, repo_id, metadata):
     artifact = registered_embedding(tmp_path, repo_id, pooling_metadata=metadata)
     profile = ModelProfile(profile_id=profile_id, artifact_id=artifact.artifact_id,
@@ -244,8 +241,8 @@ def test_qw2_embedding_semantics_rejects_conflicting_pooling(tmp_path, embedding
 
 
 def test_qw2_embedding_load_rejects_slow_only_tokenizer_without_protobuf(tmp_path, embedding_backend, monkeypatch):
-    artifact = registered_embedding(tmp_path, BGE)
-    profile = ModelProfile(profile_id="bge-m3", artifact_id=artifact.artifact_id,
+    artifact = registered_embedding(tmp_path, E5_LARGE)
+    profile = ModelProfile(profile_id="e5-large", artifact_id=artifact.artifact_id,
                            engine="transformers", task="embedding")
     monkeypatch.setitem(sys.modules, "google.protobuf", None)
     engine = wiring.resolve_arm_engine(profile, artifact, data_root=tmp_path, device="cpu")
