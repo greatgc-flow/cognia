@@ -204,7 +204,8 @@ def test_qw2_web_preparation_is_serial_and_cancellable(qw2_lab, monkeypatch, can
         assert not qw2_lab.q4_calls
 
 
-def test_qw2_web_cancel_stops_model_hash_and_allows_restart(make_qw2, monkeypatch):
+@pytest.mark.parametrize("verification_pass", [1, 2], ids=["preparation", "q4-preflight"])
+def test_qw2_web_cancel_stops_model_hash_and_allows_restart(make_qw2, monkeypatch, verification_pass):
     lab = make_qw2(models=False)
     lab.register_models(e5_weight_repetitions=100_000)
     weights = Path(lab.artifacts["e5-small"].local_dir) / "model.safetensors"
@@ -212,6 +213,7 @@ def test_qw2_web_cancel_stops_model_hash_and_allows_restart(make_qw2, monkeypatc
     first_chunk = Event()
     resume = Event()
     reads = []
+    weight_opens = 0
     workers = []
     path_open = Path.open
 
@@ -235,8 +237,13 @@ def test_qw2_web_cancel_stops_model_hash_and_allows_restart(make_qw2, monkeypatc
             yield observed
 
     def open_file(path, *args, **kwargs):
+        nonlocal weight_opens
         handle = path_open(path, *args, **kwargs)
-        return observe_file(handle) if path == weights and not reads else handle
+        if path == weights:
+            weight_opens += 1
+            if weight_opens == verification_pass:
+                return observe_file(handle)
+        return handle
 
     def track_worker(**kwargs):
         worker = Thread(**kwargs)
@@ -253,14 +260,21 @@ def test_qw2_web_cancel_stops_model_hash_and_allows_restart(make_qw2, monkeypatc
             assert first_chunk.wait(10)
             assert 0 < reads[0] < file_size
             cancel = client.post(f"{API}/cancel", json={"job_id": first}).raise_for_status().json()
-            assert cancel["state"] == "CANCELLED"
+            assert cancel["state"] == ("CANCELLED" if verification_pass == 1 else "CANCEL_REQUESTED")
         finally:
             resume.set()
             workers[0].join(15)
         assert not workers[0].is_alive()
         assert len(reads) == 1, f"Read {sum(reads)} of {file_size} bytes after cancelling at the first chunk."
         assert _finished(client, first)["state"] == "CANCELLED"
-        assert not lab.q4_calls
+        with lab.jobs() as jobs:
+            submitted = {
+                job.idempotency_key for job in jobs.list() if job.idempotency_key.startswith(f"qw2:{first}:")
+            }
+        # The lexical child has already finished when Q4 starts verifying E5 weights.
+        completed_arms = [] if verification_pass == 1 else [("lexical",)]
+        assert submitted == {f"qw2:{first}:{arm}" for (arm,) in completed_arms}
+        assert [call[0].profiles for call in lab.q4_calls] == completed_arms
 
         retry = client.post(f"{API}/start", json=body).raise_for_status().json()
         try:
@@ -270,6 +284,42 @@ def test_qw2_web_cancel_stops_model_hash_and_allows_restart(make_qw2, monkeypatc
             for worker in workers[1:]:
                 worker.join(15)
                 assert not worker.is_alive()
+
+
+def test_qw2_web_cancel_immediately_before_q4_submit_skips_child(qw2_lab, monkeypatch):
+    pre_submit = Event()
+    resume = Event()
+    workers = []
+    manifest_digest = qw2_compare.smoke.manifest_digest
+
+    def pause_after_digest(manifest):
+        digest = manifest_digest(manifest)
+        pre_submit.set()
+        assert resume.wait(15)
+        return digest
+
+    def track_worker(**kwargs):
+        worker = Thread(**kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(qw2_compare.smoke, "manifest_digest", pause_after_digest)
+    monkeypatch.setattr(qw2_compare, "Thread", track_worker)
+    with _client(qw2_lab, monkeypatch) as client:
+        _session(client)
+        body = _start_body(_preview(client))
+        parent = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
+        try:
+            assert pre_submit.wait(10)
+            cancel = client.post(f"{API}/cancel", json={"job_id": parent}).raise_for_status().json()
+            assert cancel["state"] == "CANCEL_REQUESTED"
+        finally:
+            resume.set()
+            workers[0].join(15)
+        assert not workers[0].is_alive()
+        assert _finished(client, parent)["state"] == "CANCELLED"
+        with qw2_lab.jobs() as jobs:
+            assert [job.job_id for job in jobs.list()] == [parent]
 
 
 def test_qw2_web_dispatch_failure_terminalizes_receipt(qw2_lab, monkeypatch):

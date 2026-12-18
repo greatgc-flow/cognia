@@ -74,6 +74,7 @@ def _verify_file(
 
 def _verify_profiles(
     profiles: Sequence[_Profile], pins: Mapping[str, str], data_root: Path,
+    *, check_cancelled: Callable[[], None] | None,
 ) -> list[dict[str, str]]:
     manifest_profiles = []
     for _, profile, artifact in profiles:
@@ -102,20 +103,21 @@ def _verify_profiles(
         if revision != expected_revision:
             raise _error("UNPINNED", "The profile revision differs from its approved pin.")
         for item in files:
-            _verify_file(root, item.path, item.sha256 or "", size=item.size)
+            _verify_file(root, item.path, item.sha256 or "", size=item.size, check_cancelled=check_cancelled)
         manifest_profiles.append({"profile_id": profile.profile_id, "asset_sha256": asset_sha256, "revision": revision})
     return manifest_profiles
 
 
 def _verify_dataset(
     spec: RunSpec, pins: Mapping[str, str], profiles: Sequence[_Profile], data_root: Path,
+    *, check_cancelled: Callable[[], None] | None,
 ) -> None:
     expected = _require_pin(pins, "dataset_sha256")
     if "dataset_path" in pins:
         _verify_license(pins, "dataset_license")
         if _require_pin(pins, "dataset_revision") != spec.dataset.repo.commit:
             raise _error("UNPINNED", "The dataset revision differs from its approved pin.")
-        _verify_file(data_root, _require_pin(pins, "dataset_path"), expected)
+        _verify_file(data_root, _require_pin(pins, "dataset_path"), expected, check_cancelled=check_cancelled)
     elif not (
         spec.dataset.repo.repo_id == "cognia/synthetic-cks"
         and all(profile.engine == "none" for _, profile, _ in profiles)
@@ -143,8 +145,12 @@ def run_smoke(
     profiles: Sequence[tuple[Engine, ModelProfile, InstalledArtifact]], *,
     evaluate: Callable[[Engine, LoadedModel, str, CancelToken], tuple[CaseResult, bytes | None]],
     idempotency_key: str, resources: ResourceRequest, data_root: Path = LAB_DATA_ROOT,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[JobReceipt, dict[str, object]]:
-    """Verify local pins, execute one arm, and validate its committed case ledger."""
+    """Verify local pins, execute one arm, and validate its committed case ledger.
+
+    The caller may raise from check_cancelled during verification or before submission.
+    """
     if spec.network_policy != "offline" or resources.network:
         raise _error("OFFLINE", "Smoke comparisons require offline execution.")
     pins = dict(pins)
@@ -161,8 +167,8 @@ def run_smoke(
     limits = _limits(spec, pins)
     device = _require_pin(pins, "device")
     data_root = data_root.resolve()
-    _verify_dataset(spec, pins, profiles, data_root)
-    assets = _verify_profiles(profiles, pins, data_root)
+    _verify_dataset(spec, pins, profiles, data_root, check_cancelled=check_cancelled)
+    assets = _verify_profiles(profiles, pins, data_root, check_cancelled=check_cancelled)
     manifest: dict[str, object] = {
         "manifest_version": 1, "spec_digest": spec_digest, "pins_digest": pins_digest,
         "dataset": {"id": spec.dataset.repo.repo_id, "config": spec.dataset.config or "",
@@ -178,6 +184,8 @@ def run_smoke(
 
     request = {"spec_digest": spec_digest, "pins_digest": pins_digest, "case_ids": list(case_ids),
                "manifest_digest": manifest_digest(manifest)}
+    if check_cancelled is not None:
+        check_cancelled()
     receipt = jobs.submit(JobKind.EXPERIMENT, idempotency_key, request, resources)
     if receipt.state in (JobState.PLANNED, JobState.QUEUED):
         receipt = runner.run(receipt.job_id, spec, pins, profiles, evaluate=evaluate_on_device)

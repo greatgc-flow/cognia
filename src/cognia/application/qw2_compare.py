@@ -446,6 +446,7 @@ class OfflineComparison:
             self.jobs, _LinkedRunner(self, parent, index), arm.spec, arm.pins,
             [(engine, arm.profile, arm.artifact)], evaluate=_evaluate(arm, pool),
             idempotency_key=f"qw2:{parent}:{arm.profile.profile_id}", resources=resources, data_root=self.store.root,
+            check_cancelled=lambda: self._check_preparing(parent),
         )
         if manifest != arm.manifest:
             raise _error("INTEGRITY_FAILED", "The child manifest differs from the frozen companion.")
