@@ -192,8 +192,9 @@ class Facade:
         cursor = None
         if continuing:
             cursor = self._resume(payload["cursor"], current, digest, now)
+        stale_epoch_code = "CURSOR_EXPIRED" if continuing else "DENIED"
         if identity.policy_epoch != epoch:
-            raise _Rejection("CURSOR_EXPIRED" if continuing else "DENIED")
+            raise _Rejection(stale_epoch_code)
 
         if snapshot is not None:
             manifest = self._resolve_pin(identity.namespace, snapshot)
@@ -231,6 +232,9 @@ class Facade:
                 page["next_cursor"] = self._issue(
                     _Cursor(current.actor_ref, digest, snapshot, epoch, expires_at, position), final_now,
                 )
+            # Pin resolution and cursor issuance can outlast the authorization above.
+            if self._current_epoch(current.namespace) != epoch:
+                raise _Rejection(stale_epoch_code)
         return safe
 
     def _authorize_result(

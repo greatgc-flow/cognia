@@ -690,11 +690,56 @@ def test_qw2_lab_compare_cancel_scope(qw2_lab, monkeypatch, scope):
 
 @pytest.mark.parametrize("failure", [OSError, LabError])
 def test_qw2_link_write_failure(qw2_lab, capsys, monkeypatch, failure):
+    submitted, result = _check_failed_link(qw2_lab, capsys, monkeypatch, failure)
+    retry = completed_comparison(qw2_lab, capsys)
+    assert retry["job_id"] != result["job_id"]
+    assert retry["coverage"] == {"completed": 80, "total": 80, "unavailable": 0, "completed_arms": 4}
+    ids = [receipt.job_id for *_, receipt, _ in qw2_lab.q4_calls[-4:]]
+    assert len(set(ids)) == 4 and submitted.job_id not in ids
+    assert [(slot["arm_id"], slot["job_id"]) for slot in retry["arms"]] == list(zip(ARMS, ids, strict=True))
+    assert qw2_lab.peak == 1 and not qw2_lab.active
+
+
+@pytest.mark.parametrize("failure", [LabError, OSError])
+@pytest.mark.parametrize("scenario", ["transient", "terminal", "persistent"])
+def test_qw2_link_cancel_recovery(qw2_lab, capsys, monkeypatch, failure, scenario):
+    _check_failed_link(qw2_lab, capsys, monkeypatch, OSError, failure, scenario)
+
+
+def _check_failed_link(qw2_lab, capsys, monkeypatch, failure, cancel_failure=None, scenario=None):
     write = OfflineComparison._write
     evaluate = qw2_compare._evaluate
     failed_links = []
     evaluations = Counter()
     detail = "private-ledger-detail"
+    cancel_detail = "private-cancellation-detail"
+    request_cancel = SQLiteJobStore.request_cancel
+    get = SQLiteJobStore.get
+    attempts = []
+    reads = []
+    winners = []
+
+    def observe_get(self, job_id, *args, **kwargs):
+        receipt = get(self, job_id, *args, **kwargs)
+        if attempts and job_id == failed_links[0].job_id:
+            reads.append(receipt.state)
+        return receipt
+
+    def interrupt_cancel(self, job_id):
+        if not failed_links or job_id != failed_links[0].job_id:
+            return request_cancel(self, job_id)
+        attempts.append(tuple(reads))
+        if len(attempts) > 10:
+            pytest.fail("Unlinked cancellation did not stop under persistent storage failure.")
+        if len(attempts) > 1 and scenario != "persistent":
+            return request_cancel(self, job_id)
+        if scenario == "terminal":
+            with qw2_lab.jobs() as competing:
+                winners.append(request_cancel(competing, job_id))
+            reads.clear()
+        if cancel_failure is OSError:
+            raise OSError(cancel_detail)
+        raise LabError(ErrorInfo(code="INTERNAL", stage="cancel", message=cancel_detail, retryable=False))
 
     def fail_first_link(self, job_id, ledger):
         child_id = ledger["arms"][0]["job_id"]
@@ -716,33 +761,48 @@ def test_qw2_link_write_failure(qw2_lab, capsys, monkeypatch, failure):
 
     monkeypatch.setattr(OfflineComparison, "_write", fail_first_link)
     monkeypatch.setattr(qw2_compare, "_evaluate", count_evaluations)
+    if cancel_failure:
+        monkeypatch.setattr(SQLiteJobStore, "get", observe_get)
+        monkeypatch.setattr(SQLiteJobStore, "request_cancel", interrupt_cancel)
     code, result, stderr = qw2_lab.compare(capsys)
     [submitted] = failed_links
     assert submitted.state in (JobState.PLANNED, JobState.QUEUED)
+    assert all(root != qw2_lab.root for root, _ in qw2_compare._ACTIVE_CHILDREN)
+    if scenario == "terminal":
+        assert len(attempts) == 1 and JobState.CANCELLED in reads
     with qw2_lab.jobs() as jobs:
         child = jobs.get(submitted.job_id)
-        assert child.state == JobState.CANCELLED and child.result_ref is None
-        assert len(jobs.list()) == 5 and all(job.state.terminal for job in jobs.list())
+        assert child.result_ref is None
+        if scenario == "persistent":
+            assert child.state == submitted.state and len(attempts) >= 2
+        else:
+            assert child.state == JobState.CANCELLED
+        if scenario == "terminal":
+            assert winners == [child]
+        if scenario == "transient":
+            assert len(attempts) == 2 and submitted.state in attempts[1]
+        assert len(jobs.list()) == 5
+        assert all(job.state.terminal for job in jobs.list() if job.job_id != child.job_id)
         reopened = open_lab_compare(qw2_lab.root, jobs=jobs)._offline
         status = reopened.status(result["job_id"])
         rows = reopened.history(result["job_id"])["cases"]
+        with pytest.raises(LabError) as rejected:
+            reopened.download_manifest(result["job_id"])
+        assert rejected.value.info.code == "CONFLICT"
     assert evaluations == Counter({arm: 20 for arm in ARMS[1:]})
     assert code != 0 and status["partial"] and "manifest_digest" not in status
     assert status["coverage"] == {"completed": 60, "total": 80, "unavailable": 20, "completed_arms": 3}
     [failed] = [slot for slot in status["arms"] if slot["error"]]
     assert failed["arm_id"] == "lexical" and failed["job_id"] is None
     assert failed["error"]["code"] == "INTERNAL"
-    assert detail not in json.dumps([result, status, rows, stderr])
+    assert failed["state"] is None and "manifest_digest" not in result
+    public = json.dumps([result, status, rows, stderr])
+    assert detail not in public and cancel_detail not in public
+    assert failed["error"]["message"] == "The comparison child could not be linked."
     missing = [row for row in rows if row["profile_id"] == "lexical"]
     assert len(missing) == 20 and all(row["status"] == "NOT_RUN" and not row["output_ref"] for row in missing)
 
-    retry = completed_comparison(qw2_lab, capsys)
-    assert retry["job_id"] != result["job_id"]
-    assert retry["coverage"] == {"completed": 80, "total": 80, "unavailable": 0, "completed_arms": 4}
-    ids = [receipt.job_id for *_, receipt, _ in qw2_lab.q4_calls[-4:]]
-    assert len(set(ids)) == 4 and submitted.job_id not in ids
-    assert [(slot["arm_id"], slot["job_id"]) for slot in retry["arms"]] == list(zip(ARMS, ids, strict=True))
-    assert qw2_lab.peak == 1 and not qw2_lab.active
+    return submitted, result
 
 
 def test_qw2_web_manifest_runner(qw2_lab, capsys, monkeypatch):
@@ -799,8 +859,14 @@ def test_qw2_web_manifest_runner(qw2_lab, capsys, monkeypatch):
 
     with qw2_lab.jobs() as jobs:
         runner = open_lab_compare(qw2_lab.root, jobs=jobs)._offline
+        qw2_lab.block_e5 = False
+        second_replay = runner.replay_manifest(raw)
+        join_worker()
+        parents = (first["job_id"], parent, second_replay["job_id"])
+        assert len(set(parents)) == 3
         sample, _ = source_sample()
-        for job_id in (first["job_id"], parent):
+        assert len(sample.row_ids) == 20
+        for job_id in parents:
             status = runner.status(job_id)
             assert status["state"] == "SUCCEEDED" and status["coverage"]["completed"] == 80
             assert [slot["state"] for slot in status["arms"]] == ["SUCCEEDED"] * 4
