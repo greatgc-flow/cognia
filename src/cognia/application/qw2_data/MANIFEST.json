@@ -1,0 +1,7 @@
+{
+  "source_path": "tests/fixtures/synthetic_cks/examples.jsonl",
+  "source_sha256": "b2e88559584482c78c8a8c7cef76b25d8d4f54f5ec54b2ede139096097c7383c",
+  "count": 20,
+  "license": "original, authored for this project",
+  "revision": "2856f0919d7c72dee6768c7da214525921ab59ce"
+}

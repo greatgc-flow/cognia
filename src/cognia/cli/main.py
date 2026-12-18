@@ -90,13 +90,31 @@ def _cmd_jobs(svc: LabService, args) -> int:
 
 
 def _cmd_web(svc: LabService, args) -> int:
-    serve(svc, port=args.port, open_browser=not args.no_browser)
+    if args.fake:
+        serve(svc, port=args.port, open_browser=not args.no_browser)
+    else:
+        host = getattr(svc, "host", None)
+        lab = open_lab_compare(Path(args.data_root), jobs=getattr(svc, "store", None),
+                               probe=host.probe if host is not None else None)
+        serve(svc, port=args.port, open_browser=not args.no_browser, compare=lab.web_comparison())
     return 0
 
 
 def _cmd_compare(lab: LabCompare, args) -> int:
+    if args.lab_command == "compare" and args.task is None and not args.fake:
+        result = lab.offline_smoke(offline=args.offline, manifest=args.manifest, export_manifest=args.export_manifest)
+        if args.json:
+            print(json.dumps(redact_json(result), ensure_ascii=False, indent=2))
+        else:
+            coverage = result["coverage"]
+            _print(f"{result['job_id']}  {result['state']}  {coverage['completed_arms']}/4 arms  "
+                   f"{coverage['completed']}/{coverage['total']} cases")
+            for arm in result["arms"]:
+                if arm["error"]:
+                    _print(f"{arm['arm_id']}  {arm['error']['code']}  {arm['error']['message']}")
+        return int(result["partial"] or result["state"] != JobState.SUCCEEDED)
     receipt = lab.smoke(
-        task=args.task, offline=args.offline, fake=args.fake,
+        task=args.task or "retrieval", offline=args.offline, fake=args.fake,
         manifest=args.manifest, export_manifest=args.export_manifest,
     )
     if args.json:
@@ -167,7 +185,7 @@ def make_parser() -> argparse.ArgumentParser:
         comparison = commands.add_parser(name)
         comparison.set_defaults(fn=_cmd_compare, task=task)
         if name == "compare":
-            comparison.add_argument("--task", choices=("retrieval", "extraction"), default=task)
+            comparison.add_argument("--task", choices=("retrieval", "extraction"), default=None)
         comparison.add_argument("--suite", choices=("smoke",), default="smoke")
         comparison.add_argument("--offline", action="store_true")
         comparison.add_argument("--fake", action="store_true", help="use deterministic synthetic inputs")

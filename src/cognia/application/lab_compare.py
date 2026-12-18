@@ -11,6 +11,7 @@ from typing import Literal, TypedDict
 from uuid import uuid4
 
 from cognia.application import reports
+from cognia.application.qw2_compare import OfflineComparison
 from cognia.contracts.lab import (
     ArtifactRegistry, CancelToken, CaseResult, Engine, ErrorInfo, InstalledArtifact,
     JobKind, JobReceipt, JobState, JobStore, LabError, LoadedModel, ModelProfile, PinnedRepo,
@@ -57,13 +58,14 @@ def _freeze(
 
 class LabCompare:
     def __init__(
-        self, *, jobs: JobStore, registry: ArtifactRegistry, runner: ExperimentRunner, data_root: Path,
+        self, *, jobs: JobStore, registry: ArtifactRegistry, runner: ExperimentRunner, data_root: Path, probe=None,
     ) -> None:
         self._jobs = jobs
         self._registry = registry
         self._runner = runner
         self._store = BlobStore(data_root)
         self._submission_lock = Lock()
+        self._offline = OfflineComparison(jobs, registry, runner, self._store, probe=probe)
 
     def compare(
         self, spec: RunSpec, pins: Mapping[str, str], profiles: Sequence[_Profile], *,
@@ -100,9 +102,13 @@ class LabCompare:
             return self._runner.run(receipt.job_id, spec, bound_pins, profiles, evaluate=evaluate)
 
     def cancel(self, job_id: str) -> JobReceipt:
+        if self._offline.owns_job(job_id):
+            return JobReceipt.model_validate(self._offline.cancel(job_id))
         return self._runner.cancel(job_id)
 
     def report(self, job_id: str, format: Literal["jsonl", "csv", "html"]) -> str:
+        if "qw2" in self._jobs.request(job_id):
+            return self._offline.export(job_id, format)
         try:
             cases = self._runner.read_evidence(job_id)
         except LabError as exc:
@@ -161,6 +167,21 @@ class LabCompare:
             _write_manifest(target, frozen)
         return receipt
 
+    def offline_smoke(self, *, offline: bool, manifest: Path | None, export_manifest: Path | None) -> dict:
+        if not offline:
+            raise _error("OFFLINE", "compare", "The smoke suite requires --offline.")
+        source = self._manifest_path(manifest)
+        target = self._manifest_path(export_manifest)
+        if target is not None:
+            if target.exists():
+                raise _error("CONFLICT", "manifest", "The manifest export already exists.")
+            if not target.parent.is_dir():
+                raise _error("BAD_REQUEST", "manifest", "The manifest export parent must be an existing directory.")
+        return self._offline.run_cli(source, target)
+
+    def web_comparison(self):
+        return self._offline.web()
+
     def _manifest_path(self, path: Path | None) -> Path | None:
         if path is None:
             return None
@@ -171,13 +192,14 @@ class LabCompare:
             raise _error("BAD_REQUEST", "manifest", "Manifest paths must be inside the registered data root.") from None
 
 
-def open_lab_compare(data_root: Path) -> LabCompare:
+def open_lab_compare(data_root: Path, *, jobs: JobStore | None = None, probe=None) -> LabCompare:
     store = BlobStore(data_root)
     for name in ("jobs.sqlite3", "jobs.sqlite3-wal", "jobs.sqlite3-shm", "jobs.sqlite3-journal"):
         store.child(store.root, name)
-    jobs = SQLiteJobStore(store.root / "jobs.sqlite3")
+    if jobs is None:
+        jobs = SQLiteJobStore(store.root / "jobs.sqlite3")
     runner = ExperimentRunner(jobs, store.child(store.root, "evidence"))
-    return LabCompare(jobs=jobs, registry=SQLiteArtifactRegistry(store), runner=runner, data_root=store.root)
+    return LabCompare(jobs=jobs, registry=SQLiteArtifactRegistry(store), runner=runner, data_root=store.root, probe=probe)
 
 
 def _smoke_manifest(

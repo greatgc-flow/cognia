@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from cognia.application.compare_live import CompareLive
 from cognia.application.models import PlanSelection
+from cognia.application.qw2_compare import OfflineComparison
 from cognia.contracts.lab import (
     ChatMessage, GenerateEvent, GpuInfo, HostCapabilities, JobState, LabError, LoadedModel, PinnedRepo, PlannedFile,
     StaleFenceError,
@@ -245,7 +247,12 @@ def test_qw1_serve_entry_point_uses_real_factory(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "build_service", build)
     monkeypatch.setattr(main, "serve", lambda svc, **kwargs: calls.append((svc, kwargs)))
     assert main.main(["--data-root", str(tmp_path), "serve", "--no-browser"]) == 0
-    assert calls == [(service, {"port": 8765, "open_browser": False})]
+    [(served_service, options)] = calls
+    assert served_service is service
+    compare = options.pop("compare")
+    assert options == {"port": 8765, "open_browser": False}
+    assert isinstance(compare, CompareLive)
+    assert isinstance(compare.runner, OfflineComparison)
     assert main.main(["--data-root", str(tmp_path), "serve", "--no-browser", "--install-runtime",
                       "--runtime-archives", str(tmp_path)]) == 0
     assert builds == [(tmp_path, {}), (tmp_path, {"install_llama": True, "runtime_archives": tmp_path})]
