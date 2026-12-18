@@ -102,6 +102,12 @@ def _read_replay(path):
         raise _error("NOT_FOUND", "The comparison manifest was not found.") from None
     except OSError:
         raise _error("BAD_REQUEST", "The comparison manifest could not be read.") from None
+    return _validate_replay(raw)
+
+
+def _validate_replay(raw: bytes) -> bytes:
+    if not isinstance(raw, bytes):
+        raise _error("BAD_REQUEST", "Replay requires comparison manifest bytes.")
     if len(raw) > _MAX_REPLAY_BYTES:
         raise _error("BAD_REQUEST", "The comparison manifest exceeds the size limit.")
     try:
@@ -196,13 +202,28 @@ class _LinkedRunner(ExperimentRunner):
         self.parent = parent
         self.index = index
 
+    def _cancel_unlinked(self, job_id):
+        jobs = self.comparison.jobs
+        if jobs.get(job_id).state.terminal:
+            return
+        try:
+            self.cancel(job_id)
+        except LabError:
+            # A concurrent terminal transition can win the cancellation race.
+            if not jobs.get(job_id).state.terminal:
+                raise
+
     def run(self, job_id, spec, pins, profiles, *, evaluate):
         comparison = self.comparison
         key = (comparison.store.root, job_id)
         with _GATE:
-            ledger = comparison._read(self.parent)
-            ledger["arms"][self.index]["job_id"] = job_id
-            comparison._write(self.parent, ledger)
+            try:
+                ledger = comparison._read(self.parent)
+                ledger["arms"][self.index]["job_id"] = job_id
+                comparison._write(self.parent, ledger)
+            except (OSError, LabError):
+                self._cancel_unlinked(job_id)
+                raise _error("INTERNAL", "The comparison child could not be linked.") from None
             if comparison._cancelled(self.parent):
                 return self.cancel(job_id)
             _ACTIVE_CHILDREN[key] = self
@@ -521,9 +542,12 @@ class OfflineComparison:
                 self.jobs.transition(parent, job.fence, state, error=info, result_ref=result_ref)
 
     def _background(self, parent):
+        self._run_background(parent, None)
+
+    def _run_background(self, parent, supplied):
         try:
             with self.store.job_lock("qw2-comparison"):
-                identity, arms, pool = self._prepare(None, parent)
+                identity, arms, pool = self._prepare(supplied, parent)
                 with _GATE:
                     if self._cancelled(parent):
                         return
@@ -548,9 +572,27 @@ class OfflineComparison:
             or request.comparison_axis is not None
         ):
             raise _error("BAD_REQUEST", "The request differs from the frozen comparison sample or settings.")
+        return self._dispatch(sample)
+
+    def replay_manifest(self, raw: bytes) -> dict:
+        supplied = _validate_replay(raw)
+        _, _, sample, _ = _dataset()
+        return self._dispatch(sample, supplied)
+
+    def download_manifest(self, job_id: str) -> bytes:
+        result = self.status(job_id)
+        if result["state"] != JobState.SUCCEEDED.value or result["partial"]:
+            raise _error("CONFLICT", "A complete successful comparison is required.")
+        return _validate_replay(_bytes(self._read(job_id)["identity"]))
+
+    def _dispatch(self, sample, supplied=None):
         parent = self._submit(sample.model_dump(mode="json"))
         try:
-            Thread(target=self._background, args=(parent.job_id,), daemon=True).start()
+            if supplied is None:
+                worker = Thread(target=self._background, args=(parent.job_id,), daemon=True)
+            else:
+                worker = Thread(target=self._run_background, args=(parent.job_id, supplied), daemon=True)
+            worker.start()
         except (RuntimeError, OSError, MemoryError):
             self._finish_failure(parent.job_id, _error("INTERNAL", "Comparison worker dispatch failed."))
             parent = self.jobs.get(parent.job_id)
@@ -613,6 +655,7 @@ class OfflineComparison:
         rows = []
         for slot in slots:
             child = self.jobs.get(slot["job_id"]) if slot["job_id"] else None
+            slot["state"] = child.state.value if child else None
             if child and child.state == JobState.SUCCEEDED:
                 arm_rows = [row.model_dump(mode="json") for row in self.runner.read_evidence(child.job_id)]
                 first_error = next((row["reason"] for row in arm_rows if row["status"] in ("ERROR", "FAIL")), None)
