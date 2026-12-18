@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 from json import dumps, loads
 import socket
 import subprocess
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -254,7 +255,8 @@ def test_d9_protocol_pin_rejects_legacy_initialization(run_guarded):
     run_guarded(check)
 
 
-def test_d9_protocol_pin_rejects_mismatched_tool_request(run_guarded):
+def test_d9_protocol_pin_sdk_rejects_mismatched_tool_request(run_guarded):
+    """The SDK rejects a mismatched version in the tool request envelope."""
     async def check():
         facade = FakeFacade()
         request = _request("read")
@@ -285,7 +287,6 @@ def test_d9_protocol_pin_rejects_mismatched_tool_request(run_guarded):
                         assert isinstance(discovery, types.JSONRPCResponse)
                         result = types.DiscoverResult.model_validate(discovery.result)
                         assert result.supported_versions == [PROTOCOL_VERSION]
-                        # The SDK server classifies this envelope before Cognia middleware runs.
                         response = await exchange(
                             2, "tools/call", "2099-01-01", name="kb_read", arguments=request
                         )
@@ -295,6 +296,34 @@ def test_d9_protocol_pin_rejects_mismatched_tool_request(run_guarded):
                         assert facade.calls == []
                 finally:
                     tasks.cancel_scope.cancel()
+
+    run_guarded(check)
+
+
+def test_d9_protocol_pin_cognia_guard_rejects_mismatch(run_guarded):
+    async def check():
+        facade = FakeFacade()
+        request = _request("read")
+        forwarded = []
+        result = types.CallToolResult(content=[])
+
+        async def call_next(ctx):
+            forwarded.append(ctx)
+            facade.execute("read", request, identity=IDENTITY, client="mcp")
+            return result
+
+        unsupported = SimpleNamespace(protocol_version="2099-01-01")
+        with pytest.raises(MCPError) as caught:
+            await stdio._require_protocol(unsupported, call_next)
+        assert caught.value.code == types.UNSUPPORTED_PROTOCOL_VERSION == -32022
+        assert caught.value.data["supported"] == [PROTOCOL_VERSION]
+        assert forwarded == []
+        assert facade.calls == []
+
+        supported = SimpleNamespace(protocol_version=PROTOCOL_VERSION)
+        assert await stdio._require_protocol(supported, call_next) is result
+        assert len(forwarded) == 1 and forwarded[0] is supported
+        assert facade.calls == [("read", request, IDENTITY, "mcp")]
 
     run_guarded(check)
 
