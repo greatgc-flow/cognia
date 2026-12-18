@@ -2,15 +2,21 @@
 
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
-from json import loads
+from json import dumps, loads
 import socket
 import subprocess
+from types import SimpleNamespace
 
 import anyio
 import pytest
+from jsonschema import Draft202012Validator
+from mcp import types
 from mcp.client.session import ClientSession
 from mcp.shared.exceptions import MCPError
 from mcp.shared.memory import create_client_server_memory_streams
+from mcp.shared.message import SessionMessage
+from referencing import Registry
+from referencing.jsonschema import DRAFT202012
 
 from cognia.application.sdk import Client
 from cognia.contracts import cks
@@ -96,7 +102,7 @@ def run_guarded(monkeypatch):
 
 
 @asynccontextmanager
-async def _session(facade, identity=IDENTITY):
+async def _connected(facade, identity=IDENTITY):
     serve = stdio.serve
     async with create_client_server_memory_streams() as (client_streams, server_streams):
         async with anyio.create_task_group() as tasks:
@@ -104,11 +110,17 @@ async def _session(facade, identity=IDENTITY):
             try:
                 with anyio.fail_after(5):
                     async with ClientSession(*client_streams) as session:
-                        await session.discover()
-                        assert session.protocol_version == PROTOCOL_VERSION
                         yield session
             finally:
                 tasks.cancel_scope.cancel()
+
+
+@asynccontextmanager
+async def _session(facade, identity=IDENTITY):
+    async with _connected(facade, identity) as session:
+        await session.discover()
+        assert session.protocol_version == PROTOCOL_VERSION
+        yield session
 
 
 async def _tool_names(session):
@@ -211,5 +223,184 @@ def test_mfx34_network(run_guarded):
             await _rejected(session, "fetch", {"url": "https://example.invalid/"})
             await _rejected(session, "send_file", {"destination": "https://example.invalid/"})
             assert facade.calls == []
+
+    run_guarded(check)
+
+
+def test_d9_protocol_pin(run_guarded):
+    async def check():
+        facade = FakeFacade()
+        async with _connected(facade) as session:
+            discovery = await session.discover()
+            assert discovery.supported_versions == [PROTOCOL_VERSION]
+            assert session.protocol_version == PROTOCOL_VERSION
+            assert await _tool_names(session) == TOOL_CASES.keys()
+            assert facade.calls == []
+
+    run_guarded(check)
+
+
+def test_d9_protocol_pin_rejects_legacy_initialization(run_guarded):
+    async def check():
+        facade = FakeFacade()
+        # The SDK's legacy initialize proposes a version outside the Cognia pin.
+        async with _connected(facade) as session:
+            with pytest.raises(MCPError) as caught:
+                await session.initialize()
+            assert caught.value.code == types.UNSUPPORTED_PROTOCOL_VERSION == -32022
+            assert session.protocol_version is None
+            assert caught.value.data == {"supported": [PROTOCOL_VERSION]}
+            assert facade.calls == []
+
+    run_guarded(check)
+
+
+def test_d9_protocol_pin_sdk_rejects_mismatched_tool_request(run_guarded):
+    """The SDK rejects a mismatched version in the tool request envelope."""
+    async def check():
+        facade = FakeFacade()
+        request = _request("read")
+        cks.validate("read.request", request)
+        async with create_client_server_memory_streams() as (client_streams, server_streams):
+            read, write = client_streams
+
+            async def exchange(request_id, method, version, **params):
+                params["_meta"] = {
+                    "io.modelcontextprotocol/protocolVersion": version,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+                wire = dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+                message = types.jsonrpc_message_adapter.validate_json(wire, by_name=False)
+                await write.send(SessionMessage(message))
+                received = await read.receive()
+                assert isinstance(received, SessionMessage)
+                response = received.message
+                assert isinstance(response, (types.JSONRPCResponse, types.JSONRPCError))
+                assert response.id == request_id
+                return response
+
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(stdio.serve, facade, IDENTITY, *server_streams)
+                try:
+                    with anyio.fail_after(5):
+                        discovery = await exchange(1, "server/discover", PROTOCOL_VERSION)
+                        assert isinstance(discovery, types.JSONRPCResponse)
+                        result = types.DiscoverResult.model_validate(discovery.result)
+                        assert result.supported_versions == [PROTOCOL_VERSION]
+                        response = await exchange(
+                            2, "tools/call", "2099-01-01", name="kb_read", arguments=request
+                        )
+                        assert isinstance(response, types.JSONRPCError)
+                        assert response.error.code == types.UNSUPPORTED_PROTOCOL_VERSION == -32022
+                        assert response.error.data["supported"] == [PROTOCOL_VERSION]
+                        assert facade.calls == []
+                finally:
+                    tasks.cancel_scope.cancel()
+
+    run_guarded(check)
+
+
+def test_d9_protocol_pin_cognia_guard_rejects_mismatch(run_guarded):
+    async def check():
+        facade = FakeFacade()
+        request = _request("read")
+        forwarded = []
+        result = types.CallToolResult(content=[])
+
+        async def call_next(ctx):
+            forwarded.append(ctx)
+            facade.execute("read", request, identity=IDENTITY, client="mcp")
+            return result
+
+        unsupported = SimpleNamespace(protocol_version="2099-01-01")
+        with pytest.raises(MCPError) as caught:
+            await stdio._require_protocol(unsupported, call_next)
+        assert caught.value.code == types.UNSUPPORTED_PROTOCOL_VERSION == -32022
+        assert caught.value.data["supported"] == [PROTOCOL_VERSION]
+        assert forwarded == []
+        assert facade.calls == []
+
+        supported = SimpleNamespace(protocol_version=PROTOCOL_VERSION)
+        assert await stdio._require_protocol(supported, call_next) is result
+        assert len(forwarded) == 1 and forwarded[0] is supported
+        assert facade.calls == [("read", request, IDENTITY, "mcp")]
+
+    run_guarded(check)
+
+
+def _check_refs(node, resolver):
+    if isinstance(node, dict):
+        if "$id" in node:
+            resolver = resolver.in_subresource(DRAFT202012.create_resource(node))
+        if "$ref" in node:
+            resolver.lookup(node["$ref"])
+        for child in node.values():
+            _check_refs(child, resolver)
+    elif isinstance(node, list):
+        for child in node:
+            _check_refs(child, resolver)
+
+
+def _advertised_validator(schema):
+    # Each client receives a standalone schema, without the CKS registry.
+    resource = DRAFT202012.create_resource(schema)
+    registry = Registry().with_resource(schema["$id"], resource).crawl()
+    _check_refs(schema, registry.resolver())
+    return Draft202012Validator(schema, registry=registry)
+
+
+def test_mfx34_ingest(run_guarded):
+    async def check():
+        facade = FakeFacade()
+        async with _session(facade) as session:
+            listing = await session.list_tools()
+            assert listing.next_cursor is None
+            assert len(listing.tools) == 9
+            validators = {tool.name: _advertised_validator(tool.input_schema) for tool in listing.tools}
+            assert validators.keys() == TOOL_CASES.keys()
+            for name, (operation, _) in TOOL_CASES.items():
+                request = _request(operation)
+                if name == "kb_propose":
+                    request = _proposal(request, operation)
+                validators[name].validate(request)
+            validators["kb_propose"].validate(_proposal(_request("correct"), "correct"))
+
+            inline = _request("capture")
+            path = inline | {"payload": {"root_id": "fixture", "relative_path": "a.md"}}
+            url = inline | {"payload": {"url": "https://example.invalid/"}}
+            cks.validate("capture.request", path)
+            for forbidden in (url, path):
+                assert not validators["kb_ingest"].is_valid(forbidden)
+                with pytest.raises(MCPError) as caught:
+                    await session.call_tool("kb_ingest", forbidden)
+                assert caught.value.code == types.INVALID_PARAMS
+                assert facade.calls == []
+
+            result = await session.call_tool("kb_ingest", inline)
+            assert result.structured_content["status"] == "ACCEPTED"
+            assert facade.calls == [("capture", inline, IDENTITY, "mcp")]
+
+    run_guarded(check)
+
+
+def test_d9_facade_error(run_guarded):
+    marker = "private-fixture-detail"
+
+    class FailingFacade(FakeFacade):
+        def execute(self, operation, request, *, identity, client, base_revision=None):
+            self.calls.append((operation, request, identity, client))
+            raise RuntimeError(marker)
+
+    async def check():
+        facade = FailingFacade()
+        request = _request("read")
+        cks.validate("read.request", request)
+        async with _session(facade) as session:
+            with pytest.raises(MCPError) as caught:
+                await session.call_tool("kb_read", request)
+            assert facade.calls == [("read", request, IDENTITY, "mcp")]
+            assert caught.value.code == types.INTERNAL_ERROR
+            assert caught.value.message == "Cognia request failed."
+            assert marker not in repr((caught.value.message, caught.value.data))
 
     run_guarded(check)
