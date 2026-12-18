@@ -36,7 +36,7 @@ from cognia.lab.experiments.runner import ExperimentRunner
 from cognia.runtime.jobs import SQLiteJobStore
 
 
-ARMS = ("lexical", "e5-small", "bge-m3", "llm-extract")
+ARMS = ("lexical", "e5-small", "e5-large", "llm-extract")
 C1_PATH = "datasets/synthetic_cks/examples.jsonl"
 C1_SHA = "b2e88559584482c78c8a8c7cef76b25d8d4f54f5ec54b2ede139096097c7383c"
 C1_REVISION = "2856f0919d7c72dee6768c7da214525921ab59ce"
@@ -48,7 +48,7 @@ EXTRACTION_TEMPLATE = (
 )
 MODEL_PINS = {
     "e5-small": ("intfloat/multilingual-e5-small", "2", "mit", "mean", "384"),
-    "bge-m3": ("BAAI/bge-m3", "3", "mit", "cls", "1024"),
+    "e5-large": ("intfloat/multilingual-e5-large", "3", "mit", "mean", "1024"),
     "llm-extract": ("unsloth/Qwen3-1.7B-GGUF", "4", "apache-2.0", "none", "none"),
 }
 
@@ -123,7 +123,7 @@ def _register(store, arm, *, changed=False, weight_repetitions=1):
         "task": "chat" if gguf else "embedding", "entry_file": entry,
         "quantization": "Q4_K_M" if gguf else "",
         "tokenizer": digest if gguf else _inventory(records[:1]),
-        "pooling": pooling, "prefix": '{"passage":"passage: ","query":"query: "}' if arm == "e5-small" else "",
+        "pooling": pooling, "prefix": '{"passage":"passage: ","query":"query: "}' if not gguf else "",
         "normalize": "none" if gguf else "true", "dimensions": dimensions,
         "device": "cuda:0+cpu" if gguf else "cpu",
         "runtime": "llama.cpp/b13171" if gguf else "transformers",
@@ -363,7 +363,7 @@ def test_qw2_integrated_factory(tmp_path, monkeypatch, capsys):
 
     def embedding(root, *, cpu_embedding):
         assert root == lab.root
-        arm = {("mean", 384): "e5-small", ("cls", 1024): "bge-m3"}[cpu_embedding]
+        arm = {("mean", 384): "e5-small", ("mean", 1024): "e5-large"}[cpu_embedding]
         resolutions.append(arm)
         return _Engine(lab, arm, lab.pins[arm], "cpu")
 
@@ -493,17 +493,13 @@ def test_qw2_embedding_inputs(qw2_lab, capsys):
     queries_by_arm = {}
     with qw2_lab.jobs() as jobs:
         runner = ExperimentRunner(jobs, qw2_lab.root / "evidence")
-        for arm, dimensions in (("e5-small", 384), ("bge-m3", 1024)):
+        for arm, dimensions in (("e5-small", 384), ("e5-large", 1024)):
             inputs = qw2_lab.embeddings[arm]
             assert len(inputs) == 40
             passages, queries = inputs[:20], inputs[20:]
-            if arm == "e5-small":
-                assert Counter(passages) == Counter("passage: " + text for text in pool.values())
-                assert all(text.startswith("query: ") and not text[7:].startswith("query: ") for text in queries)
-                queries = [text.removeprefix("query: ") for text in queries]
-            else:
-                assert Counter(passages) == Counter(pool.values())
-                assert not any(text.startswith(("query: ", "passage: ")) for text in inputs)
+            assert Counter(passages) == Counter("passage: " + text for text in pool.values())
+            assert all(text.startswith("query: ") and not text[7:].startswith("query: ") for text in queries)
+            queries = [text.removeprefix("query: ") for text in queries]
             queries_by_arm[arm] = queries
             _, pins, profiles, _, receipt, _ = qw2_lab.q4_calls[ARMS.index(arm)]
             assert int(profiles[0][0].pins["dimensions"]) == dimensions
@@ -515,7 +511,7 @@ def test_qw2_embedding_inputs(qw2_lab, capsys):
                 query_index = _embedding_index(query, dimensions)
                 expected = sorted(pool, key=lambda doc: (_embedding_index(pool[doc], dimensions) != query_index, doc))
                 assert output["cosine"] == expected
-    assert queries_by_arm["e5-small"] == queries_by_arm["bge-m3"]
+    assert queries_by_arm["e5-small"] == queries_by_arm["e5-large"]
 
 
 def test_qw2_extract_pins(qw2_lab, capsys):

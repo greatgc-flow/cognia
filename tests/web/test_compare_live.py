@@ -24,7 +24,7 @@ from cognia.web.app import create_app
 
 _ORIGIN = "http://127.0.0.1:8765"
 _API = "/api/compare"
-_ARM_IDS = ("lexical", "e5-small", "bge-m3", "llm-extract")
+_ARM_IDS = ("lexical", "e5-small", "e5-large", "llm-extract")
 _HOSTILE = "<ScRiPt>void 0</sCrIpT>"
 _REVISION = "a" * 40
 _SECRET = "hf_abcdefghijklmnopqrstuvwxyz012345"

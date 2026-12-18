@@ -9,7 +9,7 @@ from cognia.lab.artifacts.store import BlobStore
 
 
 E5 = "intfloat/multilingual-e5-small"
-BGE = "BAAI/bge-m3"
+E5_LARGE = "intfloat/multilingual-e5-large"
 QW1 = "unsloth/Qwen3-1.7B-GGUF"
 GGUF = "Qwen3-1.7B-Q4_K_M.gguf"
 INDEX = "model.safetensors.index.json"
@@ -24,8 +24,8 @@ def hf_files(repo_id):
     files.update({
         "config.json": b'{"model_type":"xlm-roberta"}',
         POOLING: json.dumps({
-            "pooling_mode_mean_tokens": repo_id == E5,
-            "pooling_mode_cls_token": repo_id == BGE,
+            "pooling_mode_mean_tokens": True,
+            "pooling_mode_cls_token": False,
         }).encode(),
     })
     if repo_id == E5:
@@ -61,7 +61,7 @@ class Catalog:
 
     def card(self, repo):
         self.content(repo)
-        return {"license": "mit" if repo.repo_id == BGE else "apache-2.0",
+        return {"license": "mit" if repo.repo_id == E5_LARGE else "apache-2.0",
                 "pipeline_tag": "text-generation" if repo.repo_id == QW1 else "feature-extraction"}
 
 
@@ -75,7 +75,7 @@ def preview(tmp_path, repo_id, files):
     return build_plan(catalog, repo, BlobStore(tmp_path), host, indexes=indexes)
 
 
-@pytest.mark.parametrize("repo_id", [E5, BGE])
+@pytest.mark.parametrize("repo_id", [E5, E5_LARGE])
 def test_qw2_hf_variants(tmp_path, repo_id):
     expected = hf_files(repo_id)
     mixed = {**expected, "pytorch_model.bin": b"pickle", "onnx/model.onnx": b"onnx",
@@ -97,7 +97,7 @@ def test_qw2_hf_variants(tmp_path, repo_id):
     "invalid-map", "unsafe-shard", "pickle-only", "onnx-only", "incomplete-tokenizer",
 ])
 def test_qw2_hf_rejects_incomplete(tmp_path, case):
-    repo_id = BGE if case in {"missing-shard", "empty-map", "invalid-map", "unsafe-shard"} else E5
+    repo_id = E5_LARGE if case in {"missing-shard", "empty-map", "invalid-map", "unsafe-shard"} else E5
     files = hf_files(repo_id)
     if case == "missing-config":
         files.pop("config.json")
@@ -120,6 +120,44 @@ def test_qw2_hf_rejects_incomplete(tmp_path, case):
     result = preview(tmp_path, repo_id, files)
     assert result.plan is None
     assert not any(variant.compatibility.status == "SUPPORTED" for variant in result.variants)
+
+
+# Shared HF sibling paths, with ONNX external data present only for e5-large.
+_HF_E5_SIBLINGS = (
+    ".gitattributes", POOLING, "README.md", "config.json",
+    "config_sentence_transformers.json", "model.safetensors", "modules.json",
+    "onnx/model.onnx", "openvino/openvino_model.bin", "openvino/openvino_model.xml",
+    "pytorch_model.bin", "sentence_bert_config.json", "sentencepiece.bpe.model",
+    "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json",
+)
+_HF_E5_LOAD_FILES = {
+    "config.json", "model.safetensors", "sentencepiece.bpe.model", "special_tokens_map.json",
+    "tokenizer.json", "tokenizer_config.json", POOLING,
+}
+
+
+def hf_siblings(repo_id):
+    names = _HF_E5_SIBLINGS
+    if repo_id == E5_LARGE:
+        names += ("onnx/model.onnx_data",)
+    return {name: name.encode() for name in names}
+
+
+@pytest.mark.parametrize("repo_id", [E5, E5_LARGE])
+def test_qw2_hf_siblings_select_only_the_root_embedding(tmp_path, repo_id):
+    result = preview(tmp_path, repo_id, hf_siblings(repo_id))
+    assert result.plan is not None and result.plan.engine == "transformers"
+    assert result.selected is not None and result.selected.key == "safetensors:."
+    assert result.recommended == result.selected
+    assert {item.path for item in result.plan.files} == _HF_E5_LOAD_FILES
+
+
+def test_qw2_rejects_bge_m3_pickle_and_onnx_inventory(tmp_path):
+    result = preview(tmp_path, "BAAI/bge-m3", {
+        "config.json": b"{}", "tokenizer.json": b"{}", "pytorch_model.bin": b"pickle",
+        "onnx/model.onnx": b"onnx", "onnx/model.onnx_data": b"external data",
+    })
+    assert result.plan is None and result.recommended is None
 
 
 def test_qw2_gguf_regression(tmp_path):

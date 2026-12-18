@@ -17,13 +17,13 @@ from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.lab.engines.runtime_bundle import read_bundles
 from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.storage import namespace
-from tests.lab.artifacts.test_qw2_planner import BGE, E5, GGUF, INDEX, QW1, Catalog, hf_files
+from tests.lab.artifacts.test_qw2_planner import E5_LARGE, E5, GGUF, INDEX, QW1, Catalog, hf_files, hf_siblings
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
 MODELS = [
     ("e5-small", E5, "transformers", "embedding", "cpu"),
-    ("bge-m3", BGE, "transformers", "embedding", "cpu"),
+    ("e5-large", E5_LARGE, "transformers", "embedding", "cpu"),
     ("llm-extract", QW1, "llama.cpp", "chat", "cuda:0+cpu"),
 ]
 
@@ -66,7 +66,7 @@ def runtime_receipt(root):
 def wired_service(root, monkeypatch, build):
     catalog = Catalog({
         E5: {**hf_files(E5), "pytorch_model.bin": b"pickle", "model.onnx": b"onnx"},
-        BGE: hf_files(BGE),
+        E5_LARGE: hf_files(E5_LARGE),
         QW1: {GGUF: b"GGUF fixture", "README.md": b"readme"},
     })
 
@@ -227,14 +227,28 @@ def test_qw2_rejects_transformers_recommendations_for_unapproved_repo(wired_fix1
         assert exc.value.info.code == "UNSUPPORTED"
 
 
+def test_qw2_inspect_e5_large_selects_root_safetensors(wired_fix1):
+    service, _, catalog, transport, _ = wired_fix1
+    catalog.inventories[E5_LARGE] = hf_siblings(E5_LARGE)
+    info = service.inspect(E5_LARGE)
+    assert info.compatibility.status == "SUPPORTED"
+    [variant] = info.variants
+    assert variant.variant_id == "safetensors:." and variant.recommended
+    assert {file.path for file in variant.files} == {
+        "config.json", "model.safetensors", "1_Pooling/config.json", "sentencepiece.bpe.model",
+        "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json",
+    }
+    assert not transport.index_reads and not transport.transfers
+
+
 def test_qw2_rejects_slow_only_tokenizer_without_protobuf(wired_fix1, monkeypatch):
     service, _, _, transport, _ = wired_fix1
     monkeypatch.setitem(sys.modules, "google.protobuf", None)
-    info = service.inspect(BGE)
+    info = service.inspect(E5_LARGE)
     assert info.compatibility.status == "UNSUPPORTED"
     assert any("protobuf" in reason for reason in info.compatibility.reasons)
     with pytest.raises(LabError) as exc:
-        service.plan(BGE)
+        service.plan(E5_LARGE)
     assert exc.value.info.code == "UNSUPPORTED"
     assert not transport.transfers
 
@@ -261,10 +275,10 @@ def expected_pin(model, artifact, license_id):
         "engine": engine, "task": task, "entry_file": "" if hf else GGUF,
         "quantization": "" if hf else "Q4_K_M",
         "tokenizer": inventory_digest(f for f in artifact.files if f.role == "tokenizer") if hf else asset,
-        "pooling": {"e5-small": "mean", "bge-m3": "cls"}.get(profile_id, "none"),
-        "prefix": '{"passage":"passage: ","query":"query: "}' if profile_id == "e5-small" else "",
+        "pooling": {"e5-small": "mean", "e5-large": "mean"}.get(profile_id, "none"),
+        "prefix": '{"passage":"passage: ","query":"query: "}' if hf else "",
         "normalize": "true" if hf else "none",
-        "dimensions": {"e5-small": "384", "bge-m3": "1024"}.get(profile_id, "none"),
+        "dimensions": {"e5-small": "384", "e5-large": "1024"}.get(profile_id, "none"),
         "device": device, "runtime": "transformers" if hf else "llama.cpp/b13171",
     }
 
@@ -283,7 +297,7 @@ def test_qw2_web_plan_install(wired, model):
     inspected_paths = {item.path for item in variant.files}
     # D1's existing GGUF inspection may show repository documentation.
     assert (inspected_paths if task == "embedding" else inspected_paths - {"README.md"}) == expected_paths
-    if repo_id == BGE:
+    if repo_id == E5_LARGE:
         assert transport.index_reads and set(transport.index_reads) == {(plan.repo, INDEX)}
     if repo_id == E5:
         with pytest.raises(LabError):
