@@ -39,6 +39,7 @@ class _Policy:
 
     def __init__(self) -> None:
         self.epoch = 1
+        self.checked_ids: set[str] = set()
         self.revoked_actors: set[str] = set()
         self.denied_refs: set[str] = set()
         self.hidden_refs: set[str] = set()
@@ -47,6 +48,8 @@ class _Policy:
         return self.epoch
 
     def authorize(self, actor: str, action: str, ref: RefV1 | None, epoch: int) -> bool:
+        if ref is not None:
+            self.checked_ids.add(ref["id"])
         if epoch != self.epoch or actor in self.revoked_actors:
             return False
         if ref is not None and ref["id"] in self.hidden_refs:
@@ -61,6 +64,7 @@ class _Service:
         self.latest = "M1"
         self.pins = {"M1": START + timedelta(hours=1), "M2": START + timedelta(hours=1)}
         self.pin_lookups: list[str] = []
+        self.advance_epoch_on_final_pin = False
         self.calls: list[tuple[dict, dict]] = []
         self.result: dict | None = None
         self.after_retrieval: Callable[[], None] | None = None
@@ -69,7 +73,11 @@ class _Service:
         self.pin_lookups.append(snapshot)
         manifest = self.latest if snapshot == "latest" else snapshot
         expires = self.pins.get(manifest)
-        return manifest if expires is not None and self.now < expires else None
+        if expires is None or self.now >= expires:
+            return None
+        if self.advance_epoch_on_final_pin and len(self.pin_lookups) == 2:
+            self.policy.epoch += 1
+        return manifest
 
     def dispatch(self, context: dict, payload: dict) -> dict:
         self.calls.append((deepcopy(context), deepcopy(payload)))
@@ -132,6 +140,63 @@ def _first_cursor(service: _Service, gateway, operation: str) -> str:
     token = result["data"]["next_cursor"]
     assert token and service.calls[-1][0]["snapshot"] == "M1"
     return token
+
+
+def _final_pin_request(operation, continuing):
+    service = _Service()
+    gateway = service.new_facade()
+    token = _first_cursor(service, gateway, operation) if continuing else None
+    assert len(service.calls) == int(continuing)
+    service.pin_lookups.clear()
+    service.policy.checked_ids.clear()
+    request = _request(operation, cursor=token)
+    request["request_id"] = "req-final-pin"
+    result = _vector(operation, "result.valid_ok")
+    result["data"]["next_cursor"] = POSITION_TWO if continuing else POSITION_ONE
+    result["warnings"] = [{"code": "RESULT_TRUNCATED", "ref": PROTECTED_ID}]
+    service.result = result
+    return service, gateway, request
+
+
+@pytest.mark.parametrize("operation", ["search", "trace"])
+@pytest.mark.parametrize("continuing", [False, True], ids=["first", "continuation"])
+def test_d8_epoch_during_final_pin(operation, continuing):
+    service, gateway, request = _final_pin_request(operation, continuing)
+    service.advance_epoch_on_final_pin = True
+    response = service.execute(gateway, operation, request)
+    assert service.pin_lookups == ["M1", "M1"]
+    assert service.policy.epoch == 2
+    assert len(service.calls) == 1 + int(continuing)
+    http, code = (410, "CURSOR_EXPIRED") if continuing else (403, "DENIED")
+    rejected = _reject(operation, response, http, code)
+    assert rejected["request_id"] == request["request_id"]
+    assert rejected["snapshot"] is None
+    assert rejected["warnings"] == []
+    body = json.dumps(rejected)
+    for value in service.policy.checked_ids | {PROTECTED_ID, POSITION_ONE, POSITION_TWO, "next_cursor"}:
+        assert json.dumps(value) not in body
+
+
+@pytest.mark.parametrize("operation", ["search", "trace"])
+@pytest.mark.parametrize("continuing", [False, True], ids=["first", "continuation"])
+def test_d8_stable_final_pin(operation, continuing):
+    service, gateway, request = _final_pin_request(operation, continuing)
+    status, page = service.execute(gateway, operation, request)
+    assert service.pin_lookups == ["M1", "M1"]
+    assert service.policy.epoch == 1
+    assert len(service.calls) == 1 + int(continuing)
+    assert service.calls[-1][1].get("cursor") == (POSITION_ONE if continuing else None)
+    assert (status, page["status"], page["snapshot"]) == (200, "OK", "M1")
+    assert page["request_id"] == request["request_id"]
+    assert page["warnings"][0]["ref"] == PROTECTED_ID
+    assert any(json.dumps(ref) in json.dumps(page["data"]) for ref in service.policy.checked_ids)
+    assert page["data"]["next_cursor"]
+    cks.validate_result(operation, page)
+
+    service.after_retrieval = service.pins.clear
+    request["request_id"] = "req-lost-pin"
+    _reject(operation, service.execute(gateway, operation, request), 410, "CURSOR_EXPIRED")
+    assert len(service.calls) == 2 + int(continuing)
 
 
 @pytest.mark.parametrize("operation", ["search", "trace"])
