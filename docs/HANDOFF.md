@@ -2,10 +2,10 @@
 
 ## Now
 
-- Now (2026-12-18): QW2 real run per `_pkg/briefs/qw2-wiring-plan-1217.md` “After merge” is blocked at step 1: every real CLI command fails INTERNAL on a fresh host because `~/.cognia/namespaces` is not provisioned; after `mkdir`, `publish._qualify` rejects it. Fix `lane/first-run` (worktree `.worktrees/first-run`, cx.astra, brief `_pkg/briefs/first-run.fix1.md`, reply `first-run.fix1.out.md`) → lead verify, commit, R=2, merge, then resume: inspect e5-small + bge-m3 → Web plan/install into `D:/Engram2/workspace/cognia-data` → `serve --install-runtime` → compare → export → offline rerun → owner walkthrough.
+- Now (2026-12-18): QW2 real run blocked on owner decision: second HF arm. `cognia inspect`: intfloat/multilingual-e5-small @614241f SUPPORTED (safetensors 492.8 MB); BAAI/bge-m3 @5617a9f UNSUPPORTED (main has only pytorch_model.bin pickle + ONNX; product rejects pickle by rule); intfloat/multilingual-e5-large @3d7cfbd also UNSUPPORTED (planner sees one 9.56 GB default variant, asks for GGUF; investigate). Data root: default ~/.cognia (doctor ready: cuda+transformers); D:/Engram2/workspace/cognia-data is rejected by design (D:\ ancestors grant Authenticated Users Modify; fail-closed qualification). ~/.cognia/namespaces was provisioned by lead mkdir. Next after decision: Web plan/install -> serve --install-runtime -> compare -> export -> offline rerun -> owner walkthrough.
 - State: QW2a merged c5e6103; QW2b merged+pushed dev 8d751d6 (R=2 approve at fix8, lane 52711bc). Acceptance: 4/4 arms complete on C1-20, replay digest equal.
 - State: QW2b follow-ups: child-link persist failure (owner-decided follow-up), browser per-arm cancel + manifest download/replay controls, installed-wheel resource check; QW2a follow-ups: real HF inventories/offline tokenizer/GPU0 launch, pre-QW2 receipt replay test.
-- State: first-run follow-ups: no provisioning surface for the O-C registry; storage NotFound surfaces as INTERNAL at the CLI.
+- State: first-run follow-ups (lane/first-run, red tests only, VERDICT in worktree; parked): no provisioning surface for the O-C registry; storage NotFound (registry missing, data root under world-writable ancestor) surfaces as INTERNAL instead of an actionable error; e5-large variant grouping.
 - State: review practice: each full round surfaced new Mediums → prefer scoped re-review; owner rule realistic paths only.
 
 ## Earlier Now entries
