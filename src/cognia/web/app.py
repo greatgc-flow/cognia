@@ -22,6 +22,7 @@ from fastapi import Path as ApiPath
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -349,6 +350,39 @@ def _compare_call(
         raise _compare_error(stage, code) from None
 
 
+def _reject_json_constant(_: str) -> None:
+    raise ValueError("Non-finite JSON constant.")
+
+
+def _mount_manifests(
+    app: FastAPI, download: Callable[[str], bytes], replay: Callable[[bytes], dict],
+) -> None:
+    @app.get("/api/compare/manifest/{job_id}")
+    def manifest(job_id: _RunPath, request: Request):
+        if request.query_params or not re.fullmatch(r"[0-9A-Za-z_-]{1,100}", job_id):
+            raise _compare_error("manifest", "BAD_REQUEST")
+        raw = _compare_call("manifest", download, job_id)
+        return Response(raw, media_type="application/json", headers={
+            "Content-Disposition": 'attachment; filename="comparison-manifest.json"',
+        })
+
+    @app.post("/api/compare/replay")
+    async def replay_run(request: Request):
+        if (request.query_params or "content-disposition" in request.headers
+                or "content-encoding" in request.headers
+                or request.headers.getlist("content-type") != ["application/json"]):
+            raise _compare_error("replay", "BAD_REQUEST")
+        # _LimitBody caps the stream before dispatch, including chunked requests.
+        raw = await request.body()
+        try:
+            value = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            raise _compare_error("replay", "BAD_REQUEST") from None
+        if not isinstance(value, dict):
+            raise _compare_error("replay", "BAD_REQUEST")
+        return _ok(await run_in_threadpool(_compare_call, "replay", replay, raw))
+
+
 def _mount_compare(app: FastAPI, compare: CompareLive, page: Callable[[str], Response]) -> None:
     runner = compare.runner
     app.include_router(build_compare_router(
@@ -357,6 +391,11 @@ def _mount_compare(app: FastAPI, compare: CompareLive, page: Callable[[str], Res
         lambda job_id: _compare_call("status", runner.status, job_id),
         lambda job_id: _compare_call("cancel", runner.cancel, job_id),
     ))
+
+    download = getattr(runner, "download_manifest", None)
+    replay = getattr(runner, "replay_manifest", None)
+    if callable(download) and callable(replay):
+        _mount_manifests(app, download, replay)
 
     @app.get("/compare")
     def compare_page():
