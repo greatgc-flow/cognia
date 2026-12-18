@@ -19,6 +19,7 @@ from cognia.lab.experiments.spec import freeze_run
 
 LAB_DATA_ROOT = Path("D:/Engram2/workspace/cognia-data")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_HASH_CHUNK_SIZE = 1024 * 1024
 _Profile = tuple[Engine, ModelProfile, InstalledArtifact]
 
 
@@ -38,7 +39,11 @@ def _verify_license(pins: Mapping[str, str], key: str) -> None:
         raise _error("UNPINNED", "A license must be resolved in the approved pins.")
 
 
-def _verify_file(root: Path, relative: str, expected: str, *, size: int | None = None) -> None:
+def _verify_file(
+    root: Path, relative: str, expected: str, *, size: int | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+) -> None:
+    """Verify a pinned file, letting the caller raise on cancellation between reads."""
     if not _SHA256.fullmatch(expected):
         raise _error("UNPINNED", "A file needs a pinned SHA-256 digest.")
     try:
@@ -50,13 +55,20 @@ def _verify_file(root: Path, relative: str, expected: str, *, size: int | None =
             raise _error("BAD_REQUEST", "A smoke input must be a regular file.")
         if size is not None and info.st_size != size:
             raise _error("INTEGRITY_FAILED", "A smoke input differs from its registered size.")
+        digest = hashlib.sha256()
         with path.open("rb") as handle:
-            actual = hashlib.file_digest(handle, "sha256").hexdigest()
+            while True:
+                if check_cancelled is not None:
+                    check_cancelled()
+                chunk = handle.read(_HASH_CHUNK_SIZE)
+                if not chunk:
+                    break
+                digest.update(chunk)
     except FileNotFoundError:
         raise _error("MISSING_ARTIFACT", "A pinned local file is missing.") from None
     except (OSError, RuntimeError, ValueError):
         raise _error("BAD_REQUEST", "A pinned local file could not be opened safely.") from None
-    if actual != expected:
+    if digest.hexdigest() != expected:
         raise _error("INTEGRITY_FAILED", "A smoke input differs from its pinned digest.")
 
 

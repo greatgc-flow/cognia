@@ -3,8 +3,10 @@
 import json
 from contextlib import contextmanager
 from copy import deepcopy
+from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -200,6 +202,74 @@ def test_qw2_web_preparation_is_serial_and_cancellable(qw2_lab, monkeypatch, can
     if cancel_first:
         assert qw2_lab.pin_reads == ["e5-small"]
         assert not qw2_lab.q4_calls
+
+
+def test_qw2_web_cancel_stops_model_hash_and_allows_restart(make_qw2, monkeypatch):
+    lab = make_qw2(models=False)
+    lab.register_models(e5_weight_repetitions=100_000)
+    weights = Path(lab.artifacts["e5-small"].local_dir) / "model.safetensors"
+    file_size = weights.stat().st_size
+    first_chunk = Event()
+    resume = Event()
+    reads = []
+    workers = []
+    path_open = Path.open
+
+    def observe_read(read, count):
+        def observed(*args):
+            result = read(*args)
+            reads.append(count(result))
+            if len(reads) == 1:
+                first_chunk.set()
+                assert resume.wait(15)
+            return result
+
+        return observed
+
+    @contextmanager
+    def observe_file(handle):
+        with handle:
+            observed = Mock(wraps=handle)
+            observed.read.side_effect = observe_read(handle.read, len)
+            observed.readinto.side_effect = observe_read(handle.readinto, int)
+            yield observed
+
+    def open_file(path, *args, **kwargs):
+        handle = path_open(path, *args, **kwargs)
+        return observe_file(handle) if path == weights and not reads else handle
+
+    def track_worker(**kwargs):
+        worker = Thread(**kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(qw2_compare, "Thread", track_worker)
+    with _client(lab, monkeypatch) as client:
+        _session(client)
+        body = _start_body(_preview(client))
+        first = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
+        try:
+            assert first_chunk.wait(10)
+            assert 0 < reads[0] < file_size
+            cancel = client.post(f"{API}/cancel", json={"job_id": first}).raise_for_status().json()
+            assert cancel["state"] == "CANCELLED"
+        finally:
+            resume.set()
+            workers[0].join(15)
+        assert not workers[0].is_alive()
+        assert len(reads) == 1, f"Read {sum(reads)} of {file_size} bytes after cancelling at the first chunk."
+        assert _finished(client, first)["state"] == "CANCELLED"
+        assert not lab.q4_calls
+
+        retry = client.post(f"{API}/start", json=body).raise_for_status().json()
+        try:
+            assert retry["job_id"] != first
+            assert _finished(client, retry["job_id"])["state"] == "SUCCEEDED"
+        finally:
+            for worker in workers[1:]:
+                worker.join(15)
+                assert not worker.is_alive()
 
 
 def test_qw2_web_dispatch_failure_terminalizes_receipt(qw2_lab, monkeypatch):

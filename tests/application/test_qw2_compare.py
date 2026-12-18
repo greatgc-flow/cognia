@@ -77,7 +77,7 @@ def _inventory(files):
     ])
 
 
-def _register(store, arm, *, changed=False):
+def _register(store, arm, *, changed=False, weight_repetitions=1):
     repo_id, revision_digit, license_name, pooling, dimensions = MODEL_PINS[arm]
     gguf = arm == "llm-extract"
     entry = "Qwen3-1.7B-Q4_K_M.gguf" if gguf else ""
@@ -89,6 +89,8 @@ def _register(store, arm, *, changed=False):
     for filename, role in inventory:
         suffix = ":changed" if changed and role == "weights" else ""
         data = f"offline fixture:{arm}:{filename}{suffix}".encode()
+        if role == "weights":
+            data *= weight_repetitions
         digest = sha256(data).hexdigest()
         blob = store.blob_path(digest)
         blob.parent.mkdir(parents=True, exist_ok=True)
@@ -216,9 +218,12 @@ class OfflineLab:
         self.e5_entered = Event()
         self.release_e5 = Event()
 
-    def register_models(self, *, changed_arm=None):
+    def register_models(self, *, changed_arm=None, e5_weight_repetitions=1):
         for arm in ARMS[1:]:
-            self.artifacts[arm], self.pins[arm] = _register(self.store, arm, changed=arm == changed_arm)
+            self.artifacts[arm], self.pins[arm] = _register(
+                self.store, arm, changed=arm == changed_arm,
+                weight_repetitions=e5_weight_repetitions if arm == "e5-small" else 1,
+            )
 
     def read_arm_pins(self, data_root, profile_id):
         assert Path(data_root).resolve() == self.root

@@ -350,7 +350,10 @@ class OfflineComparison:
         for item in artifact.files:
             self._check_preparing(parent)
             checked = self.store.child(root, item.path)
-            smoke._verify_file(self.store.root, checked.relative_to(self.store.root).as_posix(), item.sha256 or "", size=item.size)
+            smoke._verify_file(
+                self.store.root, checked.relative_to(self.store.root).as_posix(), item.sha256 or "",
+                size=item.size, check_cancelled=lambda: self._check_preparing(parent),
+            )
         extract = arm == "llm-extract"
         spec = RunSpec(
             task="extraction" if extract else "retrieval", profiles=(arm,), dataset=sample, seed=7,
