@@ -30,6 +30,43 @@ def _directory(path: Path) -> Path:
         return path.resolve(strict=True)
 
 
+def _planned_directory(path: Path) -> tuple[Path, list[Path]]:
+    """Resolve only the existing prefix, without traversing aliases."""
+    missing = []
+    while True:
+        try:
+            current = _directory(path)
+            break
+        except FileNotFoundError:
+            if path == path.parent:
+                raise
+            missing.append(path.name)
+            path = path.parent
+    pending = []
+    for name in reversed(missing):
+        current /= name
+        pending.append(current)
+    return current, pending
+
+
+def _provision(pending: list[Path]) -> None:
+    for child in pending:
+        with publish._directory(child.parent):
+            publish._qualify_tree(child.parent, root=child)
+            child.mkdir(mode=0o700)
+            with publish._directory(child):
+                publish._qualify_tree(child)
+
+
+def prepare_data_root(path: Path) -> Path:
+    """Qualify storage before any artifact adapter can create files."""
+    root, pending = _planned_directory(path)
+    _provision(pending)
+    with publish._directory(root):
+        publish._qualify_tree(root)
+    return root
+
+
 def _registration(
     namespace: str, authorities: Iterable[tuple[str, Path]],
     imports: Mapping[tuple[str, str], Path], legacy: Path | None,
@@ -39,7 +76,7 @@ def _registration(
     if not namespace or len(paths) != len(entries) or namespace not in paths:
         raise NotFound(_UNAVAILABLE)
     roots = {key: _directory(path) for key, path in imports.items()}
-    registry = _directory(_REGISTRY)
+    registry, pending = _planned_directory(_REGISTRY)
     if any(registry.is_relative_to(root) or root.is_relative_to(registry) for root in roots.values()):
         raise NotFound(_UNAVAILABLE)
     registered: dict[str, Path] = {}
@@ -56,6 +93,10 @@ def _registration(
         ns == namespace and legacy == root / _LEGACY for (ns, _), root in roots.items()
     ):
         raise NotFound(_UNAVAILABLE)
+    if pending:
+        with publish._directory(registered[namespace]):
+            publish._qualify_tree(registered[namespace])
+            _provision(pending)
     return registered[namespace] / publish._STATE
 
 

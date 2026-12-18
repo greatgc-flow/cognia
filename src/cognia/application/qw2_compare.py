@@ -314,7 +314,8 @@ class OfflineComparison:
             raise _error("INTEGRITY_FAILED", "The model registration differs from its approved pin.")
         view = Path(artifact.local_dir)
         try:
-            managed_view = view.parent == self.store.root / "artifacts" and self.store.checked(view).is_dir()
+            checked = self.store.checked(view).resolve(strict=True)
+            managed_view = checked.parent == self.store.root / "artifacts" and checked.is_dir()
         except (LabError, OSError, ValueError):
             managed_view = False
         if not managed_view:

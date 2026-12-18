@@ -444,16 +444,27 @@ def test_qw2_installer_view_rejects_tampered_file(make_qw2, capsys, damage, mess
     assert not lab.resolutions
 
 
-@pytest.mark.parametrize("bad_view", ["nested", "reparse"])
+@pytest.mark.parametrize("bad_view", ["nested", "reparse", "parent", "resolved_parent"])
 def test_qw2_rejects_unmanaged_registered_view(make_qw2, capsys, monkeypatch, bad_view):
     lab = make_qw2(models=False)
     artifact, lab.pins["e5-small"] = _register(lab.store, "e5-small", install_view=True)
     view = Path(artifact.local_dir)
-    if bad_view == "nested":
-        nested = view.parent / "nested" / view.name
-        nested.parent.mkdir()
-        view.rename(nested)
-        artifact = artifact.model_copy(update={"local_dir": str(nested)})
+    if bad_view != "reparse":
+        target = view.parent / ".."
+        if bad_view == "resolved_parent":
+            checked = BlobStore.checked
+
+            def resolve_parent(store, path, *args, **kwargs):
+                if path == target:
+                    return target.resolve(strict=True)
+                return checked(store, path, *args, **kwargs)
+
+            monkeypatch.setattr(BlobStore, "checked", resolve_parent)
+        if bad_view == "nested":
+            target = view.parent / "nested" / view.name
+            target.parent.mkdir()
+            view.rename(target)
+        artifact = artifact.model_copy(update={"local_dir": str(target)})
         get = SQLiteArtifactRegistry.get
 
         def get_registered(registry, artifact_id):
@@ -475,6 +486,7 @@ def test_qw2_rejects_unmanaged_registered_view(make_qw2, capsys, monkeypatch, ba
     arm = result["arms"][1]
     assert code != 0 and arm["job_id"] is None
     assert arm["error"]["code"] == "INTEGRITY_FAILED"
+    assert arm["error"]["message"] == "The model registration does not point to a managed artifact directory."
     assert not lab.resolutions
 
 

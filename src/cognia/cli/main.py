@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from cognia.application.redact import redact, redact_info, redact_json
 from cognia.contracts.lab import JobState, LabError
+from cognia.contracts.ports import NotFound
 
 if TYPE_CHECKING:
     from cognia.application.lab_compare import LabCompare, open_lab_compare
@@ -233,7 +234,11 @@ def main(argv: list[str] | None = None) -> int:
             return args.fn(open_lab_compare(Path(args.data_root)), args)
         svc = _service(args)
         return args.fn(svc, args)
-    except LabError as e:
+    except (LabError, NotFound) as e:
+        if isinstance(e, NotFound):
+            from cognia.application.wiring import storage_unavailable
+
+            e = storage_unavailable()
         i = redact_info(e.info)
         print(f"error {i.code}: {i.message}" + (f"\n  -> {i.action}" if i.action else ""), file=sys.stderr)
         return 1

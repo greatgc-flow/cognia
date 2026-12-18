@@ -24,6 +24,7 @@ from cognia.contracts.lab import (
     InstalledArtifact, JobKind, JobReceipt, JobState, LabError, ModelProfile, PinnedRepo, PlannedFile,
     RepoRef, ResourceRequest, canonical_digest,
 )
+from cognia.contracts.ports import NotFound
 from cognia.lab.artifacts.hub import HfHubCatalog
 from cognia.lab.artifacts.install import HttpsFetcher, install
 from cognia.lab.artifacts.planner import (
@@ -37,7 +38,7 @@ from cognia.lab.engines.runtime_bundle import RuntimeSource, read_bundles, selec
 from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.runtime.admission import ResourceAdmission, Verdict
 from cognia.runtime.jobs import SQLiteJobStore
-from cognia.storage.namespace import open_namespace
+from cognia.storage.namespace import open_namespace, prepare_data_root
 from cognia.system.host import SystemHostProbe
 
 
@@ -505,17 +506,27 @@ class _WiredLabService(LabService):
                 code="INTERNAL", stage="install", retryable=False, message="Unexpected internal error."))
 
 
+def storage_unavailable() -> LabError:
+    return LabError(ErrorInfo(
+        code="STORAGE_UNAVAILABLE", stage="startup", retryable=False,
+        message="Private storage is unavailable.",
+        action="Use the default --data-root under your user profile or fix private directory permissions.",
+    ))
+
+
 def build_service(data_root: Path | str, *, install_llama: bool = False,
                   runtime_archives: Path | None = None) -> _WiredLabService:
     """Build the local service. Runtime acquisition requires an explicit install request."""
-    blobs = BlobStore(Path(data_root).absolute())
-    root = blobs.root.resolve(strict=True)
-    name = "lab:" + os.path.normcase(str(root))
     with ExitStack() as ownership:
-        ownership.enter_context(open_namespace(
-            name, authorities=[(name, root / "publication.sqlite")], import_roots={},
-        ))
-        service = _build_owned_service(blobs, install_llama, runtime_archives)
+        try:
+            root = prepare_data_root(Path(data_root).absolute())
+            name = "lab:" + os.path.normcase(str(root))
+            ownership.enter_context(open_namespace(
+                name, authorities=[(name, root / "publication.sqlite")], import_roots={},
+            ))
+            service = _build_owned_service(BlobStore(root), install_llama, runtime_archives)
+        except (NotFound, OSError):
+            raise storage_unavailable() from None
         # Keep the namespace claimed until the service closes its job connections.
         service.store._ownership = ownership.pop_all()
         return service
