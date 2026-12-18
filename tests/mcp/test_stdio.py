@@ -2,7 +2,7 @@
 
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
-from json import loads
+from json import dumps, loads
 import socket
 import subprocess
 
@@ -13,6 +13,7 @@ from mcp import types
 from mcp.client.session import ClientSession
 from mcp.shared.exceptions import MCPError
 from mcp.shared.memory import create_client_server_memory_streams
+from mcp.shared.message import SessionMessage
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012
 
@@ -249,6 +250,51 @@ def test_d9_protocol_pin_rejects_legacy_initialization(run_guarded):
             assert session.protocol_version is None
             assert caught.value.data == {"supported": [PROTOCOL_VERSION]}
             assert facade.calls == []
+
+    run_guarded(check)
+
+
+def test_d9_protocol_pin_rejects_mismatched_tool_request(run_guarded):
+    async def check():
+        facade = FakeFacade()
+        request = _request("read")
+        cks.validate("read.request", request)
+        async with create_client_server_memory_streams() as (client_streams, server_streams):
+            read, write = client_streams
+
+            async def exchange(request_id, method, version, **params):
+                params["_meta"] = {
+                    "io.modelcontextprotocol/protocolVersion": version,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+                wire = dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+                message = types.jsonrpc_message_adapter.validate_json(wire, by_name=False)
+                await write.send(SessionMessage(message))
+                received = await read.receive()
+                assert isinstance(received, SessionMessage)
+                response = received.message
+                assert isinstance(response, (types.JSONRPCResponse, types.JSONRPCError))
+                assert response.id == request_id
+                return response
+
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(stdio.serve, facade, IDENTITY, *server_streams)
+                try:
+                    with anyio.fail_after(5):
+                        discovery = await exchange(1, "server/discover", PROTOCOL_VERSION)
+                        assert isinstance(discovery, types.JSONRPCResponse)
+                        result = types.DiscoverResult.model_validate(discovery.result)
+                        assert result.supported_versions == [PROTOCOL_VERSION]
+                        # The SDK server classifies this envelope before Cognia middleware runs.
+                        response = await exchange(
+                            2, "tools/call", "2099-01-01", name="kb_read", arguments=request
+                        )
+                        assert isinstance(response, types.JSONRPCError)
+                        assert response.error.code == types.UNSUPPORTED_PROTOCOL_VERSION == -32022
+                        assert response.error.data["supported"] == [PROTOCOL_VERSION]
+                        assert facade.calls == []
+                finally:
+                    tasks.cancel_scope.cancel()
 
     run_guarded(check)
 
