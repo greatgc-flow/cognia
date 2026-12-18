@@ -9,6 +9,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from uuid import uuid4
 
 import pytest
 
@@ -70,16 +71,44 @@ def _probe(target: Path) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture(scope="module")
-def wheel_scratch(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    configured_root = os.environ.get("COGNIA_TEST_SCRATCH")
-    if configured_root is not None:
-        root = Path(configured_root).resolve()
-    else:
-        repo_root = _ROOT.parent.parent if _ROOT.parent.name == ".worktrees" else _ROOT
-        workspace_scratch = repo_root.parent / "_pkg" / "tmp"
-        root = workspace_scratch if workspace_scratch.is_dir() else tmp_path_factory.getbasetemp()
+def wheel_scratch() -> Iterator[Path]:
+    repo_root = _ROOT.parent.parent if _ROOT.parent.name == ".worktrees" else _ROOT
+    unavailable = "QW2 wheel check needs the workspace _pkg scratch root"
+    try:
+        workspace_scratch = (repo_root.parent / "_pkg").resolve(strict=True)
+        if not workspace_scratch.is_dir():
+            pytest.skip(unavailable)
+    except (OSError, RuntimeError):
+        pytest.skip(unavailable)
 
-    scratch = Path(tempfile.mkdtemp(prefix="qw2-wheel-", dir=root))
+    configured_root = os.environ.get("COGNIA_TEST_SCRATCH")
+    if configured_root is None:
+        try:
+            root = (workspace_scratch / "tmp").resolve()
+            if not root.is_relative_to(workspace_scratch):
+                pytest.skip(unavailable)
+        except (OSError, RuntimeError):
+            pytest.skip(unavailable)
+    else:
+        invalid_override = "COGNIA_TEST_SCRATCH must resolve inside the workspace _pkg scratch root"
+        try:
+            root = Path(configured_root).resolve()
+        except (OSError, RuntimeError):
+            pytest.skip(invalid_override)
+        if not root.is_relative_to(workspace_scratch):
+            pytest.skip(invalid_override)
+
+    try:
+        if configured_root is None:
+            root.mkdir(exist_ok=True)
+        # Windows mkdtemp can retry access denials when os.access reports writable.
+        for directory in dict.fromkeys((workspace_scratch, root)):
+            probe = directory / f"qw2-wheel-write-{uuid4().hex}"
+            probe.mkdir()
+            probe.rmdir()
+        scratch = Path(tempfile.mkdtemp(prefix="qw2-wheel-", dir=root))
+    except OSError:
+        pytest.skip(unavailable)
     try:
         yield scratch
     finally:
