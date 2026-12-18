@@ -56,6 +56,40 @@ def test_imp7_first_run_default_layout_with_simulated_acl(tmp_path, monkeypatch,
         assert not root.exists()
 
 
+@pytest.mark.parametrize("private", [True, False], ids=["private", "unqualified"])
+def test_imp7_registry_mkdir_race_requires_private_storage(tmp_path, monkeypatch, private):
+    from cognia.application import wiring
+
+    root = tmp_path / "data"
+    root.mkdir()
+    registry = tmp_path / "registry"
+    monkeypatch.setattr(namespace, "_REGISTRY", registry)
+    qualify = Mock(side_effect=lambda path, **kw: private or path != registry)
+    monkeypatch.setattr(publish, "_private", qualify)
+    monkeypatch.setattr(wiring, "_build_owned_service", Mock())
+    mkdir = Path.mkdir
+
+    def racing_mkdir(path, mode=0o777, **kwargs):
+        if path == registry:
+            mkdir(registry)
+        mkdir(path, mode=mode, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", racing_mkdir)
+    if private:
+        with wiring.build_service(root).store._ownership:
+            assert (root / "publication.sqlite").is_file()
+            assert len(list(registry.glob("*.binding"))) == 1
+    else:
+        with pytest.raises(wiring.LabError) as caught:
+            wiring.build_service(root)
+        assert caught.value.info.code == "STORAGE_UNAVAILABLE"
+        assert "--data-root" in caught.value.info.action
+        assert not list(registry.iterdir())
+        assert not list(root.iterdir())
+        wiring._build_owned_service.assert_not_called()
+    assert any(call.args == (registry,) for call in qualify.call_args_list)
+
+
 def test_imp13_busy_namespace_preserves_not_found_with_simulated_acl(tmp_path, monkeypatch):
     from cognia.application import wiring
 
