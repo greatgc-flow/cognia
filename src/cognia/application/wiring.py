@@ -38,7 +38,7 @@ from cognia.lab.engines.runtime_bundle import RuntimeSource, read_bundles, selec
 from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.runtime.admission import ResourceAdmission, Verdict
 from cognia.runtime.jobs import SQLiteJobStore
-from cognia.storage.namespace import open_namespace, prepare_data_root
+from cognia.storage.namespace import NamespaceBusy, open_namespace, prepare_data_root
 from cognia.system.host import SystemHostProbe
 
 
@@ -506,7 +506,11 @@ class _WiredLabService(LabService):
                 code="INTERNAL", stage="install", retryable=False, message="Unexpected internal error."))
 
 
-def storage_unavailable() -> LabError:
+def storage_error(exc: NotFound | OSError) -> LabError:
+    if isinstance(exc, NamespaceBusy):
+        return LabError(ErrorInfo(
+            code="INTERNAL", stage="request", retryable=False, message="Unexpected internal error.",
+        ))
     return LabError(ErrorInfo(
         code="STORAGE_UNAVAILABLE", stage="startup", retryable=False,
         message="Private storage is unavailable.",
@@ -520,13 +524,18 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
     with ExitStack() as ownership:
         try:
             root = prepare_data_root(Path(data_root).absolute())
-            name = "lab:" + os.path.normcase(str(root))
+        except (NotFound, OSError) as exc:
+            raise storage_error(exc) from None
+        name = "lab:" + os.path.normcase(str(root))
+        try:
             ownership.enter_context(open_namespace(
                 name, authorities=[(name, root / "publication.sqlite")], import_roots={},
             ))
             service = _build_owned_service(BlobStore(root), install_llama, runtime_archives)
-        except (NotFound, OSError):
-            raise storage_unavailable() from None
+        except NamespaceBusy:
+            raise
+        except NotFound as exc:
+            raise storage_error(exc) from None
         # Keep the namespace claimed until the service closes its job connections.
         service.store._ownership = ownership.pop_all()
         return service

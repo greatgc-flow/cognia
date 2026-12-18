@@ -200,9 +200,9 @@ def create_app(
 
     @app.exception_handler(NotFound)
     async def _storage(request: Request, exc: NotFound):
-        from cognia.application.wiring import storage_unavailable
+        from cognia.application.wiring import storage_error
 
-        return await _lab(request, storage_unavailable())
+        return await _lab(request, storage_error(exc))
 
     @app.exception_handler(LabError)
     async def _lab(request: Request, exc: LabError):

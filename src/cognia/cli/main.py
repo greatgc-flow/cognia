@@ -236,9 +236,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.fn(svc, args)
     except (LabError, NotFound) as e:
         if isinstance(e, NotFound):
-            from cognia.application.wiring import storage_unavailable
+            from cognia.application.wiring import storage_error
 
-            e = storage_unavailable()
+            e = storage_error(e)
         i = redact_info(e.info)
         print(f"error {i.code}: {i.message}" + (f"\n  -> {i.action}" if i.action else ""), file=sys.stderr)
         return 1

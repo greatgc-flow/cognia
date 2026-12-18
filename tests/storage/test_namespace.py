@@ -56,6 +56,30 @@ def test_imp7_first_run_default_layout_with_simulated_acl(tmp_path, monkeypatch,
         assert not root.exists()
 
 
+def test_imp13_busy_namespace_preserves_not_found_with_simulated_acl(tmp_path, monkeypatch):
+    from cognia.application import wiring
+
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setattr(namespace, "_REGISTRY", registry)
+    monkeypatch.setattr(publish, "_private", lambda path, **kw: True)
+    monkeypatch.setattr(wiring, "_build_owned_service", Mock())
+    with wiring.build_service(tmp_path).store._ownership:
+        with pytest.raises(NotFound):
+            wiring.build_service(tmp_path)
+        wiring._build_owned_service.assert_called_once()
+
+
+def test_imp13_service_oserror_is_not_a_root_failure(tmp_path, monkeypatch):
+    from cognia.application import wiring
+
+    monkeypatch.setattr(wiring, "prepare_data_root", lambda path: path)
+    monkeypatch.setattr(wiring, "open_namespace", Mock(return_value=nullcontext()))
+    monkeypatch.setattr(wiring, "_build_owned_service", Mock(side_effect=OSError("probe")))
+    with pytest.raises(OSError, match="probe"):
+        wiring.build_service(tmp_path)
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_imp7_first_run_private_storage(publication_root, monkeypatch, existing):
     from cognia.application import wiring

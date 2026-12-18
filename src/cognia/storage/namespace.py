@@ -1,5 +1,6 @@
 """PROVISIONAL O-C startup for a service-owned namespace."""
 
+import errno
 import os
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
@@ -100,6 +101,10 @@ def _registration(
     return registered[namespace] / publish._STATE
 
 
+class NamespaceBusy(NotFound):
+    """Another owner holds a nonblocking namespace lock."""
+
+
 def _lock(stack: ExitStack, root: Path, name: str = ".namespace.lock") -> None:
     stack.enter_context(publish._directory(root))
     publish._qualify_tree(root)
@@ -109,14 +114,19 @@ def _lock(stack: ExitStack, root: Path, name: str = ".namespace.lock") -> None:
     stream = stack.enter_context(publish._file(path, create=True))
     publish._qualify(path, directory=False)
     # Nonblocking, process-independent lock released by closing the file.
-    if os.name == "nt":
-        import msvcrt
+    try:
+        if os.name == "nt":
+            import msvcrt
 
-        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
 
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise NamespaceBusy(_UNAVAILABLE) from exc
+        raise
 
 
 def _digest(path: Path) -> bytes:
