@@ -541,7 +541,10 @@ class OfflineComparison:
                 )
                 self.jobs.transition(parent, job.fence, state, error=info, result_ref=result_ref)
 
-    def _background(self, parent, supplied=None):
+    def _background(self, parent):
+        self._run_background(parent, None)
+
+    def _run_background(self, parent, supplied):
         try:
             with self.store.job_lock("qw2-comparison"):
                 identity, arms, pool = self._prepare(supplied, parent)
@@ -585,7 +588,11 @@ class OfflineComparison:
     def _dispatch(self, sample, supplied=None):
         parent = self._submit(sample.model_dump(mode="json"))
         try:
-            Thread(target=self._background, args=(parent.job_id, supplied), daemon=True).start()
+            if supplied is None:
+                worker = Thread(target=self._background, args=(parent.job_id,), daemon=True)
+            else:
+                worker = Thread(target=self._run_background, args=(parent.job_id, supplied), daemon=True)
+            worker.start()
         except (RuntimeError, OSError, MemoryError):
             self._finish_failure(parent.job_id, _error("INTERNAL", "Comparison worker dispatch failed."))
             parent = self.jobs.get(parent.job_id)
