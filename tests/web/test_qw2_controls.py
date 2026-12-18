@@ -119,6 +119,7 @@ async function openPage(initial) {
   const location = {hash:"#run=parent", pathname:"/compare", search:""};
   const page = {byId, visible, name, buttons, button, calls, downloads, location, status:initial,
                 requests:route => calls.filter(c => c.route === route)};
+  page.pendingPolls = () => timers.size;
   const document = {
     getElementById:byId, body:root.nodes().find(x => x.tag === "body"),
     createTextNode:text => text,
@@ -140,6 +141,7 @@ async function openPage(initial) {
     if (route === "rankings/parent") return json({arms:[]});
     if (route === "status/" + page.status.job_id) {
       if (page.hold) return new Promise(resolve => page.release = resolve);
+      if (page.statusUnavailable) return json({}, 503);
       return json(page.status);
     }
     if (route === "cancel") {
@@ -228,6 +230,28 @@ def test_ui10_arm_cancel():
   assert.equal(p.buttons(/cancel/i).length, 0);
   assert.equal(p.byId("export").href, "/api/compare/export/parent");
   p.check();
+
+  const recovering = await openPage(active);
+  recovering.statusUnavailable = true;
+  for (let attempt = 0; attempt < 5; attempt++) await recovering.tick();
+  assert.equal(recovering.pendingPolls(), 0);
+  assert.match(recovering.byId("error").textContent, /status checks stopped/i);
+  recovering.statusUnavailable = false;
+  recovering.status = receipt("RUNNING", ["SUCCEEDED", "CANCELLED", "QUEUED", null]);
+  const beforeRecovery = recovering.requests("status/parent").length;
+  recovering.button(/cancel.*e5-small/i).click();
+  await settle();
+  assert.deepEqual(recovering.requests("cancel").map(c => JSON.parse(c.body)), [{job_id:"child-1"}]);
+  assert.equal(recovering.requests("status/parent").length, beforeRecovery + 1,
+               "Child cancellation must refresh the parent after status checks stop");
+  assert.equal(recovering.byId("error").textContent, "");
+  assert.equal(recovering.buttons(/cancel.*e5-small/i).length, 0);
+  recovering.button(/cancel.*e5-large/i);
+  recovering.status = partial;
+  await recovering.tick();
+  assert.equal(recovering.requests("status/parent").length, beforeRecovery + 2);
+  assert.match(recovering.byId("run-state").textContent, /SUCCEEDED/);
+  recovering.check();
 
   const other = await openPage(receipt("RUNNING", ["SUCCEEDED","PLANNED",null,null]));
   other.button(/cancel.*e5-small/i);

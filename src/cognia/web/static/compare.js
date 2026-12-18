@@ -128,6 +128,8 @@
       try {
         await request(api + "/cancel", { job_id: id });
         cancellingArm = id;
+        statusStopped = false;
+        statusFailures = 0;
       } catch {
         throw new Error("Could not cancel the selected arm.");
       }
