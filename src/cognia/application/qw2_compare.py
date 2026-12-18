@@ -306,14 +306,19 @@ class OfflineComparison:
             raise
         if not artifact.pinned:
             raise _error("UNPINNED", "The model artifact is unpinned.")
-        view = Path(artifact.local_dir)
         if (
             artifact.repo.kind != "model" or artifact.repo.repo_id != repo or artifact.repo.commit != pin["revision"]
-            or view != self.store.root / "artifacts" / artifact.artifact_id
             or _inventory(artifact.files) != pin["asset_sha256"]
             or not artifact.files or len({item.path for item in artifact.files}) != len(artifact.files)
         ):
             raise _error("INTEGRITY_FAILED", "The model registration differs from its approved pin.")
+        view = Path(artifact.local_dir)
+        try:
+            managed_view = view.parent == self.store.root / "artifacts" and self.store.checked(view).is_dir()
+        except (LabError, OSError, ValueError):
+            managed_view = False
+        if not managed_view:
+            raise _error("INTEGRITY_FAILED", "The model registration does not point to a managed artifact directory.")
         entry = pin["entry_file"]
         tokenizer = [item for item in artifact.files if item.role == "tokenizer"]
         if extract:
