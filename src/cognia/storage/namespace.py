@@ -50,16 +50,15 @@ def _planned_directory(path: Path) -> tuple[Path, list[Path]]:
     return current, pending
 
 
-def _provision(pending: list[Path], *, allow_existing: bool = False) -> None:
+def _provision(pending: list[Path]) -> None:
     for child in pending:
         with publish._directory(child.parent):
             publish._qualify_tree(child.parent, root=child)
             try:
                 child.mkdir(mode=0o700)
             except FileExistsError:
-                if not allow_existing:
-                    raise
-                # A concurrent startup may have provisioned this component.
+                # Qualify components created by a concurrent startup below.
+                pass
             with publish._directory(child):
                 publish._qualify_tree(child)
 
@@ -102,7 +101,7 @@ def _registration(
     if pending:
         with publish._directory(registered[namespace]):
             publish._qualify_tree(registered[namespace])
-            _provision(pending, allow_existing=True)
+            _provision(pending)
     return registered[namespace] / publish._STATE
 
 
