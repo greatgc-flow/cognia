@@ -13,13 +13,18 @@
   const mapping = byId("mapping");
   const oracle = byId("oracle");
   const error = byId("error");
+  const file = byId("manifest-file");
+  const downloadButton = byId("manifest-download");
+  const historyRuns = new Map();
+  const armButtons = new Map();
 
   let csrf;
   let pending = false;
   let previewed = "";
   let statusError = "";
   let statusFailures = 0;
-  let statusPending = false;
+  let statusPending;
+  let cancellingArm;
   let statusStopped = false;
   let receipt;
   let jobId = new URLSearchParams(location.hash.slice(1)).get("run");
@@ -35,12 +40,12 @@
     }
   }
 
-  async function request(path, body) {
+  async function request(path, body, { download = false } = {}) {
     const options = { credentials: "same-origin", mode: "same-origin" };
     if (body !== undefined) {
       options.method = "POST";
       options.headers = { "Content-Type": "application/json", "X-CSRF-Token": csrf };
-      options.body = JSON.stringify(body);
+      options.body = body instanceof Blob ? body : JSON.stringify(body);
     }
     let response;
     try {
@@ -48,6 +53,7 @@
     } catch {
       throw new Error("Could not reach the comparison service.");
     }
+    if (download && response.ok) return response.blob();
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
       throw new RequestError(response.status, data?.error?.message || "The comparison service could not complete the request.");
@@ -69,6 +75,92 @@
     byId("preview").disabled = !csrf || pending;
     byId("start").disabled = !csrf || pending || Boolean(jobId) || !canMap || !mapping.value;
     byId("cancel").disabled = !csrf || pending || !cancellable.has(receipt?.state);
+    file.disabled = !csrf || pending || Boolean(jobId);
+    byId("replay").disabled = file.disabled || !file.files?.length;
+    downloadButton.hidden = !canDownload();
+    downloadButton.disabled = pending || downloadButton.hidden;
+    renderArms();
+  }
+
+  function canDownload() {
+    const id = viewedRun?.id;
+    const run = receipt?.job_id === id ? receipt : historyRuns.get(id);
+    const coverage = run?.coverage;
+    return run?.state === "SUCCEEDED" && run.partial === false &&
+      coverage?.total === 80 && coverage.completed === coverage.total;
+  }
+
+  async function downloadManifest() {
+    const run = viewedRun;
+    try {
+      const path = api + "/manifest/" + encodeURIComponent(run.id);
+      const blob = await request(path, undefined, { download: true });
+      if (viewedRun !== run || !canDownload()) return;
+      const link = document.createElement("a");
+      link.download = "comparison-manifest.json";
+      link.href = URL.createObjectURL(blob);
+      try {
+        link.click();
+      } finally {
+        URL.revokeObjectURL(link.href);
+      }
+    } catch {
+      if (viewedRun === run) throw new Error("Could not download the comparison manifest.");
+    }
+  }
+
+  async function replayManifest() {
+    const selected = file.files[0];
+    if (selected.size > 1048576) throw new Error("Choose a manifest no larger than 1 MiB.");
+    try {
+      const next = await request(api + "/replay", selected);
+      viewedRun = viewedCase = undefined;
+      byId("results").hidden = true;
+      showReceipt(next);
+    } catch {
+      throw new Error("Could not replay the selected manifest.");
+    }
+  }
+
+  async function cancelArm(id, button) {
+    if (pending || button.disabled || armButtons.get(id) !== button) return;
+    await act(async () => {
+      try {
+        await request(api + "/cancel", { job_id: id });
+        cancellingArm = id;
+        statusStopped = false;
+        statusFailures = 0;
+      } catch {
+        throw new Error("Could not cancel the selected arm.");
+      }
+    });
+    // Invalidate any pre-cancel poll before requesting a fresh parent snapshot.
+    statusPending = undefined;
+    await refreshStatus();
+  }
+
+  function renderArms() {
+    const slots = cancellable.has(receipt?.state) ? receipt.arms ?? [] : [];
+    const active = slots.filter(arm => typeof arm.job_id === "string" && arm.job_id &&
+      arm.job_id !== cancellingArm &&
+      arm.job_id !== receipt.job_id && cancellable.has(arm.state));
+    // Keep the focused button attached across polls while its child is active.
+    if (active.length === armButtons.size && active.every(arm => armButtons.has(arm.job_id))) {
+      for (const button of armButtons.values()) button.disabled = pending || !csrf;
+      return;
+    }
+    armButtons.clear();
+    const container = byId("arm-actions");
+    container.replaceChildren();
+    for (const arm of active) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Cancel " + arm.arm_id;
+      button.disabled = pending || !csrf;
+      armButtons.set(arm.job_id, button);
+      button.addEventListener("click", () => cancelArm(arm.job_id, button));
+      container.append(button);
+    }
   }
 
   function resetPreview() {
@@ -136,11 +228,17 @@
     }
     const changed = next.job_id !== receipt?.job_id || next.state !== receipt?.state;
     receipt = next;
+    if (!next.arms?.some(arm => arm.job_id === cancellingArm && cancellable.has(arm.state))) {
+      cancellingArm = undefined;
+    }
     jobId = cancellable.has(next.state) || next.state === "CANCEL_REQUESTED" ? next.job_id : null;
     const runHash = "#" + new URLSearchParams({ run: next.job_id });
     if (location.hash !== runHash) history.replaceState(null, "", runHash);
     const label = byId("run-state");
-    const message = "Run " + next.job_id + " · " + next.state.replaceAll("_", " ");
+    let message = "Run " + next.job_id + " · " + next.state.replaceAll("_", " ");
+    if (next.coverage) {
+      message += (next.partial ? " · Partial " : " · ") + next.coverage.completed + "/" + next.coverage.total;
+    }
     if (label.textContent !== message) label.textContent = message;
     if (changed && !jobId) {
       if (!viewedRun?.fromHistory) {
@@ -158,11 +256,14 @@
       const { runs } = await request(api + "/history");
       if (revision !== historyRequest) return;
       select.replaceChildren(new Option("Choose a run", ""));
+      historyRuns.clear();
       for (const run of runs) {
+        historyRuns.set(run.job_id, run);
         select.add(new Option(run.job_id + " · " + run.state, run.job_id));
       }
       if (viewedRun && runs.some((run) => run.job_id === viewedRun.id)) select.value = viewedRun.id;
       select.disabled = runs.length === 0;
+      renderControls();
       notice.textContent = runs.length ? "" : "No runs yet.";
     } catch (failure) {
       if (revision === historyRequest) notice.textContent = failure.message;
@@ -204,6 +305,7 @@
   async function loadResults(id, fromHistory = false) {
     const run = { id, fromHistory };
     viewedRun = run;
+    renderControls();
     viewedCase = undefined;
     byId("results").hidden = false;
     byId("evidence-panel").hidden = true;
@@ -307,18 +409,20 @@
   async function refreshStatus() {
     const id = jobId;
     if (!id || pending || statusPending || statusStopped) return;
-    statusPending = true;
+    const poll = {};
+    statusPending = poll;
     const previous = receipt;
+    const isCurrent = () => statusPending === poll && jobId === id && receipt === previous && !pending;
     try {
       const next = await request(api + "/status/" + encodeURIComponent(id));
-      if (jobId === id && receipt === previous && !pending) {
+      if (isCurrent()) {
         showReceipt(next);
         if (error.textContent === statusError) error.textContent = "";
         statusError = "";
         statusFailures = 0;
       }
     } catch (failure) {
-      if (jobId === id && receipt === previous && !pending) {
+      if (isCurrent()) {
         statusError = failure.message;
         if (failure.status === 404) {
           jobId = null;
@@ -334,9 +438,11 @@
         error.textContent = statusError;
       }
     } finally {
-      statusPending = false;
-      renderControls();
-      scheduleStatus();
+      if (statusPending === poll) {
+        statusPending = undefined;
+        renderControls();
+        scheduleStatus();
+      }
     }
   }
 
@@ -358,6 +464,13 @@
 
   for (const field of datasetFields) field.addEventListener("input", resetPreview);
   mapping.addEventListener("change", renderControls);
+  file.addEventListener("change", renderControls);
+  byId("replay").addEventListener("click", () => {
+    if (!jobId && file.files.length) act(replayManifest);
+  });
+  downloadButton.addEventListener("click", () => {
+    if (canDownload()) act(downloadManifest);
+  });
   byId("mode").addEventListener("change", (event) => {
     const basic = event.target.value === "basic";
     byId("advanced").hidden = byId("advanced").disabled = basic;
