@@ -11,7 +11,7 @@ from hashlib import sha256
 from importlib.resources import files
 from ipaddress import ip_address
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import UUID
@@ -19,7 +19,7 @@ from uuid import UUID
 import huggingface_hub
 import pytest
 
-from cognia.application import wiring
+from cognia.application import qw2_compare, wiring
 from cognia.application.compare_live import CompareLive
 from cognia.application.lab_compare import open_lab_compare
 from cognia.application.lab_service import LabService
@@ -686,6 +686,151 @@ def test_qw2_lab_compare_cancel_scope(qw2_lab, monkeypatch, scope):
         assert result["partial"] is True
         assert result["coverage"]["completed"] == (20 if scope == "parent" else 60)
         assert result["state"] == ("CANCELLED" if scope == "parent" else "SUCCEEDED")
+
+
+@pytest.mark.parametrize("failure", [OSError, LabError])
+def test_qw2_link_write_failure(qw2_lab, capsys, monkeypatch, failure):
+    write = OfflineComparison._write
+    evaluate = qw2_compare._evaluate
+    failed_links = []
+    evaluations = Counter()
+    detail = "private-ledger-detail"
+
+    def fail_first_link(self, job_id, ledger):
+        child_id = ledger["arms"][0]["job_id"]
+        if child_id and not failed_links:
+            failed_links.append(self.jobs.get(child_id))
+            if failure is OSError:
+                raise OSError(detail)
+            raise LabError(ErrorInfo(code="INTERNAL", stage="ledger", message=detail, retryable=False))
+        return write(self, job_id, ledger)
+
+    def count_evaluations(arm, pool):
+        callback = evaluate(arm, pool)
+
+        def observed(*args, **kwargs):
+            evaluations[arm.profile.profile_id] += 1
+            return callback(*args, **kwargs)
+
+        return observed
+
+    monkeypatch.setattr(OfflineComparison, "_write", fail_first_link)
+    monkeypatch.setattr(qw2_compare, "_evaluate", count_evaluations)
+    code, result, stderr = qw2_lab.compare(capsys)
+    [submitted] = failed_links
+    assert submitted.state in (JobState.PLANNED, JobState.QUEUED)
+    with qw2_lab.jobs() as jobs:
+        child = jobs.get(submitted.job_id)
+        assert child.state == JobState.CANCELLED and child.result_ref is None
+        assert len(jobs.list()) == 5 and all(job.state.terminal for job in jobs.list())
+        reopened = open_lab_compare(qw2_lab.root, jobs=jobs)._offline
+        status = reopened.status(result["job_id"])
+        rows = reopened.history(result["job_id"])["cases"]
+    assert evaluations == Counter({arm: 20 for arm in ARMS[1:]})
+    assert code != 0 and status["partial"] and "manifest_digest" not in status
+    assert status["coverage"] == {"completed": 60, "total": 80, "unavailable": 20, "completed_arms": 3}
+    [failed] = [slot for slot in status["arms"] if slot["error"]]
+    assert failed["arm_id"] == "lexical" and failed["job_id"] is None
+    assert failed["error"]["code"] == "INTERNAL"
+    assert detail not in json.dumps([result, status, rows, stderr])
+    missing = [row for row in rows if row["profile_id"] == "lexical"]
+    assert len(missing) == 20 and all(row["status"] == "NOT_RUN" and not row["output_ref"] for row in missing)
+
+    retry = completed_comparison(qw2_lab, capsys)
+    assert retry["job_id"] != result["job_id"]
+    assert retry["coverage"] == {"completed": 80, "total": 80, "unavailable": 0, "completed_arms": 4}
+    ids = [receipt.job_id for *_, receipt, _ in qw2_lab.q4_calls[-4:]]
+    assert len(set(ids)) == 4 and submitted.job_id not in ids
+    assert [(slot["arm_id"], slot["job_id"]) for slot in retry["arms"]] == list(zip(ARMS, ids, strict=True))
+    assert qw2_lab.peak == 1 and not qw2_lab.active
+
+
+def test_qw2_web_manifest_runner(qw2_lab, capsys, monkeypatch):
+    path = qw2_lab.root / "cli.json"
+    first = completed_comparison(qw2_lab, capsys, "--export-manifest", str(path))
+    raw = path.read_bytes()
+    assert canonical_bytes(json.loads(raw)) == raw
+    workers = []
+
+    def track_worker(*args, **kwargs):
+        worker = Thread(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    def join_worker():
+        worker = workers.pop()
+        worker.join(timeout=20)
+        assert not worker.is_alive()
+
+    monkeypatch.setattr(qw2_compare, "Thread", track_worker)
+    with qw2_lab.jobs() as jobs:
+        runner = open_lab_compare(qw2_lab.root, jobs=jobs)._offline
+        assert runner.download_manifest(first["job_id"]) == raw
+        before = {job.job_id for job in jobs.list()}
+        lifecycle = qw2_lab.lifecycle.copy()
+        large = json.loads(raw)
+        large["dataset"]["license"] += "x" * (1_048_577 - len(raw))
+        oversized = canonical_bytes(large)
+        assert len(oversized) == 1_048_577
+        for invalid in (oversized, raw[:-1], raw + b"\n"):
+            with pytest.raises(LabError) as rejected:
+                runner.replay_manifest(invalid)
+            assert rejected.value.info.code == "BAD_REQUEST"
+        assert {job.job_id for job in jobs.list()} == before
+        assert not workers and qw2_lab.lifecycle == lifecycle
+
+        qw2_lab.block_e5 = True
+        try:
+            receipt = runner.replay_manifest(raw)
+            parent = receipt["job_id"]
+            assert parent not in before and receipt["arm_ids"] == list(ARMS)
+            assert receipt["state"] in ("PLANNED", "QUEUED")
+            assert qw2_lab.e5_entered.wait(10)
+            live = runner.status(parent)["arms"]
+            assert [slot["state"] for slot in live] == ["SUCCEEDED", "RUNNING", None, None]
+            for slot in live[:2]:
+                assert slot["state"] == jobs.get(slot["job_id"]).state.value
+            with pytest.raises(LabError):
+                runner.download_manifest(parent)
+        finally:
+            qw2_lab.release_e5.set()
+            if workers:
+                join_worker()
+
+    with qw2_lab.jobs() as jobs:
+        runner = open_lab_compare(qw2_lab.root, jobs=jobs)._offline
+        sample, _ = source_sample()
+        for job_id in (first["job_id"], parent):
+            status = runner.status(job_id)
+            assert status["state"] == "SUCCEEDED" and status["coverage"]["completed"] == 80
+            assert [slot["state"] for slot in status["arms"]] == ["SUCCEEDED"] * 4
+            assert status["manifest_digest"] == first["manifest_digest"] == sha256(raw).hexdigest()
+            assert runner.download_manifest(job_id) == raw
+            assert ordered_cases(runner.history(job_id)["cases"]) == dict.fromkeys(ARMS, list(sample.row_ids))
+
+        qw2_lab.fail_generation = len(qw2_lab.generations) + 1
+        partial = runner.replay_manifest(raw)
+        join_worker()
+        assert runner.status(partial["job_id"])["coverage"]["completed"] == 79
+        with pytest.raises(LabError):
+            runner.download_manifest(partial["job_id"])
+
+        before = {job.job_id for job in jobs.list()}
+        lifecycle = qw2_lab.lifecycle.copy()
+        qw2_lab.pin_reads.clear()
+        # Change the last local pin after submission, before the worker begins.
+        def dispatch_with_drift(*args, **kwargs):
+            qw2_lab.pins["llm-extract"]["license"] = "changed-license"
+            return track_worker(*args, **kwargs)
+
+        monkeypatch.setattr(qw2_compare, "Thread", dispatch_with_drift)
+        drift = runner.replay_manifest(raw)
+        join_worker()
+        assert {job.job_id for job in jobs.list()} - before == {drift["job_id"]}
+        failed = runner.status(drift["job_id"])
+        assert failed["state"] == "FAILED" and failed["error"]["code"] == "INTEGRITY_FAILED"
+        assert qw2_lab.pin_reads == list(ARMS[1:]) and qw2_lab.lifecycle == lifecycle
+        assert all(slot["job_id"] is None and slot["state"] is None for slot in failed["arms"])
 
 
 def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypatch):
