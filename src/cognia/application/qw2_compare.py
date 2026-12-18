@@ -196,6 +196,8 @@ def _evaluate(arm, pool):
 
 
 class _LinkedRunner(ExperimentRunner):
+    _UNLINKED_CANCEL_ATTEMPTS = 2
+
     def __init__(self, comparison, parent, index):
         super().__init__(comparison.jobs, comparison.evidence_root)
         self.comparison = comparison
@@ -203,15 +205,16 @@ class _LinkedRunner(ExperimentRunner):
         self.index = index
 
     def _cancel_unlinked(self, job_id):
-        jobs = self.comparison.jobs
-        if jobs.get(job_id).state.terminal:
-            return
-        try:
-            self.cancel(job_id)
-        except LabError:
-            # A concurrent terminal transition can win the cancellation race.
-            if not jobs.get(job_id).state.terminal:
-                raise
+        # Recheck for a terminal winner before retrying. If storage stays
+        # unavailable, the caller reports only the link failure.
+        for _ in range(self._UNLINKED_CANCEL_ATTEMPTS):
+            try:
+                if self.comparison.jobs.get(job_id).state.terminal:
+                    return
+                self.cancel(job_id)
+                return
+            except (LabError, OSError):
+                continue
 
     def run(self, job_id, spec, pins, profiles, *, evaluate):
         comparison = self.comparison

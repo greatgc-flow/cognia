@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knowledge · Cognia</title>
+<link rel="stylesheet" href="/static/knowledge.css">
+<script src="/static/knowledge.js" defer></script>
+</head>
+<body>
+<main>
+  <a href="/">Back to Lab</a>
+  <h1>Knowledge</h1>
+  <p>Read a source version or inspect a Wiki page and its lineage.</p>
+  <form>
+    <label>View
+      <select id="view">
+        <option value="wiki">Wiki</option>
+        <option value="evidence">Evidence</option>
+        <option value="lineage">Wiki lineage</option>
+      </select>
+    </label>
+    <label>Source version or Wiki ID <input id="item" required></label>
+    <label>Revision <input id="revision" type="number" min="1" value="1" required></label>
+    <button>Open</button>
+  </form>
+  <p id="status" role="status"></p>
+  <pre id="result" tabindex="0"></pre>
+</main>
+</body>
+</html>
