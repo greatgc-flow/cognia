@@ -1,5 +1,6 @@
 """PROVISIONAL O-C startup for a service-owned namespace."""
 
+import errno
 import os
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
@@ -30,6 +31,48 @@ def _directory(path: Path) -> Path:
         return path.resolve(strict=True)
 
 
+def _planned_directory(path: Path) -> tuple[Path, list[Path]]:
+    """Resolve only the existing prefix, without traversing aliases."""
+    missing = []
+    while True:
+        try:
+            current = _directory(path)
+            break
+        except FileNotFoundError:
+            if path == path.parent:
+                raise
+            missing.append(path.name)
+            path = path.parent
+    pending = []
+    for name in reversed(missing):
+        current /= name
+        pending.append(current)
+    return current, pending
+
+
+def _provision(pending: list[Path], *, allow_existing: bool = False) -> None:
+    for child in pending:
+        with publish._directory(child.parent):
+            publish._qualify_tree(child.parent, root=child)
+            try:
+                child.mkdir(mode=0o700)
+            except FileExistsError:
+                if not allow_existing:
+                    raise
+                # A concurrent startup may have provisioned this component.
+            with publish._directory(child):
+                publish._qualify_tree(child)
+
+
+def prepare_data_root(path: Path) -> Path:
+    """Qualify storage before any artifact adapter can create files."""
+    root, pending = _planned_directory(path)
+    _provision(pending)
+    with publish._directory(root):
+        publish._qualify_tree(root)
+    return root
+
+
 def _registration(
     namespace: str, authorities: Iterable[tuple[str, Path]],
     imports: Mapping[tuple[str, str], Path], legacy: Path | None,
@@ -39,7 +82,7 @@ def _registration(
     if not namespace or len(paths) != len(entries) or namespace not in paths:
         raise NotFound(_UNAVAILABLE)
     roots = {key: _directory(path) for key, path in imports.items()}
-    registry = _directory(_REGISTRY)
+    registry, pending = _planned_directory(_REGISTRY)
     if any(registry.is_relative_to(root) or root.is_relative_to(registry) for root in roots.values()):
         raise NotFound(_UNAVAILABLE)
     registered: dict[str, Path] = {}
@@ -56,7 +99,15 @@ def _registration(
         ns == namespace and legacy == root / _LEGACY for (ns, _), root in roots.items()
     ):
         raise NotFound(_UNAVAILABLE)
+    if pending:
+        with publish._directory(registered[namespace]):
+            publish._qualify_tree(registered[namespace])
+            _provision(pending, allow_existing=True)
     return registered[namespace] / publish._STATE
+
+
+class NamespaceBusy(NotFound):
+    """Another owner holds a nonblocking namespace lock."""
 
 
 def _lock(stack: ExitStack, root: Path, name: str = ".namespace.lock") -> None:
@@ -68,14 +119,19 @@ def _lock(stack: ExitStack, root: Path, name: str = ".namespace.lock") -> None:
     stream = stack.enter_context(publish._file(path, create=True))
     publish._qualify(path, directory=False)
     # Nonblocking, process-independent lock released by closing the file.
-    if os.name == "nt":
-        import msvcrt
+    try:
+        if os.name == "nt":
+            import msvcrt
 
-        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
 
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise NamespaceBusy(_UNAVAILABLE) from exc
+        raise
 
 
 def _digest(path: Path) -> bytes:

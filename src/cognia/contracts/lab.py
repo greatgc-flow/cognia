@@ -398,6 +398,8 @@ ERROR_CODES = frozenset({
     "IN_USE", "PINNED", "UNSAFE_PATH", "UNAUTHORIZED", "CSRF", "BAD_REQUEST", "INTERNAL",
     # wave 1 additions (lead decision 2026-12-13): Q1 freeze_run, D1b comparison
     "DUPLICATE_CASE", "SAMPLE_MISMATCH", "UNPINNED", "UNSUPPORTED_FORMAT", "INVALID_MAPPING", "SPLIT_MISSING",
+    # first-run addition (lead decision 2026-12-18): unusable/unsafe data root, actionable
+    "STORAGE_UNAVAILABLE",
 })
 
 

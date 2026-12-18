@@ -30,6 +30,7 @@ from cognia.application.lab_service import DISK_RESERVE, LabService
 from cognia.application.models import PlanSelection
 from cognia.application.redact import redact_json
 from cognia.contracts.lab import ERROR_CODES, ChatMessage, ErrorInfo, GenerateEvent, LabError, SamplingParams
+from cognia.contracts.ports import NotFound
 from cognia.web.compare import _PreviewBody, _compare_error, build_compare_router
 
 log = logging.getLogger("cognia.web")
@@ -46,7 +47,7 @@ _STATUS = {
     "INSUFFICIENT_DISK": 409, "INSUFFICIENT_MEMORY": 409, "INSUFFICIENT_VRAM": 409, "QUOTA_EXCEEDED": 409,
     "STALE_FENCE": 409, "INVALID_TRANSITION": 409, "UPSTREAM_ERROR": 502, "OFFLINE": 503,
     "UNSUPPORTED": 422, "ENGINE_MISSING": 422, "MISSING_ARTIFACT": 422, "INTEGRITY_FAILED": 422,
-    "UNSAFE_PATH": 400, "INTERNAL": 500,
+    "UNSAFE_PATH": 400, "INTERNAL": 500, "STORAGE_UNAVAILABLE": 503,
 }
 _COMPARE_STATUS = {
     "DUPLICATE_CASE": 400, "INVALID_MAPPING": 400, "SPLIT_MISSING": 404,
@@ -196,6 +197,12 @@ def create_app(
             route = request.scope.get("route")
             log.error("unhandled request on %s", getattr(route, "path", "<unmatched>"))
             return headers(_error("INTERNAL", "request", "Unexpected internal error."))
+
+    @app.exception_handler(NotFound)
+    async def _storage(request: Request, exc: NotFound):
+        from cognia.application.wiring import storage_error
+
+        return await _lab(request, storage_error(exc))
 
     @app.exception_handler(LabError)
     async def _lab(request: Request, exc: LabError):
