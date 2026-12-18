@@ -130,3 +130,7 @@ Source: owner answers in the lead session 2026-12-17, choosing the recommended o
 ## QW2 second HF arm: e5-large replaces bge-m3 (OWNER DECISION, 2026-12-18)
 
 `BAAI/bge-m3` @5617a9f main ships only `pytorch_model.bin` (pickle) and ONNX; the product rejects pickle, so it cannot be acquired. Owner chose `intfloat/multilingual-e5-large` (MIT, official `model.safetensors`, 1024-d, mean pooling, `query:`/`passage:` prefixes, L2) as the third arm, replacing `bge-m3` in the DECISIONS:64 order (`lexical`, `e5-small`, `e5-large`, `llm-extract`). Precondition: fix the planner rejecting e5-large @3d7cfbd as one GGUF-less "default" variant (suspected cause: `onnx/model.onnx_data` external-data file). Alternatives declined: 3-arm run; community `refs/pr` safetensors conversion of bge-m3.
+
+## First-run storage errors: STORAGE_UNAVAILABLE (LEAD DECISION, 2026-12-18)
+
+QW2 real-run setup showed that a missing namespace registry or a data root under an ancestor writable by other users surfaces as `error INTERNAL` with no action. Decision: add the additive error code `STORAGE_UNAVAILABLE` (contracts/lab.py ERROR_CODES). CLI, Web and MCP map storage `NotFound`/unsafe-root failures to it with a safe action (use the default private data root under the user profile, or fix the named directory's permissions), never raw paths of other users or secrets. On a fresh install with the default private data root, Cognia provisions its own registry (no manual mkdir). Security rules (private ACL check, no follow of links/junctions, import-overlap exclusion) are unchanged.
