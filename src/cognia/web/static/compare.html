@@ -89,9 +89,17 @@
         <button id="cancel" type="button" disabled>Cancel run</button>
       </div>
       <p id="run-state" role="status"></p>
+      <div id="arm-actions" class="actions"></div>
       <p id="error" role="alert"></p>
     </section>
   </form>
+  <section aria-labelledby="replay-heading">
+    <h2 id="replay-heading">Offline replay</h2>
+    <label for="manifest-file">Comparison manifest (JSON, up to 1 MiB)
+      <input id="manifest-file" type="file" accept=".json,application/json" disabled>
+    </label>
+    <button id="replay" type="button" disabled>Replay manifest</button>
+  </section>
   <section aria-labelledby="history-heading">
     <h2 id="history-heading">Run history</h2>
     <label for="history">Run
@@ -104,6 +112,7 @@
     <p id="result-run"></p>
     <p id="result-state" role="status"></p>
     <a id="export" hidden>Export case ledger (JSONL)</a>
+    <button id="manifest-download" type="button" hidden disabled>Download manifest</button>
     <h3>Rankings</h3>
     <div id="rankings" class="rankings"></div>
     <h3>Cases</h3>

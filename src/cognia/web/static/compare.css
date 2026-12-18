@@ -90,7 +90,12 @@ pre {
   max-inline-size: 18rem;
 }
 
-#feedback-submit {
+#manifest-file {
+  max-inline-size: 100%;
+  box-sizing: border-box;
+}
+
+#feedback-submit, #replay {
   margin-block-start: .5rem;
 }
 
