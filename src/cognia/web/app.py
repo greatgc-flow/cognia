@@ -31,7 +31,8 @@ from cognia.application.lab_service import DISK_RESERVE, LabService
 from cognia.application.models import PlanSelection
 from cognia.application.redact import redact_json
 from cognia.contracts.lab import ERROR_CODES, ChatMessage, ErrorInfo, GenerateEvent, LabError, SamplingParams
-from cognia.contracts.ports import NotFound
+from cognia.contracts.ports import AuthorityContext, NotFound
+from cognia.web.knowledge import Knowledge, mount_knowledge
 from cognia.web.compare import _PreviewBody, _compare_error, build_compare_router
 
 log = logging.getLogger("cognia.web")
@@ -156,6 +157,7 @@ class _LimitBody:
 
 def create_app(
     service: LabService, *, session_token: str, port: int | None = None, compare: CompareLive | None = None,
+    knowledge: Knowledge | None = None, identity: AuthorityContext | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Cognia", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(_LimitBody)
@@ -224,9 +226,14 @@ def create_app(
 
     # ---- static (explicit allowlist; no directory serving) ----------------------------
     assets = _ASSETS if compare is None else {**_ASSETS, **_COMPARE_ASSETS}
+    enabled = knowledge is not None and identity is not None
+    if enabled:
+        assets = {**assets, "knowledge.js": _ASSETS["app.js"], "knowledge.css": _ASSETS["app.css"]}
 
     def asset(name: str) -> Response:
         content = (STATIC_DIR / name).read_bytes()
+        if name == "index.html" and enabled:
+            content = content.replace(b"<!-- knowledge -->", b'<a href="/knowledge">Knowledge</a>')
         if name == "index.html" and compare is not None:
             content = content.replace(b" hidden data-compare-link", b"")
         return Response(content, media_type=assets.get(name, "text/html; charset=utf-8"))
@@ -253,6 +260,8 @@ def create_app(
 
     if compare is not None:
         _mount_compare(app, compare, page)
+    if knowledge is not None and identity is not None:
+        mount_knowledge(app, knowledge, identity, page)
 
     @app.get("/api/doctor")
     def doctor():
