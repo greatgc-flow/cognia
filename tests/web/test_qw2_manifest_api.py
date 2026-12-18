@@ -3,6 +3,7 @@
 import re
 from unittest.mock import Mock, call
 
+import pytest
 from fastapi.testclient import TestClient
 
 from cognia.application.compare_live import CompareLive, CompareRunner, LocalPreviewCache
@@ -82,6 +83,17 @@ def test_ui13_manifest_routes(tmp_path):
         report = client.get(f"{API}/export/complete-parent?format=csv").raise_for_status()
         assert report.text == "case_id\ncase-1\n"
         runner.export.assert_called_once_with("complete-parent", "csv")
+
+
+@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
+def test_ui13_manifest_rejects_nonfinite_json_without_replay(tmp_path, constant):
+    runner = Mock(spec=_ManifestRunner)
+    runner.replay_manifest.return_value = {"job_id": "new-parent", "state": "QUEUED", "arm_ids": ARMS}
+    with _client(tmp_path, runner) as client:
+        _session(client)
+        response = client.post(REPLAY, content=b'{"score":' + constant + b"}", headers=JSON)
+        _error(response, 400, "BAD_REQUEST")
+        runner.replay_manifest.assert_not_called()
 
 
 def test_ui13_manifest_guards(tmp_path):

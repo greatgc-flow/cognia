@@ -350,6 +350,10 @@ def _compare_call(
         raise _compare_error(stage, code) from None
 
 
+def _reject_json_constant(_: str) -> None:
+    raise ValueError("Non-finite JSON constant.")
+
+
 def _mount_manifests(
     app: FastAPI, download: Callable[[str], bytes], replay: Callable[[bytes], dict],
 ) -> None:
@@ -371,7 +375,7 @@ def _mount_manifests(
         # _LimitBody caps the stream before dispatch, including chunked requests.
         raw = await request.body()
         try:
-            value = json.loads(raw.decode("utf-8"))
+            value = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
         except (ValueError, RecursionError):
             raise _compare_error("replay", "BAD_REQUEST") from None
         if not isinstance(value, dict):
