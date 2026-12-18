@@ -1,5 +1,6 @@
 """QW2FU4 checks the frozen C1 sample from an offline wheel installation."""
 
+from collections.abc import Iterator
 from importlib.util import find_spec
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 
 import pytest
 
@@ -68,11 +70,28 @@ def _probe(target: Path) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture(scope="module")
-def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def wheel_scratch(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    configured_root = os.environ.get("COGNIA_TEST_SCRATCH")
+    if configured_root is not None:
+        root = Path(configured_root).resolve()
+    else:
+        repo_root = _ROOT.parent.parent if _ROOT.parent.name == ".worktrees" else _ROOT
+        workspace_scratch = repo_root.parent / "_pkg" / "tmp"
+        root = workspace_scratch if workspace_scratch.is_dir() else tmp_path_factory.getbasetemp()
+
+    scratch = Path(tempfile.mkdtemp(prefix="qw2-wheel-", dir=root))
+    try:
+        yield scratch
+    finally:
+        shutil.rmtree(scratch)
+
+
+@pytest.fixture(scope="module")
+def installed_wheel(wheel_scratch: Path) -> Path:
     if find_spec("hatchling") is None:
         pytest.skip("Offline wheel build unavailable: Hatchling is missing")
 
-    scratch = tmp_path_factory.mktemp("qw2-wheel")
+    scratch = wheel_scratch
     env = {key: value for key, value in os.environ.items() if not key.startswith("PIP_")}
     env.pop("PYTHONPATH", None)
     env.update(TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch), PIP_CONFIG_FILE=os.devnull)
@@ -88,13 +107,13 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
         env["PYTHONPATH"] = str(bundled_pip)
 
     pip = [sys.executable, "-B", "-m", "pip", "--disable-pip-version-check", "--no-cache-dir"]
+    target = scratch / "installed"
+    target.mkdir()
     subprocess.run(
         [*pip, "wheel", "--no-index", "--no-deps", "--no-build-isolation", "-w", scratch, "."],
         cwd=_ROOT, env=env, check=True,
     )
     wheel, = scratch.glob("*.whl")
-    target = scratch / "installed"
-    target.mkdir()
     subprocess.run(
         [*pip, "install", "--no-index", "--no-deps", "--no-compile", "--target", target, wheel],
         cwd=_ROOT.parent, env=env, check=True,
@@ -111,11 +130,11 @@ def installed_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
     ],
 )
 def test_qw2_installed_resources(
-    installed_wheel: Path, tmp_path: Path, damage: str | None, expected: tuple[int, str, str]
+    installed_wheel: Path, wheel_scratch: Path, damage: str | None, expected: tuple[int, str, str]
 ):
     target = installed_wheel
     if damage is not None:
-        target = shutil.copytree(installed_wheel, tmp_path / "installed")
+        target = shutil.copytree(installed_wheel, wheel_scratch / damage)
         resources = target / "cognia" / "application" / "qw2_data"
         if damage == "missing-manifest":
             (resources / "MANIFEST.json").unlink()
