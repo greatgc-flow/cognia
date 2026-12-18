@@ -3,6 +3,7 @@
 import json
 import re
 import socket
+import stat
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import UUID
 
 import huggingface_hub
 import pytest
@@ -27,6 +29,7 @@ from cognia.contracts.lab import (
     Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, InstalledArtifact, JobState, LabError,
     LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, canonical_digest,
 )
+from cognia.lab.artifacts.install import install
 from cognia.lab.artifacts.planner import ADAPTER_VERSION
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.artifacts.store import BlobStore
@@ -77,7 +80,7 @@ def _inventory(files):
     ])
 
 
-def _register(store, arm, *, changed=False, weight_repetitions=1):
+def _register(store, arm, *, changed=False, weight_repetitions=1, install_view=False):
     repo_id, revision_digit, license_name, pooling, dimensions = MODEL_PINS[arm]
     gguf = arm == "llm-extract"
     entry = "Qwen3-1.7B-Q4_K_M.gguf" if gguf else ""
@@ -86,18 +89,15 @@ def _register(store, arm, *, changed=False, weight_repetitions=1):
     ]
     records = []
     plan_files = []
+    payloads = {}
     for filename, role in inventory:
         suffix = ":changed" if changed and role == "weights" else ""
         data = f"offline fixture:{arm}:{filename}{suffix}".encode()
         if role == "weights":
             data *= weight_repetitions
-        digest = sha256(data).hexdigest()
-        blob = store.blob_path(digest)
-        blob.parent.mkdir(parents=True, exist_ok=True)
-        blob.write_bytes(data)
+        payloads[filename] = data
         plan_file = PlannedFile(path=filename, size=len(data), digest_source="none", role=role)
         plan_files.append(plan_file)
-        records.append(plan_file.model_copy(update={"sha256": digest, "digest_source": "local"}))
     repo = PinnedRepo(kind="model", repo_id=repo_id, commit=revision_digit * 40)
     engine = "llama.cpp" if gguf else "transformers"
     plan = DownloadPlan(
@@ -105,24 +105,40 @@ def _register(store, arm, *, changed=False, weight_repetitions=1):
         engine=engine, adapter_version=ADAPTER_VERSION,
     )
     artifact_id = plan.plan_digest
-    view = store.root / "artifacts" / artifact_id
-    view.mkdir(parents=True)
-    for record in records:
-        assert record.sha256 is not None
-        (view / record.path).write_bytes(store.blob_path(record.sha256).read_bytes())
-    digest = _inventory(records)
-    artifact = InstalledArtifact(
-        artifact_id=artifact_id, plan_digest=artifact_id, pinned=True, verified="local", repo=repo,
-        files=tuple(records), local_dir=str(view), installed_at="2026-12-17T00:00:00Z",
-    )
-    SQLiteArtifactRegistry(store).register(artifact)
+    registry = SQLiteArtifactRegistry(store)
+    if install_view:
+        def fetch(repo, path, dest, expected, cancel):
+            Path(dest).write_bytes(payloads[path])
+
+        installed = install(
+            plan, artifact_id, store, registry, SimpleNamespace(fetch=fetch),
+            SimpleNamespace(cancelled=lambda: False), job_id=arm,
+        )
+        artifact = registry.set_pinned(installed.artifact_id, True)
+    else:
+        view = store.root / "artifacts" / artifact_id
+        view.mkdir(parents=True)
+        for file in plan.files:
+            data = payloads[file.path]
+            digest = sha256(data).hexdigest()
+            blob = store.blob_path(digest)
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            blob.write_bytes(data)
+            (view / file.path).write_bytes(data)
+            records.append(file.model_copy(update={"sha256": digest, "digest_source": "local"}))
+        artifact = InstalledArtifact(
+            artifact_id=artifact_id, plan_digest=artifact_id, pinned=True, verified="local", repo=repo,
+            files=tuple(records), local_dir=str(view), installed_at="2026-12-17T00:00:00Z",
+        )
+        registry.register(artifact)
+    digest = _inventory(artifact.files)
     pins = {
         "profile_id": arm, "artifact_id": artifact_id, "repo_id": repo_id,
         "revision": artifact.repo.commit, "license": license_name, "asset_sha256": digest,
         "engine": engine,
         "task": "chat" if gguf else "embedding", "entry_file": entry,
         "quantization": "Q4_K_M" if gguf else "",
-        "tokenizer": digest if gguf else _inventory(records[:1]),
+        "tokenizer": digest if gguf else _inventory(file for file in artifact.files if file.role == "tokenizer"),
         "pooling": pooling, "prefix": '{"passage":"passage: ","query":"query: "}' if not gguf else "",
         "normalize": "none" if gguf else "true", "dimensions": dimensions,
         "device": "cuda:0+cpu" if gguf else "cpu",
@@ -218,11 +234,12 @@ class OfflineLab:
         self.e5_entered = Event()
         self.release_e5 = Event()
 
-    def register_models(self, *, changed_arm=None, e5_weight_repetitions=1):
+    def register_models(self, *, changed_arm=None, e5_weight_repetitions=1, install_views=False):
         for arm in ARMS[1:]:
             self.artifacts[arm], self.pins[arm] = _register(
                 self.store, arm, changed=arm == changed_arm,
                 weight_repetitions=e5_weight_repetitions if arm == "e5-small" else 1,
+                install_view=install_views,
             )
 
     def read_arm_pins(self, data_root, profile_id):
@@ -340,7 +357,8 @@ def ordered_cases(rows):
     return {arm: [row["case_id"] for row in rows if row["profile_id"] == arm] for arm in ARMS}
 
 
-def test_qw2_integrated_factory(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("install_views", [False, True], ids=["artifact-id", "installer-uuid"])
+def test_qw2_integrated_factory(tmp_path, monkeypatch, capsys, install_views):
     forbidden = Mock(side_effect=AssertionError("The offline comparison attempted Hub or network I/O."))
     for name in ("connect", "connect_ex", "sendto", "sendmsg"):
         if hasattr(socket.socket, name):
@@ -353,7 +371,12 @@ def test_qw2_integrated_factory(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(huggingface_hub, "snapshot_download", forbidden)
 
     lab = OfflineLab(tmp_path)
-    lab.register_models()
+    lab.register_models(install_views=install_views)
+    if install_views:
+        for artifact in lab.artifacts.values():
+            view = Path(artifact.local_dir)
+            assert view.parent == lab.root / "artifacts"
+            assert UUID(view.name).version == 4
     pin_dir = lab.root / "qw2" / "pins"
     pin_dir.mkdir(parents=True)
     for arm, pins in lab.pins.items():
@@ -388,6 +411,8 @@ def test_qw2_integrated_factory(tmp_path, monkeypatch, capsys):
 
     assert first["job_id"] != replay["job_id"]
     frozen = exported.read_bytes()
+    if install_views:
+        assert all(Path(artifact.local_dir).name.encode() not in frozen for artifact in lab.artifacts.values())
     assert replayed.read_bytes() == frozen
     assert first["manifest_digest"] == replay["manifest_digest"] == sha256(frozen).hexdigest()
     sample, _ = source_sample()
@@ -398,6 +423,59 @@ def test_qw2_integrated_factory(tmp_path, monkeypatch, capsys):
         assert len(rows) == 80 and all(row["status"] == "PASS" and row["output_ref"] for row in rows)
         assert ordered_cases(rows) == dict.fromkeys(ARMS, list(sample.row_ids))
     forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize(("damage", "message"), [
+    ("size", "A smoke input differs from its registered size."),
+    ("hash", "A smoke input differs from its pinned digest."),
+])
+def test_qw2_installer_view_rejects_tampered_file(make_qw2, capsys, damage, message):
+    lab = make_qw2(models=False)
+    artifact, lab.pins["e5-small"] = _register(lab.store, "e5-small", install_view=True)
+    weight = Path(artifact.local_dir) / "model.safetensors"
+    content = weight.read_bytes()
+    weight.write_bytes(content + b"!" if damage == "size" else bytes([content[0] ^ 1]) + content[1:])
+
+    code, result, error = lab.compare(capsys)
+    assert result is not None, error
+    arm = result["arms"][1]
+    assert code != 0 and arm["job_id"] is None
+    assert (arm["error"]["code"], arm["error"]["message"]) == ("INTEGRITY_FAILED", message)
+    assert not lab.resolutions
+
+
+@pytest.mark.parametrize("bad_view", ["nested", "reparse"])
+def test_qw2_rejects_unmanaged_registered_view(make_qw2, capsys, monkeypatch, bad_view):
+    lab = make_qw2(models=False)
+    artifact, lab.pins["e5-small"] = _register(lab.store, "e5-small", install_view=True)
+    view = Path(artifact.local_dir)
+    if bad_view == "nested":
+        nested = view.parent / "nested" / view.name
+        nested.parent.mkdir()
+        view.rename(nested)
+        artifact = artifact.model_copy(update={"local_dir": str(nested)})
+        get = SQLiteArtifactRegistry.get
+
+        def get_registered(registry, artifact_id):
+            return artifact if artifact_id == artifact.artifact_id else get(registry, artifact_id)
+
+        monkeypatch.setattr(SQLiteArtifactRegistry, "get", get_registered)
+    else:
+        lstat = Path.lstat
+
+        def mark_reparse_point(path):
+            if path == view:
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return lstat(path)
+
+        monkeypatch.setattr(Path, "lstat", mark_reparse_point)
+
+    code, result, error = lab.compare(capsys)
+    assert result is not None, error
+    arm = result["arms"][1]
+    assert code != 0 and arm["job_id"] is None
+    assert arm["error"]["code"] == "INTEGRITY_FAILED"
+    assert not lab.resolutions
 
 
 def test_qw2_c1_frozen(qw2_lab, capsys):
