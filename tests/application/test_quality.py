@@ -89,6 +89,91 @@ def test_at21_leak(synthetic_manifest, complete_observations):
     _assert_unscored_error(leaky, "overlapping_families")
 
 
+def test_at21_rejects_source_shared_across_splits(synthetic_manifest):
+    development = synthetic_manifest["cases"][0]
+    holdout = synthetic_manifest["cases"][2]
+    development["provenance"]["source_id"] = "shared-synthetic-source"
+    development["provenance"]["revision"] = "synthetic-r1"
+    holdout["provenance"]["source_id"] = "shared-synthetic-source"
+    holdout["provenance"]["revision"] = "synthetic-r2"
+
+    leaky = evaluate_quality(
+        *_freeze(synthetic_manifest), {"critical-answer": _answered("A")}
+    )
+
+    assert [error["code"] for error in leaky["errors"]] == ["overlapping_sources"]
+    assert leaky["scored_cases"] == 0
+    assert leaky["answered"] == 0
+    assert leaky["critical_gate"] == "NOT_RUN"
+    assert leaky["actual_quality"] == "NOT_RUN"
+
+    distinct_sources = {
+        **synthetic_manifest,
+        "cases": [dict(case, provenance=dict(case["provenance"])) for case in synthetic_manifest["cases"]],
+    }
+    distinct_sources["cases"][2]["provenance"]["source_id"] = "independent-synthetic-source"
+    control = evaluate_quality(
+        *_freeze(distinct_sources), {"critical-answer": _answered("A")}
+    )
+    assert control["errors"] == []
+    assert control["scored_cases"] == 1
+
+    same_split = {
+        **synthetic_manifest,
+        "cases": [dict(case, provenance=dict(case["provenance"])) for case in synthetic_manifest["cases"]],
+    }
+    same_split["cases"][0]["split"] = "holdout"
+    same_split["cases"][0]["expected"] = _answered("development label")
+    same_split["cases"][0]["critical"] = False
+    same_split["cases"][2]["provenance"]["source_id"] = "shared-synthetic-source"
+    same_split["cases"][0]["provenance"]["source_id"] = "shared-synthetic-source"
+    same_split["cases"][2]["provenance"]["revision"] = "synthetic-r2"
+    same_split["cases"][0]["provenance"]["revision"] = "synthetic-r1"
+    same_split_report = evaluate_quality(
+        *_freeze(same_split),
+        {"critical-answer": _answered("A"), "dev": _answered("development label")},
+    )
+    assert same_split_report["errors"] == []
+    assert same_split_report["scored_cases"] == 2
+
+
+@pytest.mark.parametrize(
+    "case_order", [(0, 1, 2), (1, 0, 2)], ids=["development-first", "holdout-first"]
+)
+def test_at21_reports_both_family_and_distinct_family_source_leaks(
+    synthetic_manifest, case_order
+):
+    cases = [
+        _case("dev-original", "synthetic-a", "development", _answered("A")),
+        _case("holdout-shared", "synthetic-a", "holdout", _answered("B")),
+        _case("dev-shared", "synthetic-b", "development", _answered("C")),
+    ]
+    cases[1]["provenance"]["source_id"] = cases[2]["provenance"]["source_id"]
+    synthetic_manifest["cases"] = [cases[index] for index in case_order]
+
+    report = evaluate_quality(
+        *_freeze(synthetic_manifest), {"holdout-shared": _answered("B")}
+    )
+
+    assert sorted(error["code"] for error in report["errors"]) == [
+        "overlapping_families",
+        "overlapping_sources",
+    ]
+    assert report["scored_cases"] == 0
+
+
+def test_at21_reports_only_family_leak_when_family_and_source_are_shared(
+    synthetic_manifest, complete_observations
+):
+    development, _, holdout, *_ = synthetic_manifest["cases"]
+    holdout["family_id"] = development["family_id"]
+    holdout["provenance"] = dict(development["provenance"])
+
+    report = evaluate_quality(*_freeze(synthetic_manifest), complete_observations)
+
+    _assert_unscored_error(report, "overlapping_families")
+
+
 def test_at21_sha(synthetic_manifest, complete_observations):
     manifest_bytes, pinned_sha256 = _freeze(synthetic_manifest)
     changed_bytes = manifest_bytes.replace(b'"label": "A"', b'"label": "B"', 1)
