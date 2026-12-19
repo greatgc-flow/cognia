@@ -89,6 +89,54 @@ def test_at21_leak(synthetic_manifest, complete_observations):
     _assert_unscored_error(leaky, "overlapping_families")
 
 
+def test_at21_rejects_source_shared_across_splits(synthetic_manifest):
+    development = synthetic_manifest["cases"][0]
+    holdout = synthetic_manifest["cases"][2]
+    development["provenance"]["source_id"] = "shared-synthetic-source"
+    development["provenance"]["revision"] = "synthetic-r1"
+    holdout["provenance"]["source_id"] = "shared-synthetic-source"
+    holdout["provenance"]["revision"] = "synthetic-r2"
+
+    leaky = evaluate_quality(
+        *_freeze(synthetic_manifest), {"critical-answer": _answered("A")}
+    )
+
+    assert [error["code"] for error in leaky["errors"]] == ["overlapping_sources"]
+    assert leaky["scored_cases"] == 0
+    assert leaky["answered"] == 0
+    assert leaky["critical_gate"] == "NOT_RUN"
+    assert leaky["actual_quality"] == "NOT_RUN"
+
+    distinct_sources = {
+        **synthetic_manifest,
+        "cases": [dict(case, provenance=dict(case["provenance"])) for case in synthetic_manifest["cases"]],
+    }
+    distinct_sources["cases"][2]["provenance"]["source_id"] = "independent-synthetic-source"
+    control = evaluate_quality(
+        *_freeze(distinct_sources), {"critical-answer": _answered("A")}
+    )
+    assert control["errors"] == []
+    assert control["scored_cases"] == 1
+
+    same_split = {
+        **synthetic_manifest,
+        "cases": [dict(case, provenance=dict(case["provenance"])) for case in synthetic_manifest["cases"]],
+    }
+    same_split["cases"][0]["split"] = "holdout"
+    same_split["cases"][0]["expected"] = _answered("development label")
+    same_split["cases"][0]["critical"] = False
+    same_split["cases"][2]["provenance"]["source_id"] = "shared-synthetic-source"
+    same_split["cases"][0]["provenance"]["source_id"] = "shared-synthetic-source"
+    same_split["cases"][2]["provenance"]["revision"] = "synthetic-r2"
+    same_split["cases"][0]["provenance"]["revision"] = "synthetic-r1"
+    same_split_report = evaluate_quality(
+        *_freeze(same_split),
+        {"critical-answer": _answered("A"), "dev": _answered("development label")},
+    )
+    assert same_split_report["errors"] == []
+    assert same_split_report["scored_cases"] == 2
+
+
 def test_at21_sha(synthetic_manifest, complete_observations):
     manifest_bytes, pinned_sha256 = _freeze(synthetic_manifest)
     changed_bytes = manifest_bytes.replace(b'"label": "A"', b'"label": "B"', 1)
