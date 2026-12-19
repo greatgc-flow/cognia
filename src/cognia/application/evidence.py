@@ -201,6 +201,8 @@ class LocalEvidence:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         deadline = datetime.fromisoformat(context["deadline_at"])
         root = self._root()
+        # Namespace startup can write state. Capture requalifies the root before reading the source.
+        ingest.qualify_import_root(ctx, config.root_id, root)
 
         def authorize(ref: RefV1) -> None:
             if not self._allowed(ctx, "capture", ref):

@@ -186,6 +186,7 @@ async function openPage(initial) {
     if (route === "status/" + page.status.job_id) {
       if (page.hold) return new Promise(resolve => page.release = resolve);
       if (page.statusUnavailable) return json({}, 503);
+      if (page.statusUnauthorized) return json({error:{message:"Missing or invalid session."}}, 401);
       return json(page.status);
     }
     if (route === "cancel") {
@@ -240,6 +241,30 @@ async function openPage(initial) {
   return page;
 }
 """
+
+
+def test_ui10_status_session_loss_disables_cancellation():
+    _drive(r"""
+(async () => {
+  const p = await openPage(receipt("RUNNING", ["RUNNING", "QUEUED", null, null]));
+  const parent = p.button(/cancel run/i);
+  const children = p.buttons(/cancel.*(lexical|e5-small)/i);
+  assert.equal(children.length, 2);
+  const before = p.requests("status/parent").length;
+  p.statusUnauthorized = true;
+  await p.tick();
+  assert.equal(p.requests("status/parent").length, before + 1);
+  assert.equal(parent.disabled, true);
+  assert.equal(children.every(button => button.disabled), true);
+  parent.click();
+  children.forEach(button => button.click());
+  await settle();
+  assert.equal(p.requests("cancel").length, 0);
+  assert.equal(p.pendingPolls(), 0);
+  assert.equal(p.byId("error").textContent, "Missing or invalid session. Status checks stopped. Reload to reconnect.");
+  p.check();
+})().then(() => console.log("done"));
+""")
 
 
 def test_ui10_arm_cancel():
