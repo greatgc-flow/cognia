@@ -89,6 +89,27 @@ def _check_source(root: Path, relative_path: str) -> None:
         raise NotFound("Source not found.")
 
 
+def qualify_import_root(
+    ctx: CaptureContext, root_id: str, configured: Path,
+) -> tuple[Path, RegisteredRoots]:
+    """Qualify a configured import directory and its marker before opening state."""
+    try:
+        if ".." in configured.parts:
+            raise NotFound("Source not found.")
+        configured = configured.absolute()
+        for directory in (*reversed(configured.parents), configured):
+            _check_component(directory, directory=True)
+        root = configured.resolve(strict=True)
+        _check_component(root / _ROOT_MARKER, managed=True)
+        reader = RegisteredRoots({(ctx.namespace, root_id): root})
+        marker = reader.read(ctx, root_id, _ROOT_MARKER, 4097)
+        if not 0 < len(marker) <= 4096:
+            raise NotFound("Source not found.")
+    except (OSError, RuntimeError, ValueError):
+        raise NotFound("Source not found.") from None
+    return root, reader
+
+
 def capture_registered_file(
     ctx: CaptureContext,
     *,
@@ -99,25 +120,14 @@ def capture_registered_file(
     authorize: Callable[[RefV1], None] | None = None,
 ) -> StoredResult:
     """Bind a capture key to the bytes read, authorizing planned refs when required."""
-    root_key = (ctx.namespace, root_id)
-    configured = registered_roots.get(root_key)
+    configured = registered_roots.get((ctx.namespace, root_id))
     if configured is None or not ctx.actor_ref or not ctx.effective_scope_ids:
         raise NotFound("Source not found.")
     if not idempotency_key:
         raise ValueError("INVALID_REQUEST")
 
+    root, reader = qualify_import_root(ctx, root_id, configured)
     try:
-        if ".." in configured.parts:
-            raise NotFound("Source not found.")
-        configured = configured.absolute()
-        for directory in (*reversed(configured.parents), configured):
-            _check_component(directory, directory=True)
-        root = configured.resolve(strict=True)
-        _check_component(root / _ROOT_MARKER, managed=True)
-        reader = RegisteredRoots({root_key: root})
-        marker = reader.read(ctx, root_id, _ROOT_MARKER, 4097)
-        if not 0 < len(marker) <= 4096:
-            raise NotFound("Source not found.")
         _check_source(root, relative_path)
     except (OSError, RuntimeError, ValueError):
         raise NotFound("Source not found.") from None
