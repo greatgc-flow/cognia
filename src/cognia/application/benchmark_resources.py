@@ -12,12 +12,24 @@ class ResourcePeaks:
     peaks: tuple[float | int, float | int, float | int, float | int]
 
 
-def sample_peaks(disposition: CellDisposition, read_sample: Callable[[], tuple[float, int, int, int]]):
+def sample_peaks(
+    disposition: CellDisposition,
+    read_sample: Callable[[], tuple[float, int, int, int]],
+) -> ResourcePeaks:
     """Collect one resource sample per measured repeat and report independent peaks."""
     count = 0
-    peaks = [0, 0, 0, 0]
+    cpu_peak: float | int = 0
+    ram_peak: float | int = 0
+    vram_peak: float | int = 0
+    disk_peak: float | int = 0
     for _ in range(disposition.measured_repeats):
-        sample = read_sample()
+        cpu, ram, vram, disk = read_sample()
         count += 1
-        peaks = [max(peak, value) for peak, value in zip(peaks, sample)]
-    return ResourcePeaks(count=count, peaks=tuple(peaks))
+        cpu_peak = max(cpu_peak, cpu)
+        ram_peak = max(ram_peak, ram)
+        vram_peak = max(vram_peak, vram)
+        disk_peak = max(disk_peak, disk)
+    return ResourcePeaks(
+        count=count,
+        peaks=(cpu_peak, ram_peak, vram_peak, disk_peak),
+    )
