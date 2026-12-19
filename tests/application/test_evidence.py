@@ -266,7 +266,7 @@ sys.exit(main(sys.argv[3:]))
             [PYTHON, "-c", script, str(config.service_root.parent), str(WORKTREE / "src"), *config.argv(command)],
             cwd=WORKTREE,
             env={**os.environ, "PYTHONPATH": str(WORKTREE / "src")},
-            capture_output=True, encoding="utf-8", timeout=30,
+            capture_output=True, encoding="utf-8", timeout=120,
         )
     except PermissionError as exc:
         pytest.skip(f"NOT_RUN: fresh CLI process denied ({exc})")

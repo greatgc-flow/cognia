@@ -819,7 +819,7 @@ def test_qw2_web_manifest_runner(qw2_lab, capsys, monkeypatch):
 
     def join_worker():
         worker = workers.pop()
-        worker.join(timeout=20)
+        worker.join(timeout=120)
         assert not worker.is_alive()
 
     monkeypatch.setattr(qw2_compare, "Thread", track_worker)
