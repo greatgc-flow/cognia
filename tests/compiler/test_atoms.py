@@ -423,10 +423,15 @@ def test_s1_quantity_deadline_context(deadline, action_quantities, qualifier, in
             "be shipped", "orders placed by noon", [{"value": 2, "unit": "hours"}],
             [{"term": "within 2 hours of receipt", "relation": "necessary"}],
         ),
+        (
+            "The backup must remain available by noon.", "remain available", "the backup", [],
+            [{"term": "by noon", "relation": "necessary"}],
+        ),
     ],
     ids=["subject-calendar", "subject-after", "two-imperatives", "two-modals", "subordinate",
          "curly-double", "straight-double", "straight-single",
-         "curly-single", "subject-calendar-with-trailing-deadline", "subject-calendar-with-anchor"],
+         "curly-single", "subject-calendar-with-trailing-deadline", "subject-calendar-with-anchor",
+         "availability-main-predicate"],
 )
 def test_nw3_deadline_cues_preserve_action_and_scope(sentence, action, scope, quantities, conditions):
     quote = sentence.encode("utf-8")
@@ -444,6 +449,17 @@ def test_nw3_deadline_cues_preserve_action_and_scope(sentence, action, scope, qu
     assert rule.groups == ()
     assert rule.quantities == tuple(atoms.Quantity(**quantity) for quantity in quantities)
     assert_evidence(rule, raw, batch, 1, quote)
+
+
+def test_nw3_rejects_deadline_absorbed_into_availability_action():
+    quote = b"The backup must remain available by noon."
+    generated = ({
+        "action": "remain available by noon", "scope": "the backup",
+        "polarity": "positive", "modality": "requirement", "span_index": 1,
+    },)
+    proposal, _, _ = compile_fixture((quote,), generated)
+
+    assert [gap.kind for gap in proposal.coverage_gaps] == ["unsupported_claim", "omitted_rule"]
 
 
 def test_nw3_non_temporal_within_keeps_modal_in_qualifier():

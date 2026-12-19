@@ -197,7 +197,7 @@ def _deadline_start(clause: str) -> re.Match[str] | None:
     cue = _START.search(unquoted)
     if not cue or _CLAUSE_LINK.search(unquoted, 0, cue.start()):
         return None
-    if _WITHIN.search(clause, 0, cue.start()) or _AVAILABILITY.search(unquoted):
+    if _WITHIN.search(clause, 0, cue.start()) or _AVAILABILITY.search(unquoted, cue.end()):
         return None
     modal = _MODAL.search(unquoted)
     if modal and (modal[0] in {"require", "requires"} or _MODAL.search(unquoted, modal.end())):
