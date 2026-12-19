@@ -692,6 +692,8 @@ def _check_db_inventory(sources):
     filenames, sites = _db_inventory(sources)
     # Each direct connection must have a reviewed purpose, even for dynamic paths.
     producers = {
+        # Isolated backup artifact with a caller-selected name and no namespace filename.
+        "application.snapshot.build_sqlite_backup_inventory": set(),
         "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},
         "storage.publish._qualified_path": {"capture.sqlite"},
         "storage.namespace._legacy_reader": {"capture.sqlite"},
