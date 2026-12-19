@@ -139,6 +139,43 @@ def _with_synthetic_model_pins(spec, payloads):
     )
 
 
+def _write_shipped_layout(spec, tmp_path):
+    root = tmp_path / spec.profile_id
+    root.mkdir()
+    if spec.entry_file:
+        _write_runtime_receipts(tmp_path / "runtime-data")
+        payloads = {spec.entry_file: b"synthetic GGUF", "extract.txt": QW2_PROMPT}
+    else:
+        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}"}
+    for filename, payload in payloads.items():
+        (root / filename).write_bytes(payload)
+    return payloads
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "device"), [("e5-small", "cpu"), ("llm-extract", "cuda:0")],
+)
+def test_mfx34_shipped_profile_loads_matching_layout(profile_id, device, tmp_path, host, loader):
+    spec = SHIPPED_PROFILES[profile_id]
+    payloads = _write_shipped_layout(spec, tmp_path)
+    approved = _with_synthetic_model_pins(spec, payloads)
+
+    assert _verify(profile_id, {profile_id: approved}, tmp_path, device, host, loader) is sentinel.loaded
+    loader.assert_called_once()
+    loaded_spec, paths = loader.call_args.args
+    assert loaded_spec == approved
+    assert set(paths.values()) == {tmp_path / profile_id / name for name in payloads}
+
+
+def test_mfx34_loads_assets_with_matching_digests_and_unpinned_sizes(tmp_path, host, loader):
+    spec = SHIPPED_PROFILES["e5-small"]
+    payloads = _write_shipped_layout(spec, tmp_path)
+    assets = tuple(replace(asset, sha256=_digest(payloads[asset.relative_path])) for asset in spec.assets)
+    approved = replace(spec, asset_sha256=None, assets=assets, tokenizer_sha256=_digest(payloads["tokenizer.json"]))
+
+    _assert_loaded(spec.profile_id, {spec.profile_id: approved}, tmp_path, "cpu", host, loader)
+
+
 @pytest.mark.parametrize(
     ("profile_id", "device", "name", "missing"),
     [
@@ -153,14 +190,7 @@ def test_mfx34_shipped_profile_rejects_drift_or_missing_weights(
 ):
     spec = SHIPPED_PROFILES[profile_id]
     root = tmp_path / profile_id
-    root.mkdir()
-    if spec.entry_file:
-        _write_runtime_receipts(tmp_path / "runtime-data")
-        payloads = {spec.entry_file: b"synthetic GGUF", "extract.txt": QW2_PROMPT}
-    else:
-        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}"}
-    for filename, payload in payloads.items():
-        (root / filename).write_bytes(payload)
+    payloads = _write_shipped_layout(spec, tmp_path)
     approved = _with_synthetic_model_pins(spec, payloads)
     assert _verify(profile_id, {profile_id: approved}, tmp_path, device, host, loader) is sentinel.loaded
     loader.reset_mock()

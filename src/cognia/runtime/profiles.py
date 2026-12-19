@@ -170,7 +170,7 @@ def _local_asset_path(root: Path, relative_path: str) -> Path:
 def _verify_asset(root: Path, asset: PinnedAsset) -> Path:
     path = _local_asset_path(root, asset.relative_path)
     info = _local_stat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_size != asset.size_bytes:
+    if not stat.S_ISREG(info.st_mode) or (asset.size_bytes is not None and info.st_size != asset.size_bytes):
         raise ValueError("Asset file or size mismatch")
     with path.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != asset.sha256:
