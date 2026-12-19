@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from importlib.util import find_spec
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,7 @@ import sys
 import sysconfig
 import tempfile
 from uuid import uuid4
+import zipfile
 
 import pytest
 
@@ -66,6 +68,42 @@ def _probe(target: Path) -> subprocess.CompletedProcess[str]:
     env.pop("PYTHONPATH", None)
     return subprocess.run(
         [sys.executable, "-I", "-S", "-B", "-c", _PROBE, target, *dict.fromkeys(dependencies)],
+        cwd=_ROOT.parent, env=env, capture_output=True, text=True, check=False,
+    )
+
+
+# Contracts() verifies the whole file set in its constructor, so it is built inside the
+# typed try. Only ContractIntegrityError is caught; any other failure reaches stderr.
+_CKS_PROBE = """
+from pathlib import Path
+import sys
+
+target = Path(sys.argv[1]).resolve(strict=True)
+sys.path[:0] = sys.argv[1:]
+from cognia.contracts import cks
+
+module = Path(cks.__file__).resolve(strict=True)
+assert module.is_relative_to(target), module
+root = cks.default_root().resolve(strict=True)
+assert root.is_relative_to(target), root
+try:
+    contracts = cks.Contracts()
+    names = contracts.schema_names()
+    for name in names:
+        contracts.schema(name)
+except cks.ContractIntegrityError:
+    print("INTEGRITY_FAILED:0")
+    sys.exit(1)
+print(f"OK:{len(names)}")
+"""
+
+
+def _cks_probe(target: Path) -> subprocess.CompletedProcess[str]:
+    dependencies = [sysconfig.get_path(key) for key in ("purelib", "platlib")]
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", _CKS_PROBE, target, *dict.fromkeys(dependencies)],
         cwd=_ROOT.parent, env=env, capture_output=True, text=True, check=False,
     )
 
@@ -175,3 +213,34 @@ def test_qw2_installed_resources(
 
     result = _probe(target)
     assert (result.returncode, result.stdout.strip(), result.stderr.strip()) == expected
+
+
+def _outcome(result: subprocess.CompletedProcess[str]) -> str:
+    return f"rc={result.returncode}\nstdout={result.stdout!r}\nstderr:\n{result.stderr}"
+
+
+def test_g4_wheel_loads_cks_schemas(installed_wheel: Path):
+    result = _cks_probe(installed_wheel)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "OK:47\n", ""), _outcome(result)
+
+
+def test_g4_wheel_contains_cks_inventory(installed_wheel: Path, wheel_scratch: Path):
+    wheel, = wheel_scratch.glob("*.whl")
+    prefix = "cognia/contracts/cks/v1/"
+    with zipfile.ZipFile(wheel) as archive:
+        actual = {n[len(prefix):] for n in archive.namelist() if n.startswith(prefix) and not n.endswith("/")}
+    manifest = json.loads((_ROOT / "contracts" / "cks" / "v1" / "MANIFEST.json").read_bytes())
+    expected = {*manifest["files"], "MANIFEST.json"}
+    assert len(expected) == 73
+    assert (len(actual), sorted(expected - actual), sorted(actual - expected)) == (73, [], [])
+
+
+def test_g4_wheel_rejects_missing_cks_schema(installed_wheel: Path, wheel_scratch: Path):
+    intact = _cks_probe(installed_wheel)
+    assert (intact.returncode, intact.stdout, intact.stderr) == (0, "OK:47\n", ""), _outcome(intact)
+
+    target = shutil.copytree(installed_wheel, wheel_scratch / "missing-cks-schema")
+    (target / "cognia" / "contracts" / "cks" / "v1" / "search.request.schema.json").unlink()
+    result = _cks_probe(target)
+    assert result.returncode != 0, _outcome(result)
+    assert (result.stdout, result.stderr) == ("INTEGRITY_FAILED:0\n", ""), _outcome(result)
