@@ -16,7 +16,10 @@ def verify_backup(
     if verify_only is not True:
         return result
 
-    ledger = read_ledger()
+    try:
+        ledger = read_ledger()
+    except OSError:
+        ledger = None
     if not isinstance(ledger, Mapping) or ledger.get("trusted") is not True:
         return {**result, "quarantined": True}
 
@@ -36,7 +39,11 @@ def verify_backup(
             return result
 
     digests = inventory.get("object_digests")
-    if not isinstance(digests, Mapping):
+    if (
+        not isinstance(digests, Mapping)
+        or not digests
+        or objects.keys() - digests.keys()
+    ):
         return result
     for object_id, digest in digests.items():
         content = objects.get(object_id)

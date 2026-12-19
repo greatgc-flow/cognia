@@ -56,11 +56,41 @@ def test_mfx26_absent(pinned_backup):
     assert untrusted["quarantined"] is True
 
 
+def test_mfx26_ledger_read_failure_quarantines(pinned_backup):
+    inventory, objects = pinned_backup
+
+    def read_ledger():
+        raise FileNotFoundError("policy ledger is missing")
+
+    result = snapshot.verify_backup(
+        inventory=inventory, objects=objects, read_ledger=read_ledger, verify_only=True
+    )
+
+    assert result == {"verified": False, "quarantined": True, "activated": False}
+
+
 def test_at19_corrupt(pinned_backup):
     inventory, objects = pinned_backup
     changed_objects = {**objects, "A": objects["A"][:-1] + b"X"}
 
     result = _verify((inventory, changed_objects), ledger={"watermark": 7, "trusted": True})
+
+    assert result["verified"] is False
+
+
+@pytest.mark.parametrize("digest_ids", [("A",), ()], ids=["partial", "empty"])
+def test_at19_rejects_incomplete_digest_map(pinned_backup, digest_ids):
+    inventory, objects = pinned_backup
+    incomplete_inventory = {
+        **inventory,
+        "object_digests": {
+            object_id: inventory["object_digests"][object_id] for object_id in digest_ids
+        },
+    }
+
+    result = _verify(
+        (incomplete_inventory, objects), ledger={"watermark": 7, "trusted": True}
+    )
 
     assert result["verified"] is False
 
