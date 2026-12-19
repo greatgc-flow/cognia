@@ -1,0 +1,209 @@
+"""Owner-approved profiles and offline verification of local assets."""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from hashlib import file_digest, sha256
+from os import stat_result
+from pathlib import Path, PureWindowsPath
+import re
+import stat
+from types import MappingProxyType
+from typing import TypeVar
+
+from cognia.contracts.lab import ErrorInfo, HostCapabilities, LabError, SamplingParams
+
+
+_GIB = 1024**3
+_REVISION = re.compile(r"[0-9a-f]{40}")
+_EXTRACTION_PROMPT = (
+    b"/no_think\nExtract one named entity or identifier from the passage. "
+    b"Reply with its text only.\n{source_text}"
+)
+_LoadResult = TypeVar("_LoadResult")
+
+
+@dataclass(frozen=True)
+class PinnedAsset:
+    role: str
+    relative_path: str
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class DevicePolicy:
+    allowlist: tuple[str, ...]
+    ram_cap: int
+    vram_cap: int = 0
+
+
+@dataclass(frozen=True)
+class ProfileSpec:
+    profile_id: str
+    repo_id: str
+    device_policy: DevicePolicy
+    required_ram: int
+    required_vram: int = 0
+    revision: str | None = None
+    assets: tuple[PinnedAsset, ...] = ()
+    tokenizer_sha256: str | None = None
+    prompt_sha256: str | None = None
+    runtime_sha256: str | None = None
+    cuda_dll_sha256: str | None = None
+    entry_file: str | None = None
+    runtime: str | None = None
+    runtime_variant: str | None = None
+    bind_host: str | None = None
+    context_tokens: int | None = None
+    sampling: SamplingParams | None = None
+    ready_timeout: int | None = None
+    request_timeout: int | None = None
+    budget_timeout: int | None = None
+    max_repairs: int | None = None
+    weights_format: str | None = None
+    tokenizer_bundled: bool = False
+    dimensions: int | None = None
+    pooling: str | None = None
+    l2_normalized: bool = False
+    query_prefix: str | None = None
+    passage_prefix: str | None = None
+    max_length: int | None = None
+    truncation: bool = False
+    batch_size: int | None = None
+
+
+# QW2 revisions and asset inventories are supplied by the lead. Until then these
+# defaults describe the policy and cannot pass asset verification as shipped.
+# Use the approved caps as conservative host requirements until sizes are pinned.
+DEFAULT_PROFILES: Mapping[str, ProfileSpec] = MappingProxyType({
+    "llm-extract": ProfileSpec(
+        profile_id="llm-extract", repo_id="unsloth/Qwen3-1.7B-GGUF",
+        device_policy=DevicePolicy(("cuda:0",), ram_cap=12 * _GIB, vram_cap=8 * _GIB),
+        required_ram=12 * _GIB, required_vram=8 * _GIB,
+        entry_file="Qwen3-1.7B-Q4_K_M.gguf", runtime="llama.cpp/b13171",
+        runtime_variant="cuda13", bind_host="127.0.0.1", context_tokens=4096,
+        sampling=SamplingParams(temperature=0, seed=7, max_tokens=32),
+        ready_timeout=120, request_timeout=60, budget_timeout=300, max_repairs=1,
+        prompt_sha256=sha256(_EXTRACTION_PROMPT).hexdigest(),
+        runtime_sha256="a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a",
+        cuda_dll_sha256="c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+    ),
+    "e5-small": ProfileSpec(
+        profile_id="e5-small", repo_id="intfloat/multilingual-e5-small",
+        device_policy=DevicePolicy(("cpu",), ram_cap=12 * _GIB), required_ram=12 * _GIB,
+        weights_format="safetensors", tokenizer_bundled=True, dimensions=384,
+        pooling="mean", l2_normalized=True, query_prefix="query: ", passage_prefix="passage: ",
+        max_length=512, truncation=True, batch_size=16,
+    ),
+})
+
+
+def _error(code: str, message: str, *, retryable: bool = False) -> LabError:
+    return LabError(ErrorInfo(code=code, stage="profile", message=message, retryable=retryable))
+
+
+def _local_stat(path: Path) -> stat_result:
+    info = path.lstat()
+    attributes = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("Linked asset path")
+    return info
+
+
+def _require_local_directory(path: Path) -> None:
+    if not stat.S_ISDIR(_local_stat(path).st_mode):
+        raise ValueError("Expected an asset directory")
+
+
+def _verify_asset(root: Path, asset: PinnedAsset) -> Path:
+    relative = PureWindowsPath(asset.relative_path)
+    if relative.anchor or not relative.parts:
+        raise ValueError("Expected a relative asset path")
+
+    if any(
+        part == ".." or ":" in part or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+        for part in relative.parts
+    ):
+        raise ValueError("Invalid asset path component")
+
+    parent = root
+    for directory in relative.parts[:-1]:
+        parent /= directory
+        _require_local_directory(parent)
+    path = parent / relative.name
+    info = _local_stat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size != asset.size_bytes:
+        raise ValueError("Asset file or size mismatch")
+    with path.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != asset.sha256:
+            raise ValueError("Asset digest mismatch")
+    return path
+
+
+def _verified_paths(spec: ProfileSpec, asset_root: Path) -> dict[str, Path]:
+    if spec.revision is None or not _REVISION.fullmatch(spec.revision):
+        raise ValueError("Missing pinned revision")
+    pins = {asset.role: asset.sha256 for asset in spec.assets}
+    if len(pins) != len(spec.assets) or "weights" not in pins:
+        raise ValueError("Missing or duplicate asset role")
+    if spec.profile_id == "llm-extract":
+        required = {"prompt": spec.prompt_sha256, "runtime": spec.runtime_sha256, "cuda_dll": spec.cuda_dll_sha256}
+    else:
+        required = {"tokenizer": spec.tokenizer_sha256}
+    if any(digest is None or pins.get(role) != digest for role, digest in required.items()):
+        raise ValueError("Missing or inconsistent profile digest")
+
+    root = Path(asset_root).absolute()
+    if ".." in root.parts:
+        raise ValueError("Invalid asset root")
+    for directory in (*reversed(root.parents), root):
+        _require_local_directory(directory)
+    return {asset.role: _verify_asset(root, asset) for asset in spec.assets}
+
+
+@dataclass(frozen=True)
+class ProfileRegistry:
+    profiles: tuple[ProfileSpec, ...] = tuple(DEFAULT_PROFILES.values())
+
+    def verify_and_load(
+        self,
+        profile_id: str,
+        *,
+        asset_root: Path,
+        device: str,
+        host: HostCapabilities,
+        loader: Callable[[ProfileSpec, Mapping[str, Path]], _LoadResult],
+        network_policy: str = "offline",
+    ) -> _LoadResult:
+        """Verify local profile files, then pass their paths to the loader.
+
+        The caller keeps the registered asset root stable through loading.
+        """
+        approved = DEFAULT_PROFILES.get(profile_id)
+        matching = tuple(spec for spec in self.profiles if spec.profile_id == profile_id)
+        if approved is None or len(matching) != 1:
+            raise _error("UNSUPPORTED", "Profile is not approved or registered uniquely.")
+        spec = matching[0]
+        policy = spec.device_policy
+        if device not in approved.device_policy.allowlist or device not in policy.allowlist:
+            raise _error("UNSUPPORTED", "Device is not allowed for this profile.")
+        if network_policy != "offline":
+            raise _error("UNSUPPORTED", "Profiles require offline loading.")
+
+        if device == "cuda:0":
+            vram_cap = min(policy.vram_cap, approved.device_policy.vram_cap)
+            has_cuda = any(
+                gpu.index == 0 and gpu.backend == "cuda" and gpu.vram_total_bytes >= spec.required_vram
+                for gpu in host.gpus
+            )
+            if not has_cuda or not 0 < spec.required_vram <= vram_cap:
+                raise _error("INSUFFICIENT_VRAM", "CUDA GPU 0 cannot meet the profile VRAM requirement.", retryable=True)
+        ram_cap = min(policy.ram_cap, approved.device_policy.ram_cap, host.ram_total_bytes)
+        if not 0 < spec.required_ram <= ram_cap:
+            raise _error("INSUFFICIENT_MEMORY", "Host cannot meet the profile RAM requirement.", retryable=True)
+
+        try:
+            verified_paths = _verified_paths(spec, asset_root)
+        except (OSError, ValueError):
+            raise _error("INTEGRITY_FAILED", "A profile pin or local asset failed verification.") from None
+        return loader(spec, verified_paths)
