@@ -142,6 +142,97 @@ def test_ui16_read(api):
         assert len(script.calls) == 3
 
 
+class WikiLineage(Script):
+    def __init__(self):
+        super().__init__()
+        self.refs = {
+            f"{prefix}{chain}": dict(namespace=self.identity.namespace, kind=kind,
+                                     id=f"{prefix}{chain}", revision=1)
+            for chain in (1, 2)
+            for prefix, kind in (("W", "wiki"), ("K", "knowledge"), ("A", "atom"),
+                                 ("P", "span"), ("S", "source_version"))
+        }
+        self.edges = [
+            (f"{derived}{chain}", edge_type, f"{source}{chain}")
+            for chain in (1, 2)
+            for derived, edge_type, source in (("W", "renders", "K"), ("K", "represents", "A"),
+                                               ("A", "extracted_from", "P"), ("P", "parsed_from", "S"))
+        ]
+
+    def trace(self, payload):
+        root = payload["ref"]
+        assert self.refs[root["id"]] == root
+        seen = {root["id"]: root}
+        frontier = {root["id"]}
+        edges = []
+        for _ in range(payload["max_depth"]):
+            next_frontier = set()
+            for derived, edge_type, source in self.edges:
+                if edge_type not in payload["edge_types"]:
+                    continue
+                current, neighbor = (derived, source) if payload["direction"] == "ancestors" else (source, derived)
+                if current not in frontier or neighbor in seen or len(seen) >= payload["max_nodes"]:
+                    continue
+                seen[neighbor] = self.refs[neighbor]
+                next_frontier.add(neighbor)
+                edges.append(dict(from_ref=self.refs[derived], edge_type=edge_type, to_ref=self.refs[source]))
+            frontier = next_frontier
+            if not frontier:
+                break
+        return dict(refs=list(seen.values()), edges=edges)
+
+    def execute(self, operation, request, *, identity, client, base_revision=None):
+        status, result = super().execute(operation, request, identity=identity, client=client,
+                                         base_revision=base_revision)
+        if status == 200 and operation == "trace":
+            result["data"].update(self.trace(request["payload"]))
+        return status, result
+
+
+def test_ui16_wiki_ancestors():
+    script = WikiLineage()
+    app = create_app(Mock(), session_token=TOKEN, port=PORT, knowledge=script, identity=script.identity)
+    with TestClient(app, base_url=ORIGIN) as web:
+        web.get("/")
+        response = web.get(_url("lineage"))
+
+    assert response.status_code == 200
+    assert len(script.calls) == 1
+    client, operation, request, identity, base = script.calls[0]
+    assert (client, operation, base) == ("web", "trace", None)
+    assert identity is script.identity
+    cks.default().validate_request(operation, request)
+    payload = request["payload"]
+    root = script.refs["W1"]
+    assert payload["ref"] == root
+    assert (payload["direction"], payload["max_nodes"]) == ("ancestors", 200)
+
+    full_filter = ["renders", "represents", "extracted_from", "parsed_from"]
+    shallow = script.trace({**payload, "max_depth": 3, "edge_types": full_filter})
+    shallow_ancestors = [ref for ref in shallow["refs"] if ref != root]
+    assert len(shallow_ancestors) == len(shallow["edges"]) == 3
+    assert {ref["id"] for ref in shallow_ancestors} == {"K1", "A1", "P1"}
+    assert all(ref["kind"] != "source_version" for ref in shallow_ancestors)
+
+    data = response.json()["data"]
+    returned_refs = {ref["id"] for ref in data["refs"]}
+    assert returned_refs.isdisjoint({"W2", "K2", "A2", "P2", "S2"})
+    ancestors = [ref for ref in data["refs"] if ref != root]
+    assert len(ancestors) == 4
+    assert returned_refs - {"W1"} == {"K1", "A1", "P1", "S1"}
+    assert all(ref == script.refs[ref["id"]] for ref in ancestors)
+    assert len(data["edges"]) == 4
+    assert {(edge["from_ref"]["id"], edge["edge_type"], edge["to_ref"]["id"])
+            for edge in data["edges"]} == {
+        ("W1", "renders", "K1"),
+        ("K1", "represents", "A1"),
+        ("A1", "extracted_from", "P1"),
+        ("P1", "parsed_from", "S1"),
+    }
+    assert payload["max_depth"] == 4
+    assert sorted(payload["edge_types"]) == sorted(full_filter)
+
+
 def test_ui24_stale(api):
     script = Script()
     compare = Mock()
