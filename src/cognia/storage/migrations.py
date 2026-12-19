@@ -55,10 +55,11 @@ MIGRATIONS: tuple[_Step, ...] = (
 )
 
 
-def _pending_steps(conn: sqlite3.Connection, steps: Sequence[_Step]) -> Sequence[_Step]:
-    applied = conn.execute(
-        "SELECT version, digest FROM schema_migration ORDER BY version"
-    ).fetchall()
+def _read_ledger(conn: sqlite3.Connection) -> list[tuple[int, str]]:
+    return conn.execute("SELECT version, digest FROM main.schema_migration ORDER BY version").fetchall()
+
+
+def _validated_version(applied: Sequence[tuple[int, str]], steps: Sequence[_Step]) -> int:
     if any(version != index for index, (version, _) in enumerate(applied, 1)):
         raise ValueError("SCHEMA_GAP")
     if any(version != index for index, (version, _, _) in enumerate(steps, 1)):
@@ -73,7 +74,21 @@ def _pending_steps(conn: sqlite3.Connection, steps: Sequence[_Step]) -> Sequence
         encoded = json.dumps(statements, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if sha256(encoded).hexdigest() != digest:
             raise ValueError("SCHEMA_DRIFT")
-    return steps[len(applied):]
+    return len(applied)
+
+
+def inspect_migrations(
+    conn: sqlite3.Connection, steps: Sequence[_Step],
+) -> tuple[int, tuple[int, ...]]:
+    """Return the applied version and ordered pending versions using only reads."""
+    try:
+        applied = _read_ledger(conn)
+    except sqlite3.OperationalError as exc:
+        if exc.args != ("no such table: main.schema_migration",):
+            raise
+        applied = []
+    version = _validated_version(applied, steps)
+    return version, tuple(step_version for step_version, _, _ in steps[version:])
 
 
 def _execute_step_statement(conn: sqlite3.Connection, statement: str) -> None:
@@ -121,7 +136,8 @@ def migrate(conn: sqlite3.Connection, steps: Sequence[_Step]) -> int:
             "CREATE TABLE IF NOT EXISTS schema_migration "
             "(version INTEGER PRIMARY KEY, digest TEXT NOT NULL)"
         )
-        for version, digest, statements in _pending_steps(conn, steps):
+        applied_version = _validated_version(_read_ledger(conn), steps)
+        for version, digest, statements in steps[applied_version:]:
             for statement in statements:
                 _execute_step_statement(conn, statement)
             conn.execute(

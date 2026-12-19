@@ -197,7 +197,10 @@ def test_dispatch_rejects_mismatched_result_request(handlers, policy):
     handler.return_value = result
     dispatcher = dispatch.Dispatcher(handlers)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="Result request ID does not match the authorized request",
+    ):
         send(dispatcher, operation, request, policy)
 
     handler.assert_called_once()
@@ -213,7 +216,10 @@ def test_dispatch_rejects_mismatched_result_snapshot(handlers, policy):
     handler.return_value = result
     dispatcher = dispatch.Dispatcher(handlers)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="Result snapshot does not match the authorized snapshot",
+    ):
         send(dispatcher, operation, request, policy)
 
     handler.assert_called_once()
