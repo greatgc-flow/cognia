@@ -39,3 +39,118 @@ def test_at19_wal(tmp_path: Path) -> None:
             (2, "destination only"),
         ]
         assert source.execute(rows).fetchall() == [(1, "committed to WAL")]
+
+
+# --- NN1: restored-copy deny-ledger replay ---------------------------------
+
+from dataclasses import replace  # noqa: E402
+
+import pytest  # noqa: E402
+
+from cognia.contracts.ports import RefV1  # noqa: E402
+from cognia.storage import deny  # noqa: E402
+from tests.storage.test_deny import _CTX, _SOURCE, FakeLedger, _connect, _revocation, _seed  # noqa: E402
+
+_SOURCE_B = RefV1(namespace=_CTX.namespace, kind="source_version", id="source-b", revision=1)
+
+
+def _copy(live: Path, restored: Path) -> None:
+    with closing(_connect(live)) as source, closing(_connect(restored)) as destination:
+        backup.copy_sqlite_snapshot(source, destination)
+
+
+def _count(path: Path, table: str) -> int:
+    with closing(_connect(path)) as conn:
+        return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def _epoch(path: Path) -> int:
+    with closing(_connect(path)) as conn:
+        return conn.execute(
+            "SELECT policy_epoch FROM namespace_policy WHERE namespace = ?", (_CTX.namespace,),
+        ).fetchone()[0]
+
+
+def _candidates():
+    return tuple(
+        RefV1(namespace=_CTX.namespace, kind=kind, id=ref_id, revision=1)
+        for kind, ref_id in (("wiki_section", "wiki-a"), ("index_unit", "index-a"), ("span", "span-b"))
+    )
+
+
+def test_mfx26_old(tmp_path: Path) -> None:
+    live, restored = tmp_path / "live.sqlite3", tmp_path / "restored.sqlite3"
+    _seed(live)
+    ledger = FakeLedger()
+    _copy(live, restored)
+    entry = _revocation(ledger)
+    deny.apply_revocation(_CTX, entry, ledger=ledger, connect=lambda: _connect(live))
+
+    def connect():
+        return _connect(restored)
+
+    refs = _candidates()
+    assert deny.filter_visible(_CTX, refs, ledger=ledger, connect=connect) == ()
+
+    receipts = backup.replay_deny_ledger(_CTX, ledger=ledger, connect=connect)
+    assert receipts == (deny.DenyReceipt(entry.event_id, 1, _CTX.policy_epoch + 1),)
+
+    fresh = replace(_CTX, policy_epoch=receipts[0].policy_epoch)
+    assert deny.filter_visible(fresh, refs, ledger=ledger, connect=connect) == (
+        RefV1(namespace=_CTX.namespace, kind="span", id="span-b", revision=1),
+    )
+    assert _count(restored, "purge_intent") == 1
+
+    assert backup.replay_deny_ledger(fresh, ledger=ledger, connect=connect) == ()
+    assert _epoch(restored) == receipts[0].policy_epoch
+
+
+def test_backup_replay_partial_lag(tmp_path: Path) -> None:
+    live, restored = tmp_path / "live.sqlite3", tmp_path / "restored.sqlite3"
+    _seed(live)
+    ledger = FakeLedger()
+    first = _revocation(ledger)
+    deny.apply_revocation(_CTX, first, ledger=ledger, connect=lambda: _connect(live))
+    _copy(live, restored)
+    second = _revocation(ledger, checkpoint=2, target=_SOURCE_B)
+
+    restored_ctx = replace(_CTX, policy_epoch=_CTX.policy_epoch + 1)
+    receipts = backup.replay_deny_ledger(restored_ctx, ledger=ledger, connect=lambda: _connect(restored))
+    assert receipts == (deny.DenyReceipt(second.event_id, 2, restored_ctx.policy_epoch + 1),)
+    assert _count(restored, "deny_event") == 2
+
+
+def test_backup_replay_fails_closed(tmp_path: Path) -> None:
+    live, restored = tmp_path / "live.sqlite3", tmp_path / "restored.sqlite3"
+    _seed(live)
+    _copy(live, restored)
+    ledger = FakeLedger()
+    _revocation(ledger)
+
+    class MissingEvent(FakeLedger):
+        def event_at(self, namespace, scope_ids, checkpoint):
+            return None
+
+    missing = MissingEvent()
+    missing._heads = dict(ledger._heads)
+    missing._events = dict(ledger._events)
+
+    def connect():
+        return _connect(restored)
+
+    with pytest.raises(ValueError, match="^DENIED$"):
+        backup.replay_deny_ledger(_CTX, ledger=missing, connect=connect)
+    assert _count(restored, "deny_event") == 0
+    assert deny.filter_visible(_CTX, _candidates(), ledger=missing, connect=connect) == ()
+
+    # Copy ahead of the ledger.
+    ahead, ahead_copy = tmp_path / "ahead.sqlite3", tmp_path / "ahead-copy.sqlite3"
+    _seed(ahead)
+    source_ledger = FakeLedger()
+    entry = _revocation(source_ledger)
+    deny.apply_revocation(_CTX, entry, ledger=source_ledger, connect=lambda: _connect(ahead))
+    _copy(ahead, ahead_copy)
+    ahead_ctx = replace(_CTX, policy_epoch=_CTX.policy_epoch + 1)
+    with pytest.raises(ValueError, match="^CONFLICT$"):
+        backup.replay_deny_ledger(ahead_ctx, ledger=FakeLedger(), connect=lambda: _connect(ahead_copy))
+    assert _count(ahead_copy, "deny_event") == 1
