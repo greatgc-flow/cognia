@@ -1,5 +1,7 @@
+from typing import get_type_hints
+
 from cognia.application.benchmark import CellDisposition, plan_matrix
-from cognia.application.benchmark_resources import sample_peaks
+from cognia.application.benchmark_resources import ResourcePeaks, sample_peaks
 
 
 def _admit_all(_cell):
@@ -8,6 +10,10 @@ def _admit_all(_cell):
 
 def _refuse_all(_cell):
     return "fixture refusal"
+
+
+def test_at35_resource_return_contract():
+    assert get_type_hints(sample_peaks)["return"] is ResourcePeaks
 
 
 def test_at35_peaks():
