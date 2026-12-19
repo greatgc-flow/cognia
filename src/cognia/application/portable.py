@@ -113,9 +113,8 @@ def _remove_staged(path: Path) -> None:
 
 def _open_sqlite(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     # Single reviewed SQLite producer for relocation rehearsal; paths are caller-validated roots.
-    if read_only:
-        return sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)
-    return sqlite3.connect(path, isolation_level=None)
+    target = Path(path).as_uri() + "?mode=ro" if read_only else path
+    return sqlite3.connect(target, uri=read_only, isolation_level=None)
 
 
 def rehearse_relocation(
