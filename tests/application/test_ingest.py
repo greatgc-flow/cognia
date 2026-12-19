@@ -812,25 +812,34 @@ def test_e2a_retention_counts_span_metadata(
     retention_pipeline,
 ) -> None:
     pipeline, callback, _, _ = retention_pipeline
-    original_size = _REAL_RETAINED_SIZE
+    # Admission must reach whatever estimator was in effect before this test's setattr (possibly a wrapper),
+    # while calibration always measures with the pristine estimator.
+    admission_size = ingest._retained_size
     measured: dict[str, int] = {}
+    admitted: list[object] = []
+
+    def admit(value, seen):
+        if isinstance(value, tuple) and len(value) == 6 and isinstance(value[1], SpanBatch):
+            admitted.append(value)
+        return admission_size(value, seen)
 
     def calibrated_size(value, seen):
         if isinstance(value, tuple) and len(value) == 6 and isinstance(value[1], SpanBatch):
             key, batch, raw, inputs, identity, task = value
             without_spans = (key, replace(batch, primary=()), raw, inputs, identity, task)
-            measured["without_spans"] = original_size(without_spans, set())
-            measured["with_spans"] = original_size(value, set())
+            measured["without_spans"] = _REAL_RETAINED_SIZE(without_spans, set())
+            measured["with_spans"] = _REAL_RETAINED_SIZE(value, set())
             # Raw bytes, slices and bookkeeping fit; the same preparation with spans does not.
             monkeypatch.setattr(ingest, "_MAX_RETAINED_PREPARATION_BYTES", (
                 measured["without_spans"] + measured["with_spans"]
             ) // 2)
-        return original_size(value, seen)
+        return admit(value, seen)
 
     monkeypatch.setattr(ingest, "_retained_size", calibrated_size)
     source = RefV1(namespace=CTX.namespace, kind="source_version", id="boundary", revision=1)
     with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
         callback(CTX, source, prepared_capture_store)
+    assert len(admitted) >= 1
 
     captures = ingest._dispatcher_captures(pipeline.dispatcher)
     receipts = tmp_path / "dispatch-receipts"
@@ -841,7 +850,7 @@ def test_e2a_retention_counts_span_metadata(
     # A fresh callback under a larger cap retains the complete batch on the same failing worker.
     large_root = tmp_path / "large-cap"
     large_root.mkdir()
-    monkeypatch.setattr(ingest, "_retained_size", original_size)
+    monkeypatch.setattr(ingest, "_retained_size", _REAL_RETAINED_SIZE)
     monkeypatch.setattr(ingest, "_MAX_RETAINED_PREPARATION_BYTES", measured["with_spans"] + 1)
     clock = Clock()
     leases = LeaseStore(large_root / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.)

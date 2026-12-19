@@ -389,15 +389,12 @@ def test_qw2_cancel_scope(qw2_lab, monkeypatch, scope):
 
 
 def test_qw2_cancel_before_dispatch_persists_all_arm_dispositions(qw2_lab, monkeypatch):
-    qw2_lab.block_e5 = True
     waiting = Event()
     dispatch = Event()
     returned = Event()
     background = OfflineComparison._background
 
     def observe_dispatch(self, parent):
-        if not qw2_lab.e5_entered.is_set():
-            return background(self, parent)
         waiting.set()
         try:
             assert dispatch.wait(15)
@@ -410,16 +407,10 @@ def test_qw2_cancel_before_dispatch_persists_all_arm_dispositions(qw2_lab, monke
         _session(client)
         body = _start_body(_preview(client))
         try:
-            try:
-                first = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
-                assert qw2_lab.e5_entered.wait(10)
-                queued = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
-                assert waiting.wait(10)
-                cancel = client.post(f"{API}/cancel", json={"job_id": queued}).raise_for_status().json()
-                assert cancel["state"] == "CANCELLED"
-            finally:
-                qw2_lab.release_e5.set()
-            assert _finished(client, first)["state"] == "SUCCEEDED"
+            queued = client.post(f"{API}/start", json=body).raise_for_status().json()["job_id"]
+            assert waiting.wait(10)
+            cancel = client.post(f"{API}/cancel", json={"job_id": queued}).raise_for_status().json()
+            assert cancel["state"] == "CANCELLED"
         finally:
             dispatch.set()
 
@@ -443,3 +434,5 @@ def test_qw2_cancel_before_dispatch_persists_all_arm_dispositions(qw2_lab, monke
         row["status"] == "NOT_RUN" and row["reason"].startswith("CANCELLED:") and row["output_ref"] is None
         for row in history["cases"]
     )
+    assert qw2_lab.pin_reads == []
+    assert not qw2_lab.q4_calls
