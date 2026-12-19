@@ -95,7 +95,9 @@ class _GeneratedAtom(TypedDict):
 
 _CLAUSE = re.compile(r"(\.(?=\s|$)|[;!?]|\r\n?|\n)")
 _MODAL = re.compile(r"\b(do not|must not|shall not|may not|must|shall|may|can|requires?)\b")
-_SUBORDINATOR = re.compile(r"\b(?:when|if|unless|until|before|after|while|once|because|that|which|who)\b")
+_CLAUSE_LINK = re.compile(
+    r"\b(?:and|or|but|when|if|unless|until|before|after|while|once|because|that|which|who)\b|,"
+)
 _MODALITY = {
     "do not": "prohibition", "must not": "prohibition", "shall not": "prohibition",
     "may not": "prohibition",
@@ -136,9 +138,7 @@ _RELATIVES = tuple(
 _CALENDAR_ARM = re.compile(rf"{_CALENDAR}{_BOUNDARY}")
 _DAY_ARM = re.compile(rf"{_DAY}{_BOUNDARY}")
 _SEPARATOR = re.compile(r",? (and|or) ")
-_PREDICATE = re.compile(
-    rf"{_PART} of (?:(?!(?:and|or) )[a-z]+ )+(?:is|are|remains?|must remain) available"
-)
+_AVAILABILITY = re.compile(r"\b(?:is|are|remains?) available\b")
 
 
 def _rank(unit: str) -> int:
@@ -163,7 +163,7 @@ def _arm_ends(text: str, pos: int) -> Iterator[int]:
 
 
 def _deadline(text: str) -> tuple[str, tuple[str, ...]] | None:
-    """Keep exactly one complete reading, including any independent predicate."""
+    """Keep exactly one complete deadline reading."""
     readings = set()
     terms: list[str] = []
     pos = 0
@@ -177,8 +177,6 @@ def _deadline(text: str) -> tuple[str, tuple[str, ...]] | None:
             separator = _SEPARATOR.match(text, end)
             if not separator:
                 continue
-            if not terms and _PREDICATE.fullmatch(text, separator.end()):
-                readings.add((separator[1].upper(), (term, text[separator.end():])))
             # The only shorter duration boundary is an internal "and".
             # At most one complete arm can therefore precede an "or".
             if separator[1] == "or":
@@ -193,19 +191,21 @@ def _normalize(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
-def _action_modal(clause: str) -> re.Match[str] | None:
-    modal = _MODAL.search(clause)
-    if modal is None or _SUBORDINATOR.search(clause, 0, modal.start()):
+def _deadline_start(clause: str) -> re.Match[str] | None:
+    """Only split a deadline after a single unambiguous predicate."""
+    unquoted = _QUOTED.sub(lambda match: "\0" * len(match[0]), clause)
+    cue = _START.search(unquoted)
+    if not cue or _CLAUSE_LINK.search(unquoted, 0, cue.start()):
         return None
-    for within in _WITHIN.finditer(clause, 0, modal.start()):
-        if not _START.match(clause, within.start()):
-            return None
-    if cue := _START.search(clause, 0, modal.start()):
-        # The modal in an independent availability predicate belongs to the deadline suffix.
-        for separator in _SEPARATOR.finditer(clause, cue.end(), modal.start()):
-            if _PREDICATE.fullmatch(clause, separator.end()):
-                return None
-    return modal
+    if _WITHIN.search(clause, 0, cue.start()) or _AVAILABILITY.search(unquoted):
+        return None
+    modal = _MODAL.search(unquoted)
+    if modal and (modal[0] in {"require", "requires"} or _MODAL.search(unquoted, modal.end())):
+        return None
+    # With no modal, the leading word is the base parser's imperative.
+    predicate_start = modal.end() if modal else 0
+    verb = _ACTION_WORD.match(unquoted, predicate_start)
+    return cue if verb and verb.end() < cue.start() else None
 
 
 @dataclass(frozen=True)
@@ -252,18 +252,11 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         action_quantity_text = action_clause
         if leading:
             qualifiers[:0] = [leading[1], leading[2]]
-        # Mask quoted text without shifting offsets into the original clause.
-        unquoted = _QUOTED.sub(lambda match: "\0" * len(match[0]), action_clause)
-        modal = _action_modal(unquoted)
-        action_word = _ACTION_WORD.match(unquoted, modal.end() if modal else 0)
-        action_end = action_word.end() if action_word else len(unquoted)
-        start = _START.search(unquoted, action_end)
-        subject_text = action_clause[:start.start()] if start else action_clause
-        subject = subject_text
-        subject_qualifiers = []
-        if within := _WITHIN.search(unquoted, action_end, len(subject_text)):
-            subject = subject_text[:within.start()]
-            _, *subject_qualifiers = _WITHIN.split(subject_text[within.start():])
+        start = _deadline_start(action_clause)
+        subject, *subject_qualifiers = _WITHIN.split(
+            action_clause[:start.start()] if start else action_clause
+        )
+        modal = _MODAL.search(subject)
         modality = _MODALITY[modal[0]] if modal else "requirement"
         if modal and modal[0] in {"require", "requires"}:
             start = None

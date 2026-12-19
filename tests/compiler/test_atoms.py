@@ -405,6 +405,11 @@ def test_s1_quantity_deadline_context(deadline, action_quantities, qualifier, in
     "sentence,action,scope,quantities,conditions",
     [
         ("Orders placed by noon must be shipped.", "be shipped", "orders placed by noon", [], []),
+        ("Orders placed after noon must be shipped.", "be shipped", "orders placed after noon", [], []),
+        ("Archive and index logs by noon.", "archive", "and index logs by noon", [], []),
+        ("Staff must inspect and must sign by noon.", "inspect and must sign by noon", "staff", [], []),
+        ("Archive logs when storage must close by noon.", "close by noon",
+         "archive logs when storage", [], []),
         ("Archive the \u201cBy Noon\u201d report.", "archive", "the \u201cby noon\u201d report", [], []),
         ('Archive the "By Noon" report.', "archive", 'the "by noon" report', [], []),
         ("Archive the 'By Noon' report.", "archive", "the 'by noon' report", [], []),
@@ -419,7 +424,8 @@ def test_s1_quantity_deadline_context(deadline, action_quantities, qualifier, in
             [{"term": "within 2 hours of receipt", "relation": "necessary"}],
         ),
     ],
-    ids=["subject-calendar", "curly-double", "straight-double", "straight-single",
+    ids=["subject-calendar", "subject-after", "two-imperatives", "two-modals", "subordinate",
+         "curly-double", "straight-double", "straight-single",
          "curly-single", "subject-calendar-with-trailing-deadline", "subject-calendar-with-anchor"],
 )
 def test_nw3_deadline_cues_preserve_action_and_scope(sentence, action, scope, quantities, conditions):
@@ -453,16 +459,45 @@ def test_nw3_non_temporal_within_keeps_modal_in_qualifier():
     assert proposal.eligible
 
 
-def test_nw3_rejects_requirement_from_subordinate_deadline_modal():
-    quote = b"Archive logs within 2 hours or when the backup must start."
+@pytest.mark.parametrize("subject", ["when the backup", "the backup"])
+def test_nw3_rejects_requirement_from_subordinate_deadline_modal(subject):
+    quote = f"Archive logs within 2 hours or {subject} must start.".encode()
     generated = ({
-        "action": "start", "scope": "archive logs within 2 hours or when the backup",
+        "action": "start", "scope": f"archive logs within 2 hours or {subject}",
         "polarity": "positive", "modality": "requirement", "span_index": 1,
         "quantities": [{"value": 2, "unit": "hours"}],
     },)
     proposal, _, _ = compile_fixture((quote,), generated)
 
     assert [gap.kind for gap in proposal.coverage_gaps] == ["unsupported_claim", "omitted_rule"]
+
+
+@pytest.mark.parametrize("alternative", ["when the backup must start", "the backup must start"])
+def test_nw3_preserves_base_or_group_for_modal_alternative(alternative):
+    quote = f"Archive logs within 2 hours or {alternative}.".encode()
+    generated = ({
+        "action": "archive", "scope": "logs", "span_index": 1,
+        "polarity": "positive", "modality": "requirement",
+        "groups": [{"operator": "OR", "terms": ["within 2 hours", alternative]}],
+        "quantities": [{"value": 2, "unit": "hours"}],
+    },)
+    proposal, _, _ = compile_fixture((quote,), generated)
+    assert proposal.coverage_gaps == ()
+
+
+def test_nw3_preserves_base_and_group_for_independent_predicate():
+    quote = b"Archive logs within 1 hour and 30 minutes and 2 days of history are available."
+    generated = ({
+        "action": "archive", "scope": "logs", "span_index": 1,
+        "polarity": "positive", "modality": "requirement",
+        "groups": [{"operator": "AND", "terms": [
+            "within 1 hour", "30 minutes", "2 days of history are available",
+        ]}],
+        "quantities": [{"value": 1, "unit": "hour"}, {"value": 30, "unit": "minutes"},
+                       {"value": 2, "unit": "days"}],
+    },)
+    proposal, _, _ = compile_fixture((quote,), generated)
+    assert proposal.coverage_gaps == ()
 
 
 _ARCHIVE = ("Archive release logs", "archive", "release logs")
