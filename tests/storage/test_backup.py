@@ -288,16 +288,36 @@ def test_restore_rebuild_zero_receipts_keeps_delta_path(tmp_path: Path) -> None:
     assert [output for output in result.catch_up.outputs if output.ref == dependent] == [prior]
 
 
-def test_restore_rebuild_empty_visibility_is_denied(tmp_path: Path) -> None:
+def test_restore_rebuild_rejects_invalid_range_before_replay_with_empty_inventory(tmp_path: Path) -> None:
     restored, ledger = _lagging_copy(tmp_path)
-    refs = _candidates()
     calls: list[str] = []
-    with pytest.raises(ValueError, match="^DENIED$"):
+    with pytest.raises(ValueError, match="^target revision precedes the checkpoint$"):
         backup.request_restore_rebuild(
             _CTX, verification=_VERIFIED, ledger=ledger, connect=lambda: _connect(restored),
-            after_revision=0, target_revision=1, deltas={1: refs[:2]}, prior_outputs=(),
-            inventory=refs[:2], build_stage=_recording_builder(calls),
+            after_revision=1, target_revision=0, deltas={}, prior_outputs=(),
+            inventory=(), build_stage=_recording_builder(calls),
         )
+    assert _count(restored, "deny_event") == 0
+    assert _epoch(restored) == _CTX.policy_epoch
+    assert calls == []
+
+
+def test_restore_rebuild_returns_empty_result_when_all_refs_are_revoked(tmp_path: Path) -> None:
+    restored, ledger = _lagging_copy(tmp_path)
+    refs = _candidates()[:2]
+    calls: list[str] = []
+    result = backup.request_restore_rebuild(
+        _CTX, verification=_VERIFIED, ledger=ledger, connect=lambda: _connect(restored),
+        after_revision=0, target_revision=1, deltas={1: refs}, prior_outputs=(),
+        inventory=refs, build_stage=_recording_builder(calls),
+    )
+    assert result.activated is False
+    assert len(result.receipts) == 1
+    assert result.receipts[0].policy_epoch == result.policy_epoch == _CTX.policy_epoch + 1
+    assert result.visible_inventory == ()
+    assert result.catch_up.revision == 1
+    assert result.catch_up.outputs == ()
+    assert _count(restored, "deny_event") == 1
     assert calls == []
 
 

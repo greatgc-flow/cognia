@@ -50,13 +50,12 @@ def request_restore_rebuild(
         or verification.get("activated") is not False
     ):
         raise ValueError("DENIED")
+    if target_revision < after_revision:
+        raise ValueError("target revision precedes the checkpoint")
 
     receipts = replay_deny_ledger(ctx, ledger=ledger, connect=connect)
     fresh_ctx = replace(ctx, policy_epoch=receipts[-1].policy_epoch if receipts else ctx.policy_epoch)
-    requested_inventory = tuple(inventory)
-    visible_inventory = filter_visible(fresh_ctx, requested_inventory, ledger=ledger, connect=connect)
-    if requested_inventory and not visible_inventory:
-        raise ValueError("DENIED")
+    visible_inventory = filter_visible(fresh_ctx, tuple(inventory), ledger=ledger, connect=connect)
     visible_keys = {(ref["namespace"], ref["kind"], ref["id"], ref["revision"]) for ref in visible_inventory}
     visible_deltas: dict[int, tuple[dict[str, object], ...]] = {}
     for revision, refs in deltas.items():
@@ -72,8 +71,6 @@ def request_restore_rebuild(
         visible_deltas[revision] = tuple(selected)
     if receipts:
         # Replay changed visibility: discard prior outputs and rebuild every visible ref.
-        if target_revision < after_revision:
-            raise ValueError("target revision precedes the checkpoint")
         result = CatchUpResult(
             target_revision,
             build_reference(DirtyPlan((), None), inventory=visible_inventory, build_stage=build_stage),
