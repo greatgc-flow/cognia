@@ -21,8 +21,12 @@ def _envelope(identity: AuthorityContext, operation: str, kind: str, item: str, 
     ref = {"namespace": identity.namespace, "kind": kind, "id": item, "revision": revision}
     payload: dict = {"ref": ref}
     if operation == "trace":
-        payload.update(direction="ancestors", max_depth=3, max_nodes=200,
-                       edge_types=["parsed_from", "extracted_from", "represents"])
+        payload.update(
+            direction="ancestors",
+            max_depth=4,
+            max_nodes=200,
+            edge_types=["parsed_from", "extracted_from", "represents", "renders"],
+        )
     deadline = datetime.now(timezone.utc) + timedelta(seconds=5)
     return {
         "version": "1.0", "request_id": uuid4().hex, "trace_id": uuid4().hex,
