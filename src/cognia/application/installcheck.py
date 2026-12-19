@@ -91,22 +91,29 @@ def check_startup_admission(
         reasons.append("authority database unavailable")
     else:
         opener = migration_connection or _open_read_only
-        with closing(opener(authority_db)) as connection:
-            try:
+        try:
+            with closing(opener(authority_db)) as connection:
                 version, pending = migrations.inspect_migrations(connection, migrations.MIGRATIONS)
-                available = allow_pending or not pending
-                checks["migrations"] = {
-                    "available": available, "version": version, "pending": pending,
-                    "reason": None if available else "Pending migrations are not allowed.",
-                }
-                if not available:
-                    reasons.append("pending migrations")
-            except ValueError as error:
-                code = str(error)
-                if code not in {"SCHEMA_DRIFT", "SCHEMA_GAP", "SCHEMA_NEWER"}:
-                    raise
-                checks["migrations"] = {"available": False, "version": None, "pending": (), "reason": code}
-                reasons.append(code)
+        except (sqlite3.DatabaseError, OSError):
+            checks["migrations"] = {
+                "available": False, "version": None, "pending": (),
+                "reason": "Authority database could not be read.",
+            }
+            reasons.append("authority database unavailable")
+        except ValueError as error:
+            code = str(error)
+            if code not in {"SCHEMA_DRIFT", "SCHEMA_GAP", "SCHEMA_NEWER"}:
+                raise
+            checks["migrations"] = {"available": False, "version": None, "pending": (), "reason": code}
+            reasons.append(code)
+        else:
+            available = allow_pending or not pending
+            checks["migrations"] = {
+                "available": available, "version": version, "pending": pending,
+                "reason": None if available else "Pending migrations are not allowed.",
+            }
+            if not available:
+                reasons.append("pending migrations")
     try:
         contracts = contracts_factory()
         names = contracts.schema_names()

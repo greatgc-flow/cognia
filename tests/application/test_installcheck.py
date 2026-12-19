@@ -178,6 +178,16 @@ def test_startup_admission_missing_authority_db_fails(tmp_path) -> None:
     assert result.checks["migrations"]["available"] is False
 
 
+def test_g4_migrations_blocks_startup_with_corrupt_authority_db(tmp_path) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    db_path.write_bytes(b"not a SQLite database")
+
+    result = _admit(root, db_path, ctx)
+
+    assert result.admitted is False
+    assert result.checks["migrations"]["available"] is False
+
+
 def test_startup_admission_closes_read_only_db(tmp_path) -> None:
     root, db_path, ctx = _startup_fixture(tmp_path)
     opened = []
