@@ -28,6 +28,7 @@ def compare_local_candidate(
     dense_batches: Iterable[Mapping[str, memoryview]] = (),
     registry: ProfileRegistry | None = None,
     embed_engine: Engine | None = None,
+    embed_loader: Callable[[ProfileSpec, Mapping[str, Path]], LoadedModel] | None = None,
     host: HostCapabilities | None = None,
     asset_root: Path | None = None,
     embed_profile_id: str = "e5-small",
@@ -36,7 +37,11 @@ def compare_local_candidate(
     dense_top_k: int = 32,
     max_batch_bytes: int = 64 * 1024 * 1024,
 ) -> LocalComparisonResult:
-    """Retrieve candidates from injected local ports and compare an authorized overlay."""
+    """Retrieve local candidates and compare an authorized overlay.
+
+    The dense loader uses the registry's verified paths to load a handle for
+    the supplied engine and device.
+    """
     retrieved: list[str] = []
     seen: set[str] = set()
 
@@ -48,39 +53,30 @@ def compare_local_candidate(
     for candidate_id in lexical_search(query_text):
         add(candidate_id)
 
-    batches = iter(dense_batches)
-    try:
-        first_batch = next(batches)
-    except StopIteration:
-        first_batch = None
-
-    loaded: LoadedModel | None = None
+    batches = tuple(batch for batch in dense_batches if batch)
     embedding_profile_id: str | None = None
-    if first_batch is not None:
-        if registry is None or embed_engine is None or host is None or asset_root is None:
-            raise ValueError("Dense retrieval requires a profile registry, engine, host, and asset root.")
-        active_registry = registry
+    if batches:
+        if (
+            registry is None or embed_engine is None or embed_loader is None
+            or host is None or asset_root is None
+        ):
+            raise ValueError("Dense retrieval requires a profile registry, engine, loader, host, and asset root.")
 
-        def loader(spec: ProfileSpec, _paths: Mapping[str, Path]) -> LoadedModel:
-            if hasattr(embed_engine, "load_profile"):
-                return embed_engine.load_profile(spec, asset_root, embed_device)  # type: ignore[attr-defined,no-any-return]
-            # Engine adapters may expose a profile loader while the shared Engine
-            # protocol deliberately remains model-agnostic.
-            raise ValueError("Embedding engine does not provide a profile loader.")
-
-        spec, loaded = active_registry.verify_and_load(
+        loaded = registry.verify_and_load(
             embed_profile_id, asset_root=asset_root, device=embed_device, host=host,
-            loader=loader, network_policy=network_policy,
+            loader=embed_loader, network_policy=network_policy,
         )
-        embedding_profile_id = spec.profile_id
         try:
+            # Successful verification guarantees a unique registered spec for this ID.
+            spec = next(profile for profile in registry.profiles if profile.profile_id == embed_profile_id)
+            embedding_profile_id = spec.profile_id
             query_vectors = embed_engine.embed(loaded, [f"{spec.query_prefix or ''}{query_text}"])
             if len(query_vectors) != 1:
                 raise ValueError("Embedding engine returned an invalid query batch.")
             scores = scan_exact_dense(
                 query_vectors[0], profile_id=spec.profile_id, dimension=spec.dimensions or 0,
                 authorized_ids=authorized_ids,
-                read_batches=lambda _authorized, _profile, _dimension, _budget: _chain_batches(first_batch, batches),
+                read_batches=lambda _authorized, _profile, _dimension, _budget: batches,
                 limit=dense_top_k, max_batch_bytes=max_batch_bytes,
             )
             for candidate_id, _score in scores:
@@ -105,10 +101,5 @@ def compare_local_candidate(
     }
     comparison = Comparator().compare_overlay(candidate, overlay)
     return LocalComparisonResult(comparison, tuple(retrieved), embedding_profile_id)
-
-
-def _chain_batches(first: Mapping[str, memoryview], rest: Iterable[Mapping[str, memoryview]]):
-    yield first
-    yield from rest
 
 

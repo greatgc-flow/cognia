@@ -1,17 +1,22 @@
 """Local retrieval and comparison oracles for the S3 candidate port."""
 
 from array import array
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import Mock
+
 import pytest
 
 from cognia.compiler.atoms import Atom, Condition
 from cognia.compiler.compare import Candidate
+from cognia.contracts.lab import HostCapabilities, LabError, LoadedModel
 from cognia.domain.anchors import make_anchor
-from cognia.runtime.profiles import DevicePolicy, ProfileRegistry, ProfileSpec
+from cognia.runtime.profiles import DEFAULT_PROFILES, PinnedAsset, ProfileRegistry
 
 
 _PARSER_FP = sha256(b"nl3-local-candidate-fixture").hexdigest()
+_E5_SMALL = DEFAULT_PROFILES["e5-small"]
 
 
 def _candidate(
@@ -48,48 +53,43 @@ def _candidate(
 
 
 def _vector(*values: float) -> memoryview:
-    return memoryview(array("f", values))
+    padding = [0.0] * ((_E5_SMALL.dimensions or 0) - len(values))
+    return memoryview(array("f", [*values, *padding]))
 
 
 def _candidate_map(*items: Candidate) -> dict[str, Candidate]:
     return {item["id"]: item for item in items}
 
 
-def _test_ports():
-    spec = ProfileSpec(
-        profile_id="e5-small", repo_id="fixture/e5", device_policy=DevicePolicy(("cpu",), ram_cap=1),
-        required_ram=1, dimensions=2, query_prefix="query: ", passage_prefix="passage: ",
+@pytest.fixture
+def e5_ports(tmp_path):
+    files = {
+        "weights": ("model.safetensors", b"synthetic safetensors"),
+        "tokenizer": ("tokenizer.json", b'{"synthetic":true}'),
+    }
+    paths = {role: tmp_path / name for role, (name, _) in files.items()}
+    assets = []
+    for role, (name, payload) in files.items():
+        paths[role].write_bytes(payload)
+        assets.append(PinnedAsset(
+            role=role, relative_path=name, size_bytes=len(payload), sha256=sha256(payload).hexdigest(),
+        ))
+    spec = replace(
+        _E5_SMALL, assets=tuple(assets), asset_sha256=None, tokenizer_sha256=assets[1].sha256,
     )
-
-    class Registry(ProfileRegistry):
-        def verify_and_load(self, profile_id, *, asset_root, device, host, loader, network_policy):
-            if device != "cpu":
-                from cognia.contracts.lab import ErrorInfo, LabError
-
-                raise LabError(ErrorInfo(
-                    code="UNSUPPORTED", stage="profile", message="Device is not allowed.", retryable=False,
-                ))
-            return spec, loader(spec, {})
-
-    class Engine:
-        engine_id = "fixture"
-
-        def __init__(self):
-            self.calls = []
-            self.unloads = []
-            self.loaded = object()
-
-        def load_profile(self, spec, asset_root, device):
-            return self.loaded
-
-        def embed(self, loaded, texts):
-            self.calls.append((loaded, texts))
-            return [[1.0, 0.0]]
-
-        def unload(self, loaded):
-            self.unloads.append(loaded)
-
-    return Registry(profiles=(spec,), approved={"e5-small": spec}), Engine()
+    registry = ProfileRegistry(profiles=(spec,), approved={spec.profile_id: spec})
+    host = HostCapabilities(
+        os="Windows", python="3.12", cpu_logical=8, ram_total_bytes=32 * 1024**3,
+        ram_free_bytes=spec.required_ram, disk_free_bytes=64 * 1024**3,
+    )
+    loaded = LoadedModel(handle="fixture", profile_id=spec.profile_id, engine="transformers", device="cpu")
+    engine = Mock(spec_set=["embed", "unload"])
+    engine.embed.return_value = [_vector(1.0, 0.0).tolist()]
+    loader = Mock(return_value=loaded)
+    return {
+        "registry": registry, "embed_engine": engine, "embed_loader": loader,
+        "host": host, "asset_root": tmp_path,
+    }, spec, paths, loaded
 
 
 def _compare(*args, **kwargs):
@@ -98,15 +98,12 @@ def _compare(*args, **kwargs):
     return compare_local_candidate(*args, **kwargs)
 
 
-def test_mfx05_equivalence(tmp_path: Path) -> None:
+def test_mfx05_equivalence() -> None:
     a = _candidate("A", "requires approval to merge main")
     b = _candidate("B", "allows merge only with approval", modality="permission")
-    dense = ({"B": _vector(1.0, 0.0)},)
     result = _compare(
         a, query_text="approval merge", overlay_candidates=_candidate_map(b),
         authorized_ids={"A", "B"}, entity_ids_by_label={}, lexical_search=lambda _: ["B"],
-        dense_batches=dense, registry=_test_ports()[0], embed_engine=_test_ports()[1],
-        host=object(), asset_root=tmp_path,
     )
     assert result.comparison.relations == {
         ("A", "B"): "equivalent", ("B", "A"): "equivalent",
@@ -133,18 +130,28 @@ def test_mfx05_contradiction() -> None:
 
 def test_mfx05_transitive() -> None:
     a = _candidate("A", "approval required")
-    b = _candidate("B", "approval required")
+    b = _candidate("B", "merge allowed without approval", modality="permission", condition="no approval")
     c = _candidate("C", "approval required")
-    result = _compare(
+    a["effective_interval"] = ("2026-01-01", "2026-07-01")
+    c["effective_interval"] = ("2026-07-01", "2027-01-01")
+    from_a = _compare(
         a, query_text="approval", overlay_candidates=_candidate_map(b, c),
         authorized_ids={"A", "B", "C"}, entity_ids_by_label={},
         lexical_search=lambda _: ["B", "C"],
     )
-    assert result.comparison.transitive_merges == ()
+    from_b = _compare(
+        b, query_text="approval", overlay_candidates=_candidate_map(a, c),
+        authorized_ids={"A", "B", "C"}, entity_ids_by_label={},
+        lexical_search=lambda _: ["A", "C"],
+    )
+    assert from_a.comparison.relations[("A", "B")] == "contradicts"
+    assert from_b.comparison.relations[("B", "C")] == "contradicts"
+    assert from_a.comparison.relations[("A", "C")] == "unrelated"
+    assert from_a.comparison.transitive_merges == from_b.comparison.transitive_merges == ()
 
 
 def test_mfx28_origin() -> None:
-    candidate = _candidate("root", "approval required")
+    candidate = _candidate("root", "approval required", origin_id="ai-output", turn_id="turn-1")
     first = _candidate("quote-1", "approval required", origin_id="ai-output", turn_id="turn-1")
     second = _candidate("quote-2", "approval required", origin_id="ai-output-copy", turn_id="turn-1")
     result = _compare(
@@ -152,7 +159,9 @@ def test_mfx28_origin() -> None:
         authorized_ids={"root", "quote-1", "quote-2"}, entity_ids_by_label={},
         lexical_search=lambda _: ["quote-1", "quote-2"],
     )
-    assert result.comparison.corroborating_origin_ids == ("ai-output",)
+    assert result.comparison.relations[("root", "quote-1")] == "equivalent"
+    assert result.comparison.relations[("root", "quote-2")] == "equivalent"
+    assert result.comparison.corroborating_origin_ids == ()
 
 
 def test_mfx29_entity() -> None:
@@ -169,29 +178,58 @@ def test_mfx29_entity() -> None:
     )
 
 
-def test_local_candidates_prefilter_and_e5_cpu(tmp_path: Path) -> None:
+def test_local_candidates_prefilter_and_e5_cpu(e5_ports) -> None:
     a = _candidate("A", "approval required")
     rival = _candidate("B", "approval required")
-    registry, engine = _test_ports()
+    ports, spec, paths, loaded = e5_ports
+    engine = ports["embed_engine"]
     result = _compare(
         a, query_text="approval", overlay_candidates=_candidate_map(rival),
         authorized_ids={"A", "B"}, entity_ids_by_label={},
-        lexical_search=lambda _: ["B", "secret"],
-        dense_batches=({"B": _vector(1.0, 0.0), "secret": _vector(1.0, 0.0)},),
-        registry=registry, embed_engine=engine, host=object(), asset_root=tmp_path,
+        lexical_search=lambda _: ["secret"],
+        dense_batches=iter(({}, {"B": _vector(1.0, 0.0), "dense-secret": _vector(1.0, 0.0)})),
+        **ports,
     )
     assert result.retrieved_candidate_ids == ("B",)
-    assert len(engine.calls) == len(engine.unloads) == 1
-    assert engine.calls[0][1] == ["query: approval"]
+    ports["embed_loader"].assert_called_once_with(spec, paths)
+    engine.embed.assert_called_once_with(loaded, ["query: approval"])
+    engine.unload.assert_called_once_with(loaded)
     assert result.embedding_profile_id == "e5-small"
 
-    denied_registry, denied = _test_ports()
-    with pytest.raises(Exception) as error:
+
+@pytest.mark.parametrize(
+    ("policy", "message"),
+    [
+        ({"embed_device": "cuda:0"}, "Device is not allowed for this profile."),
+        ({"network_policy": "allow_hub"}, "Profiles require offline loading."),
+    ],
+    ids=["cuda-device", "non-offline"],
+)
+def test_local_candidates_policy_denies_before_loading(e5_ports, policy, message) -> None:
+    ports, _, _, _ = e5_ports
+    engine = ports["embed_engine"]
+    with pytest.raises(LabError) as error:
         _compare(
-            a, query_text="approval", overlay_candidates=_candidate_map(rival),
-            authorized_ids={"A", "B"}, entity_ids_by_label={}, lexical_search=lambda _: [],
-            dense_batches=({"B": _vector(1.0, 0.0)},), registry=denied_registry,
-            embed_engine=denied, host=object(), asset_root=tmp_path, embed_device="cuda:0",
+            _candidate("A", "approval required"), query_text="approval", overlay_candidates={},
+            authorized_ids={"B"}, entity_ids_by_label={}, lexical_search=lambda _: [],
+            dense_batches=({"B": _vector(1.0, 0.0)},), **ports, **policy,
         )
-    assert getattr(error.value, "info", None).code == "UNSUPPORTED"
-    assert denied.calls == []
+    assert error.value.info.code == "UNSUPPORTED"
+    assert error.value.info.message == message
+    ports["embed_loader"].assert_not_called()
+    engine.embed.assert_not_called()
+
+
+@pytest.mark.parametrize("batches", [(), ({}, {})], ids=["no-batches", "all-empty"])
+def test_local_candidates_empty_dense_batches_skip_loading(e5_ports, batches) -> None:
+    ports, _, _, _ = e5_ports
+    engine = ports["embed_engine"]
+    result = _compare(
+        _candidate("A", "approval required"), query_text="approval", overlay_candidates={},
+        authorized_ids={"B"}, entity_ids_by_label={}, lexical_search=lambda _: ["B"],
+        dense_batches=iter(batches), **ports,
+    )
+    ports["embed_loader"].assert_not_called()
+    engine.embed.assert_not_called()
+    assert result.retrieved_candidate_ids == ("B",)
+    assert result.embedding_profile_id is None
