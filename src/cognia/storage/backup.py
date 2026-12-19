@@ -16,7 +16,8 @@ from cognia.storage.deny import (
     filter_visible,
 )
 from cognia.storage.rebuild import CatchUpResult, catch_up
-from cognia.storage.reference import StageBuilder, StageOutput
+from cognia.storage.dependencies import DirtyPlan
+from cognia.storage.reference import StageBuilder, StageOutput, build_reference
 
 
 @dataclass(frozen=True)
@@ -69,14 +70,23 @@ def request_restore_rebuild(
             if key in visible_keys:
                 selected.append(ref)
         visible_deltas[revision] = tuple(selected)
-    result = catch_up(
-        after_revision=after_revision,
-        target_revision=target_revision,
-        deltas=visible_deltas,
-        prior_outputs=() if receipts else prior_outputs,
-        inventory=visible_inventory,
-        build_stage=build_stage,
-    )
+    if receipts:
+        # Replay changed visibility: discard prior outputs and rebuild every visible ref.
+        if target_revision < after_revision:
+            raise ValueError("target revision precedes the checkpoint")
+        result = CatchUpResult(
+            target_revision,
+            build_reference(DirtyPlan((), None), inventory=visible_inventory, build_stage=build_stage),
+        )
+    else:
+        result = catch_up(
+            after_revision=after_revision,
+            target_revision=target_revision,
+            deltas=visible_deltas,
+            prior_outputs=prior_outputs,
+            inventory=visible_inventory,
+            build_stage=build_stage,
+        )
     return RestoreRebuildResult(False, fresh_ctx.policy_epoch, receipts, visible_inventory, result)
 
 

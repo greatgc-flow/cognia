@@ -165,11 +165,15 @@ _VERIFIED = {"verified": True, "quarantined": False, "activated": False}
 _VISIBLE_SPAN = RefV1(namespace=_CTX.namespace, kind="span", id="span-b", revision=1)
 
 
+def _seeded_copy(live: Path, restored: Path) -> FakeLedger:
+    _seed(live)
+    _copy(live, restored)
+    return FakeLedger()
+
+
 def _lagging_copy(tmp_path: Path) -> tuple[Path, FakeLedger]:
     live, restored = tmp_path / "live.sqlite3", tmp_path / "restored.sqlite3"
-    _seed(live)
-    ledger = FakeLedger()
-    _copy(live, restored)
+    ledger = _seeded_copy(live, restored)
     entry = _revocation(ledger)
     deny.apply_revocation(_CTX, entry, ledger=ledger, connect=lambda: _connect(live))
     return restored, ledger
@@ -259,8 +263,29 @@ def test_restore_rebuild_drops_prior_outputs_after_revocation(tmp_path: Path) ->
         inventory=(*refs, dependent), build_stage=_recording_builder(calls),
     )
     assert dependent in result.visible_inventory
-    assert all(output.ref != dependent for output in result.catch_up.outputs)
-    assert calls == ["span-b"]
+    # Full rebuild: unchanged visible dependent is rebuilt from current state, not the stale prior.
+    assert calls == [ref["id"] for ref in result.visible_inventory]
+    assert dependent["id"] in calls
+    rebuilt = [output for output in result.catch_up.outputs if output.ref == dependent]
+    assert len(rebuilt) == 1 and rebuilt[0].owner == "owner-a" and rebuilt[0].edges == ()
+
+
+def test_restore_rebuild_zero_receipts_keeps_delta_path(tmp_path: Path) -> None:
+    live, restored = tmp_path / "live.sqlite3", tmp_path / "restored.sqlite3"
+    ledger = _seeded_copy(live, restored)
+    delta_ref = _candidates()[0]
+    dependent = _SOURCE_B
+    prior = StageOutput(ref=dependent, owner="prior-owner", edges=())
+    calls: list[str] = []
+    result = backup.request_restore_rebuild(
+        _CTX, verification=_VERIFIED, ledger=ledger, connect=lambda: _connect(restored),
+        after_revision=0, target_revision=1, deltas={1: (delta_ref,)}, prior_outputs=(prior,),
+        inventory=(delta_ref, dependent), build_stage=_recording_builder(calls),
+    )
+    assert result.receipts == ()
+    assert result.visible_inventory == (delta_ref, dependent)
+    assert calls == [delta_ref["id"]]
+    assert [output for output in result.catch_up.outputs if output.ref == dependent] == [prior]
 
 
 def test_restore_rebuild_empty_visibility_is_denied(tmp_path: Path) -> None:
