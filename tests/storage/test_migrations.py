@@ -1,7 +1,7 @@
 import json
 import sqlite3
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
 
@@ -20,6 +20,103 @@ def _step(version: int, *statements: str) -> tuple[int, str, tuple[str, ...]]:
 def db():
     with closing(sqlite3.connect(":memory:")) as connection:
         yield connection
+
+
+@contextmanager
+def _read_only_inspection(db):
+    table_query = (
+        "SELECT 'main', name FROM main.sqlite_schema WHERE type = 'table' "
+        "UNION ALL SELECT 'temp', name FROM temp.sqlite_schema WHERE type = 'table' "
+        "ORDER BY 1, 2"
+    )
+    tables = db.execute(table_query).fetchall()
+    changes = db.total_changes
+    unexpected_actions = []
+    read_actions = {
+        sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE,
+    }
+
+    def authorize(action, *details):
+        if action in read_actions:
+            return sqlite3.SQLITE_OK
+        unexpected_actions.append((action, details))
+        return sqlite3.SQLITE_DENY
+
+    db.execute("PRAGMA query_only = ON")
+    db.set_authorizer(authorize)
+    try:
+        yield
+    finally:
+        db.set_authorizer(None)
+        query_only = db.execute("PRAGMA query_only").fetchone()
+        db.execute("PRAGMA query_only = OFF")
+        assert unexpected_actions == []
+        assert query_only == (1,)
+        assert not db.in_transaction
+        assert db.total_changes == changes
+        assert db.execute(table_query).fetchall() == tables
+
+
+def test_g4_migration_read_only(db):
+    from cognia.storage.migrations import MIGRATIONS, inspect_migrations, migrate
+
+    with _read_only_inspection(db):
+        applied, pending = inspect_migrations(db, MIGRATIONS)
+    assert (applied, tuple(pending)) == (0, (1, 2, 3, 4, 5, 6))
+
+    assert migrate(db, MIGRATIONS[:5]) == 5
+    with _read_only_inspection(db):
+        applied, pending = inspect_migrations(db, MIGRATIONS)
+    assert (applied, tuple(pending)) == (5, (6,))
+
+    assert migrate(db, MIGRATIONS) == 6
+    with _read_only_inspection(db):
+        applied, pending = inspect_migrations(db, MIGRATIONS)
+    assert (applied, tuple(pending)) == (6, ())
+
+
+def test_g4_migration_inspection_ignores_attached_ledger(db):
+    from cognia.storage.migrations import MIGRATIONS, inspect_migrations
+
+    db.execute("ATTACH DATABASE ':memory:' AS migrated")
+    db.execute("CREATE TABLE migrated.schema_migration (version INTEGER PRIMARY KEY, digest TEXT NOT NULL)")
+    db.executemany(
+        "INSERT INTO migrated.schema_migration (version, digest) VALUES (?, ?)",
+        [(version, digest) for version, digest, _ in MIGRATIONS],
+    )
+    db.commit()
+
+    with _read_only_inspection(db):
+        applied, pending = inspect_migrations(db, MIGRATIONS)
+    assert (applied, tuple(pending)) == (0, (1, 2, 3, 4, 5, 6))
+
+
+@pytest.mark.parametrize(
+    ("versions", "changed_checksum", "error_code"),
+    [
+        pytest.param((2,), False, "SCHEMA_GAP", id="gap"),
+        pytest.param((1, 2, 3), False, "SCHEMA_NEWER", id="newer"),
+        pytest.param((1,), True, "SCHEMA_DRIFT", id="drift"),
+    ],
+)
+def test_g4_migration_reports_incompatible_ledger(db, versions, changed_checksum, error_code):
+    from cognia.storage.migrations import inspect_migrations, migrate
+
+    steps = (
+        _step(1, "CREATE TABLE migration_first (id INTEGER)"),
+        _step(2, "CREATE TABLE migration_second (id INTEGER)"),
+        _step(3, "CREATE TABLE migration_third (id INTEGER)"),
+    )
+    migrate(db, ())
+    db.executemany(
+        "INSERT INTO schema_migration (version, digest) VALUES (?, ?)",
+        [(version, "changed" if changed_checksum else steps[version - 1][1]) for version in versions],
+    )
+    db.commit()
+
+    with _read_only_inspection(db), pytest.raises(ValueError) as exc:
+        inspect_migrations(db, steps[:2])
+    assert exc.value.args == (error_code,)
 
 
 @pytest.mark.parametrize("start", [0, 5])
