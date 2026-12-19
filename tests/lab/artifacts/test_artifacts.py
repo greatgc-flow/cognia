@@ -356,6 +356,32 @@ def test_ui02_catalog_blocks_external_pagination_before_sdk_follows_it(monkeypat
         hub.HfHubCatalog().list_files(PinnedRepo(kind="model", repo_id="owner/model", commit=COMMIT))
 
 
+@pytest.mark.parametrize("unsafe", [
+    lambda store: store.checked(store.root / "artifacts" / ".."),
+    lambda store: store.checked(store.root / "artifacts" / ".." / "blobs"),
+    lambda store: store.checked(store.root / "artifacts" / "x" / ".." / "x"),
+    lambda store: store.child(store.root / "artifacts", "../blobs"),
+], ids=["parent-to-root", "parent-to-blobs", "parent-to-sibling", "child-parent"])
+def test_ui12_checked_rejects_lexical_parent(data_parent, unsafe):
+    from cognia.lab.artifacts.store import BlobStore
+
+    store = BlobStore(data_parent / "data")
+    before = sorted(str(path) for path in data_parent.rglob("*"))
+    with pytest.raises(LabError) as raised:
+        unsafe(store)
+    assert raised.value.info.code == "UNSAFE_PATH"
+    assert sorted(str(path) for path in data_parent.rglob("*")) == before
+    assert sorted(str(path) for path in data_parent.rglob("*")) == before
+
+
+def test_ui12_checked_accepts_artifact_id_control(data_parent):
+    from cognia.lab.artifacts.store import BlobStore
+
+    store = BlobStore(data_parent / "data")
+    control = store.root / "artifacts" / uuid4().hex
+    assert store.checked(control) == control
+
+
 @pytest.mark.parametrize("host,ok", [
     ("huggingface.co", True), ("cas-bridge.xethub.hf.co", True),
     ("us.aws.cdn.hf.co", True), ("eu.aws.cdn.hf.co", True),
