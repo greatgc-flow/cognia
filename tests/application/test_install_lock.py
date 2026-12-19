@@ -21,6 +21,20 @@ WIN_CP312_TAGS = [
     Tag("cp37", "abi3", "win_amd64"),
     Tag("py3", "none", "any"),
 ]
+WIN_ENVIRONMENT = {
+    "implementation_name": "cpython",
+    "implementation_version": "3.12.0",
+    "os_name": "nt",
+    "platform_machine": "AMD64",
+    "platform_python_implementation": "CPython",
+    "platform_release": "10",
+    "platform_system": "Windows",
+    "platform_version": "10.0",
+    "python_full_version": "3.12.0",
+    "python_version": "3.12",
+    "sys_platform": "win32",
+    "extra": "",
+}
 
 
 @pytest.fixture
@@ -98,22 +112,24 @@ def _synthetic(tmp_path, *, include_b=True, b_wheels=("py3-none-any",), b_sdist=
 
 def test_g4_offline_lock_closure(tmp_path, network):
     path = _synthetic(tmp_path)
-    report = check_offline_lock(path, tags=WIN_CP312_TAGS)
+    report = check_offline_lock(path, tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT)
     assert (report.closure, report.missing, report.no_wheel) == (2, [], [])
     assert network == []
 
 
 def test_g4_offline_lock_closure_extras(tmp_path, network):
     path = _synthetic(tmp_path)
-    with_extra = check_offline_lock(path, extras=("x",), tags=WIN_CP312_TAGS)
+    with_extra = check_offline_lock(
+        path, extras=("x",), tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT
+    )
     assert (with_extra.closure, with_extra.missing, with_extra.no_wheel) == (3, [], [])
-    assert check_offline_lock(path, tags=WIN_CP312_TAGS).closure == 2
+    assert check_offline_lock(path, tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT).closure == 2
     assert network == []
 
 
 def test_g4_offline_lock_closure_missing(tmp_path, network):
     path = _synthetic(tmp_path, include_b=False)
-    report = check_offline_lock(path, tags=WIN_CP312_TAGS)
+    report = check_offline_lock(path, tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT)
     assert report.missing == ["b"]
     assert report.no_wheel == []
     assert network == []
@@ -121,7 +137,7 @@ def test_g4_offline_lock_closure_missing(tmp_path, network):
 
 def test_g4_offline_lock_closure_no_wheel_sdist_only(tmp_path, network):
     path = _synthetic(tmp_path, b_wheels=(), b_sdist=True)
-    report = check_offline_lock(path, tags=WIN_CP312_TAGS)
+    report = check_offline_lock(path, tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT)
     assert report.no_wheel == ["b"]
     assert report.missing == []
     assert network == []
@@ -129,7 +145,7 @@ def test_g4_offline_lock_closure_no_wheel_sdist_only(tmp_path, network):
 
 def test_g4_offline_lock_closure_no_wheel_platform(tmp_path, network):
     path = _synthetic(tmp_path, b_wheels=("cp312-cp312-manylinux_2_17_x86_64",))
-    report = check_offline_lock(path, tags=WIN_CP312_TAGS)
+    report = check_offline_lock(path, tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT)
     assert report.no_wheel == ["b"]
     assert len(report.no_wheel) == 1
     assert report.missing == []
@@ -145,13 +161,53 @@ def test_g4_offline_follows_dependency_extra(tmp_path, network):
         a,
         _package("b", wheels=("py3-none-any",)),
     ]
-    report = check_offline_lock(_write_lock(tmp_path, blocks), tags=WIN_CP312_TAGS)
+    report = check_offline_lock(
+        _write_lock(tmp_path, blocks), tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT
+    )
     assert (report.closure, report.missing, report.no_wheel) == (2, [], [])
     assert network == []
 
 
+def test_g4_offline_follows_platform_machine_marker(tmp_path, network):
+    blocks = [
+        _project([_dep("a")], {"x": []}),
+        _package("a", deps=[_dep("b", "platform_machine == 'AMD64'")], wheels=("py3-none-any",)),
+        _package("b", wheels=("py3-none-any",)),
+    ]
+    report = check_offline_lock(
+        _write_lock(tmp_path, blocks), tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT
+    )
+    assert (report.closure, report.missing, report.no_wheel) == (2, [], [])
+    assert network == []
+
+
+def test_g4_offline_extra_marker_does_not_raise(tmp_path, network):
+    blocks = [
+        _project([_dep("a")], {"x": []}),
+        _package("a", deps=[_dep("b", "extra == 'x'")], wheels=("py3-none-any",)),
+        _package("b", wheels=("py3-none-any",)),
+    ]
+    report = check_offline_lock(
+        _write_lock(tmp_path, blocks), tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT
+    )
+    assert (report.closure, report.missing, report.no_wheel) == (1, [], [])
+    assert network == []
+
+
+def test_g4_offline_public_defaults_match_packaging(tmp_path):
+    from packaging.markers import default_environment
+    from packaging.tags import sys_tags
+
+    blocks = [_project([_dep("a")], {"x": []}), _package("a", wheels=("py3-none-any",))]
+    path = _write_lock(tmp_path, blocks)
+    report = check_offline_lock(path)
+    assert (report.closure, report.missing, report.no_wheel) == (1, [], [])
+    assert list(sys_tags())
+    assert default_environment()["platform_machine"]
+
+
 def test_g4_offline_repo_lock(network):
-    report = check_offline_lock(ROOT / "uv.lock", tags=WIN_CP312_TAGS)
+    report = check_offline_lock(ROOT / "uv.lock")
     assert (report.missing, report.no_wheel) == ([], [])
     assert report.closure >= 20
     assert network == []

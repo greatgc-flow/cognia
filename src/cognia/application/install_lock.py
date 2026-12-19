@@ -7,12 +7,11 @@ no network, no subprocesses, no installs.
 from __future__ import annotations
 
 import tomllib
-import os
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from packaging.markers import Marker, _evaluate_markers
+from packaging.markers import Marker, _evaluate_markers, default_environment
+from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
 
@@ -40,36 +39,20 @@ def _marker_ok(dep, environment):
     marker = dep.get("marker")
     if marker is None:
         return True
-    return _evaluate_markers(Marker(marker)._markers, environment or _marker_environment())
-
-
-def _marker_environment():
-    """Build marker values without platform probes or subprocesses."""
-    version = "%s.%s" % sys.version_info[:2]
-    full_version = "%s.%s.%s" % sys.version_info[:3]
-    system = {"win32": "Windows", "darwin": "Darwin"}.get(sys.platform, "Linux")
-    return {
-        "implementation_name": sys.implementation.name,
-        "platform_python_implementation": "CPython" if sys.implementation.name == "cpython" else sys.implementation.name,
-        "os_name": os.name,
-        "platform_machine": "",
-        "platform_release": "",
-        "platform_system": system,
-        "platform_version": "",
-        "python_full_version": full_version,
-        "python_version": version,
-        "sys_platform": sys.platform,
-    }
+    return _evaluate_markers(Marker(marker)._markers, environment)
 
 
 def check_offline_lock(lock_path, *, project="cognia", extras=(), environment=None, tags=None):
+    if environment is None:
+        environment = default_environment()
+        environment["extra"] = ""
+    if tags is None:
+        tags = sys_tags()
     data = tomllib.loads(Path(lock_path).read_text(encoding="utf-8"))
     by_name = {}
     for package in data.get("package", []):
         by_name.setdefault(canonicalize_name(package["name"]), []).append(package)
 
-    if tags is None:
-        raise ValueError("target wheel tags must be provided")
     tagset = frozenset(tags)
     root_name = canonicalize_name(project)
     if root_name not in by_name:
