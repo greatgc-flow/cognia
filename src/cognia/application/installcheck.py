@@ -1,8 +1,16 @@
 """Offline checks used by future installation admission."""
 
 from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 import sqlite3
+
+from cognia.application import ingest
+from cognia.contracts import cks
+from cognia.contracts.ports import CaptureContext, NotFound
+from cognia.storage import migrations
 
 
 class _SQLiteConnection(Protocol):
@@ -29,3 +37,97 @@ def probe_fts5(
         return {"available": True, "reason": None}
     finally:
         connection.close()
+
+
+@dataclass(frozen=True)
+class StartupAdmission:
+    admitted: bool
+    checks: dict[str, dict[str, object]]
+    reasons: tuple[str, ...]
+
+
+def check_startup_admission(
+    *,
+    ctx: CaptureContext,
+    root_id: str,
+    import_root: Path,
+    authority_db: Path | None = None,
+    connection_factory: Callable[[str], _SQLiteConnection] = sqlite3.connect,
+    qualifier: Callable[..., object] | None = None,
+    contracts_factory: Callable[[], object] = cks.Contracts,
+    allow_pending: bool = True,
+    migration_connection: Callable[[Path], sqlite3.Connection] | None = None,
+) -> StartupAdmission:
+    """Run four offline, read-only checks before admitting application startup."""
+    checks: dict[str, dict[str, object]] = {}
+    reasons: list[str] = []
+
+    try:
+        fts = probe_fts5(connection_factory)
+        checks["fts5"] = fts
+        if not fts["available"]:
+            reasons.append("fts5 unavailable")
+    except sqlite3.OperationalError as error:
+        if "no such module: fts5" not in str(error).lower():
+            raise
+        checks["fts5"] = {"available": False, "reason": "SQLite FTS5 is unavailable."}
+        reasons.append("fts5 unavailable")
+
+    qualify = qualifier or ingest.qualify_import_root
+    try:
+        qualified_root, _reader = qualify(ctx, root_id, import_root)
+        marker = qualified_root.joinpath(".cognia-root").read_bytes()
+        if marker != b"registered":
+            raise ValueError("Invalid import root marker.")
+        checks["root"] = {"available": True, "reason": None}
+    except (NotFound, ValueError, OSError):
+        checks["root"] = {"available": False, "reason": "Import root is not qualified."}
+        reasons.append("import root unavailable")
+
+    if authority_db is None:
+        checks["migrations"] = {"available": True, "pending": (), "version": None, "reason": None}
+    elif not authority_db.exists():
+        checks["migrations"] = {"available": False, "pending": (), "version": None, "reason": "Authority database is missing."}
+        reasons.append("authority database unavailable")
+    else:
+        opener = migration_connection or _open_read_only
+        try:
+            with closing(opener(authority_db)) as connection:
+                version, pending = migrations.inspect_migrations(connection, migrations.MIGRATIONS)
+        except (sqlite3.DatabaseError, OSError):
+            checks["migrations"] = {
+                "available": False, "version": None, "pending": (),
+                "reason": "Authority database could not be read.",
+            }
+            reasons.append("authority database unavailable")
+        except ValueError as error:
+            code = str(error)
+            if code not in {"SCHEMA_DRIFT", "SCHEMA_GAP", "SCHEMA_NEWER"}:
+                raise
+            checks["migrations"] = {"available": False, "version": None, "pending": (), "reason": code}
+            reasons.append(code)
+        else:
+            available = allow_pending or not pending
+            checks["migrations"] = {
+                "available": available, "version": version, "pending": pending,
+                "reason": None if available else "Pending migrations are not allowed.",
+            }
+            if not available:
+                reasons.append("pending migrations")
+    try:
+        contracts = contracts_factory()
+        names = contracts.schema_names()
+        for name in names:
+            contracts.schema(name)
+        checks["schemas"] = {"available": True, "count": len(names), "reason": None}
+    except cks.ContractIntegrityError:
+        checks["schemas"] = {"available": False, "count": 0, "reason": "Contract integrity check failed."}
+        reasons.append("contract schemas unavailable")
+
+    admitted = all(bool(checks[name]["available"]) for name in ("fts5", "root", "migrations", "schemas"))
+    return StartupAdmission(admitted, checks, tuple(reasons))
+
+
+def _open_read_only(path: Path) -> sqlite3.Connection:
+    uri = f"file:{path.resolve().as_posix()}?mode=ro"
+    return sqlite3.connect(uri, uri=True)
