@@ -977,29 +977,31 @@ def test_ui10_qw2_worker_admission(make_qw2, monkeypatch, first_route, cancel_fi
             assert [job.job_id for job in other_jobs.list()] == [independent["job_id"]]
             assert len(workers) == 2 and workers[1].pending
 
-            # One more worker may wait behind the running one, as the web layer relies on.
-            queued = request(same_root, next_route)
-            assert queued["state"] in ("PLANNED", "QUEUED")
-            assert submit.call_count == 2 and len(workers) == 3 and workers[2].pending
+            # A contending public request gets a durable BUSY receipt without a worker.
+            busy = request(same_root, next_route)
+            assert busy["state"] == "FAILED"
+            assert busy["error"]["code"] == "BUSY" and busy["error"]["retryable"] is True
+            assert submit.call_count == 2 and len(workers) == 2
+            assert {job.job_id for job in jobs.list()} == {first["job_id"], busy["job_id"]}
 
             for contender, route in (
                 (first_runner, next_route), (same_root, next_route),
                 (first_runner, first_route), (same_root, first_route),
             ):
-                with pytest.raises(LabError) as rejected:
-                    request(contender, route)
-                assert rejected.value.info.code == "BUSY" and rejected.value.info.retryable is True
-                assert submit.call_count == 2 and len(workers) == 3
-                assert {job.job_id for job in jobs.list()} == {first["job_id"], queued["job_id"]}
+                rejected = request(contender, route)
+                assert rejected["state"] == "FAILED"
+                assert rejected["error"]["code"] == "BUSY" and rejected["error"]["retryable"] is True
+                assert submit.call_count == len(jobs.list()) and len(workers) == 2
+                assert rejected["job_id"] in {job.job_id for job in jobs.list()}
 
             first_worker.run()
             expected = JobState.CANCELLED if cancel_first else JobState.SUCCEEDED
             assert jobs.get(first["job_id"]).state == expected
             retry = request(same_root, next_route)
             assert retry["state"] in ("PLANNED", "QUEUED")
-            assert submit.call_count == 3 and len(workers) == 4 and workers[3].pending
-            assert retry["job_id"] not in (first["job_id"], queued["job_id"])
-            assert {job.job_id for job in jobs.list()} == {first["job_id"], queued["job_id"], retry["job_id"]}
+            assert submit.call_count == 7 and len(workers) == 3 and workers[2].pending
+            assert retry["job_id"] not in (first["job_id"], busy["job_id"])
+            assert retry["job_id"] in {job.job_id for job in jobs.list()}
 
 
 @pytest.mark.parametrize("failure", ["thread-start", "initial-ledger"])

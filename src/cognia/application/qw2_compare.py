@@ -44,7 +44,7 @@ _DISPATCH_CANCELLED = ErrorInfo(
     code="CANCELLED", stage="comparison", message="Comparison dispatch was cancelled.", retryable=False,
 )
 _GATE = Lock()
-_MAX_WORKERS_PER_ROOT = 2  # one running comparison plus one queued behind the job lock
+_MAX_WORKERS_PER_ROOT = 1
 _ACTIVE_WORKER_ROOTS: dict[Path, int] = {}
 _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
 _APPROVED = {
@@ -593,16 +593,18 @@ class OfflineComparison:
     def _dispatch(self, sample, supplied=None):
         root = self.store.root.resolve()
         with _GATE:
-            if _ACTIVE_WORKER_ROOTS.get(root, 0) >= _MAX_WORKERS_PER_ROOT:
-                raise LabError(ErrorInfo(
-                    code="BUSY", stage="comparison", message="Comparison workers are already queued.",
-                    retryable=True,
-                ))
-            _ACTIVE_WORKER_ROOTS[root] = _ACTIVE_WORKER_ROOTS.get(root, 0) + 1
+            admitted = _ACTIVE_WORKER_ROOTS.get(root, 0) < _MAX_WORKERS_PER_ROOT
+            if admitted:
+                _ACTIVE_WORKER_ROOTS[root] = _ACTIVE_WORKER_ROOTS.get(root, 0) + 1
+
+        busy = LabError(ErrorInfo(
+            code="BUSY", stage="comparison", message="A comparison worker is already active for this data root.",
+            retryable=True,
+        ))
 
         def release():
             with _GATE:
-                if _ACTIVE_WORKER_ROOTS[root] <= 1:
+                if _ACTIVE_WORKER_ROOTS.get(root, 0) <= 1:
                     del _ACTIVE_WORKER_ROOTS[root]
                 else:
                     _ACTIVE_WORKER_ROOTS[root] -= 1
@@ -619,6 +621,10 @@ class OfflineComparison:
         started = False
         try:
             parent = self._submit(sample.model_dump(mode="json"))
+            if not admitted:
+                self._finish_failure(parent.job_id, busy)
+                parent = self.jobs.get(parent.job_id)
+                return {**parent.model_dump(mode="json"), "arm_ids": list(ARMS)}
             try:
                 worker = Thread(target=run_worker, args=(parent.job_id,), daemon=True)
                 worker.start()
@@ -627,7 +633,7 @@ class OfflineComparison:
                 self._finish_failure(parent.job_id, _error("INTERNAL", "Comparison worker dispatch failed."))
                 parent = self.jobs.get(parent.job_id)
         finally:
-            if not started:
+            if admitted and not started:
                 release()
         return {**parent.model_dump(mode="json"), "arm_ids": list(ARMS)}
 
