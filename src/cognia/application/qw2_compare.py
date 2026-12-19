@@ -44,6 +44,7 @@ _DISPATCH_CANCELLED = ErrorInfo(
     code="CANCELLED", stage="comparison", message="Comparison dispatch was cancelled.", retryable=False,
 )
 _GATE = Lock()
+_ACTIVE_WORKER_ROOTS: set[Path] = set()
 _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
 _APPROVED = {
     "e5-small": ("intfloat/multilingual-e5-small", "transformers", "mean", "384", "cpu"),
@@ -544,9 +545,6 @@ class OfflineComparison:
                 )
                 self.jobs.transition(parent, job.fence, state, error=info, result_ref=result_ref)
 
-    def _background(self, parent):
-        self._run_background(parent, None)
-
     def _run_background(self, parent, supplied):
         try:
             with self.store.job_lock("qw2-comparison"):
@@ -589,16 +587,36 @@ class OfflineComparison:
         return _validate_replay(_bytes(self._read(job_id)["identity"]))
 
     def _dispatch(self, sample, supplied=None):
-        parent = self._submit(sample.model_dump(mode="json"))
+        root = self.store.root.resolve()
+        with _GATE:
+            if root in _ACTIVE_WORKER_ROOTS:
+                raise LabError(ErrorInfo(
+                    code="BUSY", stage="comparison", message="A comparison worker is already active.",
+                    retryable=True,
+                ))
+            _ACTIVE_WORKER_ROOTS.add(root)
+
+        def run_worker(parent_id):
+            try:
+                self._run_background(parent_id, supplied)
+            finally:
+                with _GATE:
+                    _ACTIVE_WORKER_ROOTS.remove(root)
+
+        started = False
         try:
-            if supplied is None:
-                worker = Thread(target=self._background, args=(parent.job_id,), daemon=True)
-            else:
-                worker = Thread(target=self._run_background, args=(parent.job_id, supplied), daemon=True)
-            worker.start()
-        except (RuntimeError, OSError, MemoryError):
-            self._finish_failure(parent.job_id, _error("INTERNAL", "Comparison worker dispatch failed."))
-            parent = self.jobs.get(parent.job_id)
+            parent = self._submit(sample.model_dump(mode="json"))
+            try:
+                worker = Thread(target=run_worker, args=(parent.job_id,), daemon=True)
+                worker.start()
+                started = True
+            except (RuntimeError, OSError, MemoryError):
+                self._finish_failure(parent.job_id, _error("INTERNAL", "Comparison worker dispatch failed."))
+                parent = self.jobs.get(parent.job_id)
+        finally:
+            if not started:
+                with _GATE:
+                    _ACTIVE_WORKER_ROOTS.remove(root)
         return {**parent.model_dump(mode="json"), "arm_ids": list(ARMS)}
 
     def owns_job(self, job_id: str) -> bool:

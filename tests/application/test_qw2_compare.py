@@ -27,7 +27,7 @@ from cognia.application.qw2_compare import OfflineComparison
 from cognia.cli import main as cli
 from cognia.contracts.lab import (
     Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, InstalledArtifact, JobState, LabError,
-    LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, canonical_digest,
+    LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, RunSpec, canonical_digest,
 )
 from cognia.lab.artifacts.install import install
 from cognia.lab.artifacts.planner import ADAPTER_VERSION
@@ -897,6 +897,147 @@ def test_qw2_web_manifest_runner(qw2_lab, capsys, monkeypatch):
         assert failed["state"] == "FAILED" and failed["error"]["code"] == "INTEGRITY_FAILED"
         assert qw2_lab.pin_reads == list(ARMS[1:]) and qw2_lab.lifecycle == lifecycle
         assert all(slot["job_id"] is None and slot["state"] is None for slot in failed["arms"])
+
+
+def _web_comparison_spec():
+    sample, _ = source_sample()
+    return RunSpec(
+        task="retrieval", profiles=ARMS, dataset=sample, seed=7, prompt_version="retrieval-v1",
+        evaluator="recall", network_policy="offline", max_output_tokens=32, budget_seconds=300,
+    )
+
+
+@contextmanager
+def _hold_comparison_workers(monkeypatch, *, fail_first_start=False):
+    workers = []
+
+    class HeldThread:
+        def __init__(self, *, target, args=(), kwargs=None, daemon=None):
+            self.target = target
+            self.args = args
+            self.kwargs = kwargs or {}
+            self.pending = False
+            workers.append(self)
+
+        def start(self):
+            if fail_first_start and len(workers) == 1:
+                raise RuntimeError("Injected thread start error.")
+            self.pending = True
+
+        def run(self):
+            assert self.pending
+            self.pending = False
+            self.target(*self.args, **self.kwargs)
+
+    monkeypatch.setattr(qw2_compare, "Thread", HeldThread)
+    try:
+        yield workers
+    finally:
+        for worker in workers:
+            if worker.pending:
+                worker.run()
+
+
+@pytest.mark.parametrize("first_route, cancel_first", [
+    pytest.param("replay", False, id="start-while-replay-pending"),
+    pytest.param("start", False, id="replay-while-start-pending"),
+    pytest.param("start", True, id="replay-while-cancelled-worker-pending"),
+])
+def test_ui10_qw2_worker_admission(make_qw2, monkeypatch, first_route, cancel_first):
+    lab = make_qw2()
+    spec = _web_comparison_spec()
+    with lab.jobs() as jobs:
+        first_runner = open_lab_compare(lab.root, jobs=jobs)._offline
+        same_root = open_lab_compare(lab.root, jobs=jobs)._offline
+        identity, _, _ = first_runner._prepare(None)
+        assert identity["complete"]
+        replay = canonical_bytes(identity)
+        # No arms execute, but the worker still takes the SQLite lock and finishes its receipt.
+        monkeypatch.setattr(OfflineComparison, "_prepare", lambda self, supplied, parent: (identity, (), {}))
+        submit = Mock(wraps=jobs.submit)
+        monkeypatch.setattr(jobs, "submit", submit)
+
+        other_lab = make_qw2(models=False)
+        with other_lab.jobs() as other_jobs, _hold_comparison_workers(monkeypatch) as workers:
+            other_root = open_lab_compare(other_lab.root, jobs=other_jobs)._offline
+
+            def request(runner, route):
+                return runner.start(spec) if route == "start" else runner.replay_manifest(replay)
+
+            next_route = "start" if first_route == "replay" else "replay"
+            first = request(first_runner, first_route)
+            assert first["state"] in ("PLANNED", "QUEUED")
+            [first_worker] = workers
+            assert first_worker.pending and submit.call_count == 1
+            if cancel_first:
+                assert first_runner.cancel(first["job_id"])["state"] == "CANCELLED"
+
+            independent = request(other_root, next_route)
+            assert independent["state"] in ("PLANNED", "QUEUED")
+            assert [job.job_id for job in other_jobs.list()] == [independent["job_id"]]
+            assert len(workers) == 2 and workers[1].pending
+
+            for contender, route in (
+                (first_runner, next_route), (same_root, next_route),
+                (first_runner, first_route), (same_root, first_route),
+            ):
+                with pytest.raises(LabError) as rejected:
+                    request(contender, route)
+                assert rejected.value.info.code == "BUSY" and rejected.value.info.retryable is True
+                assert submit.call_count == 1 and len(workers) == 2
+                assert [job.job_id for job in jobs.list()] == [first["job_id"]]
+
+            first_worker.run()
+            expected = JobState.CANCELLED if cancel_first else JobState.SUCCEEDED
+            assert jobs.get(first["job_id"]).state == expected
+            retry = request(same_root, next_route)
+            assert retry["state"] in ("PLANNED", "QUEUED")
+            assert submit.call_count == 2 and len(workers) == 3 and workers[2].pending
+            assert retry["job_id"] != first["job_id"]
+            assert {job.job_id for job in jobs.list()} == {first["job_id"], retry["job_id"]}
+
+
+@pytest.mark.parametrize("failure", ["thread-start", "initial-ledger"])
+def test_ui10_qw2_dispatch_failure_fails_parent_and_admits_retry(make_qw2, monkeypatch, failure):
+    lab = make_qw2(models=False)
+    spec = _web_comparison_spec()
+    monkeypatch.setattr(OfflineComparison, "_prepare", lambda self, supplied, parent: (None, (), {}))
+    if failure == "initial-ledger":
+        write = OfflineComparison._write
+
+        def fail_initial_write(self, job_id, ledger):
+            assert self.jobs.get(job_id).state in (JobState.PLANNED, JobState.QUEUED)
+            monkeypatch.setattr(OfflineComparison, "_write", write)
+            raise OSError("Injected initial ledger write error.")
+
+        monkeypatch.setattr(OfflineComparison, "_write", fail_initial_write)
+
+    fail_start = failure == "thread-start"
+    with lab.jobs() as jobs, _hold_comparison_workers(monkeypatch, fail_first_start=fail_start) as workers:
+        runner = open_lab_compare(lab.root, jobs=jobs)._offline
+        if fail_start:
+            failed = runner.start(spec)
+            assert failed["state"] == "FAILED" and failed["error"]["code"] == "INTERNAL"
+            assert len(workers) == 1 and not workers[0].pending
+        else:
+            with pytest.raises(LabError) as rejected:
+                runner.start(spec)
+            assert rejected.value.info.code == "INTERNAL"
+            assert workers == []
+
+        [parent] = jobs.list()
+        assert parent.state == JobState.FAILED
+        assert parent.error is not None and parent.error.code == "INTERNAL"
+        if fail_start:
+            assert failed["job_id"] == parent.job_id
+        else:
+            assert parent.result_ref is None
+
+        retry = runner.start(spec)
+        assert retry["state"] in ("PLANNED", "QUEUED")
+        assert retry["job_id"] != parent.job_id
+        assert {job.job_id for job in jobs.list()} == {parent.job_id, retry["job_id"]}
+        assert len(workers) == (2 if fail_start else 1) and workers[-1].pending
 
 
 def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypatch):
