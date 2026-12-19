@@ -16,6 +16,7 @@ from pathlib import Path
 from cognia.application import snapshot
 from cognia.contracts.ports import AuthorityContext
 from cognia.storage import backup
+from cognia.storage import publish
 from cognia.storage.deny import DenyLedgerView
 
 _LOCK = ".portable.lock"
@@ -122,7 +123,7 @@ def rehearse_relocation(
     *,
     source_root: Path,
     target_root: Path,
-    db_name: str = "authority.sqlite3",
+    db_name: str = publish._STATE,
     inventory: Mapping[str, object],
     objects: Mapping[str, bytes],
     read_ledger: Callable[[], Mapping[str, object] | None],
