@@ -26,6 +26,7 @@
   let statusPending;
   let cancellingArm;
   let statusStopped = false;
+  let sessionLost = false;
   let receipt;
   let jobId = new URLSearchParams(location.hash.slice(1)).get("run");
   let timer;
@@ -74,7 +75,7 @@
     mapping.disabled = oracle.disabled = !canMap;
     byId("preview").disabled = !csrf || pending;
     byId("start").disabled = !csrf || pending || Boolean(jobId) || !canMap || !mapping.value;
-    byId("cancel").disabled = !csrf || pending || !cancellable.has(receipt?.state);
+    byId("cancel").disabled = !csrf || pending || sessionLost || !cancellable.has(receipt?.state);
     file.disabled = !csrf || pending || Boolean(jobId);
     byId("replay").disabled = file.disabled || !file.files?.length;
     downloadButton.hidden = !canDownload();
@@ -153,7 +154,7 @@
       }
     }
     const container = byId("arm-actions");
-    const disabled = pending || !csrf;
+    const disabled = pending || !csrf || sessionLost;
     for (const arm of active) {
       const existing = armButtons.get(arm.job_id);
       if (existing) {
@@ -439,7 +440,8 @@
           history.replaceState(null, "", location.pathname + location.search);
         } else {
           statusFailures += 1;
-          statusStopped = failure.status === 401 || failure.status === 403 || statusFailures >= maxStatusFailures;
+          sessionLost = failure.status === 401 || failure.status === 403;
+          statusStopped = sessionLost || statusFailures >= maxStatusFailures;
           if (statusStopped) statusError += " Status checks stopped. Reload to reconnect.";
         }
         error.textContent = statusError;
