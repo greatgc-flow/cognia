@@ -144,19 +144,26 @@
     const active = slots.filter(arm => typeof arm.job_id === "string" && arm.job_id &&
       arm.job_id !== cancellingArm &&
       arm.job_id !== receipt.job_id && cancellable.has(arm.state));
+    const activeIds = new Set(active.map(arm => arm.job_id));
     // Keep the focused button attached across polls while its child is active.
-    if (active.length === armButtons.size && active.every(arm => armButtons.has(arm.job_id))) {
-      for (const button of armButtons.values()) button.disabled = pending || !csrf;
-      return;
+    for (const [id, button] of armButtons) {
+      if (!activeIds.has(id)) {
+        button.remove();
+        armButtons.delete(id);
+      }
     }
-    armButtons.clear();
     const container = byId("arm-actions");
-    container.replaceChildren();
+    const disabled = pending || !csrf;
     for (const arm of active) {
+      const existing = armButtons.get(arm.job_id);
+      if (existing) {
+        existing.disabled = disabled;
+        continue;
+      }
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = "Cancel " + arm.arm_id;
-      button.disabled = pending || !csrf;
+      button.disabled = disabled;
       armButtons.set(arm.job_id, button);
       button.addEventListener("click", () => cancelArm(arm.job_id, button));
       container.append(button);
