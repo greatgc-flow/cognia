@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 
-from cognia.application.installcheck import probe_fts5
+from cognia.application.installcheck import check_startup_admission, probe_fts5
+from cognia.contracts import cks
+from cognia.contracts.ports import CaptureContext
+from cognia.storage import migrations
 
 
 class RecordingConnection:
@@ -81,3 +85,98 @@ def test_g4_fts_propagates_unrelated_sqlite_error_and_closes() -> None:
     assert opens == [":memory:"]
     assert connection.ddl_attempts == 1
     assert connection.closed == 1
+
+
+def _startup_fixture(tmp_path: Path, *, migrated: bool = True):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    root = tmp_path / "import"
+    root.mkdir()
+    (root / ".cognia-root").write_bytes(b"registered")
+    db_path = tmp_path / "authority.sqlite"
+    with sqlite3.connect(db_path) as db:
+        migrations.migrate(db, migrations.MIGRATIONS if migrated else migrations.MIGRATIONS[:5])
+    return root, db_path, CaptureContext("actor", "fixture", ("scope",), "snapshot")
+
+
+def _admit(root, db_path, ctx, **kwargs):
+    return check_startup_admission(
+        ctx=ctx, root_id="fixture", import_root=root, authority_db=db_path,
+        connection_factory=sqlite3.connect, **kwargs,
+    )
+
+
+def test_g4_fts_blocks_startup() -> None:
+    def unavailable(_target: str):
+        raise sqlite3.OperationalError("no such module: fts5")
+
+    root = Path("unused")
+    result = check_startup_admission(
+        ctx=CaptureContext("actor", "fixture", ("scope",), "snapshot"), root_id="fixture",
+        import_root=root, connection_factory=unavailable,
+        qualifier=lambda *_args: (root, None),
+    )
+    assert result.admitted is False
+    assert result.checks["fts5"]["available"] is False
+    assert len(result.reasons) >= 1
+
+
+@pytest.mark.parametrize("marker", [None, b"", b"x" * 4097], ids=["missing", "empty", "oversize"])
+def test_g4_root_blocks_startup_with_zero_writes(tmp_path, marker) -> None:
+    root = tmp_path / "import"
+    root.mkdir()
+    if marker is not None:
+        (root / ".cognia-root").write_bytes(marker)
+    db_path = tmp_path / "authority.sqlite"
+    before = set(tmp_path.rglob("*"))
+    before_db = db_path.read_bytes() if db_path.exists() else None
+    result = check_startup_admission(
+        ctx=CaptureContext("actor", "fixture", ("scope",), "snapshot"), root_id="fixture",
+        import_root=root, authority_db=db_path,
+    )
+    assert result.admitted is False
+    assert result.checks["root"]["available"] is False
+    assert set(tmp_path.rglob("*")) - before == set()
+    assert (db_path.read_bytes() if db_path.exists() else None) == before_db
+
+
+def test_g4_migrations_blocks_drift_and_pending(tmp_path) -> None:
+    root, pending_db, ctx = _startup_fixture(tmp_path / "pending", migrated=False)
+    before = pending_db.read_bytes()
+    pending = _admit(root, pending_db, ctx, allow_pending=False)
+    assert pending.admitted is False
+    assert pending.checks["migrations"]["available"] is False
+    assert pending_db.read_bytes() == before
+
+    root, drift_db, ctx = _startup_fixture(tmp_path / "drift")
+    with sqlite3.connect(drift_db) as db:
+        db.execute("UPDATE schema_migration SET digest = 'drift' WHERE version = 1")
+    before = drift_db.read_bytes()
+    drift = _admit(root, drift_db, ctx)
+    assert drift.admitted is False
+    assert drift.checks["migrations"]["available"] is False
+    assert drift_db.read_bytes() == before
+
+    root, healthy_db, ctx = _startup_fixture(tmp_path / "healthy")
+    healthy = _admit(root, healthy_db, ctx)
+    assert healthy.checks["migrations"]["available"] is True
+
+
+def test_g4_startup_admission_all_pass_and_schema_fail(tmp_path) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path / "all-pass")
+    passed = check_startup_admission(
+        ctx=ctx, root_id="fixture", import_root=root, authority_db=db_path,
+    )
+    assert passed.admitted is True
+    assert passed.reasons == ()
+    assert passed.checks["schemas"]["count"] == len(cks.Contracts().schema_names()) == 47
+
+    class BrokenContracts:
+        def __init__(self):
+            raise cks.ContractIntegrityError("integrity failure")
+
+    failed = check_startup_admission(
+        ctx=ctx, root_id="fixture", import_root=root, authority_db=db_path,
+        contracts_factory=BrokenContracts,
+    )
+    assert failed.admitted is False
+    assert failed.checks["schemas"]["available"] is False
