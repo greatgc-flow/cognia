@@ -18,7 +18,7 @@ from cognia.cli import evidence as cli_evidence
 from cognia.cli.main import main
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
-from cognia.domain.anchors import trace_anchor
+from cognia.domain.anchors import InvalidAnchor, trace_anchor
 from cognia.storage import namespace as namespace_storage
 from cognia.storage.capture import SQLiteCaptureStore, _SCHEMA
 from cognia.storage.publish import Publisher
@@ -294,7 +294,49 @@ def test_mfx01_restart(config, kb):
     assert config.rows("SELECT DISTINCT actor FROM capture_receipt") == [(ACTOR,)]
 
 
-def test_mfx02_roundtrip(config, kb, monkeypatch):
+class TraceVerifierSpy:
+    def __init__(self, delegate):
+        self.delegate = delegate
+        self.attempts = []
+        self.results = []
+
+    def __call__(self, ctx, anchor, parser_fp, authority, raw_store):
+        self.attempts.append((ctx, anchor))
+        verified = self.delegate(ctx, anchor, parser_fp, authority, raw_store)
+        self.results.append(verified)
+        return verified
+
+
+@pytest.fixture
+def verifier_spy(monkeypatch):
+    spy = TraceVerifierSpy(evidence.trace_anchor)
+    monkeypatch.setattr(evidence, "trace_anchor", spy)
+    return spy
+
+
+def test_mfx02_records_failed_verifier_attempt(verifier_spy, monkeypatch):
+    ctx, store = Mock(), Mock()
+    anchor = {
+        "source": {"namespace": "e2-control", "kind": "source_version", "id": "a" * 32, "revision": 1},
+        "start_byte": 0,
+        "end_byte": len(QUOTES[0]),
+        "quote_hash": sha256(QUOTES[0]).hexdigest(),
+        "parser_fp": PARSER_FP,
+    }
+    failure = InvalidAnchor("controlled verifier failure")
+    delegate = Mock(spec=trace_anchor, side_effect=failure)
+    with monkeypatch.context() as fault:
+        fault.setattr(verifier_spy, "delegate", delegate)
+        with pytest.raises(InvalidAnchor) as raised:
+            evidence.trace_anchor(ctx, anchor, PARSER_FP, store, store)
+
+    assert raised.value is failure
+    delegate.assert_called_once_with(ctx, anchor, PARSER_FP, store, store)
+    assert verifier_spy.results == []
+    assert verifier_spy.attempts == [(ctx, anchor)]
+
+
+def test_mfx02_roundtrip(verifier_spy, config, kb, monkeypatch):
     source = import_notes(kb)["source_ref"]
     (config.import_root / "review-notes.txt").write_bytes(b"changed after capture\n")
     pinned = []
@@ -307,14 +349,6 @@ def test_mfx02_roundtrip(config, kb, monkeypatch):
 
     monkeypatch.setattr(Publisher, "lookup_pinned", record_lookup)
     store = SQLiteCaptureStore(config.import_root / "capture.sqlite")
-    real_trace_anchor = evidence.trace_anchor if hasattr(evidence, "trace_anchor") else trace_anchor
-    verifier_calls = []
-    def record_verifier(*args, **kwargs):
-        anchor = args[1]
-        verified = real_trace_anchor(*args, **kwargs)
-        verifier_calls.append((anchor, verified))
-        return verified
-    monkeypatch.setattr(evidence, "trace_anchor", record_verifier, raising=False)
     position = 0
     for unit_id, quote in zip(("0012", "12", "body"), QUOTES, strict=True):
         search = success(kb(("search", unit_id, "--mode", "exact")))
@@ -329,22 +363,26 @@ def test_mfx02_roundtrip(config, kb, monkeypatch):
             unit_id, source, position, position + len(quote),
         )
         assert trace_anchor(config.identity, anchor, PARSER_FP, store, store) == quote
-        before = len(verifier_calls)
+        attempts_before = len(verifier_spy.attempts)
+        results_before = len(verifier_spy.results)
         trace = success(kb(trace_args(hit["target"])))
-        calls_for_trace = verifier_calls[before:]
-        assert len(calls_for_trace) == 1
-        recorded_anchor, verified_bytes = calls_for_trace[0]
+        attempts = verifier_spy.attempts[attempts_before:]
+        results = verifier_spy.results[results_before:]
+        assert len(attempts) == len(results) == 1, unit_id
+        [(recorded_ctx, recorded_anchor)] = attempts
+        [verified_bytes] = results
         assert {
             "source": recorded_anchor["source"],
             "start_byte": recorded_anchor["start_byte"],
             "end_byte": recorded_anchor["end_byte"],
         } == expected_anchor
         assert verified_bytes == quote
-        assert trace["snapshot"] == search["snapshot"]
+        assert recorded_ctx.snapshot == trace["snapshot"] == search["snapshot"]
         assert trace["data"]["root"] == hit["target"] and source in trace["data"]["nodes"]
         assert any(edge["to"] == source for edge in trace["data"]["edges"])
         position += len(quote)
 
+    assert len(verifier_spy.attempts) == len(verifier_spy.results) == len(QUOTES)
     assert pinned
     reader, ctx, generation = pinned[-1]
     assert reader.current(ctx, view="evidence") == generation
@@ -413,21 +451,12 @@ def test_mfx23_cli(config, kb, monkeypatch):
         return candidate
 
     repair_ingest = ingest_args("repair-notes.txt", "review-repair")
-    emitted = []
-    invoke = kb
-    def record_envelope(command, **scope):
-        response = invoke(command, **scope)
-        emitted.append(response[1])
-        return response
-
     with monkeypatch.context() as fault:
         fault.setattr(Publisher, "_stage", omit_repair_row)
-        failed = record_envelope(repair_ingest)
-        assert failed[0] == 1
-        assert failed[1]["status"] == "FAILED"
-        assert failed[1]["error"]["code"] == "UNAVAILABLE"
-        assert len(emitted) == 1
-        assert emitted[0] is failed[1]
+        code, failed = kb(repair_ingest)
+        assert code == 1
+        assert failed["status"] == "FAILED"
+        assert failed["error"]["code"] == "UNAVAILABLE"
         assert config.rows(generations, database="publication.sqlite") == [(prior_generation,)]
         assert staged
         broken_generation, broken_source = staged[0]

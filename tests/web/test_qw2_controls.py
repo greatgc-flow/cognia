@@ -56,6 +56,9 @@ const hostile = '<img src=x onerror=alert(1)> C:\\private\\model https://evil.in
 class Element {
   children = [];
   listeners = {};
+  parentNode = null;
+  detachments = 0;
+  focusLosses = 0;
   constructor(tag, attrs = {}, children = []) {
     this.tag = tag;
     this.attrs = attrs;
@@ -68,10 +71,50 @@ class Element {
     this.href = attrs.href;
     this.append(...children.map(x => typeof x === "string" ? x : new Element(...x)));
   }
-  append(...items) { this.children.push(...items); }
+  getRootNode() { return this.parentNode ? this.parentNode.getRootNode() : this; }
+  focus() {
+    const root = this.getRootNode();
+    if (root.tag === "document" && !this.disabled) root.activeElement = this;
+  }
+  append(...items) {
+    for (const item of items) {
+      if (item instanceof Element) {
+        item.remove();
+        item.parentNode = this;
+      }
+      this.children.push(item);
+    }
+  }
   appendChild(item) { this.append(item); return item; }
   add(item) { this.append(item); }
-  replaceChildren(...items) { this.children = items; }
+  removeChild(item) {
+    assert.equal(item.parentNode, this);
+    item.remove();
+    return item;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const root = this.getRootNode();
+    if (root.tag === "document") {
+      for (const node of this.nodes()) {
+        node.detachments++;
+        if (root.activeElement === node) {
+          node.focusLosses++;
+          root.activeElement = null;
+        }
+      }
+    }
+    const siblings = this.parentNode.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  replaceChildren(...items) {
+    for (const child of [...this.children]) {
+      if (child instanceof Element) child.remove();
+    }
+    this.children = [];
+    this.append(...items);
+  }
   set textContent(value) { this.replaceChildren(String(value)); }
   get textContent() { return this.children.map(x => x.textContent ?? x).join(""); }
   set innerHTML(value) { throw Error("Unexpected HTML insertion"); }
@@ -122,16 +165,17 @@ async function openPage(initial) {
   page.pendingPolls = () => timers.size;
   const document = {
     getElementById:byId, body:root.nodes().find(x => x.tag === "body"),
+    get activeElement() { return root.activeElement ?? this.body; },
     createTextNode:text => text,
     createElement(tag) {
       const el = new Element(tag);
       if (tag === "a") {
         el.click = () => downloads.push({blob:blobs.get(el.href), filename:el.download});
-        el.remove = () => document.body.children = document.body.children.filter(x => x !== el);
       }
       return el;
     }
   };
+  page.focused = () => document.activeElement;
   const fetch = async (path, options = {}) => {
     const route = path.startsWith(api) ? path.slice(api.length) : path;
     calls.push({route, ...options});
@@ -259,6 +303,51 @@ def test_ui10_arm_cancel():
   await settle();
   assert.deepEqual(other.requests("cancel").map(c => JSON.parse(c.body)), [{job_id:"parent"}]);
   other.check();
+})().then(() => console.log("done"));
+""")
+
+
+def test_ui10_arm_focus():
+    _drive(r"""
+(async () => {
+  const p = await openPage(receipt("RUNNING", ["RUNNING", "RUNNING", null, null]));
+  const controls = p.byId("arm-actions");
+  const survivor = p.button(/cancel.*e5-small/i);
+  const stale = p.button(/cancel.*lexical/i);
+  assert.equal(controls.children.length, 2);
+  survivor.focus();
+  assert.equal(p.focused(), survivor);
+
+  const checkPoll = count => {
+    assert.equal(controls.children.length, count);
+    assert.equal(survivor.detachments, 0, "An active arm button must stay attached across polls");
+    assert.equal(survivor.focusLosses, 0, "Polls must not blur the focused arm button");
+    assert.equal(p.button(/cancel.*e5-small/i), survivor);
+    assert.equal(p.focused(), survivor);
+  };
+
+  p.status = receipt("RUNNING", ["SUCCEEDED", "RUNNING", null, null]);
+  await p.tick();
+  checkPoll(1);
+  assert.equal(stale.parentNode, null);
+
+  p.status = receipt("RUNNING", ["SUCCEEDED", "RUNNING", "QUEUED", null]);
+  await p.tick();
+  checkPoll(2);
+  p.button(/cancel.*e5-large/i);
+
+  const before = p.requests("status/parent").length;
+  survivor.click();
+  await settle();
+  const cancels = () => p.requests("cancel").map(call => JSON.parse(call.body));
+  assert.deepEqual(cancels(), [{job_id:"child-1"}]);
+  assert.equal(p.requests("status/parent").length, before + 1);
+
+  // Invoke the retained control's handler even if removal disabled the button.
+  stale.fire("click");
+  await settle();
+  assert.deepEqual(cancels(), [{job_id:"child-1"}]);
+  p.check();
 })().then(() => console.log("done"));
 """)
 
