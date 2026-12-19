@@ -10,7 +10,7 @@ import stat
 from types import MappingProxyType
 from typing import TypeVar
 
-from cognia.contracts.lab import ErrorInfo, HostCapabilities, LabError, SamplingParams
+from cognia.contracts.lab import ErrorInfo, HostCapabilities, LabError, SamplingParams, canonical_digest
 
 
 _GIB = 1024**3
@@ -19,6 +19,13 @@ _EXTRACTION_PROMPT = (
     b"/no_think\nExtract one named entity or identifier from the passage. "
     b"Reply with its text only.\n{source_text}"
 )
+_QW2_GGUF_SHA256 = "e89c47d190d480623dbc4b74d191051fc50026ecba57e5b67752e9946455fc2f"
+# The QW2 embedding planner assigns these root files the tokenizer role.
+_QW2_TOKENIZER_FILES = frozenset({
+    "tokenizer.json", "tokenizer.model", "spiece.model", "sentencepiece.bpe.model",
+    "sentencepiece.model", "vocab.json", "vocab.txt", "merges.txt", "tekken.json",
+    "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json",
+})
 _LoadResult = TypeVar("_LoadResult")
 
 
@@ -70,16 +77,19 @@ class ProfileSpec:
     max_length: int | None = None
     truncation: bool = False
     batch_size: int | None = None
+    asset_sha256: str | None = None
+    quantization: str | None = None
+    license: str | None = None
 
 
-# QW2 revisions and asset inventories are supplied by the lead. Until then these
-# defaults describe the policy and cannot pass asset verification as shipped.
-# Use the approved caps as conservative host requirements until sizes are pinned.
 DEFAULT_PROFILES: Mapping[str, ProfileSpec] = MappingProxyType({
     "llm-extract": ProfileSpec(
         profile_id="llm-extract", repo_id="unsloth/Qwen3-1.7B-GGUF",
         device_policy=DevicePolicy(("cuda:0",), ram_cap=12 * _GIB, vram_cap=8 * _GIB),
         required_ram=12 * _GIB, required_vram=8 * _GIB,
+        revision="d7f544eead698dbd1f15126ef60b45a1e1933222",
+        asset_sha256=_QW2_GGUF_SHA256, tokenizer_sha256=_QW2_GGUF_SHA256,
+        quantization="Q4_K_M", license="apache-2.0",
         entry_file="Qwen3-1.7B-Q4_K_M.gguf", runtime="llama.cpp/b13171",
         runtime_variant="cuda13", bind_host="127.0.0.1", context_tokens=4096,
         sampling=SamplingParams(temperature=0, seed=7, max_tokens=32),
@@ -91,6 +101,9 @@ DEFAULT_PROFILES: Mapping[str, ProfileSpec] = MappingProxyType({
     "e5-small": ProfileSpec(
         profile_id="e5-small", repo_id="intfloat/multilingual-e5-small",
         device_policy=DevicePolicy(("cpu",), ram_cap=12 * _GIB), required_ram=12 * _GIB,
+        revision="614241f622f53c4eeff9890bdc4f31cfecc418b3", license="mit",
+        asset_sha256="caf5a76888fae44aeec58b2ab28c943d6bc6e511c93e3be8b01a0c81e840a510",
+        tokenizer_sha256="9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee",
         weights_format="safetensors", tokenizer_bundled=True, dimensions=384,
         pooling="mean", l2_normalized=True, query_prefix="query: ", passage_prefix="passage: ",
         max_length=512, truncation=True, batch_size=16,
@@ -115,8 +128,8 @@ def _require_local_directory(path: Path) -> None:
         raise ValueError("Expected an asset directory")
 
 
-def _verify_asset(root: Path, asset: PinnedAsset) -> Path:
-    relative = PureWindowsPath(asset.relative_path)
+def _local_asset_path(root: Path, relative_path: str) -> Path:
+    relative = PureWindowsPath(relative_path)
     if relative.anchor or not relative.parts:
         raise ValueError("Expected a relative asset path")
 
@@ -130,7 +143,11 @@ def _verify_asset(root: Path, asset: PinnedAsset) -> Path:
     for directory in relative.parts[:-1]:
         parent /= directory
         _require_local_directory(parent)
-    path = parent / relative.name
+    return parent / relative.name
+
+
+def _verify_asset(root: Path, asset: PinnedAsset) -> Path:
+    path = _local_asset_path(root, asset.relative_path)
     info = _local_stat(path)
     if not stat.S_ISREG(info.st_mode) or info.st_size != asset.size_bytes:
         raise ValueError("Asset file or size mismatch")
@@ -140,9 +157,47 @@ def _verify_asset(root: Path, asset: PinnedAsset) -> Path:
     return path
 
 
+def _verify_qw2_model(spec: ProfileSpec, root: Path) -> dict[str, Path]:
+    if spec.entry_file is None:
+        paths = sorted(root.iterdir(), key=lambda path: path.name)
+    else:
+        paths = [_local_asset_path(root, spec.entry_file)]
+    records = []
+    for path in paths:
+        info = _local_stat(path)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Expected a regular model file")
+        with path.open("rb") as stream:
+            digest = file_digest(stream, "sha256").hexdigest()
+        records.append({"path": path.relative_to(root).as_posix(), "size": info.st_size, "sha256": digest})
+    inventory_digest = canonical_digest(records)
+
+    if spec.entry_file is not None:
+        # The GGUF embeds its tokenizer. QW2's companion pin hashes the
+        # singleton inventory, while a direct GGUF pin hashes its bytes.
+        if (spec.asset_sha256 not in (inventory_digest, records[0]["sha256"])
+                or spec.tokenizer_sha256 != spec.asset_sha256
+                or spec.prompt_sha256 != sha256(_EXTRACTION_PROMPT).hexdigest()):
+            raise ValueError("GGUF or extraction prompt digest mismatch")
+        return {"weights": paths[0]}
+
+    tokenizer = [record for record in records if record["path"] in _QW2_TOKENIZER_FILES]
+    if (spec.asset_sha256 != inventory_digest or not tokenizer
+            or spec.tokenizer_sha256 != canonical_digest(tokenizer)):
+        raise ValueError("Model or tokenizer inventory digest mismatch")
+    return {path.name: path for path in paths}
+
+
 def _verified_paths(spec: ProfileSpec, asset_root: Path) -> dict[str, Path]:
     if spec.revision is None or not _REVISION.fullmatch(spec.revision):
         raise ValueError("Missing pinned revision")
+    root = Path(asset_root).absolute()
+    if ".." in root.parts:
+        raise ValueError("Invalid asset root")
+    _require_local_directory(root)
+    if spec.asset_sha256 is not None:
+        return _verify_qw2_model(spec, root)
+
     pins = {asset.role: asset.sha256 for asset in spec.assets}
     if len(pins) != len(spec.assets) or "weights" not in pins:
         raise ValueError("Missing or duplicate asset role")
@@ -153,11 +208,6 @@ def _verified_paths(spec: ProfileSpec, asset_root: Path) -> dict[str, Path]:
     if any(digest is None or pins.get(role) != digest for role, digest in required.items()):
         raise ValueError("Missing or inconsistent profile digest")
 
-    root = Path(asset_root).absolute()
-    if ".." in root.parts:
-        raise ValueError("Invalid asset root")
-    for directory in (*reversed(root.parents), root):
-        _require_local_directory(directory)
     return {asset.role: _verify_asset(root, asset) for asset in spec.assets}
 
 
@@ -178,27 +228,30 @@ class ProfileRegistry:
         """Verify local profile files, then pass their paths to the loader.
 
         The caller keeps the registered asset root stable through loading.
+        QW2 roots contain model files. Runtime archive pins are part of the
+        approved specification and are used by the runtime installer.
         """
         approved = DEFAULT_PROFILES.get(profile_id)
         matching = tuple(spec for spec in self.profiles if spec.profile_id == profile_id)
         if approved is None or len(matching) != 1:
             raise _error("UNSUPPORTED", "Profile is not approved or registered uniquely.")
-        spec = matching[0]
+        if approved != matching[0]:
+            raise _error("INTEGRITY_FAILED", "The registered profile differs from its approved specification.")
+        spec = approved
         policy = spec.device_policy
-        if device not in approved.device_policy.allowlist or device not in policy.allowlist:
+        if device not in policy.allowlist:
             raise _error("UNSUPPORTED", "Device is not allowed for this profile.")
         if network_policy != "offline":
             raise _error("UNSUPPORTED", "Profiles require offline loading.")
 
         if device == "cuda:0":
-            vram_cap = min(policy.vram_cap, approved.device_policy.vram_cap)
             has_cuda = any(
                 gpu.index == 0 and gpu.backend == "cuda" and gpu.vram_total_bytes >= spec.required_vram
                 for gpu in host.gpus
             )
-            if not has_cuda or not 0 < spec.required_vram <= vram_cap:
+            if not has_cuda or not 0 < spec.required_vram <= policy.vram_cap:
                 raise _error("INSUFFICIENT_VRAM", "CUDA GPU 0 cannot meet the profile VRAM requirement.", retryable=True)
-        ram_cap = min(policy.ram_cap, approved.device_policy.ram_cap, host.ram_total_bytes)
+        ram_cap = min(policy.ram_cap, host.ram_total_bytes)
         if not 0 < spec.required_ram <= ram_cap:
             raise _error("INSUFFICIENT_MEMORY", "Host cannot meet the profile RAM requirement.", retryable=True)
 
