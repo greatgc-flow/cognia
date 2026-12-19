@@ -183,7 +183,17 @@ def test_e2_fresh_cli_uses_service_file_for_init(provision):
     assert (code, result["status"], result["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
 
 
-def test_e2_fresh_cli_reopens_provisioned_capture(publication_root):
+def test_e2_fresh_cli_reopens_provisioned_capture(publication_root, monkeypatch):
+    search_commands = []
+    real_run = subprocess.run
+
+    def record_search(argv, **kwargs):
+        command = argv[argv.index("kb") + 3:]
+        if command[:1] == ["search"]:
+            search_commands.append(command)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record_search)
     service, documents, registry = (publication_root / name for name in ("service", "documents", "registry"))
     for directory in (service, documents, registry):
         directory.mkdir()
@@ -197,7 +207,7 @@ def test_e2_fresh_cli_reopens_provisioned_capture(publication_root):
     assert (code, first["status"], first["error"]) == (0, "ACCEPTED", None)
     code, again = _fresh_kb(registry, config, service, "capture", *command)
     assert (code, again["status"], again["data"]) == (0, "ACCEPTED", first["data"])
-    code, search = _fresh_kb(registry, config, service, "search", "search", "watermark")
+    code, search = _fresh_kb(registry, config, service, "search", "search", "watermark", "--mode", "fts")
     assert (code, search["status"]) == (0, "OK")
     [hit] = search["data"]["hits"]
     assert hit["channel"] == "lexical"
@@ -216,3 +226,7 @@ def test_e2_fresh_cli_reopens_provisioned_capture(publication_root):
     }]
     code, missing = _fresh_kb(registry, config, publication_root / "other", "doctor", "doctor")
     assert (code, missing["status"], missing["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
+    assert search_commands == [
+        ["search", "watermark", "--mode", "fts"],
+        ["search", generated_id, "--mode", "exact"],
+    ]
