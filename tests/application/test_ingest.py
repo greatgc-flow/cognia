@@ -31,6 +31,9 @@ from cognia.storage.registered_roots import RegisteredRoots
 from ..storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
+_REAL_RETAINED_SIZE = ingest._retained_size
+
+
 CTX = AuthorityContext("owner", "synthetic-ingest", ("lab",), None, "owner", 7)
 ROOT_ID = "lab-files"
 NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)
@@ -809,7 +812,7 @@ def test_e2a_retention_counts_span_metadata(
     retention_pipeline,
 ) -> None:
     pipeline, callback, _, _ = retention_pipeline
-    original_size = ingest._retained_size
+    original_size = _REAL_RETAINED_SIZE
     measured: dict[str, int] = {}
 
     def calibrated_size(value, seen):
@@ -819,9 +822,9 @@ def test_e2a_retention_counts_span_metadata(
             measured["without_spans"] = original_size(without_spans, set())
             measured["with_spans"] = original_size(value, set())
             # Raw bytes, slices and bookkeeping fit; the same preparation with spans does not.
-            ingest._MAX_RETAINED_PREPARATION_BYTES = (
+            monkeypatch.setattr(ingest, "_MAX_RETAINED_PREPARATION_BYTES", (
                 measured["without_spans"] + measured["with_spans"]
-            ) // 2
+            ) // 2)
         return original_size(value, seen)
 
     monkeypatch.setattr(ingest, "_retained_size", calibrated_size)
