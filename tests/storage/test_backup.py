@@ -159,6 +159,7 @@ def test_backup_replay_fails_closed(tmp_path: Path) -> None:
 # --- NN4: restore rebuild request -------------------------------------------
 
 from cognia.storage.reference import StageOutput  # noqa: E402
+from cognia.storage.dependencies import LineageEdge  # noqa: E402
 
 _VERIFIED = {"verified": True, "quarantined": False, "activated": False}
 _VISIBLE_SPAN = RefV1(namespace=_CTX.namespace, kind="span", id="span-b", revision=1)
@@ -237,3 +238,51 @@ def test_restore_rebuild_gap_forces_full_rebuild(tmp_path: Path) -> None:
     assert calls == ["span-b"]
     assert len(result.catch_up.outputs) == len(result.visible_inventory)
     assert result.catch_up.revision == 2
+
+
+def test_restore_rebuild_drops_prior_outputs_after_revocation(tmp_path: Path) -> None:
+    restored, ledger = _lagging_copy(tmp_path)
+    refs = _candidates()
+    dependent = _SOURCE_B
+    prior = StageOutput(
+        ref=dependent,
+        owner="stale-owner",
+        edges=(
+            LineageEdge(from_ref=dependent, to_ref=refs[0], relation="derived_from"),
+            LineageEdge(from_ref=dependent, to_ref=refs[2], relation="derived_from"),
+        ),
+    )
+    calls: list[str] = []
+    result = backup.request_restore_rebuild(
+        _CTX, verification=_VERIFIED, ledger=ledger, connect=lambda: _connect(restored),
+        after_revision=0, target_revision=1, deltas={1: refs}, prior_outputs=(prior,),
+        inventory=(*refs, dependent), build_stage=_recording_builder(calls),
+    )
+    assert dependent in result.visible_inventory
+    assert all(output.ref != dependent for output in result.catch_up.outputs)
+    assert calls == ["span-b"]
+
+
+def test_restore_rebuild_empty_visibility_is_denied(tmp_path: Path) -> None:
+    restored, ledger = _lagging_copy(tmp_path)
+    refs = _candidates()
+    calls: list[str] = []
+    with pytest.raises(ValueError, match="^DENIED$"):
+        backup.request_restore_rebuild(
+            _CTX, verification=_VERIFIED, ledger=ledger, connect=lambda: _connect(restored),
+            after_revision=0, target_revision=1, deltas={1: refs[:2]}, prior_outputs=(),
+            inventory=refs[:2], build_stage=_recording_builder(calls),
+        )
+    assert calls == []
+
+
+def test_restore_rebuild_malformed_delta_is_denied(tmp_path: Path) -> None:
+    restored, ledger = _lagging_copy(tmp_path)
+    calls: list[str] = []
+    with pytest.raises(ValueError, match="^DENIED$"):
+        backup.request_restore_rebuild(
+            _CTX, verification=_VERIFIED, ledger=ledger, connect=lambda: _connect(restored),
+            after_revision=0, target_revision=1, deltas={1: ({"bad": "ref"},)}, prior_outputs=(),
+            inventory=_candidates(), build_stage=_recording_builder(calls),
+        )
+    assert calls == []

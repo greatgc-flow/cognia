@@ -11,6 +11,7 @@ from cognia.storage.deny import (
     DenyReceipt,
     _event,
     _ledger_checkpoint,
+    _target,
     apply_revocation,
     filter_visible,
 )
@@ -51,20 +52,28 @@ def request_restore_rebuild(
 
     receipts = replay_deny_ledger(ctx, ledger=ledger, connect=connect)
     fresh_ctx = replace(ctx, policy_epoch=receipts[-1].policy_epoch if receipts else ctx.policy_epoch)
-    visible_inventory = filter_visible(fresh_ctx, tuple(inventory), ledger=ledger, connect=connect)
+    requested_inventory = tuple(inventory)
+    visible_inventory = filter_visible(fresh_ctx, requested_inventory, ledger=ledger, connect=connect)
+    if requested_inventory and not visible_inventory:
+        raise ValueError("DENIED")
     visible_keys = {(ref["namespace"], ref["kind"], ref["id"], ref["revision"]) for ref in visible_inventory}
-    visible_deltas = {
-        revision: tuple(
-            ref for ref in refs
-            if (ref["namespace"], ref["kind"], ref["id"], ref["revision"]) in visible_keys
-        )
-        for revision, refs in deltas.items()
-    }
+    visible_deltas: dict[int, tuple[dict[str, object], ...]] = {}
+    for revision, refs in deltas.items():
+        selected = []
+        for ref in refs:
+            try:
+                _target(ref, fresh_ctx.namespace)
+                key = (ref["namespace"], ref["kind"], ref["id"], ref["revision"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("DENIED") from None
+            if key in visible_keys:
+                selected.append(ref)
+        visible_deltas[revision] = tuple(selected)
     result = catch_up(
         after_revision=after_revision,
         target_revision=target_revision,
         deltas=visible_deltas,
-        prior_outputs=prior_outputs,
+        prior_outputs=() if receipts else prior_outputs,
         inventory=visible_inventory,
         build_stage=build_stage,
     )
