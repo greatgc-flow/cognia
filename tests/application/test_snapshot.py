@@ -1,10 +1,15 @@
-"""Offline acceptance tests for verify-only backup eligibility."""
+"""Offline acceptance tests for backup inventory and verify-only eligibility."""
 
+import sqlite3
+from contextlib import closing
 from hashlib import sha256
+from shutil import copyfile
+from unittest.mock import Mock
 
 import pytest
 
 from cognia.application import snapshot
+from cognia.storage import backup
 
 
 @pytest.fixture
@@ -146,3 +151,138 @@ def test_backup_inventory_quarantines_stale_ledger(pinned_backup):
 def test_backup_inventory_rejects_empty_objects():
     with pytest.raises(ValueError):
         _build_inventory({})
+
+
+@pytest.fixture
+def wal_source(tmp_path):
+    source_path = tmp_path / "source.sqlite3"
+    with closing(sqlite3.connect(source_path)) as source:
+        source.execute("CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT)")
+        source.commit()
+        assert source.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        assert source.execute("PRAGMA wal_autocheckpoint = 0").fetchone() == (0,)
+        source.execute("INSERT INTO records VALUES (?, ?)", (1, "committed to WAL"))
+        source.commit()
+        yield source, source_path
+
+
+@pytest.fixture
+def isolated_destination(tmp_path):
+    directory = tmp_path / "isolated"
+    directory.mkdir()
+    return directory / "snapshot.sqlite3"
+
+
+def _build_sqlite_inventory(source, destination_path):
+    return snapshot.build_sqlite_backup_inventory(
+        source=source,
+        destination_path=destination_path,
+        object_id="sqlite-backup",
+        schema_version=1,
+        config_version=2,
+        revocation_watermark=7,
+    )
+
+
+def test_at19_inventories_isolated_wal_copy(wal_source, isolated_destination):
+    source, source_path = wal_source
+    main_only_path = source_path.with_name("main-only.sqlite3")
+    copyfile(source_path, main_only_path)
+    with closing(sqlite3.connect(main_only_path)) as main_only:
+        assert main_only.execute("SELECT COUNT(*) FROM records").fetchone() == (0,)
+
+    inventory = _build_sqlite_inventory(source, isolated_destination)
+
+    rows = "SELECT id, value FROM records"
+    with closing(sqlite3.connect(isolated_destination)) as destination:
+        assert destination.execute(rows).fetchall() == [(1, "committed to WAL")]
+        assert destination.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+    assert inventory == {
+        "schema_version": 1,
+        "config_version": 2,
+        "revocation_watermark": 7,
+        "object_digests": {
+            "sqlite-backup": sha256(isolated_destination.read_bytes()).hexdigest(),
+        },
+    }
+
+    def read_trusted_ledger():
+        return {"watermark": 7, "trusted": True}
+
+    verified = snapshot.verify_backup(
+        inventory=inventory,
+        objects={"sqlite-backup": isolated_destination.read_bytes()},
+        read_ledger=read_trusted_ledger,
+        verify_only=True,
+    )
+    assert verified == {"verified": True, "quarantined": False, "activated": False}
+
+    absent = snapshot.verify_backup(
+        inventory=inventory,
+        objects={"sqlite-backup": isolated_destination.read_bytes()},
+        read_ledger=lambda: None,
+        verify_only=True,
+    )
+    assert absent == {"verified": False, "quarantined": True, "activated": False}
+
+    with closing(sqlite3.connect(isolated_destination)) as destination:
+        changed = destination.execute(
+            "UPDATE records SET value = ? WHERE id = 1", ("changed",)
+        )
+        assert changed.rowcount == 1
+        destination.commit()
+
+    corrupted = snapshot.verify_backup(
+        inventory=inventory,
+        objects={"sqlite-backup": isolated_destination.read_bytes()},
+        read_ledger=read_trusted_ledger,
+        verify_only=True,
+    )
+    assert corrupted == {"verified": False, "quarantined": False, "activated": False}
+    assert source.execute(rows).fetchall() == [(1, "committed to WAL")]
+
+
+def test_at19_requires_caller_to_finish_write(wal_source, isolated_destination, monkeypatch):
+    source, _ = wal_source
+    source.execute("UPDATE records SET value = ? WHERE id = 1", ("uncommitted",))
+    assert source.in_transaction
+    copy = Mock(side_effect=AssertionError("backup called during a source write transaction"))
+    monkeypatch.setattr(backup, "copy_sqlite_snapshot", copy)
+
+    with pytest.raises(ValueError):
+        _build_sqlite_inventory(source, isolated_destination)
+
+    copy.assert_not_called()
+    assert list(isolated_destination.parent.iterdir()) == []
+    assert source.in_transaction
+    assert source.execute("SELECT value FROM records").fetchall() == [("uncommitted",)]
+    source.rollback()
+    assert not source.in_transaction
+    assert source.execute("SELECT value FROM records").fetchall() == [("committed to WAL",)]
+
+
+def test_at19_preserves_existing_destination(wal_source, isolated_destination, monkeypatch):
+    source, _ = wal_source
+    existing_bytes = b"existing destination"
+    isolated_destination.write_bytes(existing_bytes)
+    copy = Mock(side_effect=AssertionError("backup called with an existing destination"))
+    monkeypatch.setattr(backup, "copy_sqlite_snapshot", copy)
+
+    with pytest.raises(FileExistsError):
+        _build_sqlite_inventory(source, isolated_destination)
+
+    copy.assert_not_called()
+    assert isolated_destination.read_bytes() == existing_bytes
+
+    fresh_destination = isolated_destination.with_name("failed-copy.sqlite3")
+    copy_error = OSError("injected copy failure")
+    failed_copy = Mock(side_effect=copy_error)
+    monkeypatch.setattr(backup, "copy_sqlite_snapshot", failed_copy)
+
+    with pytest.raises(OSError) as raised:
+        _build_sqlite_inventory(source, fresh_destination)
+
+    assert raised.value is copy_error
+    failed_copy.assert_called_once()
+    assert list(isolated_destination.parent.iterdir()) == [isolated_destination]

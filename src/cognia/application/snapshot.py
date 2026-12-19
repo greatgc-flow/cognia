@@ -1,7 +1,12 @@
 """Build pinned backup inventories and verify them against policy evidence."""
 
+import sqlite3
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from hashlib import sha256
+from pathlib import Path
+
+from cognia.storage import backup
 
 
 def build_backup_inventory(
@@ -23,6 +28,44 @@ def build_backup_inventory(
             object_id: sha256(content).hexdigest() for object_id, content in objects.items()
         },
     }
+
+
+def build_sqlite_backup_inventory(
+    *,
+    source: sqlite3.Connection,
+    destination_path: Path,
+    object_id: str,
+    schema_version: int,
+    config_version: int,
+    revocation_watermark: int,
+) -> dict[str, object]:
+    """Inventory a SQLite copy in a caller-qualified isolated directory.
+
+    The caller must commit or roll back any active source write transaction
+    before calling. Any active source transaction is rejected. The caller owns
+    the source and the completed artifact.
+    """
+    if source.in_transaction:
+        raise ValueError("commit or roll back the source transaction before backup")
+
+    destination_path.touch(exist_ok=False)
+    try:
+        with closing(sqlite3.connect(destination_path)) as destination:
+            backup.copy_sqlite_snapshot(source, destination)
+        content = destination_path.read_bytes()
+    except Exception as error:
+        try:
+            destination_path.unlink(missing_ok=True)
+        except OSError:
+            error.add_note("Could not remove the incomplete SQLite backup.")
+        raise
+
+    return build_backup_inventory(
+        schema_version=schema_version,
+        config_version=config_version,
+        revocation_watermark=revocation_watermark,
+        objects={object_id: content},
+    )
 
 
 def verify_backup(
