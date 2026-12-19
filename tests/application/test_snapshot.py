@@ -1,15 +1,18 @@
 """Offline acceptance tests for backup inventory and verify-only eligibility."""
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from hashlib import sha256
+from io import BytesIO
 from shutil import copyfile
 from unittest.mock import Mock
 
 import pytest
 
 from cognia.application import snapshot
+from cognia.contracts.ports import CaptureContext, RefV1, SourceOrigin
 from cognia.storage import backup
+from cognia.storage.capture import SQLiteCaptureStore, initialize_capture
 
 
 @pytest.fixture
@@ -347,3 +350,155 @@ def test_at19_preserves_existing_destination(wal_source, isolated_destination, m
     assert raised.value is copy_error
     failed_copy.assert_called_once()
     assert list(isolated_destination.parent.iterdir()) == [isolated_destination]
+
+
+@pytest.fixture
+def capture_source(tmp_path):
+    source_path = tmp_path / "capture.sqlite3"
+    with closing(sqlite3.connect(source_path)) as source:
+        source.execute("PRAGMA foreign_keys = ON")
+        initialize_capture(source)
+        assert source.execute("PRAGMA wal_autocheckpoint = 0").fetchone() == (0,)
+        assert source.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+        store = SQLiteCaptureStore(lambda: nullcontext(source))
+        context = CaptureContext("operator", "synthetic", ("scope-a",), None)
+        origin = SourceOrigin("file", "test-root", "evidence.txt")
+        yield source, source_path, store, context, origin
+
+
+def _commit_capture(store, context, origin, content):
+    with store.unit_of_work(context) as unit:
+        plan = unit.plan_capture(origin, sha256(content).hexdigest())
+        unit.persist_capture(plan, raw=content)
+        unit.commit()
+    return plan.source_ref
+
+
+def test_at19_inventories_raw_from_completed_copy(capture_source, isolated_destination):
+    source, source_path, store, context, origin = capture_source
+    selected = b"captured evidence\x00revision one"
+    unselected = b"captured evidence\x00revision two"
+    staged = b"unrelated staged evidence\x00"
+    selected_ref = _commit_capture(store, context, origin, selected)
+    other_ref = _commit_capture(store, context, origin, unselected)
+    assert selected_ref["revision"] == 1
+    assert other_ref == {**selected_ref, "revision": 2}
+
+    main_only_path = source_path.with_name("capture-main-only.sqlite3")
+    copyfile(source_path, main_only_path)
+    with closing(sqlite3.connect(main_only_path)) as main_only:
+        assert main_only.execute("SELECT COUNT(*) FROM source_version").fetchone() == (0,)
+
+    staged_digest = sha256(staged).hexdigest()
+    with store.stage_capture(context, staged_digest, BytesIO(staged), len(staged)):
+        inventory = snapshot.build_sqlite_backup_inventory(
+            source=source,
+            destination_path=isolated_destination,
+            object_id="sqlite-backup",
+            schema_version=1,
+            config_version=2,
+            revocation_watermark=7,
+            raw_source_versions={"selected-evidence": selected_ref},
+        )
+
+    with closing(sqlite3.connect(isolated_destination)) as destination:
+        copied_store = SQLiteCaptureStore(lambda: nullcontext(destination))
+        copied_version = copied_store.resolve_source(context, selected_ref)
+        copied_bytes = copied_store.get(context, copied_version.raw_ref, None)
+        assert copied_bytes == selected
+        revisions = destination.execute("SELECT revision FROM source_version ORDER BY revision")
+        assert revisions.fetchall() == [(1,), (2,)]
+        assert destination.execute("SELECT sha256 FROM capture_raw_stage").fetchall() == [
+            (staged_digest,),
+        ]
+
+    sqlite_bytes = isolated_destination.read_bytes()
+    assert inventory == {
+        "schema_version": 1,
+        "config_version": 2,
+        "revocation_watermark": 7,
+        "object_digests": {
+            "sqlite-backup": sha256(sqlite_bytes).hexdigest(),
+            "selected-evidence": sha256(selected).hexdigest(),
+        },
+    }
+
+    ledger = {"watermark": 7, "trusted": True}
+    sqlite_only = {"sqlite-backup": sqlite_bytes}
+    intact = {**sqlite_only, "selected-evidence": copied_bytes}
+    changed = copied_bytes[:-1] + bytes([copied_bytes[-1] ^ 1])
+    corrupted = {**sqlite_only, "selected-evidence": changed}
+    assert _verify((inventory, intact), ledger=ledger)["verified"] is True
+    assert _verify((inventory, corrupted), ledger=ledger)["verified"] is False
+    assert _verify((inventory, sqlite_only), ledger=ledger)["verified"] is False
+
+
+def test_at19_refuses_raw_version_absent_from_copy(
+    capture_source, isolated_destination, monkeypatch
+):
+    source, _, store, context, origin = capture_source
+    first_ref = _commit_capture(store, context, origin, b"first captured revision")
+    second_ref: RefV1 = {**first_ref, "revision": 2}
+    assert first_ref["revision"] == 1
+    read_revisions = "SELECT revision FROM source_version ORDER BY revision"
+    real_copy = backup.copy_sqlite_snapshot
+
+    def copy_then_commit(copy_source, destination):
+        real_copy(copy_source, destination)
+        assert destination.execute(read_revisions).fetchall() == [(1,)]
+        committed = _commit_capture(store, context, origin, b"second captured revision")
+        assert committed == second_ref
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "copy_sqlite_snapshot", copy_then_commit)
+        with pytest.raises((LookupError, ValueError)):
+            snapshot.build_sqlite_backup_inventory(
+                source=source,
+                destination_path=isolated_destination,
+                object_id="sqlite-backup",
+                schema_version=1,
+                config_version=2,
+                revocation_watermark=7,
+                raw_source_versions={"late-evidence": second_ref},
+            )
+
+    assert list(isolated_destination.parent.iterdir()) == []
+    assert not source.in_transaction
+    assert source.execute(read_revisions).fetchall() == [(1,), (2,)]
+
+    inventory = _build_sqlite_inventory(source, isolated_destination)
+    assert inventory["object_digests"] == {
+        "sqlite-backup": sha256(isolated_destination.read_bytes()).hexdigest(),
+    }
+    with closing(sqlite3.connect(isolated_destination)) as destination:
+        assert destination.execute(read_revisions).fetchall() == [(1,), (2,)]
+
+
+@pytest.mark.parametrize("duplicate_id", ["sqlite-backup", "accompanying-evidence"])
+def test_at19_rejects_duplicate_raw_object_id_before_reservation(
+    wal_source, isolated_destination, monkeypatch, duplicate_id
+):
+    source, _ = wal_source
+    reserve = Mock(side_effect=AssertionError("destination reserved for a duplicate object ID"))
+    monkeypatch.setattr(type(isolated_destination), "touch", reserve)
+    selected_ref: RefV1 = {
+        "namespace": "synthetic",
+        "kind": "source_version",
+        "id": "source-id",
+        "revision": 1,
+    }
+
+    with pytest.raises(ValueError):
+        snapshot.build_sqlite_backup_inventory(
+            source=source,
+            destination_path=isolated_destination,
+            object_id="sqlite-backup",
+            schema_version=1,
+            config_version=2,
+            revocation_watermark=7,
+            accompanying_objects={"accompanying-evidence": b"caller-pinned bytes"},
+            raw_source_versions={duplicate_id: selected_ref},
+        )
+
+    reserve.assert_not_called()
+    assert list(isolated_destination.parent.iterdir()) == []
