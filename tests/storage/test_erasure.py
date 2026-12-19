@@ -3,6 +3,10 @@
 All fixtures are in-memory and disposable. No filesystem deletion, network or live services.
 """
 
+from dataclasses import replace
+
+import pytest
+
 from cognia.contracts.ports import AuthorityContext
 from cognia.storage.deny import DenyEvent
 from cognia.storage.erasure import (
@@ -46,9 +50,9 @@ def _permit(**overrides) -> PurgePermit:
         "permit_id": "permit-1",
         "namespace": NAMESPACE,
         "event_id": EVENT_ID,
-        "actor_ref": "actor-requester",
+        "actor_ref": "actor-owner",
         "policy_epoch": EPOCH,
-        "approved_by": "actor-owner",
+        "approved_by": "actor-approver",
     }
     fields.update(overrides)
     return PurgePermit(**fields)
@@ -85,18 +89,26 @@ def test_purge_hold() -> None:
     assert len(result.erasable_objects) == 0
 
 
-def test_mfx37_permit() -> None:
-    cases = {
-        "no permit": (_ctx(), None),
-        "wrong event_id": (_ctx(), _permit(event_id="evt-other")),
-        "stale policy_epoch": (_ctx(), _permit(policy_epoch=EPOCH - 1)),
-        "non-owner role": (_ctx(role="editor"), _permit()),
-        "self-approved": (_ctx(), _permit(actor_ref="actor-owner", approved_by="actor-owner")),
-    }
-    for label, (ctx, permit) in cases.items():
-        result = evaluate_erasure(ctx, event=_event(), permit=permit, inventory=_inventory())
-        assert result.status == "DENIED", label
-        assert len(result.erasable_objects) == 0, label
+@pytest.mark.parametrize(
+    ("ctx", "permit"),
+    [
+        pytest.param(_ctx(), None, id="missing-permit"),
+        pytest.param(_ctx(), _permit(event_id="evt-other"), id="event-mismatch"),
+        pytest.param(_ctx(), _permit(policy_epoch=EPOCH - 1), id="stale-policy-epoch"),
+        pytest.param(_ctx(role="editor"), _permit(), id="non-owner"),
+        pytest.param(_ctx(), _permit(actor_ref="actor-other"), id="requester-mismatch"),
+        pytest.param(_ctx(), _permit(approved_by=""), id="empty-approver"),
+        pytest.param(_ctx(), _permit(approved_by="actor-owner"), id="self-approved"),
+        pytest.param(replace(_ctx(), namespace="ns-other"), _permit(), id="context-namespace-mismatch"),
+    ],
+)
+def test_mfx37_permit_denies_without_effects(ctx: AuthorityContext, permit: PurgePermit | None) -> None:
+    inventory = _inventory(
+        retained={"ref-keep": frozenset({"obj-d1"})}, managed=frozenset({"bk-1", "bk-2"}),
+    )
+    result = evaluate_erasure(ctx, event=_event(), permit=permit, inventory=inventory, receipts=(_receipt(),))
+
+    assert result == ErasureResult(EVENT_ID, "DENIED", frozenset(), frozenset(), frozenset(), ())
 
 
 def test_mfx24_shared() -> None:

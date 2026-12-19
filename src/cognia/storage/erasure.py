@@ -58,7 +58,10 @@ def evaluate_erasure(
     inventory: GovernedInventory,
     receipts: Sequence[BackupRetirementReceipt] = (),
 ) -> ErasureResult:
-    """Report erasable objects and backup retirement status without modifying the inventory."""
+    """Report erasable objects and backup retirement status without modifying the inventory.
+
+    A result with status="PURGED" means the plan is permitted. Physical deletion is separate.
+    """
     if event.hold is True:
         return ErasureResult(event.event_id, "HELD", frozenset(), frozenset(), frozenset(), ())
     if (
@@ -73,8 +76,9 @@ def evaluate_erasure(
         or type(permit.policy_epoch) is not int
         or permit.policy_epoch != ctx.policy_epoch
         or not _nonblank(permit.actor_ref)
+        or permit.actor_ref != ctx.actor_ref
         or not _nonblank(permit.approved_by)
-        or permit.actor_ref == permit.approved_by
+        or permit.approved_by == ctx.actor_ref
     ):
         return ErasureResult(event.event_id, "DENIED", frozenset(), frozenset(), frozenset(), ())
 
