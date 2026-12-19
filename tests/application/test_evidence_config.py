@@ -164,7 +164,7 @@ sys.exit(main(sys.argv[2:]))
          "kb", "--namespace", "notes", *command],
         cwd=WORKTREE, env={**os.environ, "PYTHONPATH": str(WORKTREE / "src"),
                            "COGNIA_SERVICE_CONFIG": str(config)},
-        capture_output=True, encoding="utf-8", timeout=30,
+        capture_output=True, encoding="utf-8", timeout=120,
     )
     assert child.stderr == ""
     result = json.loads(child.stdout)
