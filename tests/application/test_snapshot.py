@@ -243,6 +243,67 @@ def test_at19_inventories_isolated_wal_copy(wal_source, isolated_destination):
     assert source.execute(rows).fetchall() == [(1, "committed to WAL")]
 
 
+def test_at19_inventories_sqlite_and_pinned_objects(wal_source, isolated_destination):
+    source, _ = wal_source
+    pinned_bytes = b"synthetic accompanying object"
+    inventory = snapshot.build_sqlite_backup_inventory(
+        source=source,
+        destination_path=isolated_destination,
+        object_id="sqlite-backup",
+        schema_version=1,
+        config_version=2,
+        revocation_watermark=7,
+        accompanying_objects={"raw-object": pinned_bytes},
+    )
+
+    with closing(sqlite3.connect(isolated_destination)) as destination:
+        assert destination.execute("SELECT id, value FROM records").fetchall() == [
+            (1, "committed to WAL")
+        ]
+
+    sqlite_bytes = isolated_destination.read_bytes()
+    assert inventory["object_digests"] == {
+        "sqlite-backup": sha256(sqlite_bytes).hexdigest(),
+        "raw-object": sha256(pinned_bytes).hexdigest(),
+    }
+
+    ledger = {"watermark": 7, "trusted": True}
+    sqlite_only = {"sqlite-backup": sqlite_bytes}
+    intact = {**sqlite_only, "raw-object": pinned_bytes}
+    flipped_bytes = pinned_bytes[:-1] + bytes([pinned_bytes[-1] ^ 1])
+    corrupted = {**sqlite_only, "raw-object": flipped_bytes}
+
+    assert _verify((inventory, intact), ledger=ledger)["verified"] is True
+    assert _verify((inventory, corrupted), ledger=ledger)["verified"] is False
+    assert _verify((inventory, sqlite_only), ledger=ledger)["verified"] is False
+
+
+def test_at19_rejects_duplicate_backup_object_id(
+    wal_source, isolated_destination, monkeypatch
+):
+    source, _ = wal_source
+    copy = Mock(side_effect=AssertionError("backup called with a duplicate object ID"))
+    monkeypatch.setattr(backup, "copy_sqlite_snapshot", copy)
+    reserve = Mock(side_effect=AssertionError("destination reserved for a duplicate object ID"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(isolated_destination), "touch", reserve)
+        with pytest.raises(ValueError):
+            snapshot.build_sqlite_backup_inventory(
+                source=source,
+                destination_path=isolated_destination,
+                object_id="sqlite-backup",
+                schema_version=1,
+                config_version=2,
+                revocation_watermark=7,
+                accompanying_objects={"sqlite-backup": b"duplicate object"},
+            )
+
+    reserve.assert_not_called()
+    copy.assert_not_called()
+    assert list(isolated_destination.parent.iterdir()) == []
+
+
 def test_at19_requires_caller_to_finish_write(wal_source, isolated_destination, monkeypatch):
     source, _ = wal_source
     source.execute("UPDATE records SET value = ? WHERE id = 1", ("uncommitted",))
