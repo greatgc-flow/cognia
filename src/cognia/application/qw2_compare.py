@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from uuid import uuid4
 
 from cognia.application import reports
@@ -45,7 +45,7 @@ _DISPATCH_CANCELLED = ErrorInfo(
 )
 _GATE = Lock()
 _MAX_WORKERS_PER_ROOT = 1
-_ACTIVE_WORKER_ROOTS: dict[Path, int] = {}
+_ACTIVE_WORKER_ROOTS: dict[str, int] = {}
 _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
 _APPROVED = {
     "e5-small": ("intfloat/multilingual-e5-small", "transformers", "mean", "384", "cpu"),
@@ -591,7 +591,7 @@ class OfflineComparison:
         return _validate_replay(_bytes(self._read(job_id)["identity"]))
 
     def _dispatch(self, sample, supplied=None):
-        root = self.store.root.resolve()
+        root = os.path.normcase(str(self.store.root.resolve()))
         with _GATE:
             admitted = _ACTIVE_WORKER_ROOTS.get(root, 0) < _MAX_WORKERS_PER_ROOT
             if admitted:
@@ -610,6 +610,7 @@ class OfflineComparison:
                     _ACTIVE_WORKER_ROOTS[root] -= 1
 
         def run_worker(parent_id):
+            worker_started.set()
             try:
                 if supplied is None:
                     self._background(parent_id)
@@ -618,7 +619,8 @@ class OfflineComparison:
             finally:
                 release()
 
-        started = False
+        worker_started = Event()
+        start_succeeded = False
         try:
             parent = self._submit(sample.model_dump(mode="json"))
             if not admitted:
@@ -628,12 +630,12 @@ class OfflineComparison:
             try:
                 worker = Thread(target=run_worker, args=(parent.job_id,), daemon=True)
                 worker.start()
-                started = True
+                start_succeeded = True
             except (RuntimeError, OSError, MemoryError):
                 self._finish_failure(parent.job_id, _error("INTERNAL", "Comparison worker dispatch failed."))
                 parent = self.jobs.get(parent.job_id)
         finally:
-            if admitted and not started:
+            if admitted and not start_succeeded and not worker_started.is_set():
                 release()
         return {**parent.model_dump(mode="json"), "arm_ids": list(ARMS)}
 

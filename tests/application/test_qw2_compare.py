@@ -1047,6 +1047,57 @@ def test_ui10_qw2_dispatch_failure_fails_parent_and_admits_retry(make_qw2, monke
         assert len(workers) == (2 if fail_start else 1) and workers[-1].pending
 
 
+def test_ui10_qw2_start_then_raise_holds_slot_until_worker_exits(make_qw2, monkeypatch):
+    lab = make_qw2(models=False)
+    spec = _web_comparison_spec()
+    entered = Event()
+    finish = Event()
+    real_thread = Thread
+    workers = []
+
+    def wait_for_release(self, supplied, parent):
+        entered.set()
+        assert finish.wait(timeout=10)
+
+    monkeypatch.setattr(OfflineComparison, "_run_background", wait_for_release)
+
+    class StartThenRaise:
+        def __init__(self, *, target, args=(), kwargs=None, daemon=None):
+            self.worker = real_thread(target=target, args=args, kwargs=kwargs or {}, daemon=daemon)
+            workers.append(self.worker)
+
+        def start(self):
+            self.worker.start()
+            if len(workers) == 1:
+                assert entered.wait(timeout=10)
+                raise RuntimeError("Injected post-start error.")
+
+    monkeypatch.setattr(qw2_compare, "Thread", StartThenRaise)
+    try:
+        with lab.jobs() as jobs:
+            runner = open_lab_compare(lab.root, jobs=jobs)._offline
+            failed = runner.start(spec)
+            assert failed["state"] == "FAILED" and failed["error"]["code"] == "INTERNAL"
+
+            busy = runner.start(spec)
+            assert busy["state"] == "FAILED"
+            assert busy["error"]["code"] == "BUSY" and busy["error"]["retryable"] is True
+            assert len(workers) == 1
+
+            finish.set()
+            workers[0].join(timeout=10)
+            assert not workers[0].is_alive()
+
+            retry = runner.start(spec)
+            assert retry["state"] in ("PLANNED", "QUEUED")
+            assert len(workers) == 2
+    finally:
+        finish.set()
+        for worker in workers:
+            worker.join(timeout=10)
+            assert not worker.is_alive()
+
+
 def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypatch):
     def fail_write(self, job_id, ledger):
         assert self.jobs.get(job_id).state in (JobState.PLANNED, JobState.QUEUED)
