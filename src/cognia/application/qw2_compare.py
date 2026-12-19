@@ -44,7 +44,8 @@ _DISPATCH_CANCELLED = ErrorInfo(
     code="CANCELLED", stage="comparison", message="Comparison dispatch was cancelled.", retryable=False,
 )
 _GATE = Lock()
-_ACTIVE_WORKER_ROOTS: set[Path] = set()
+_MAX_WORKERS_PER_ROOT = 2  # one running comparison plus one queued behind the job lock
+_ACTIVE_WORKER_ROOTS: dict[Path, int] = {}
 _ACTIVE_CHILDREN: dict[tuple[Path, str], ExperimentRunner] = {}
 _APPROVED = {
     "e5-small": ("intfloat/multilingual-e5-small", "transformers", "mean", "384", "cpu"),
@@ -545,6 +546,9 @@ class OfflineComparison:
                 )
                 self.jobs.transition(parent, job.fence, state, error=info, result_ref=result_ref)
 
+    def _background(self, parent):
+        self._run_background(parent, None)
+
     def _run_background(self, parent, supplied):
         try:
             with self.store.job_lock("qw2-comparison"):
@@ -589,19 +593,28 @@ class OfflineComparison:
     def _dispatch(self, sample, supplied=None):
         root = self.store.root.resolve()
         with _GATE:
-            if root in _ACTIVE_WORKER_ROOTS:
+            if _ACTIVE_WORKER_ROOTS.get(root, 0) >= _MAX_WORKERS_PER_ROOT:
                 raise LabError(ErrorInfo(
-                    code="BUSY", stage="comparison", message="A comparison worker is already active.",
+                    code="BUSY", stage="comparison", message="Comparison workers are already queued.",
                     retryable=True,
                 ))
-            _ACTIVE_WORKER_ROOTS.add(root)
+            _ACTIVE_WORKER_ROOTS[root] = _ACTIVE_WORKER_ROOTS.get(root, 0) + 1
+
+        def release():
+            with _GATE:
+                if _ACTIVE_WORKER_ROOTS[root] <= 1:
+                    del _ACTIVE_WORKER_ROOTS[root]
+                else:
+                    _ACTIVE_WORKER_ROOTS[root] -= 1
 
         def run_worker(parent_id):
             try:
-                self._run_background(parent_id, supplied)
+                if supplied is None:
+                    self._background(parent_id)
+                else:
+                    self._run_background(parent_id, supplied)
             finally:
-                with _GATE:
-                    _ACTIVE_WORKER_ROOTS.remove(root)
+                release()
 
         started = False
         try:
@@ -615,8 +628,7 @@ class OfflineComparison:
                 parent = self.jobs.get(parent.job_id)
         finally:
             if not started:
-                with _GATE:
-                    _ACTIVE_WORKER_ROOTS.remove(root)
+                release()
         return {**parent.model_dump(mode="json"), "arm_ids": list(ARMS)}
 
     def owns_job(self, job_id: str) -> bool:
