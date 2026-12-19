@@ -1,7 +1,28 @@
-"""Verify backup eligibility against a pinned inventory and policy evidence."""
+"""Build pinned backup inventories and verify them against policy evidence."""
 
 from collections.abc import Callable, Mapping
 from hashlib import sha256
+
+
+def build_backup_inventory(
+    *,
+    schema_version: int,
+    config_version: int,
+    revocation_watermark: int,
+    objects: Mapping[str, bytes],
+) -> dict[str, object]:
+    """Build the verifier's inventory from caller-pinned metadata and bytes."""
+    if not objects:
+        raise ValueError("backup inventory requires at least one object")
+
+    return {
+        "schema_version": schema_version,
+        "config_version": config_version,
+        "revocation_watermark": revocation_watermark,
+        "object_digests": {
+            object_id: sha256(content).hexdigest() for object_id, content in objects.items()
+        },
+    }
 
 
 def verify_backup(
