@@ -38,21 +38,28 @@ def build_sqlite_backup_inventory(
     schema_version: int,
     config_version: int,
     revocation_watermark: int,
+    accompanying_objects: Mapping[str, bytes] | None = None,
 ) -> dict[str, object]:
     """Inventory a SQLite copy in a caller-qualified isolated directory.
 
     The caller must commit or roll back any active source write transaction
     before calling. Any active source transaction is rejected. The caller owns
-    the source and the completed artifact.
+    the source and the completed artifact, and must pin any accompanying bytes
+    from the same consistent view. Accompanying object IDs must differ from
+    the SQLite object ID.
     """
     if source.in_transaction:
         raise ValueError("commit or roll back the source transaction before backup")
+
+    objects = {} if accompanying_objects is None else dict(accompanying_objects)
+    if object_id in objects:
+        raise ValueError("SQLite backup object ID duplicates an accompanying object ID")
 
     destination_path.touch(exist_ok=False)
     try:
         with closing(sqlite3.connect(destination_path)) as destination:
             backup.copy_sqlite_snapshot(source, destination)
-        content = destination_path.read_bytes()
+        sqlite_bytes = destination_path.read_bytes()
     except Exception as error:
         try:
             destination_path.unlink(missing_ok=True)
@@ -60,11 +67,12 @@ def build_sqlite_backup_inventory(
             error.add_note("Could not remove the incomplete SQLite backup.")
         raise
 
+    objects[object_id] = sqlite_bytes
     return build_backup_inventory(
         schema_version=schema_version,
         config_version=config_version,
         revocation_watermark=revocation_watermark,
-        objects={object_id: content},
+        objects=objects,
     )
 
 
