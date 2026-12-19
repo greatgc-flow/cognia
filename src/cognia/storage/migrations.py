@@ -56,7 +56,7 @@ MIGRATIONS: tuple[_Step, ...] = (
 
 
 def _read_ledger(conn: sqlite3.Connection) -> list[tuple[int, str]]:
-    return conn.execute("SELECT version, digest FROM schema_migration ORDER BY version").fetchall()
+    return conn.execute("SELECT version, digest FROM main.schema_migration ORDER BY version").fetchall()
 
 
 def _validated_version(applied: Sequence[tuple[int, str]], steps: Sequence[_Step]) -> int:
@@ -84,7 +84,7 @@ def inspect_migrations(
     try:
         applied = _read_ledger(conn)
     except sqlite3.OperationalError as exc:
-        if exc.args != ("no such table: schema_migration",):
+        if exc.args != ("no such table: main.schema_migration",):
             raise
         applied = []
     version = _validated_version(applied, steps)

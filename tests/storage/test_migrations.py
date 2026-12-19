@@ -75,6 +75,22 @@ def test_g4_migration_read_only(db):
     assert (applied, tuple(pending)) == (6, ())
 
 
+def test_g4_migration_inspection_ignores_attached_ledger(db):
+    from cognia.storage.migrations import MIGRATIONS, inspect_migrations
+
+    db.execute("ATTACH DATABASE ':memory:' AS migrated")
+    db.execute("CREATE TABLE migrated.schema_migration (version INTEGER PRIMARY KEY, digest TEXT NOT NULL)")
+    db.executemany(
+        "INSERT INTO migrated.schema_migration (version, digest) VALUES (?, ?)",
+        [(version, digest) for version, digest, _ in MIGRATIONS],
+    )
+    db.commit()
+
+    with _read_only_inspection(db):
+        applied, pending = inspect_migrations(db, MIGRATIONS)
+    assert (applied, tuple(pending)) == (0, (1, 2, 3, 4, 5, 6))
+
+
 @pytest.mark.parametrize(
     ("versions", "changed_checksum", "error_code"),
     [
