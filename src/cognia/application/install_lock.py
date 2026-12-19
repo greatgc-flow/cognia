@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from packaging.markers import Marker, _evaluate_markers, default_environment
+from packaging.markers import Marker, default_environment
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
@@ -35,11 +35,17 @@ def _wheel_tags(package, tagset):
     return False
 
 
+def _is_local_source(package):
+    source = package.get("source", {})
+    return any(key in source for key in ("editable", "virtual", "directory"))
+
+
 def _marker_ok(dep, environment):
     marker = dep.get("marker")
     if marker is None:
         return True
-    return _evaluate_markers(Marker(marker)._markers, environment)
+    marker_environment = {"extra": "", **environment}
+    return Marker(marker).evaluate_prepared(marker_environment)
 
 
 def check_offline_lock(lock_path, *, project="cognia", extras=(), environment=None, tags=None):
@@ -88,6 +94,8 @@ def check_offline_lock(lock_path, *, project="cognia", extras=(), environment=No
     report.closure = len(reached)
     for name in sorted(reached):
         if name not in by_name or name in report.missing:
+            continue
+        if all(_is_local_source(package) for package in by_name[name]):
             continue
         if not any(_wheel_tags(p, tagset) for p in by_name[name]):
             report.no_wheel.append(name)

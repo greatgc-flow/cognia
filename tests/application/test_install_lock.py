@@ -194,6 +194,20 @@ def test_g4_offline_extra_marker_does_not_raise(tmp_path, network):
     assert network == []
 
 
+def test_g4_offline_local_sources_do_not_require_wheels(tmp_path, network):
+    blocks = [
+        _project([_dep("editable"), _dep("virtual"), _dep("directory")], {"x": []}),
+        '[[package]]\nname = "editable"\nversion = "1.0"\nsource = { editable = "../editable" }\n',
+        '[[package]]\nname = "virtual"\nversion = "1.0"\nsource = { virtual = "../virtual" }\n',
+        '[[package]]\nname = "directory"\nversion = "1.0"\nsource = { directory = "../directory" }\n',
+    ]
+    report = check_offline_lock(
+        _write_lock(tmp_path, blocks), tags=WIN_CP312_TAGS, environment=WIN_ENVIRONMENT
+    )
+    assert (report.closure, report.missing, report.no_wheel) == (3, [], [])
+    assert network == []
+
+
 def test_g4_offline_public_defaults_match_packaging(tmp_path):
     from packaging.markers import default_environment
     from packaging.tags import sys_tags
