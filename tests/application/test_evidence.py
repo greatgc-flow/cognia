@@ -17,7 +17,7 @@ from cognia.application import evidence
 from cognia.cli import evidence as cli_evidence
 from cognia.cli.main import main
 from cognia.contracts import cks
-from cognia.contracts.ports import AuthorityContext, RefV1
+from cognia.contracts.ports import AuthorityContext, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor, trace_anchor
 from cognia.storage import namespace as namespace_storage
 from cognia.storage.capture import SQLiteCaptureStore, _SCHEMA
@@ -182,6 +182,53 @@ def failed_read(response, *allowed_codes):
     ), result
     assert result["error"]["code"] in allowed_codes
     return result
+
+
+@pytest.fixture
+def marker_capture_boundaries(tmp_path, monkeypatch):
+    service = ServiceConfiguration(tmp_path)
+    service.service_root.mkdir()
+    service.import_root.mkdir()
+    (service.import_root / "review-notes.txt").write_bytes(RAW)
+    namespace_open = Mock(return_value=nullcontext())
+    reader = Mock(spec=evidence.ingest.RegisteredRoots)
+    store_open = Mock(side_effect=AssertionError("Unexpected capture store open"))
+    monkeypatch.setattr(evidence, "load_local_config", service.load)
+    monkeypatch.setattr(evidence, "open_namespace", namespace_open)
+    monkeypatch.setattr(evidence.ingest, "RegisteredRoots", Mock(return_value=reader))
+    monkeypatch.setattr(evidence.ingest, "qualified_capture_store", store_open)
+    return service, namespace_open, reader.read, store_open
+
+
+@pytest.mark.parametrize(("marker", "expected_opens"), [
+    (None, 0), (b"", 0), (b"synthetic E2 import root\n", 1),
+], ids=["missing", "empty", "valid"])
+def test_g4_root_rejects_invalid_marker_before_namespace(
+    marker_capture_boundaries, capsys, marker, expected_opens,
+):
+    service, namespace_open, read, store_open = marker_capture_boundaries
+    marker_path = service.import_root / ".cognia-root"
+    if marker is not None:
+        marker_path.write_bytes(marker)
+
+    def read_registered(_ctx, _root_id, path, _limit):
+        if path == marker_path.name:
+            return marker_path.read_bytes()
+        # End the control in capture before it can open a store.
+        raise NotFound("Synthetic source unavailable")
+
+    read.side_effect = read_registered
+    code = main(service.argv(ingest_args("review-notes.txt", "marker-admission")))
+
+    output = capsys.readouterr()
+    assert output.err == ""
+    result = json.loads(output.out)
+    cks.validate("envelope.result", result)
+    failed_read((code, result), "NOT_FOUND")
+    source_reads = [call.args[2] for call in read.call_args_list if call.args[2] != marker_path.name]
+    assert source_reads == ["review-notes.txt"] * expected_opens
+    store_open.assert_not_called()
+    assert namespace_open.call_count == expected_opens
 
 
 @pytest.mark.parametrize(("denied_kind", "replay"), [
