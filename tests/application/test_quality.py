@@ -221,3 +221,46 @@ def test_at21_rejects_pinned_invalid_manifest_before_scoring(complete_observatio
     )
 
     _assert_unscored_error(report, "invalid_manifest")
+
+
+def test_at21_rejects_malformed_observation_batch(synthetic_manifest):
+    manifest_bytes, pinned_sha256 = _freeze(synthetic_manifest)
+    for observations in (None, []):
+        report = evaluate_quality(manifest_bytes, pinned_sha256, observations)
+
+        assert [error["code"] for error in report["errors"]] == ["invalid_observation"]
+        assert report["scored_cases"] == 0
+        assert report["answered"] == report["abstained"] == report["pending"] == 0
+        assert report["critical_gate"] == "NOT_RUN"
+        assert report["actual_quality"] == "NOT_RUN"
+
+    valid_manifest = {
+        **synthetic_manifest,
+        "cases": [synthetic_manifest["cases"][2]],
+        "starter_case_ids": ["synthetic-starter"],
+    }
+    report = evaluate_quality(
+        *_freeze(valid_manifest), {"critical-answer": _answered("A")}
+    )
+    assert report["errors"] == []
+    assert report["scored_cases"] == 1
+    assert report["critical_gate"] == "PASS"
+
+
+def test_at21_rejects_malformed_holdout_entries(synthetic_manifest):
+    blank_expected = {
+        **synthetic_manifest,
+        "cases": [dict(case) for case in synthetic_manifest["cases"]],
+    }
+    blank_expected["cases"][2]["expected"] = _answered(" ")
+    report = evaluate_quality(
+        *_freeze(blank_expected), {"critical-answer": _answered("A")}
+    )
+    assert [error["code"] for error in report["errors"]] == ["invalid_holdout_label"]
+    assert report["scored_cases"] == 0
+
+    observations = {case["case_id"]: _answered("A") for case in synthetic_manifest["cases"] if case["split"] == "holdout"}
+    observations["critical-answer"] = {"status": "pending"}
+    report = evaluate_quality(*_freeze(synthetic_manifest), observations)
+    assert [error["code"] for error in report["errors"]] == ["invalid_observation"]
+    assert report["scored_cases"] == 0

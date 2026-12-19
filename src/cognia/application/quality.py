@@ -90,6 +90,9 @@ def evaluate_quality(
         else:
             return _unscored_report([{"code": "unknown_split"}])
 
+    if not isinstance(observations, Mapping):
+        return _unscored_report([{"code": "invalid_observation"}])
+
     if not case_ids.issuperset(observations):
         return _unscored_report([{"code": "unknown_observation_id"}])
     for case_id, observation in observations.items():
