@@ -401,6 +401,58 @@ def test_s1_quantity_deadline_context(deadline, action_quantities, qualifier, in
         assert_evidence(rule, raw, batch, 1, quote)
 
 
+@pytest.mark.parametrize(
+    "sentence,action,scope,quantities,conditions",
+    [
+        ("Orders placed by noon must be shipped.", "be shipped", "orders placed by noon", [], []),
+        ("Archive the \u201cBy Noon\u201d report.", "archive", "the \u201cby noon\u201d report", [], []),
+        ('Archive the "By Noon" report.', "archive", 'the "by noon" report', [], []),
+        ("Archive the 'By Noon' report.", "archive", "the 'by noon' report", [], []),
+        ("Archive the \u2018By Noon\u2019 report.", "archive", "the \u2018by noon\u2019 report", [], []),
+        (
+            "Orders placed by noon must be shipped within 2 hours.",
+            "be shipped", "orders placed by noon", [{"value": 2, "unit": "hours"}], [],
+        ),
+        (
+            "Orders placed by noon must be shipped within 2 hours of receipt.",
+            "be shipped", "orders placed by noon", [{"value": 2, "unit": "hours"}],
+            [{"term": "within 2 hours of receipt", "relation": "necessary"}],
+        ),
+    ],
+    ids=["subject-calendar", "curly-double", "straight-double", "straight-single",
+         "curly-single", "subject-calendar-with-trailing-deadline", "subject-calendar-with-anchor"],
+)
+def test_nw3_deadline_cues_preserve_action_and_scope(sentence, action, scope, quantities, conditions):
+    quote = sentence.encode("utf-8")
+    generated = ({
+        "action": action, "scope": scope, "polarity": "positive", "modality": "requirement",
+        "quantities": quantities, "conditions": conditions, "span_index": 1,
+    },)
+    proposal, raw, batch = compile_fixture((quote,), generated)
+
+    assert proposal.coverage_gaps == ()
+    assert proposal.eligible
+    (rule,) = proposal.atoms
+    assert (rule.action, rule.scope) == (action, scope)
+    assert rule.conditions == tuple(atoms.Condition(**condition) for condition in conditions)
+    assert rule.groups == ()
+    assert rule.quantities == tuple(atoms.Quantity(**quantity) for quantity in quantities)
+    assert_evidence(rule, raw, batch, 1, quote)
+
+
+def test_nw3_non_temporal_within_keeps_modal_in_qualifier():
+    quote = b"Archive logs within folders that must stay accessible."
+    generated = ({
+        "action": "archive", "scope": "logs", "polarity": "positive", "modality": "requirement",
+        "conditions": [{"term": "within folders that must stay accessible", "relation": "necessary"}],
+        "span_index": 1,
+    },)
+    proposal, _, _ = compile_fixture((quote,), generated)
+
+    assert proposal.coverage_gaps == ()
+    assert proposal.eligible
+
+
 _ARCHIVE = ("Archive release logs", "archive", "release logs")
 _NOTIFY = ("Notify staff", "notify", "staff")
 _SUBMIT = ("Submit the report", "submit", "the report")

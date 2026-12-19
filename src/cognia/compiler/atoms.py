@@ -103,6 +103,8 @@ _MODALITY = {
 }
 _QUALIFIER = re.compile(r"\b(without|unless|except|only if|if|provided(?: that)?)\s+")
 _WITHIN = re.compile(r"\b(within)\s+")
+_QUOTED = re.compile(r"""“[^”]*”|"[^"]*"|(?<!\w)(?:‘.*?’(?!\w)|'.*?'(?!\w))""")
+_ACTION_WORD = re.compile(r"\s*\S+")
 _LEADING_CONDITION = re.compile(r"^(only if|if)\s+([^,]+),\s*(.+)$")
 _CONNECTIVE = re.compile(r"\s+(and|or)\s+")
 _QUANTITY = re.compile(r"(?<![\w.+-])([+-]?\d+(?:\.\d+)?)\s*([^\W\d_]+)(?!\w)")
@@ -190,6 +192,21 @@ def _normalize(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def _action_modal(clause: str) -> re.Match[str] | None:
+    modal = _MODAL.search(clause)
+    if modal is None:
+        return None
+    for within in _WITHIN.finditer(clause, 0, modal.start()):
+        if not _START.match(clause, within.start()):
+            return None
+    if cue := _START.search(clause, 0, modal.start()):
+        # The modal in an independent availability predicate belongs to the deadline suffix.
+        for separator in _SEPARATOR.finditer(clause, cue.end(), modal.start()):
+            if _PREDICATE.fullmatch(clause, separator.end()):
+                return None
+    return modal
+
+
 @dataclass(frozen=True)
 class _SourceRule:
     text: str
@@ -234,10 +251,18 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         action_quantity_text = action_clause
         if leading:
             qualifiers[:0] = [leading[1], leading[2]]
-        start = _START.search(action_clause)
+        # Mask quoted text without shifting offsets into the original clause.
+        unquoted = _QUOTED.sub(lambda match: "\0" * len(match[0]), action_clause)
+        modal = _action_modal(unquoted)
+        action_word = _ACTION_WORD.match(unquoted, modal.end() if modal else 0)
+        action_end = action_word.end() if action_word else len(unquoted)
+        start = _START.search(unquoted, action_end)
         subject_text = action_clause[:start.start()] if start else action_clause
-        subject, *subject_qualifiers = _WITHIN.split(subject_text)
-        modal = _MODAL.search(subject)
+        subject = subject_text
+        subject_qualifiers = []
+        if within := _WITHIN.search(unquoted, action_end, len(subject_text)):
+            subject = subject_text[:within.start()]
+            _, *subject_qualifiers = _WITHIN.split(subject_text[within.start():])
         modality = _MODALITY[modal[0]] if modal else "requirement"
         if modal and modal[0] in {"require", "requires"}:
             start = None
