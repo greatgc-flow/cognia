@@ -154,3 +154,86 @@ def test_backup_replay_fails_closed(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="^CONFLICT$"):
         backup.replay_deny_ledger(ahead_ctx, ledger=FakeLedger(), connect=lambda: _connect(ahead_copy))
     assert _count(ahead_copy, "deny_event") == 1
+
+
+# --- NN4: restore rebuild request -------------------------------------------
+
+from cognia.storage.reference import StageOutput  # noqa: E402
+
+_VERIFIED = {"verified": True, "quarantined": False, "activated": False}
+_VISIBLE_SPAN = RefV1(namespace=_CTX.namespace, kind="span", id="span-b", revision=1)
+
+
+def _lagging_copy(tmp_path: Path) -> tuple[Path, FakeLedger]:
+    live, restored = tmp_path / "live.sqlite3", tmp_path / "restored.sqlite3"
+    _seed(live)
+    ledger = FakeLedger()
+    _copy(live, restored)
+    entry = _revocation(ledger)
+    deny.apply_revocation(_CTX, entry, ledger=ledger, connect=lambda: _connect(live))
+    return restored, ledger
+
+
+def _recording_builder(calls: list[str]):
+    def build_stage(ref, *, use_cache: bool) -> StageOutput:
+        assert use_cache is False
+        calls.append(ref["id"])
+        return StageOutput(ref=ref, owner="owner-a", edges=())
+
+    return build_stage
+
+
+def test_mfx26_isolation(tmp_path: Path) -> None:
+    restored, ledger = _lagging_copy(tmp_path)
+    refs = _candidates()
+
+    def connect():
+        return _connect(restored)
+
+    denied = (
+        {"verified": False, "quarantined": False, "activated": False},
+        {"verified": True, "quarantined": True, "activated": False},
+        {"verified": True, "quarantined": False, "activated": True},
+        {"quarantined": False, "activated": False},
+    )
+    for verification in denied:
+        calls: list[str] = []
+        with pytest.raises(ValueError, match="^DENIED$"):
+            backup.request_restore_rebuild(
+                _CTX, verification=verification, ledger=ledger, connect=connect,
+                after_revision=0, target_revision=1, deltas={1: refs}, prior_outputs=(),
+                inventory=refs, build_stage=_recording_builder(calls),
+            )
+        assert calls == []
+        assert _count(restored, "deny_event") == 0
+
+    calls = []
+    result = backup.request_restore_rebuild(
+        _CTX, verification=_VERIFIED, ledger=ledger, connect=connect,
+        after_revision=0, target_revision=1, deltas={1: refs}, prior_outputs=(),
+        inventory=refs, build_stage=_recording_builder(calls),
+    )
+    assert result.activated is False
+    assert len(result.receipts) == 1
+    assert result.receipts[0].policy_epoch == _CTX.policy_epoch + 1
+    assert result.policy_epoch == _CTX.policy_epoch + 1
+    assert result.visible_inventory == (_VISIBLE_SPAN,)
+    assert calls == ["span-b"]
+    assert [output.ref["id"] for output in result.catch_up.outputs] == ["span-b"]
+    assert _count(restored, "deny_event") == 1
+
+
+def test_restore_rebuild_gap_forces_full_rebuild(tmp_path: Path) -> None:
+    restored, ledger = _lagging_copy(tmp_path)
+    refs = _candidates()
+    calls: list[str] = []
+    result = backup.request_restore_rebuild(
+        _CTX, verification=_VERIFIED, ledger=ledger, connect=lambda: _connect(restored),
+        after_revision=0, target_revision=2, deltas={2: refs}, prior_outputs=(),
+        inventory=refs, build_stage=_recording_builder(calls),
+    )
+    assert result.activated is False
+    assert result.visible_inventory == (_VISIBLE_SPAN,)
+    assert calls == ["span-b"]
+    assert len(result.catch_up.outputs) == len(result.visible_inventory)
+    assert result.catch_up.revision == 2

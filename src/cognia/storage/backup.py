@@ -1,6 +1,6 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from sqlite3 import Connection
 
 from cognia.contracts.ports import AuthorityContext
@@ -12,7 +12,63 @@ from cognia.storage.deny import (
     _event,
     _ledger_checkpoint,
     apply_revocation,
+    filter_visible,
 )
+from cognia.storage.rebuild import CatchUpResult, catch_up
+from cognia.storage.reference import StageBuilder, StageOutput
+
+
+@dataclass(frozen=True)
+class RestoreRebuildResult:
+    activated: bool
+    policy_epoch: int
+    receipts: tuple[DenyReceipt, ...]
+    visible_inventory: tuple[dict[str, object], ...]
+    catch_up: CatchUpResult
+
+
+def request_restore_rebuild(
+    ctx: AuthorityContext,
+    *,
+    verification: Mapping[str, object],
+    ledger: DenyLedgerView,
+    connect: Callable[[], Connection],
+    after_revision: int,
+    target_revision: int,
+    deltas: Mapping[int, Sequence[dict[str, object]]],
+    prior_outputs: Iterable[StageOutput],
+    inventory: Iterable[dict[str, object]],
+    build_stage: StageBuilder,
+) -> RestoreRebuildResult:
+    """Replay revocations and rebuild only verified, currently visible refs."""
+    if (
+        not isinstance(verification, Mapping)
+        or verification.get("verified") is not True
+        or verification.get("quarantined") is not False
+        or verification.get("activated") is not False
+    ):
+        raise ValueError("DENIED")
+
+    receipts = replay_deny_ledger(ctx, ledger=ledger, connect=connect)
+    fresh_ctx = replace(ctx, policy_epoch=receipts[-1].policy_epoch if receipts else ctx.policy_epoch)
+    visible_inventory = filter_visible(fresh_ctx, tuple(inventory), ledger=ledger, connect=connect)
+    visible_keys = {(ref["namespace"], ref["kind"], ref["id"], ref["revision"]) for ref in visible_inventory}
+    visible_deltas = {
+        revision: tuple(
+            ref for ref in refs
+            if (ref["namespace"], ref["kind"], ref["id"], ref["revision"]) in visible_keys
+        )
+        for revision, refs in deltas.items()
+    }
+    result = catch_up(
+        after_revision=after_revision,
+        target_revision=target_revision,
+        deltas=visible_deltas,
+        prior_outputs=prior_outputs,
+        inventory=visible_inventory,
+        build_stage=build_stage,
+    )
+    return RestoreRebuildResult(False, fresh_ctx.policy_epoch, receipts, visible_inventory, result)
 
 
 def replay_deny_ledger(
