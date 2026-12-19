@@ -95,6 +95,9 @@ class _GeneratedAtom(TypedDict):
 
 _CLAUSE = re.compile(r"(\.(?=\s|$)|[;!?]|\r\n?|\n)")
 _MODAL = re.compile(r"\b(do not|must not|shall not|may not|must|shall|may|can|requires?)\b")
+_CLAUSE_LINK = re.compile(
+    r"\b(?:and|or|but|when|if|unless|until|before|after|while|once|because|that|which|who)\b|,"
+)
 _MODALITY = {
     "do not": "prohibition", "must not": "prohibition", "shall not": "prohibition",
     "may not": "prohibition",
@@ -103,13 +106,106 @@ _MODALITY = {
 }
 _QUALIFIER = re.compile(r"\b(without|unless|except|only if|if|provided(?: that)?)\s+")
 _WITHIN = re.compile(r"\b(within)\s+")
+_QUOTED = re.compile(r"""“[^”]*”|"[^"]*"|(?<!\w)(?:‘.*?’(?!\w)|'.*?'(?!\w))""")
+_ACTION_WORD = re.compile(r"\s*\S+")
 _LEADING_CONDITION = re.compile(r"^(only if|if)\s+([^,]+),\s*(.+)$")
 _CONNECTIVE = re.compile(r"\s+(and|or)\s+")
 _QUANTITY = re.compile(r"(?<![\w.+-])([+-]?\d+(?:\.\d+)?)\s*([^\W\d_]+)(?!\w)")
 
 
+_UNITS = (
+    r"weeks?|w", r"days?|d", r"hours?|hrs?|h", r"minutes?|mins?|m", r"seconds?|secs?|s",
+)
+_PART = rf"\d+(?:\.\d+)? ?({'|'.join(_UNITS)})\b"
+_DAY = r"(?:the )?next (?:business )?day(?: at (?:noon|midnight))?"
+_CALENDAR = rf"by (?:close of business|noon|midnight|{_DAY})\b"
+_START = re.compile(rf"\b(?:within (?:the first )?{_PART}|{_CALENDAR})")
+_NOUN = (
+    r"(?:(?:the|a|an) )?(?:(?:initial|final|ticket|request) )?"
+    r"(?:receipt|dispatch|request|submission|publication|approval|delivery|notification|completion)"
+)
+_PASSIVE = (
+    r"(?:(?:the|a|an) )?(?:request|ticket|notice) (?:is|was) "
+    r"(?:received|submitted|dispatched|published|approved|delivered)"
+)
+_ANCHOR = rf"(?:(?:of|after|from|before) {_NOUN}|(?:after|before) {_PASSIVE})"
+_BOUNDARY = r"(?=$|,? (?:and|or) )"
+_SINGLE = rf"(?:the first )?{_PART}"
+_PAIR = rf"{_SINGLE} (?:and )?{_PART}"
+_RELATIVES = tuple(
+    re.compile(rf"{duration}(?: {_ANCHOR})?{_BOUNDARY}") for duration in (_PAIR, _SINGLE)
+)
+_CALENDAR_ARM = re.compile(rf"{_CALENDAR}{_BOUNDARY}")
+_DAY_ARM = re.compile(rf"{_DAY}{_BOUNDARY}")
+_SEPARATOR = re.compile(r",? (and|or) ")
+_AVAILABILITY = re.compile(r"\b(?:is|are|remains?) available\b")
+
+
+def _rank(unit: str) -> int:
+    return next(i for i, pattern in enumerate(_UNITS) if re.fullmatch(pattern, unit))
+
+
+def _arm_ends(text: str, pos: int) -> Iterator[int]:
+    """Only alternatives may omit the cue or start with a bare day."""
+    if calendar := _CALENDAR_ARM.match(text, pos):
+        yield calendar.end()
+    if pos and (day := _DAY_ARM.match(text, pos)):
+        yield day.end()
+    if text.startswith("within ", pos):
+        pos += len("within ")
+    elif not pos:
+        return
+    for pattern in _RELATIVES:
+        if arm := pattern.match(text, pos):
+            units = arm.groups()
+            if len(units) == 1 or _rank(units[0]) < _rank(units[1]):
+                yield arm.end()
+
+
+def _deadline(text: str) -> tuple[str, tuple[str, ...]] | None:
+    """Keep exactly one complete deadline reading."""
+    readings = set()
+    terms: list[str] = []
+    pos = 0
+    while True:
+        next_arm = None
+        for end in _arm_ends(text, pos):
+            term = text[pos:end]
+            if end == len(text):
+                readings.add(("OR" if terms else "", (*terms, term)))
+                continue
+            separator = _SEPARATOR.match(text, end)
+            if not separator:
+                continue
+            # The only shorter duration boundary is an internal "and".
+            # At most one complete arm can therefore precede an "or".
+            if separator[1] == "or":
+                next_arm = (term, separator.end())
+        if next_arm is None:
+            return readings.pop() if len(readings) == 1 else None
+        term, pos = next_arm
+        terms.append(term)
+
+
 def _normalize(text: str) -> str:
     return " ".join(text.casefold().split())
+
+
+def _deadline_start(clause: str) -> re.Match[str] | None:
+    """Only split a deadline after a single unambiguous predicate."""
+    unquoted = _QUOTED.sub(lambda match: "\0" * len(match[0]), clause)
+    cue = _START.search(unquoted)
+    if not cue or _CLAUSE_LINK.search(unquoted, 0, cue.start()):
+        return None
+    if _WITHIN.search(clause, 0, cue.start()) or _AVAILABILITY.search(unquoted, cue.end()):
+        return None
+    modal = _MODAL.search(unquoted)
+    if modal and (modal[0] in {"require", "requires"} or _MODAL.search(unquoted, modal.end())):
+        return None
+    # With no modal, the leading word is the base parser's imperative.
+    predicate_start = modal.end() if modal else 0
+    verb = _ACTION_WORD.match(unquoted, predicate_start)
+    return cue if verb and verb.end() < cue.start() else None
 
 
 @dataclass(frozen=True)
@@ -122,11 +218,12 @@ class _SourceRule:
     groups: frozenset[tuple[str, frozenset[str], _ConditionRelation]]
     quantities: frozenset[Quantity]
     exceptions: tuple[str, ...]
+    matchable: bool
 
     def matches(self, atom: Atom) -> bool:
         polarity = "negative" if self.modality == "prohibition" else "positive"
         return (
-            bool(self.action)
+            self.matchable and bool(self.action)
             and self.action == _normalize(atom.action)
             and self.scope == _normalize(atom.scope)
             and self.modality == atom.modality
@@ -155,10 +252,14 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         action_quantity_text = action_clause
         if leading:
             qualifiers[:0] = [leading[1], leading[2]]
-        subject, *subject_qualifiers = _WITHIN.split(action_clause)
+        start = _deadline_start(action_clause)
+        subject, *subject_qualifiers = _WITHIN.split(
+            action_clause[:start.start()] if start else action_clause
+        )
         modal = _MODAL.search(subject)
         modality = _MODALITY[modal[0]] if modal else "requirement"
         if modal and modal[0] in {"require", "requires"}:
+            start = None
             # The entire predicate after "requires" is a necessary condition.
             subject = subject[:modal.start()].strip()
             action_quantity_text = subject
@@ -177,6 +278,18 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         conditions = set()
         groups = set()
         exceptions = []
+        matchable = True
+        if start:
+            suffix = action_clause[start.start():].rstrip().removesuffix(",").rstrip()
+            reading = _deadline(suffix)
+            if reading is None:
+                matchable = False
+            else:
+                operator, arms = reading
+                if operator:
+                    groups.add((operator, frozenset(arms), "necessary"))
+                elif not _QUANTITY.fullmatch(suffix.removeprefix("within ")):
+                    conditions.add(Condition(suffix, "necessary"))
         for qualifier, term in zip(qualifiers[::2], qualifiers[1::2], strict=True):
             term = term.strip(" ,")
             if qualifier in {"unless", "except"}:
@@ -200,7 +313,7 @@ def _source_rules(quote: str) -> Iterator[_SourceRule]:
         )
         yield _SourceRule(
             text, action, scope, modality, frozenset(conditions), frozenset(groups),
-            quantities, tuple(exceptions),
+            quantities, tuple(exceptions), matchable,
         )
 
 
