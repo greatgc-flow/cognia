@@ -60,6 +60,9 @@ def test_g4_fts_probes_in_memory() -> None:
     unavailable = probe_fts5(missing_factory)
     assert unavailable["available"] is False
     assert "fts5" in str(unavailable.get("reason", "")).lower()
+    assert "use a python runtime whose sqlite is built with fts5 enabled" in str(
+        unavailable.get("reason", "")
+    ).lower()
     assert opens == [":memory:"]
     assert missing_connection.ddl_attempts == 1
     assert missing_connection.closed == 1
