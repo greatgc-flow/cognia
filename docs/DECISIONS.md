@@ -134,3 +134,13 @@ Source: owner answers in the lead session 2026-12-17, choosing the recommended o
 ## First-run storage errors: STORAGE_UNAVAILABLE (LEAD DECISION, 2026-12-18)
 
 QW2 real-run setup showed that a missing namespace registry or a data root under an ancestor writable by other users surfaces as `error INTERNAL` with no action. Decision: add the additive error code `STORAGE_UNAVAILABLE` (contracts/lab.py ERROR_CODES). CLI, Web and MCP map storage `NotFound`/unsafe-root failures to it with a safe action (use the default private data root under the user profile, or fix the named directory's permissions), never raw paths of other users or secrets. On a fresh install with the default private data root, Cognia provisions its own registry (no manual mkdir). Security rules (private ACL check, no follow of links/junctions, import-overlap exclusion) are unchanged.
+
+## X-PROFILE approved: first local runtime profile (OWNER DECISION, 2026-12-20)
+
+Owner answered Q1-Q6 of the X-PROFILE packet (`_pkg/briefs/x-profile-packet/PACKET.md` Sections 2 and 6) YES on 2026-12-20 ~03:10 KST ("권장안으로 ㄱㄱㄱ"), approving the Section 2 recommended profile as written. This supersedes the 2026-12-17 "X-PROFILE candidate" line.
+- LLM: Qwen3-1.7B Q4_K_M on llama.cpp b13171 (Windows CUDA 13), GPU0 only, 127.0.0.1, ctx 4096, temperature 0, seed 7.
+- Embedding: CPU `intfloat/multilingual-e5-small`, 384-d. `multilingual-e5-large` stays a QW2 comparison arm only.
+- Limits: VRAM cap 8 GiB, RAM cap 12 GiB (ceilings, checked against free-RAM estimates); fail closed, no CPU or cloud fallback.
+- Pins: model revisions and SHA-256 come from the QW2-recorded run (packet A1/A5), supplied by the lead (NM1 fix brief `w8-nm-profiles.fix1.md`); no new download.
+- Prompt: the S3 WF02 M04-05 extraction prompt is a new frozen prompt, approved together with the S3 review; its hash is recorded through P1.
+- P1 (`runtime/profiles`, NM1 nm-profiles) implements the profile; S3 may start after P1 merges.
