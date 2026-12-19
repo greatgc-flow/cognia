@@ -6,6 +6,7 @@ from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
+from cognia.contracts.ports import NotFound, RefV1
 from cognia.storage import backup
 
 
@@ -30,6 +31,24 @@ def build_backup_inventory(
     }
 
 
+def _read_snapshot_raw(destination: sqlite3.Connection, ref: RefV1) -> bytes:
+    row = destination.execute(
+        """
+        SELECT raw.content
+        FROM source_version AS version
+        JOIN raw_object AS raw
+          ON raw.namespace = version.namespace
+         AND raw.scope_ids = version.scope_ids
+         AND raw.sha256 = version.raw_hash
+        WHERE version.namespace = ? AND version.source_id = ? AND version.revision = ?
+        """,
+        (ref["namespace"], ref["id"], ref["revision"]),
+    ).fetchone()
+    if row is None:
+        raise NotFound("Referenced raw evidence is absent from the SQLite backup")
+    return row[0]
+
+
 def build_sqlite_backup_inventory(
     *,
     source: sqlite3.Connection,
@@ -39,14 +58,16 @@ def build_sqlite_backup_inventory(
     config_version: int,
     revocation_watermark: int,
     accompanying_objects: Mapping[str, bytes] | None = None,
+    raw_source_versions: Mapping[str, RefV1] | None = None,
 ) -> dict[str, object]:
     """Inventory a SQLite copy in a caller-qualified isolated directory.
 
     The caller must commit or roll back any active source write transaction
     before calling. Any active source transaction is rejected. The caller owns
     the source and the completed artifact, and must pin any accompanying bytes
-    from the same consistent view. Accompanying object IDs must differ from
-    the SQLite object ID.
+    from the same consistent view. The caller supplies qualified source-version
+    references for raw evidence to read from the completed copy. All backup
+    object IDs must be distinct.
     """
     if source.in_transaction:
         raise ValueError("commit or roll back the source transaction before backup")
@@ -54,11 +75,16 @@ def build_sqlite_backup_inventory(
     objects = {} if accompanying_objects is None else dict(accompanying_objects)
     if object_id in objects:
         raise ValueError("SQLite backup object ID duplicates an accompanying object ID")
+    raw_versions = {} if raw_source_versions is None else dict(raw_source_versions)
+    if object_id in raw_versions or raw_versions.keys() & objects.keys():
+        raise ValueError("Raw backup object ID duplicates another backup object ID")
 
     destination_path.touch(exist_ok=False)
     try:
         with closing(sqlite3.connect(destination_path)) as destination:
             backup.copy_sqlite_snapshot(source, destination)
+            for raw_id, ref in raw_versions.items():
+                objects[raw_id] = _read_snapshot_raw(destination, ref)
         sqlite_bytes = destination_path.read_bytes()
     except Exception as error:
         try:
