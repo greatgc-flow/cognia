@@ -7,7 +7,7 @@ import pytest
 
 from cognia.application import portable
 from cognia.application import snapshot
-from cognia.storage import backup, deny
+from cognia.storage import backup, deny, publish
 from tests.storage.test_deny import _CTX, FakeLedger, _connect, _revocation, _seed
 
 _DB = "authority.sqlite3"
@@ -15,10 +15,10 @@ _REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
 _TRUSTED = lambda: {"trusted": True, "watermark": 0}  # noqa: E731
 
 
-def _authority(root: Path) -> tuple[Path, FakeLedger]:
+def _authority(root: Path, *, db_name: str = _DB) -> tuple[Path, FakeLedger]:
     """Seed a SQLite authority with one applied revocation (one deny_event, suppression, purge_intent)."""
     root.mkdir(parents=True, exist_ok=True)
-    path = root / _DB
+    path = root / db_name
     _seed(path)
     ledger = FakeLedger()
     entry = _revocation(ledger)
@@ -37,11 +37,11 @@ def _inventory(path: Path, tmp_path: Path) -> tuple[dict, dict]:
     return inventory, {"authority": copy.read_bytes()}
 
 
-def _rehearse(tmp_path, source_root, target_root, *, read_ledger=_TRUSTED, ledger=None, db_name=_DB):
+def _rehearse(tmp_path, source_root, target_root, *, read_ledger=_TRUSTED, ledger=None):
     path = source_root / _DB
     inventory, objects = _inventory(path, tmp_path)
     return portable.rehearse_relocation(
-        _CTX, source_root=source_root, target_root=target_root, db_name=db_name,
+        _CTX, source_root=source_root, target_root=target_root, db_name=_DB,
         inventory=inventory, objects=objects, read_ledger=read_ledger,
         deny_ledger=ledger if ledger is not None else FakeLedger(),
     )
@@ -81,6 +81,62 @@ def test_at43_move(tmp_path):
     assert (changed, after) == (0, before)
 
 
+def test_portable_replays_ledger_event_missing_from_backup(tmp_path):
+    source_root, target_root = tmp_path / "root-a", tmp_path / "root-b"
+    source_root.mkdir()
+    target_root.mkdir()
+    source = source_root / _DB
+    _seed(source)
+    ledger = FakeLedger()
+    entry = _revocation(ledger)
+    assert _identifiers(source)["deny_event"] == set()
+
+    result = _rehearse(tmp_path, source_root, target_root, ledger=ledger)
+
+    after = _identifiers(result.relocated_path)
+    assert result.replayed_count == 1
+    assert result.preserved_ids == (entry.event_id,)
+    assert after["deny_event"] == after["purge_intent"] == {(entry.event_id,)}
+    assert _identifiers(source)["deny_event"] == set()
+
+
+def test_portable_uses_default_authority_db(tmp_path):
+    source_root, target_root = tmp_path / "root-a", tmp_path / "root-b"
+    target_root.mkdir()
+    source, ledger = _authority(source_root, db_name=publish._STATE)
+    inventory, objects = _inventory(source, tmp_path)
+
+    result = portable.rehearse_relocation(
+        _CTX, source_root=source_root, target_root=target_root,
+        inventory=inventory, objects=objects, read_ledger=_TRUSTED, deny_ledger=ledger,
+    )
+
+    assert result.relocated_path == target_root / publish._STATE
+    assert _identifiers(result.relocated_path) == _identifiers(source)
+
+
+def test_portable_rejects_conflicting_target_ids(tmp_path, monkeypatch):
+    source_root, target_root = tmp_path / "root-a", tmp_path / "root-b"
+    target_root.mkdir()
+    _, ledger = _authority(source_root)
+    replay = backup.replay_deny_ledger
+
+    def replay_with_extra_revision(*args, **kwargs):
+        receipts = replay(*args, **kwargs)
+        with closing(_connect(target_root / _DB)) as conn:
+            conn.execute(
+                "INSERT INTO source_version (source_id, revision, namespace, scope_ids, raw_hash) "
+                "SELECT source_id, revision + 1, namespace, scope_ids, raw_hash "
+                "FROM source_version WHERE source_id = 'source-b'"
+            )
+        return receipts
+
+    monkeypatch.setattr(backup, "replay_deny_ledger", replay_with_extra_revision)
+    with pytest.raises(ValueError, match="^CONFLICT$"):
+        _rehearse(tmp_path, source_root, target_root, ledger=ledger)
+    assert _no_db(target_root)
+
+
 def test_portable_lock(tmp_path):
     source_root, target_root = tmp_path / "root-a", tmp_path / "root-b"
     target_root.mkdir()
@@ -98,14 +154,20 @@ def test_portable_lock(tmp_path):
     assert (result.activated, (target_root / _DB).is_file()) == (False, True)
 
 
-@pytest.mark.parametrize("db_name", ["../escape.sqlite3", "nested/authority.sqlite3", ".."])
-def test_portable_escape_db_name(tmp_path, db_name):
-    source_root, target_root = tmp_path / "root-a", tmp_path / "root-b"
-    target_root.mkdir()
-    _, ledger = _authority(source_root)
+@pytest.mark.parametrize(
+    "db_name",
+    ["C:x.sqlite3", r"\x.sqlite3", "a/b.sqlite3", "../escape.sqlite3", ".."],
+)
+def test_portable_escape_db_name(tmp_path, monkeypatch, db_name):
+    def unexpected_probe(path):
+        pytest.fail(f"Invalid database name reached filesystem validation for {path}")
+
+    monkeypatch.setattr(portable, "_check_entry", unexpected_probe)
     with pytest.raises(ValueError, match="^ESCAPE_DENIED$"):
-        _rehearse(tmp_path, source_root, target_root, ledger=ledger, db_name=db_name)
-    assert _no_db(target_root) and not (tmp_path / "escape.sqlite3").exists()
+        portable.rehearse_relocation(
+            _CTX, source_root=tmp_path / "root-a", target_root=tmp_path / "root-b", db_name=db_name,
+            inventory={}, objects={}, read_ledger=_TRUSTED, deny_ledger=FakeLedger(),
+        )
 
 
 def test_portable_escape_dotdot_target(tmp_path):

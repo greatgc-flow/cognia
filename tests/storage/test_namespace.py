@@ -694,6 +694,8 @@ def _check_db_inventory(sources):
     producers = {
         # Relocation rehearsal opens caller-validated root DBs through one helper.
         "application.portable._open_sqlite": set(),
+        # Private in-memory reference for comparing identities after ledger replay.
+        "application.portable._replayed_source_ids.connect": {":memory:"},
         # Isolated backup artifact with a caller-selected name and no namespace filename.
         "application.snapshot.build_sqlite_backup_inventory": set(),
         "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},

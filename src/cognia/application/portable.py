@@ -11,13 +11,14 @@ import stat
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from uuid import uuid4
 
 from cognia.application import snapshot
 from cognia.contracts.ports import AuthorityContext
 from cognia.storage import backup
 from cognia.storage import publish
-from cognia.storage.deny import DenyLedgerView
+from cognia.storage.deny import DenyLedgerView, DenyReceipt
 
 _LOCK = ".portable.lock"
 _REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
@@ -118,6 +119,35 @@ def _open_sqlite(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     return sqlite3.connect(target, uri=read_only, isolation_level=None)
 
 
+def _replay(
+    ctx: AuthorityContext,
+    ledger: DenyLedgerView,
+    connect: Callable[[], sqlite3.Connection],
+) -> tuple[DenyReceipt, ...]:
+    with closing(connect()) as conn:
+        epoch = conn.execute(
+            "SELECT policy_epoch FROM namespace_policy WHERE namespace = ?", (ctx.namespace,),
+        ).fetchone()[0]
+    return backup.replay_deny_ledger(replace(ctx, policy_epoch=epoch), ledger=ledger, connect=connect)
+
+
+def _replayed_source_ids(
+    ctx: AuthorityContext, source: sqlite3.Connection, ledger: DenyLedgerView,
+) -> dict[str, frozenset]:
+    # Keep the private in-memory copy alive across the connections opened by replay.
+    uri = f"file:portable-{uuid4().hex}?mode=memory&cache=shared"
+
+    def connect() -> sqlite3.Connection:
+        return sqlite3.connect(uri, uri=True, isolation_level=None)
+
+    with closing(connect()) as reference:
+        page_size = source.execute("PRAGMA page_size").fetchone()[0]
+        reference.execute(f"PRAGMA page_size = {page_size}")
+        backup.copy_sqlite_snapshot(source, reference)
+        _replay(ctx, ledger, connect)
+        return _ids(reference)
+
+
 def rehearse_relocation(
     ctx: AuthorityContext,
     *,
@@ -129,15 +159,14 @@ def rehearse_relocation(
     read_ledger: Callable[[], Mapping[str, object] | None],
     deny_ledger: DenyLedgerView,
 ) -> RelocationResult:
-    source_root, target_root = Path(source_root), Path(target_root)
     if (
         not isinstance(db_name, str)
-        or db_name in ("", ".", "..")
-        or "/" in db_name
-        or "\\" in db_name
-        or ".." in db_name.split(".")
+        or db_name in ("", "..")
+        or PureWindowsPath(db_name).name != db_name
+        or PurePosixPath(db_name).name != db_name
     ):
         raise ValueError("ESCAPE_DENIED")
+    source_root, target_root = Path(source_root), Path(target_root)
     _check_entry(source_root)
     _check_entry(target_root)
     if os.path.normcase(os.path.abspath(source_root)) == os.path.normcase(os.path.abspath(target_root)):
@@ -172,15 +201,11 @@ def rehearse_relocation(
                 conn.execute("PRAGMA foreign_keys = ON")
                 return conn
 
+            receipts = _replay(ctx, deny_ledger, connect)
+            with closing(_open_sqlite(source_db, read_only=True)) as source:
+                expected_ids = _replayed_source_ids(ctx, source, deny_ledger) if receipts else _ids(source)
             with closing(connect()) as conn:
-                epoch = conn.execute(
-                    "SELECT policy_epoch FROM namespace_policy WHERE namespace = ?", (ctx.namespace,),
-                ).fetchone()[0]
-            receipts = backup.replay_deny_ledger(
-                replace(ctx, policy_epoch=epoch), ledger=deny_ledger, connect=connect,
-            )
-            with closing(connect()) as conn, closing(_open_sqlite(source_db, read_only=True)) as src:
-                if _ids(src) != _ids(conn):
+                if expected_ids != _ids(conn):
                     raise ValueError("CONFLICT")
                 preserved = sorted(str(row[0]) for row in conn.execute("SELECT event_id FROM deny_event"))
                 pending = conn.execute("SELECT count(*) FROM purge_intent WHERE state = 'pending'").fetchone()[0]
