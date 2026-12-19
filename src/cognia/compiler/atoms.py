@@ -95,6 +95,7 @@ class _GeneratedAtom(TypedDict):
 
 _CLAUSE = re.compile(r"(\.(?=\s|$)|[;!?]|\r\n?|\n)")
 _MODAL = re.compile(r"\b(do not|must not|shall not|may not|must|shall|may|can|requires?)\b")
+_SUBORDINATOR = re.compile(r"\b(?:when|if|unless|until|before|after|while|once|because|that|which|who)\b")
 _MODALITY = {
     "do not": "prohibition", "must not": "prohibition", "shall not": "prohibition",
     "may not": "prohibition",
@@ -194,7 +195,7 @@ def _normalize(text: str) -> str:
 
 def _action_modal(clause: str) -> re.Match[str] | None:
     modal = _MODAL.search(clause)
-    if modal is None:
+    if modal is None or _SUBORDINATOR.search(clause, 0, modal.start()):
         return None
     for within in _WITHIN.finditer(clause, 0, modal.start()):
         if not _START.match(clause, within.start()):

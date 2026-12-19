@@ -453,6 +453,18 @@ def test_nw3_non_temporal_within_keeps_modal_in_qualifier():
     assert proposal.eligible
 
 
+def test_nw3_rejects_requirement_from_subordinate_deadline_modal():
+    quote = b"Archive logs within 2 hours or when the backup must start."
+    generated = ({
+        "action": "start", "scope": "archive logs within 2 hours or when the backup",
+        "polarity": "positive", "modality": "requirement", "span_index": 1,
+        "quantities": [{"value": 2, "unit": "hours"}],
+    },)
+    proposal, _, _ = compile_fixture((quote,), generated)
+
+    assert [gap.kind for gap in proposal.coverage_gaps] == ["unsupported_claim", "omitted_rule"]
+
+
 _ARCHIVE = ("Archive release logs", "archive", "release logs")
 _NOTIFY = ("Notify staff", "notify", "staff")
 _SUBMIT = ("Submit the report", "submit", "the report")
