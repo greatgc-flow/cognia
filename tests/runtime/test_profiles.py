@@ -122,10 +122,70 @@ def _flip_byte(payload):
     return bytes([payload[0] ^ 1]) + payload[1:]
 
 
+def _with_synthetic_model_pins(spec, payloads):
+    model_files = {spec.entry_file: payloads[spec.entry_file]} if spec.entry_file else payloads
+    records = [
+        {"path": name, "size": len(payload), "sha256": _digest(payload)}
+        for name, payload in sorted(model_files.items())
+    ]
+    model_digest = canonical_digest(records)
+    tokenizer_digest = model_digest if spec.entry_file else canonical_digest([
+        record for record in records if record["path"].startswith("tokenizer")
+    ])
+    digests = {"weights": model_digest, "tokenizer": tokenizer_digest, "prompt": spec.prompt_sha256}
+    return replace(
+        spec, asset_sha256=model_digest, tokenizer_sha256=tokenizer_digest,
+        assets=tuple(replace(asset, sha256=digests[asset.role]) for asset in spec.assets),
+    )
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "device", "name", "missing"),
+    [
+        ("llm-extract", "cuda:0", "extract.txt", False),
+        ("e5-small", "cpu", "model.safetensors", False),
+        ("e5-small", "cpu", "model.safetensors", True),
+    ],
+    ids=["prompt-byte", "weights-byte", "missing-weights"],
+)
+def test_mfx34_shipped_profile_rejects_drift_or_missing_weights(
+    profile_id, device, name, missing, tmp_path, host, loader,
+):
+    spec = SHIPPED_PROFILES[profile_id]
+    root = tmp_path / profile_id
+    root.mkdir()
+    if spec.entry_file:
+        _write_runtime_receipts(tmp_path / "runtime-data")
+        payloads = {spec.entry_file: b"synthetic GGUF", "extract.txt": QW2_PROMPT}
+    else:
+        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}"}
+    for filename, payload in payloads.items():
+        (root / filename).write_bytes(payload)
+    approved = _with_synthetic_model_pins(spec, payloads)
+    assert _verify(profile_id, {profile_id: approved}, tmp_path, device, host, loader) is sentinel.loaded
+    loader.reset_mock()
+
+    if missing:
+        (root / name).unlink()
+        _assert_blocked("INTEGRITY_FAILED", profile_id, {profile_id: approved}, tmp_path, device, host, loader)
+        # Even an approved inventory digest must cover the required weights file.
+        del payloads[name]
+        approved = _with_synthetic_model_pins(spec, payloads)
+    else:
+        (root / name).write_bytes(_flip_byte(payloads[name]))
+    _assert_blocked("INTEGRITY_FAILED", profile_id, {profile_id: approved}, tmp_path, device, host, loader)
+
+
 def test_mfx34_qw2_prompt_pin_is_a_literal():
     tree = ast.parse(Path(profiles.__file__).read_text(encoding="utf-8"))
-    pins = [node.value for node in ast.walk(tree) if isinstance(node, ast.keyword) and node.arg == "prompt_sha256"]
-    assert any(isinstance(pin, ast.Constant) and pin.value == _digest(QW2_PROMPT) for pin in pins)
+    assert any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "_QW2_PROMPT_SHA256" for target in node.targets)
+        and isinstance(node.value, ast.Constant)
+        and node.value.value == _digest(QW2_PROMPT)
+        for node in tree.body
+    )
+    assert SHIPPED_PROFILES["llm-extract"].prompt_sha256 == _digest(QW2_PROMPT)
 
 
 @pytest.mark.parametrize("case", ["prompt", "prefix", "runtime", "cuda-dll", "not-installed", "receipt"])
@@ -134,11 +194,13 @@ def test_mfx34_qw2_rejects_drift_before_load(case, tmp_path, host, loader, monke
     spec = SHIPPED_PROFILES[profile_id]
     root = tmp_path / profile_id
     root.mkdir()
-    name = spec.entry_file or "tokenizer.json"
-    payload = b"synthetic QW2 asset"
-    (root / name).write_bytes(payload)
-    digest = canonical_digest([{"path": name, "size": len(payload), "sha256": _digest(payload)}])
-    spec = replace(spec, asset_sha256=digest, tokenizer_sha256=digest)
+    if spec.entry_file:
+        payloads = {spec.entry_file: b"synthetic GGUF", "extract.txt": QW2_PROMPT}
+    else:
+        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}"}
+    for name, payload in payloads.items():
+        (root / name).write_bytes(payload)
+    spec = _with_synthetic_model_pins(spec, payloads)
     runtime_root = tmp_path / "runtime-data"
     if case == "not-installed":
         runtime_root.mkdir()
@@ -188,7 +250,7 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
 
     # Exercise the materialized QW2 layout with synthetic file contents.
     for spec, device, payloads in (
-        (llm, "cuda:0", {llm.entry_file: b"synthetic GGUF"}),
+        (llm, "cuda:0", {llm.entry_file: b"synthetic GGUF", "extract.txt": QW2_PROMPT}),
         (embedding, "cpu", {
             "tokenizer_config.json": b"{}", "tokenizer.json": b'{"synthetic":true}',
             "model.safetensors": b"synthetic safetensors", "config.json": b"{}",
@@ -198,21 +260,20 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
         root.mkdir()
         for name, payload in payloads.items():
             (root / name).write_bytes(payload)
-        records = [
-            {"path": name, "size": len(payload), "sha256": _digest(payload)}
-            for name, payload in sorted(payloads.items())
-        ]
-        asset_digest = canonical_digest(records)
-        tokenizer_digest = canonical_digest([row for row in records if row["path"].startswith("tokenizer")])
-        approved = replace(spec, asset_sha256=asset_digest,
-                           tokenizer_sha256=asset_digest if spec.entry_file else tokenizer_digest)
+        approved = _with_synthetic_model_pins(spec, payloads)
         assert _verify(spec.profile_id, {spec.profile_id: approved}, tmp_path, device, host, loader) is sentinel.loaded
         loader.assert_called_once()
         assert set(loader.call_args.args[1].values()) == {root / name for name in payloads}
         loader.reset_mock()
         if spec.entry_file:
             raw_digest = _digest(payloads[spec.entry_file])
-            direct = replace(approved, asset_sha256=raw_digest, tokenizer_sha256=raw_digest)
+            direct = replace(
+                approved, asset_sha256=raw_digest, tokenizer_sha256=raw_digest,
+                assets=tuple(
+                    replace(asset, sha256=raw_digest) if asset.role in ("weights", "tokenizer") else asset
+                    for asset in approved.assets
+                ),
+            )
             assert _verify(spec.profile_id, {spec.profile_id: direct}, tmp_path, device, host, loader) is sentinel.loaded
             loader.assert_called_once()
             loader.reset_mock()

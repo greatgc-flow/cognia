@@ -27,6 +27,10 @@ _EXTRACTION_PROMPT = (
     b"Reply with its text only.\n{source_text}"
 )
 _QW2_GGUF_SHA256 = "e89c47d190d480623dbc4b74d191051fc50026ecba57e5b67752e9946455fc2f"
+_QW2_PROMPT_SHA256 = "05be82601871c67f67abcaccd51ad841982d7f5ab01e266cd1544f011d50c9f2"
+_QW2_EMBEDDING_SHA256 = "caf5a76888fae44aeec58b2ab28c943d6bc6e511c93e3be8b01a0c81e840a510"
+_QW2_EMBEDDING_TOKENIZER_SHA256 = "9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee"
+_QW2_GGUF_FILE = "Qwen3-1.7B-Q4_K_M.gguf"
 # The QW2 embedding planner assigns these root files the tokenizer role.
 _QW2_TOKENIZER_FILES = frozenset({
     "tokenizer.json", "tokenizer.model", "spiece.model", "sentencepiece.bpe.model",
@@ -40,7 +44,8 @@ _LoadResult = TypeVar("_LoadResult")
 class PinnedAsset:
     role: str
     relative_path: str
-    size_bytes: int
+    # Inventory pins already cover file sizes in their hashed records.
+    size_bytes: int | None
     sha256: str
 
 
@@ -96,12 +101,17 @@ DEFAULT_PROFILES: Mapping[str, ProfileSpec] = MappingProxyType({
         required_ram=_COMBINED_RAM_ESTIMATE, required_vram=_LLM_ESTIMATE,
         revision="d7f544eead698dbd1f15126ef60b45a1e1933222",
         asset_sha256=_QW2_GGUF_SHA256, tokenizer_sha256=_QW2_GGUF_SHA256,
+        assets=(
+            PinnedAsset("weights", _QW2_GGUF_FILE, None, _QW2_GGUF_SHA256),
+            PinnedAsset("tokenizer", _QW2_GGUF_FILE, None, _QW2_GGUF_SHA256),
+            PinnedAsset("prompt", "extract.txt", len(_EXTRACTION_PROMPT), _QW2_PROMPT_SHA256),
+        ),
         quantization="Q4_K_M", license="apache-2.0",
-        entry_file="Qwen3-1.7B-Q4_K_M.gguf", runtime="llama.cpp/b13171",
+        entry_file=_QW2_GGUF_FILE, runtime="llama.cpp/b13171",
         runtime_variant="cuda13", bind_host="127.0.0.1", context_tokens=_EXTRACTION_CONTEXT_TOKENS,
         sampling=SamplingParams(temperature=0, seed=7, max_tokens=32),
         ready_timeout=120, request_timeout=60, budget_timeout=300, max_repairs=1,
-        prompt_sha256="05be82601871c67f67abcaccd51ad841982d7f5ab01e266cd1544f011d50c9f2",
+        prompt_sha256=_QW2_PROMPT_SHA256,
         runtime_sha256="a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a",
         cuda_dll_sha256="c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
     ),
@@ -109,8 +119,11 @@ DEFAULT_PROFILES: Mapping[str, ProfileSpec] = MappingProxyType({
         profile_id="e5-small", repo_id="intfloat/multilingual-e5-small",
         device_policy=DevicePolicy(("cpu",), ram_cap=12 * _GIB), required_ram=_COMBINED_RAM_ESTIMATE,
         revision="614241f622f53c4eeff9890bdc4f31cfecc418b3", license="mit",
-        asset_sha256="caf5a76888fae44aeec58b2ab28c943d6bc6e511c93e3be8b01a0c81e840a510",
-        tokenizer_sha256="9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee",
+        asset_sha256=_QW2_EMBEDDING_SHA256, tokenizer_sha256=_QW2_EMBEDDING_TOKENIZER_SHA256,
+        assets=(
+            PinnedAsset("weights", "model.safetensors", None, _QW2_EMBEDDING_SHA256),
+            PinnedAsset("tokenizer", "tokenizer.json", None, _QW2_EMBEDDING_TOKENIZER_SHA256),
+        ),
         prompt_sha256="5dcb07a11eb86e5f1cfe23ca091ef3957cbd0057b507b6ae61cba9b4f8757318",
         weights_format="safetensors", tokenizer_bundled=True, dimensions=384,
         pooling="mean", l2_normalized=True, query_prefix="query: ", passage_prefix="passage: ",
@@ -166,6 +179,13 @@ def _verify_asset(root: Path, asset: PinnedAsset) -> Path:
 
 
 def _verify_qw2_model(spec: ProfileSpec, root: Path) -> dict[str, Path]:
+    assets = {asset.role: asset for asset in spec.assets}
+    if len(assets) != len(spec.assets):
+        raise ValueError("Duplicate asset role")
+    weights, tokenizer_asset = assets["weights"], assets["tokenizer"]
+    if weights.sha256 != spec.asset_sha256 or tokenizer_asset.sha256 != spec.tokenizer_sha256:
+        raise ValueError("Inconsistent model or tokenizer pin")
+
     if spec.entry_file is None:
         paths = sorted(root.iterdir(), key=lambda path: path.name)
     else:
@@ -183,13 +203,19 @@ def _verify_qw2_model(spec: ProfileSpec, root: Path) -> dict[str, Path]:
     if spec.entry_file is not None:
         # The GGUF embeds its tokenizer. QW2's companion pin hashes the
         # singleton inventory, while a direct GGUF pin hashes its bytes.
-        if (spec.asset_sha256 not in (inventory_digest, records[0]["sha256"])
+        if (weights.relative_path != spec.entry_file or tokenizer_asset.relative_path != spec.entry_file
+                or spec.asset_sha256 not in (inventory_digest, records[0]["sha256"])
                 or spec.tokenizer_sha256 != spec.asset_sha256):
             raise ValueError("GGUF digest mismatch")
-        return {"weights": paths[0]}
+        prompt = assets["prompt"]
+        if prompt.sha256 != spec.prompt_sha256:
+            raise ValueError("Inconsistent extraction prompt pin")
+        return {"weights": paths[0], "prompt": _verify_asset(root, prompt)}
 
     tokenizer = [record for record in records if record["path"] in _QW2_TOKENIZER_FILES]
-    if (spec.asset_sha256 != inventory_digest or not tokenizer
+    if (not any(record["path"] == weights.relative_path for record in records)
+            or not any(record["path"] == tokenizer_asset.relative_path for record in tokenizer)
+            or spec.asset_sha256 != inventory_digest
             or spec.tokenizer_sha256 != canonical_digest(tokenizer)):
         raise ValueError("Model or tokenizer inventory digest mismatch")
     return {path.name: path for path in paths}
