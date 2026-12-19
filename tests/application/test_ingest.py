@@ -803,6 +803,66 @@ def test_e2a_retention_bounds_incomplete_captures(tmp_path, prepared_capture_sto
     assert max(retained_bytes) <= _RETENTION_BUDGET
 
 
+@pytest.mark.parametrize("prepared_capture_store", [_RETENTION_RAW], indirect=True, ids=["span-metadata-boundary"])
+def test_e2a_retention_counts_span_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepared_capture_store: SQLiteCaptureStore,
+    retention_pipeline,
+) -> None:
+    pipeline, callback, _, _ = retention_pipeline
+    original_size = ingest._retained_size
+    measured: dict[str, int] = {}
+
+    def calibrated_size(value, seen):
+        if isinstance(value, tuple) and len(value) == 6 and isinstance(value[1], SpanBatch):
+            key, batch, raw, inputs, identity, task = value
+            without_spans = (key, replace(batch, primary=()), raw, inputs, identity, task)
+            measured["without_spans"] = original_size(without_spans, set())
+            measured["with_spans"] = original_size(value, set())
+            # Raw bytes, slices and bookkeeping fit; the same preparation with spans does not.
+            ingest._MAX_RETAINED_PREPARATION_BYTES = (
+                measured["without_spans"] + measured["with_spans"]
+            ) // 2
+        return original_size(value, seen)
+
+    monkeypatch.setattr(ingest, "_retained_size", calibrated_size)
+    source = RefV1(namespace=CTX.namespace, kind="source_version", id="boundary", revision=1)
+    with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+        callback(CTX, source, prepared_capture_store)
+
+    captures = ingest._dispatcher_captures(pipeline.dispatcher)
+    receipts = tmp_path / "dispatch-receipts"
+    assert measured["without_spans"] < ingest._MAX_RETAINED_PREPARATION_BYTES < measured["with_spans"]
+    assert len(captures.preparations) == 0
+    assert len(list(receipts.glob("*/complete"))) == len(pipeline.rendered) == 0
+
+    # A fresh callback under a larger cap retains the complete batch on the same failing worker.
+    large_root = tmp_path / "large-cap"
+    large_root.mkdir()
+    monkeypatch.setattr(ingest, "_retained_size", original_size)
+    monkeypatch.setattr(ingest, "_MAX_RETAINED_PREPARATION_BYTES", measured["with_spans"] + 1)
+    clock = Clock()
+    leases = LeaseStore(large_root / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.)
+    large_pipeline = RegisteredPipeline()
+    run_batch = large_pipeline.run_batch
+
+    def fail_ascii(handler, payload):
+        if handler == "evidence" and payload == b"A":
+            large_pipeline.attempts.append(payload)
+            raise OSError("synthetic batch failure")
+        return run_batch(handler, payload)
+
+    worker = Mock(wraps=run_batch, side_effect=fail_ascii)
+    monkeypatch.setattr(large_pipeline, "run_batch", worker)
+    large_callback = large_pipeline.callback(large_root, leases)
+    with pytest.raises(BlockingIOError, match="^Evidence batches incomplete$"):
+        large_callback(CTX, source, prepared_capture_store)
+    retained, = ingest._dispatcher_captures(large_pipeline.dispatcher).preparations.values()
+    expected_batch, _, _ = projection_vectors(source, _RETENTION_RAW)
+    assert retained.batch == expected_batch
+    assert len(ingest._dispatcher_captures(large_pipeline.dispatcher).preparations) == 1
+    assert len(list((large_root / "dispatch-receipts").glob("*/complete"))) == len(large_pipeline.rendered) == 0
+
+
 @pytest.mark.parametrize("prepared_capture_store", [_OVERSIZED_RAW], indirect=True, ids=["oversized"])
 def test_e2a_retention_skips_oversized_capture(tmp_path, prepared_capture_store, retention_pipeline) -> None:
     pipeline, callback, _, _ = retention_pipeline
