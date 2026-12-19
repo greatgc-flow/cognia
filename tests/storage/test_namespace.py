@@ -707,6 +707,8 @@ def _check_db_inventory(sources):
         "runtime.leases.LeaseStore._connect": {"LeaseStore"},
         "lab.artifacts.store.BlobStore.connect": {"artifacts.sqlite3", "lease.sqlite3"},
         "lab.experiments.score._fts_ranking": {":memory:"},
+        # Read-only (mode=ro) opener for a caller-selected authority DB path; no namespace filename.
+        "application.installcheck._open_read_only": set(),
     }
     assert sorted(sites) == sorted(producers), "unclassified or missing SQLite producer"
     assert filenames | set().union(*producers.values()) == set(namespace._Namespace.purposes)
