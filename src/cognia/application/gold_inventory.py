@@ -38,7 +38,7 @@ def validate_gold_manifest(manifest: Mapping[str, object]) -> list[dict[str, str
         return errors
 
     family_splits: dict[str, str] = {}
-    source_splits: dict[str, str] = {}
+    source_splits: dict[str, dict[str, set[str]]] = {}
     for case in cases:
         if not isinstance(case, Mapping):
             errors.append({"code": "invalid_case_inventory"})
@@ -61,9 +61,14 @@ def validate_gold_manifest(manifest: Mapping[str, object]) -> list[dict[str, str
         overlapping_family = family_splits.setdefault(family_id, split) != split
         if overlapping_family:
             errors.append({"code": "overlapping_families"})
-        if valid_provenance and not overlapping_family:
+        if valid_provenance:
             source_id = provenance["source_id"]
-            if source_splits.setdefault(source_id, split) != split:
+            families_by_split = source_splits.setdefault(source_id, {})
+            if any(
+                other_split != split and (len(families) > 1 or family_id not in families)
+                for other_split, families in families_by_split.items()
+            ):
                 errors.append({"code": "overlapping_sources"})
+            families_by_split.setdefault(split, set()).add(family_id)
 
     return errors
