@@ -111,6 +111,13 @@ def _remove_staged(path: Path) -> None:
             pass
 
 
+def _open_sqlite(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+    # Single reviewed SQLite producer for relocation rehearsal; paths are caller-validated roots.
+    if read_only:
+        return sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)
+    return sqlite3.connect(path, isolation_level=None)
+
+
 def rehearse_relocation(
     ctx: AuthorityContext,
     *,
@@ -155,13 +162,13 @@ def rehearse_relocation(
             raise ValueError("UNVERIFIED")
 
         try:
-            with closing(sqlite3.connect(source_db.as_uri() + "?mode=ro", uri=True)) as source:
-                with closing(sqlite3.connect(target_db, isolation_level=None)) as destination:
+            with closing(_open_sqlite(source_db, read_only=True)) as source:
+                with closing(_open_sqlite(target_db)) as destination:
                     destination.execute("PRAGMA foreign_keys = ON")
                     backup.copy_sqlite_snapshot(source, destination)
 
             def connect() -> sqlite3.Connection:
-                conn = sqlite3.connect(target_db, isolation_level=None)
+                conn = _open_sqlite(target_db)
                 conn.execute("PRAGMA foreign_keys = ON")
                 return conn
 
@@ -172,7 +179,7 @@ def rehearse_relocation(
             receipts = backup.replay_deny_ledger(
                 replace(ctx, policy_epoch=epoch), ledger=deny_ledger, connect=connect,
             )
-            with closing(connect()) as conn, closing(sqlite3.connect(source_db.as_uri() + "?mode=ro", uri=True)) as src:
+            with closing(connect()) as conn, closing(_open_sqlite(source_db, read_only=True)) as src:
                 if _ids(src) != _ids(conn):
                     raise ValueError("CONFLICT")
                 preserved = sorted(str(row[0]) for row in conn.execute("SELECT event_id FROM deny_event"))
