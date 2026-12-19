@@ -371,7 +371,6 @@ def test_ui12_checked_rejects_lexical_parent(data_parent, unsafe):
         unsafe(store)
     assert raised.value.info.code == "UNSAFE_PATH"
     assert sorted(str(path) for path in data_parent.rglob("*")) == before
-    assert sorted(str(path) for path in data_parent.rglob("*")) == before
 
 
 def test_ui12_checked_accepts_artifact_id_control(data_parent):
@@ -379,7 +378,9 @@ def test_ui12_checked_accepts_artifact_id_control(data_parent):
 
     store = BlobStore(data_parent / "data")
     control = store.root / "artifacts" / uuid4().hex
+    before = sorted(str(path) for path in data_parent.rglob("*"))
     assert store.checked(control) == control
+    assert sorted(str(path) for path in data_parent.rglob("*")) == before
 
 
 @pytest.mark.parametrize("host,ok", [
