@@ -3,6 +3,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import socket
 import stat
 from types import SimpleNamespace
@@ -474,3 +475,80 @@ def test_at31_offline(profile_id, device, specs, tmp_path, host, loader, monkeyp
     )
     connect.assert_not_called()
     urlopen.assert_not_called()
+
+
+def _write_compile_layout(tmp_path):
+    # Resolved at call time so the module imports before S3 lands.
+    spec = SHIPPED_PROFILES["llm-compile"]
+    root = tmp_path / "llm-compile"
+    root.mkdir()
+    _write_runtime_receipts(tmp_path / "runtime-data")
+    payloads = {spec.entry_file: b"synthetic GGUF", "compile.txt": profiles.S3_EXTRACTION_PROMPT}
+    for name, payload in payloads.items():
+        (root / name).write_bytes(payload)
+    return payloads
+
+
+@pytest.mark.parametrize("case", ["compile-byte", "pin-byte", "missing-runtime", "no-runtime-root"])
+def test_mfx34_s3_prompt_drift(case, tmp_path, host, loader):
+    spec = SHIPPED_PROFILES["llm-compile"]
+    payloads = _write_compile_layout(tmp_path)
+    approved = _with_synthetic_model_pins(spec, payloads)
+    assert _verify("llm-compile", {"llm-compile": approved}, tmp_path, "cuda:0", host, loader) is sentinel.loaded
+    loader.reset_mock()
+
+    if case == "compile-byte":
+        prompt_file = tmp_path / "llm-compile" / "compile.txt"
+        prompt_file.write_bytes(_flip_byte(prompt_file.read_bytes()))
+    elif case == "pin-byte":
+        approved = replace(approved, prompt_sha256=_flip_byte(bytes.fromhex(approved.prompt_sha256)).hex())
+    elif case == "missing-runtime":
+        shutil.rmtree(tmp_path / "runtime-data")
+        (tmp_path / "runtime-data").mkdir()
+    elif case == "no-runtime-root":
+        registry = profiles.ProfileRegistry(profiles=(approved,), approved={"llm-compile": approved})
+        with pytest.raises(LabError) as error:
+            registry.verify_and_load(
+                "llm-compile", asset_root=tmp_path / "llm-compile", device="cuda:0",
+                host=host, loader=loader, runtime_root=None,
+            )
+        assert error.value.info.code == "INTEGRITY_FAILED"
+        loader.assert_not_called()
+        return
+
+    _assert_blocked("INTEGRITY_FAILED", "llm-compile", {"llm-compile": approved}, tmp_path, "cuda:0", host, loader)
+
+
+def test_at10_llm_compile_profile(tmp_path, host, loader):
+    spec = profiles.DEFAULT_PROFILES["llm-compile"]
+    assert spec.sampling == SamplingParams(temperature=0, seed=7, max_tokens=512)
+    assert spec.context_tokens == 4096
+    assert spec.max_repairs == 1
+    assert spec.device_policy.allowlist == ("cuda:0",)
+    assert (spec.device_policy.vram_cap, spec.device_policy.ram_cap) == (8 * GIB, 12 * GIB)
+    assert spec.prompt_sha256 == profiles.S3_PROMPT_SHA256
+    assert profiles.S3_PROMPT_SHA256 == _digest(profiles.S3_EXTRACTION_PROMPT)
+    assert (spec.ready_timeout, spec.request_timeout, spec.budget_timeout) == (120, 60, 300)
+    assert (spec.runtime, spec.runtime_variant, spec.bind_host) == ("llama.cpp/b13171", "cuda13", "127.0.0.1")
+    # Same reused QW2 weights, tokenizer and runtime pins as llm-extract.
+    llm = SHIPPED_PROFILES["llm-extract"]
+    assert (spec.repo_id, spec.revision, spec.entry_file) == (llm.repo_id, llm.revision, llm.entry_file)
+    assert (spec.asset_sha256, spec.tokenizer_sha256) == (llm.asset_sha256, llm.tokenizer_sha256)
+    assert (spec.runtime_sha256, spec.cuda_dll_sha256) == (llm.runtime_sha256, llm.cuda_dll_sha256)
+
+    payloads = _write_compile_layout(tmp_path)
+    approved = _with_synthetic_model_pins(spec, payloads)
+    assert _verify("llm-compile", {"llm-compile": approved}, tmp_path, "cuda:0", host, loader) is sentinel.loaded
+    loader.assert_called_once()
+    loaded_spec, paths = loader.call_args.args
+    assert loaded_spec == approved
+    assert set(paths.values()) == {tmp_path / "llm-compile" / name for name in payloads}
+    loader.reset_mock()
+
+    gpu_less = host.model_copy(update={"gpus": ()})
+    for device, blocked_host, code in (
+        ("cpu", host, "UNSUPPORTED"),
+        ("cloud", host, "UNSUPPORTED"),
+        ("cuda:0", gpu_less, "INSUFFICIENT_VRAM"),
+    ):
+        _assert_blocked(code, "llm-compile", {"llm-compile": approved}, tmp_path, device, blocked_host, loader)
