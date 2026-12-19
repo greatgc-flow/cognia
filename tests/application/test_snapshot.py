@@ -101,3 +101,48 @@ def test_dto08_verify(pinned_backup):
     )
 
     assert result["verified"] is False
+
+
+def _build_inventory(objects):
+    return snapshot.build_backup_inventory(
+        schema_version=1, config_version=2, revocation_watermark=7, objects=objects
+    )
+
+
+def test_backup_inventory_round_trip(pinned_backup):
+    _, objects = pinned_backup
+    inventory = _build_inventory(objects)
+
+    assert inventory == {
+        "schema_version": 1,
+        "config_version": 2,
+        "revocation_watermark": 7,
+        "object_digests": {
+            "A": "018006a79126b882eba76cfe680b4c162c56aa31c24c5d89ef987622967c4f14",
+            "B": "9758449e16594ec809e35a87b2d4b33a288722f5850299c2f29eb4a49cc2081b",
+        },
+    }
+    result = _verify((inventory, objects), ledger={"watermark": 7, "trusted": True})
+    assert result == {"verified": True, "quarantined": False, "activated": False}
+
+
+def test_backup_inventory_rejects_changed_payload(pinned_backup):
+    _, objects = pinned_backup
+    inventory = _build_inventory(objects)
+    changed_objects = {**objects, "A": objects["A"][:-1] + b"X"}
+
+    result = _verify((inventory, changed_objects), ledger={"watermark": 7, "trusted": True})
+    assert result["verified"] is False
+
+
+def test_backup_inventory_quarantines_stale_ledger(pinned_backup):
+    _, objects = pinned_backup
+    inventory = _build_inventory(objects)
+
+    result = _verify((inventory, objects), ledger={"watermark": 6, "trusted": True})
+    assert result == {"verified": False, "quarantined": True, "activated": False}
+
+
+def test_backup_inventory_rejects_empty_objects():
+    with pytest.raises(ValueError):
+        _build_inventory({})
