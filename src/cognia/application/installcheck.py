@@ -1,6 +1,7 @@
 """Offline checks used by future installation admission."""
 
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -74,17 +75,23 @@ def check_startup_admission(
 
     qualify = qualifier or ingest.qualify_import_root
     try:
-        qualify(ctx, root_id, import_root)
+        qualified_root, _reader = qualify(ctx, root_id, import_root)
+        marker = qualified_root.joinpath(".cognia-root").read_bytes()
+        if marker != b"registered":
+            raise ValueError("Invalid import root marker.")
         checks["root"] = {"available": True, "reason": None}
-    except NotFound:
+    except (NotFound, ValueError, OSError):
         checks["root"] = {"available": False, "reason": "Import root is not qualified."}
         reasons.append("import root unavailable")
 
-    if authority_db is None or not authority_db.exists():
+    if authority_db is None:
         checks["migrations"] = {"available": True, "pending": (), "version": None, "reason": None}
+    elif not authority_db.exists():
+        checks["migrations"] = {"available": False, "pending": (), "version": None, "reason": "Authority database is missing."}
+        reasons.append("authority database unavailable")
     else:
         opener = migration_connection or _open_read_only
-        with opener(authority_db) as connection:
+        with closing(opener(authority_db)) as connection:
             try:
                 version, pending = migrations.inspect_migrations(connection, migrations.MIGRATIONS)
                 available = allow_pending or not pending

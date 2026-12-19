@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -93,7 +94,7 @@ def _startup_fixture(tmp_path: Path, *, migrated: bool = True):
     root.mkdir()
     (root / ".cognia-root").write_bytes(b"registered")
     db_path = tmp_path / "authority.sqlite"
-    with sqlite3.connect(db_path) as db:
+    with closing(sqlite3.connect(db_path)) as db:
         migrations.migrate(db, migrations.MIGRATIONS if migrated else migrations.MIGRATIONS[:5])
     return root, db_path, CaptureContext("actor", "fixture", ("scope",), "snapshot")
 
@@ -148,7 +149,7 @@ def test_g4_migrations_blocks_drift_and_pending(tmp_path) -> None:
     assert pending_db.read_bytes() == before
 
     root, drift_db, ctx = _startup_fixture(tmp_path / "drift")
-    with sqlite3.connect(drift_db) as db:
+    with closing(sqlite3.connect(drift_db)) as db, db:
         db.execute("UPDATE schema_migration SET digest = 'drift' WHERE version = 1")
     before = drift_db.read_bytes()
     drift = _admit(root, drift_db, ctx)
@@ -159,6 +160,36 @@ def test_g4_migrations_blocks_drift_and_pending(tmp_path) -> None:
     root, healthy_db, ctx = _startup_fixture(tmp_path / "healthy")
     healthy = _admit(root, healthy_db, ctx)
     assert healthy.checks["migrations"]["available"] is True
+
+
+def test_startup_admission_invalid_marker_fails_root_check(tmp_path) -> None:
+    root = tmp_path / "import"
+    root.mkdir()
+    (root / ".cognia-root").write_bytes(b"invalid")
+    _, _, ctx = _startup_fixture(tmp_path / "fixture")
+    result = check_startup_admission(ctx=ctx, root_id="fixture", import_root=root)
+    assert result.checks["root"]["available"] is False
+
+
+def test_startup_admission_missing_authority_db_fails(tmp_path) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    db_path.unlink()
+    result = _admit(root, db_path, ctx)
+    assert result.checks["migrations"]["available"] is False
+
+
+def test_startup_admission_closes_read_only_db(tmp_path) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    opened = []
+
+    def opener(path):
+        connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        opened.append(connection)
+        return connection
+
+    _admit(root, db_path, ctx, migration_connection=opener)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
 
 
 def test_g4_startup_admission_all_pass_and_schema_fail(tmp_path) -> None:
