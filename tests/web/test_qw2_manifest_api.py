@@ -1,10 +1,13 @@
 """UI13 offline manifest transport through the mounted comparison guard."""
 
 import re
+from asyncio import Event
+from collections.abc import Iterator
 from unittest.mock import Mock, call
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from cognia.application.compare_live import CompareLive, CompareRunner, LocalPreviewCache
 from cognia.web.app import create_app
@@ -25,10 +28,13 @@ class _ManifestRunner(CompareRunner):
     def replay_manifest(self, raw: bytes) -> dict: ...
 
 
-def _client(root, runner):
+def _app(root, runner):
     compare = None if runner is None else CompareLive(runner, LocalPreviewCache([]), root)
-    app = create_app(Mock(), session_token="test-session", port=8765, compare=compare)
-    return TestClient(app, base_url=ORIGIN)
+    return create_app(Mock(), session_token="test-session", port=8765, compare=compare)
+
+
+def _client(root, runner):
+    return TestClient(_app(root, runner), base_url=ORIGIN)
 
 
 def _session(client):
@@ -94,6 +100,55 @@ def test_ui13_manifest_rejects_nonfinite_json_without_replay(tmp_path, constant)
         response = client.post(REPLAY, content=b'{"score":' + constant + b"}", headers=JSON)
         _error(response, 400, "BAD_REQUEST")
         runner.replay_manifest.assert_not_called()
+
+
+@pytest.mark.parametrize("over_limit", [True, False], ids=["over-limit", "at-limit"])
+def test_ui13_replay_second_chunk(tmp_path, over_limit):
+    runner = Mock(spec=_ManifestRunner)
+    runner.replay_manifest.return_value = {"job_id": "at-limit", "state": "QUEUED", "arm_ids": ARMS}
+    app = _app(tmp_path, runner)
+    boundary = RAW.ljust(LIMIT, b" ")
+    first, second = (boundary, b" ") if over_limit else (boundary[:LIMIT // 2], boundary[LIMIT // 2:])
+    delivered: list[tuple[int, bool]] = []
+
+    async def asgi(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] != REPLAY:
+            await app(scope, receive, send)
+            return
+
+        assert not any(name == b"content-length" for name, _ in scope["headers"])
+        request_messages: Iterator[Message] = iter((
+            {"type": "http.request", "body": first, "more_body": True},
+            {"type": "http.request", "body": second, "more_body": False},
+        ))
+        response_complete = Event()
+
+        async def read_body() -> Message:
+            message = next(request_messages, None)
+            if message is None:
+                await response_complete.wait()
+                return {"type": "http.disconnect"}
+            delivered.append((len(message["body"]), message["more_body"]))
+            return message
+
+        async def send_response(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                response_complete.set()
+
+        await app(scope, read_body, send_response)
+
+    with TestClient(asgi, base_url=ORIGIN) as client:
+        _session(client)
+        # The empty stream omits Content-Length. The ASGI receiver supplies both payload chunks.
+        response = client.post(REPLAY, content=iter(()), headers=JSON)
+        assert delivered == [(len(first), True), (len(second), False)]
+        if over_limit:
+            _error(response, 413, "BAD_REQUEST")
+            runner.replay_manifest.assert_not_called()
+        else:
+            assert response.status_code == 200
+            runner.replay_manifest.assert_called_once_with(boundary)
 
 
 def test_ui13_manifest_guards(tmp_path):
