@@ -1,5 +1,5 @@
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 import json
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from cognia.compiler.atoms import Condition, ConditionGroup, Proposal
-from cognia.compiler.local import S3_EXTRACTION_PROMPT, extract_local_proposal
+from cognia.compiler.local import _default_artifact, extract_local_proposal
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.lab import (
     CancelToken,
@@ -27,7 +27,8 @@ from cognia.contracts.lab import (
 )
 from cognia.contracts.ports import RefV1
 from cognia.domain.anchors import Anchor
-from cognia.runtime.profiles import DevicePolicy, PinnedAsset, ProfileRegistry, ProfileSpec
+from cognia.runtime import profiles
+from cognia.runtime.profiles import DEFAULT_PROFILES, S3_EXTRACTION_PROMPT, PinnedAsset, ProfileRegistry, ProfileSpec
 
 
 _MERGE = "Do not merge main without approval."
@@ -39,7 +40,7 @@ _MERGE_OUTPUT = json.dumps([{
     "modality": "prohibition",
     "conditions": [{"term": "approval", "relation": "necessary"}],
 }])
-_PROMPT = b"/no_think\nExtract anchored policy clauses as JSON from the supplied spans.\n"
+_COMPILE_PROFILE = DEFAULT_PROFILES["llm-compile"]
 _GIB = 1024**3
 
 
@@ -91,24 +92,21 @@ class LocalFixture:
     asset_root: Path
     host: HostCapabilities
 
-    def registry(self, *, max_repairs: int = 1, pinned_prompt: bool = False) -> ProfileRegistry:
+    def registry(self, *, max_repairs: int = 1) -> ProfileRegistry:
         assets = []
         for role, filename in (("weights", "model.gguf"), ("tokenizer", "tokenizer.json")):
             data = (self.asset_root / filename).read_bytes()
             assets.append(PinnedAsset(role, filename, len(data), sha256(data).hexdigest()))
-        prompt_hash = sha256(_PROMPT).hexdigest() if pinned_prompt else None
-        if prompt_hash is not None:
-            assets.append(PinnedAsset("prompt", "prompt.txt", len(_PROMPT), prompt_hash))
-        spec = ProfileSpec(
-            profile_id="llm-compile",
-            repo_id="synthetic/model",
+        prompt_pin, = (asset for asset in _COMPILE_PROFILE.assets if asset.role == "prompt")
+        assets.append(prompt_pin)
+        spec = replace(
+            _COMPILE_PROFILE, repo_id="synthetic/model",
             revision="a" * 40,
-            device_policy=DevicePolicy(("cuda:0",), ram_cap=12 * _GIB, vram_cap=8 * _GIB),
             required_ram=4 * _GIB,
             required_vram=2 * _GIB,
             assets=tuple(assets),
+            asset_sha256=None,
             tokenizer_sha256=assets[1].sha256,
-            prompt_sha256=prompt_hash,
             entry_file="model.gguf",
             context_tokens=4096,
             sampling=SamplingParams(temperature=0, seed=7, max_tokens=257),
@@ -118,10 +116,13 @@ class LocalFixture:
 
 
 @pytest.fixture
-def local_assets(tmp_path: Path) -> LocalFixture:
+def local_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalFixture:
+    # The fake engine needs no installed CUDA runtime. Asset pins are verified by the registry.
+    monkeypatch.setattr(profiles, "_verify_profile_pins", lambda spec, runtime_root: None)
     (tmp_path / "model.gguf").write_bytes(b"synthetic gguf")
     (tmp_path / "tokenizer.json").write_bytes(b"{}")
-    (tmp_path / "prompt.txt").write_bytes(_PROMPT)
+    prompt_pin, = (asset for asset in _COMPILE_PROFILE.assets if asset.role == "prompt")
+    (tmp_path / prompt_pin.relative_path).write_bytes(S3_EXTRACTION_PROMPT)
     host = HostCapabilities(
         os="windows", python="3.12", cpu_logical=4, ram_total_bytes=16 * _GIB,
         ram_free_bytes=12 * _GIB, disk_free_bytes=16 * _GIB, online=False,
@@ -139,6 +140,95 @@ def _input(text: str) -> tuple[bytes, SpanBatch]:
     anchor = Anchor(source=source, start_byte=0, end_byte=len(raw), quote_hash=quote_hash, parser_fp=parser_fp)
     primary = PrimarySpan(0, len(raw), quote_hash, "text", anchor)
     return raw, SpanBatch(source, parser_fp, (primary,), {})
+
+
+def _merge_after_unanchored_span() -> tuple[bytes, SpanBatch]:
+    prefix = b"Merge policy\n"
+    raw, batch = _input(_MERGE)
+    anchored, = batch.primary
+    assert anchored.anchor is not None
+    anchor = Anchor(
+        source=batch.source, start_byte=len(prefix), end_byte=len(prefix) + len(raw),
+        quote_hash=anchored.anchor["quote_hash"], parser_fp=anchored.anchor["parser_fp"],
+    )
+    leading = PrimarySpan(0, len(prefix), sha256(prefix).hexdigest(), "text", None)
+    shifted = replace(
+        anchored, start_byte=anchor["start_byte"], end_byte=anchor["end_byte"], anchor=anchor,
+    )
+    return prefix + raw, replace(batch, primary=(leading, shifted))
+
+
+def test_local_prompt_indices_cite_original_primary_spans(local_assets: LocalFixture) -> None:
+    raw, batch = _merge_after_unanchored_span()
+    engine = FakeEngine(_MERGE_OUTPUT.replace('"span_index": 0', '"span_index": 1'))
+
+    result = extract_local_proposal(
+        raw, batch, registry=local_assets.registry(), engine=engine, host=local_assets.host,
+        asset_root=local_assets.asset_root, runtime_root=None, cancel=FakeCancel(),
+    )
+
+    (_, messages, _, _), = engine.generations
+    assert json.loads(messages[1].content) == [{"span_index": 1, "text": _MERGE}]
+    assert result.repair_attempts == 0
+    atom, = result.proposal.atoms
+    assert atom.evidence == batch.primary[1].anchor
+
+
+@pytest.mark.parametrize(
+    "invalid_fields",
+    [
+        pytest.param({"span_index": 0}, id="unanchored"),
+        pytest.param({"span_index": 2}, id="out-of-range"),
+        pytest.param({"polarity": "neutral"}, id="polarity"),
+        pytest.param({"quantities": [{"value": True, "unit": "h"}]}, id="bool-quantity"),
+        pytest.param({"quantities": [{"value": float("inf"), "unit": "h"}]}, id="non-finite-quantity"),
+        pytest.param({"groups": [{"operator": "XOR", "terms": ["owner", "ticket"]}]}, id="group-operator"),
+    ],
+)
+def test_local_invalid_atom_repairs_once_then_raises(
+    local_assets: LocalFixture, invalid_fields: dict[str, object],
+) -> None:
+    raw, batch = _merge_after_unanchored_span()
+    atom, = json.loads(_MERGE_OUTPUT)
+    atom.update({"span_index": 1} | invalid_fields)
+    output = json.dumps([atom])
+    engine = FakeEngine(output, output)
+
+    with pytest.raises(LabError) as exc:
+        extract_local_proposal(
+            raw, batch, registry=local_assets.registry(), engine=engine, host=local_assets.host,
+            asset_root=local_assets.asset_root, runtime_root=None, cancel=FakeCancel(),
+        )
+
+    assert (exc.value.info.code, exc.value.info.stage) == ("BAD_REQUEST", "extract")
+    first, retry = (messages for _, messages, _, _ in engine.generations)
+    assert retry[:-1] == first
+    assert "previous response was invalid" in retry[-1].content
+    assert engine.unloads == [engine.loaded]
+
+
+def test_local_artifact_resolves_relative_paths(local_assets: LocalFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(local_assets.asset_root.parent)
+    root = Path(local_assets.asset_root.name)
+    path = root / "model.gguf"
+
+    artifact = _default_artifact(_COMPILE_PROFILE, {"weights": path}, root.resolve())
+
+    assert artifact.local_dir == str(root.resolve())
+    file, = artifact.files
+    assert file.path == "model.gguf"
+
+
+def test_local_artifact_rejects_path_outside_root(
+    local_assets: LocalFixture, tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    outside = tmp_path_factory.getbasetemp() / "outside.gguf"
+    outside.write_bytes(b"synthetic gguf")
+
+    with pytest.raises(LabError) as exc:
+        _default_artifact(_COMPILE_PROFILE, {"weights": outside}, local_assets.asset_root)
+
+    assert (exc.value.info.code, exc.value.info.stage) == ("INTEGRITY_FAILED", "extract")
 
 
 def _proposal(text: str, output: str, local_assets: LocalFixture) -> Proposal:
@@ -287,9 +377,20 @@ def test_local_profile_fail_closed(local_assets: LocalFixture, case: str, code: 
 
 
 @pytest.mark.parametrize("pinned_prompt", [False, True], ids=["frozen-template", "verified-file"])
-def test_local_uses_selected_prompt_and_profile_sampling(local_assets: LocalFixture, pinned_prompt: bool) -> None:
-    registry = local_assets.registry(pinned_prompt=pinned_prompt)
+def test_local_uses_selected_prompt_and_profile_sampling(
+    local_assets: LocalFixture, pinned_prompt: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = local_assets.registry()
     spec, = registry.profiles
+    if not pinned_prompt:
+        verify_paths = profiles._verified_paths
+
+        def model_paths(spec: ProfileSpec, root: Path) -> dict[str, Path]:
+            paths = verify_paths(spec, root)
+            del paths["prompt"]
+            return paths
+
+        monkeypatch.setattr(profiles, "_verified_paths", model_paths)
     engine = FakeEngine(_MERGE_OUTPUT)
     cancel = FakeCancel()
     artifact = InstalledArtifact(
@@ -302,7 +403,7 @@ def test_local_uses_selected_prompt_and_profile_sampling(local_assets: LocalFixt
         assert verified is spec
         assert paths["weights"] == local_assets.asset_root / "model.gguf"
         if pinned_prompt:
-            assert paths["prompt"] == local_assets.asset_root / "prompt.txt"
+            assert paths["prompt"] == local_assets.asset_root / "compile.txt"
         return artifact
 
     result = extract_local_proposal(
@@ -310,10 +411,7 @@ def test_local_uses_selected_prompt_and_profile_sampling(local_assets: LocalFixt
         asset_root=local_assets.asset_root, runtime_root=None, cancel=cancel, artifact_factory=factory,
     )
 
-    template = _PROMPT if pinned_prompt else S3_EXTRACTION_PROMPT
-    template_bytes = template.encode("utf-8") if isinstance(template, str) else template
-    assert template_bytes.startswith(b"/no_think\n")
-    assert result.prompt_sha256 == sha256(template_bytes).hexdigest()
+    assert result.prompt_sha256 == _COMPILE_PROFILE.prompt_sha256
     assert result.profile_id == spec.profile_id
     assert result.loaded_device == engine.loaded.device
     (_, used_artifact), = engine.loads
@@ -322,10 +420,11 @@ def test_local_uses_selected_prompt_and_profile_sampling(local_assets: LocalFixt
     assert loaded is engine.loaded
     assert used_cancel is cancel
     assert (params.temperature, params.seed, params.max_tokens) == (0, 7, 257)
-    assert any(message.content.startswith("/no_think\n") for message in messages)
-    assert any(_MERGE in message.content for message in messages)
-    if pinned_prompt:
-        assert any(_PROMPT.decode("utf-8") in message.content for message in messages)
+    system_message, user_message = messages
+    assert system_message.role == "system"
+    assert system_message.content == S3_EXTRACTION_PROMPT.decode("utf-8").removesuffix("{source_text}")
+    assert user_message.role == "user"
+    assert json.loads(user_message.content) == [{"span_index": 0, "text": _MERGE}]
     assert engine.unloads == [engine.loaded]
 
 
