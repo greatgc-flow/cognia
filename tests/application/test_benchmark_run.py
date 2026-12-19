@@ -46,6 +46,7 @@ def test_at35_orchestrates_admitted_and_refused_cells():
     expected_dispositions = {item.cell: item for item in planned}
     admitted_cells = []
     events = []
+    warmup_queries = []
     measured_queries = []
     rebuild_double = _RebuildDouble()
     permutation = list(range(1, 1_001))
@@ -61,8 +62,9 @@ def test_at35_orchestrates_admitted_and_refused_cells():
         assert disposition == expected_dispositions[MIXED_CELL]
         events.append(event)
 
-    def warmup(disposition, method, _query_ids):
+    def warmup(disposition, method, query_ids):
         record(disposition, "warmup", method)
+        warmup_queries.append((method, query_ids))
         return (9_000,) * 100
 
     def measure(disposition, method, repeat, query_ids):
@@ -130,6 +132,10 @@ def test_at35_orchestrates_admitted_and_refused_cells():
     queries = measured_queries[0]
     assert len(measured_queries) == 9
     assert all(query_ids is queries for query_ids in measured_queries)
+    assert [method for method, _ in warmup_queries] == list(METHODS)
+    assert len(warmup_queries) == 3
+    assert all(query_ids == queries for _, query_ids in warmup_queries)
+    assert all(len(query_ids) == 1_000 for _, query_ids in warmup_queries)
     assert queries == plan_queries(expected_dispositions[MIXED_CELL], seed=17)
     assert len(queries) == 1_000
     assert sum(0 <= unit_id < 2_000 for unit_id in queries) == 800
