@@ -231,6 +231,39 @@ def test_g4_root_rejects_invalid_marker_before_namespace(
     assert namespace_open.call_count == expected_opens
 
 
+@pytest.mark.parametrize(("marker_read", "reader_failure"), [
+    (FileNotFoundError("marker deleted after qualification"), "read-not-found"),
+    (b"x" * 4097, "oversize"),
+], ids=["read-not-found", "oversize"])
+def test_g4_root_reader_failure_on_present_marker_returns_not_found(
+    marker_capture_boundaries, capsys, marker_read, reader_failure,
+):
+    service, namespace_open, read, store_open = marker_capture_boundaries
+    marker_path = service.import_root / ".cognia-root"
+    # The marker is physically present with valid bytes, so the component check passes.
+    marker_path.write_bytes(b"synthetic E2 import root\n")
+
+    def read_marker_only(_ctx, _root_id, path, _limit):
+        if path == marker_path.name:
+            if isinstance(marker_read, BaseException):
+                raise marker_read
+            return marker_read
+        raise AssertionError(f"Unexpected source read before marker admission: {path}")
+
+    read.side_effect = read_marker_only
+    code = main(service.argv(ingest_args("review-notes.txt", "marker-admission")))
+
+    output = capsys.readouterr()
+    assert output.err == "", reader_failure
+    result = json.loads(output.out)
+    cks.validate("envelope.result", result)
+    failed_read((code, result), "NOT_FOUND")
+    source_reads = [call.args[2] for call in read.call_args_list if call.args[2] != marker_path.name]
+    assert source_reads == [], reader_failure
+    store_open.assert_not_called()
+    assert namespace_open.call_count == 0, reader_failure
+
+
 @pytest.mark.parametrize(("denied_kind", "replay"), [
     ("source_version", False), ("receipt", False), ("source_version", True),
 ], ids=["source", "receipt", "historical-replay"])
