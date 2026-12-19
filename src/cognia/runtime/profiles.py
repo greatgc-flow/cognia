@@ -1,7 +1,7 @@
 """Owner-approved profiles and offline verification of local assets."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import file_digest, sha256
 from os import stat_result
 from pathlib import Path, PureWindowsPath
@@ -11,9 +11,16 @@ from types import MappingProxyType
 from typing import TypeVar
 
 from cognia.contracts.lab import ErrorInfo, HostCapabilities, LabError, SamplingParams, canonical_digest
+from cognia.lab.engines.runtime_bundle import read_bundles
 
 
-_GIB = 1024**3
+_MIB = 1024**2
+_GIB = 1024 * _MIB
+_EXTRACTION_CONTEXT_TOKENS = 4096
+# Packet estimates: about 1.1 GiB of GGUF weights, plus workspace and KV cache.
+_LLM_ESTIMATE = (1126 + 256 + _EXTRACTION_CONTEXT_TOKENS) * _MIB
+# Reserve 1 GiB for the CPU embedder, including weights and inference workspace.
+_COMBINED_RAM_ESTIMATE = _LLM_ESTIMATE + _GIB
 _REVISION = re.compile(r"[0-9a-f]{40}")
 _EXTRACTION_PROMPT = (
     b"/no_think\nExtract one named entity or identifier from the passage. "
@@ -86,24 +93,25 @@ DEFAULT_PROFILES: Mapping[str, ProfileSpec] = MappingProxyType({
     "llm-extract": ProfileSpec(
         profile_id="llm-extract", repo_id="unsloth/Qwen3-1.7B-GGUF",
         device_policy=DevicePolicy(("cuda:0",), ram_cap=12 * _GIB, vram_cap=8 * _GIB),
-        required_ram=12 * _GIB, required_vram=8 * _GIB,
+        required_ram=_COMBINED_RAM_ESTIMATE, required_vram=_LLM_ESTIMATE,
         revision="d7f544eead698dbd1f15126ef60b45a1e1933222",
         asset_sha256=_QW2_GGUF_SHA256, tokenizer_sha256=_QW2_GGUF_SHA256,
         quantization="Q4_K_M", license="apache-2.0",
         entry_file="Qwen3-1.7B-Q4_K_M.gguf", runtime="llama.cpp/b13171",
-        runtime_variant="cuda13", bind_host="127.0.0.1", context_tokens=4096,
+        runtime_variant="cuda13", bind_host="127.0.0.1", context_tokens=_EXTRACTION_CONTEXT_TOKENS,
         sampling=SamplingParams(temperature=0, seed=7, max_tokens=32),
         ready_timeout=120, request_timeout=60, budget_timeout=300, max_repairs=1,
-        prompt_sha256=sha256(_EXTRACTION_PROMPT).hexdigest(),
+        prompt_sha256="05be82601871c67f67abcaccd51ad841982d7f5ab01e266cd1544f011d50c9f2",
         runtime_sha256="a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a",
         cuda_dll_sha256="c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
     ),
     "e5-small": ProfileSpec(
         profile_id="e5-small", repo_id="intfloat/multilingual-e5-small",
-        device_policy=DevicePolicy(("cpu",), ram_cap=12 * _GIB), required_ram=12 * _GIB,
+        device_policy=DevicePolicy(("cpu",), ram_cap=12 * _GIB), required_ram=_COMBINED_RAM_ESTIMATE,
         revision="614241f622f53c4eeff9890bdc4f31cfecc418b3", license="mit",
         asset_sha256="caf5a76888fae44aeec58b2ab28c943d6bc6e511c93e3be8b01a0c81e840a510",
         tokenizer_sha256="9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee",
+        prompt_sha256="5dcb07a11eb86e5f1cfe23ca091ef3957cbd0057b507b6ae61cba9b4f8757318",
         weights_format="safetensors", tokenizer_bundled=True, dimensions=384,
         pooling="mean", l2_normalized=True, query_prefix="query: ", passage_prefix="passage: ",
         max_length=512, truncation=True, batch_size=16,
@@ -176,9 +184,8 @@ def _verify_qw2_model(spec: ProfileSpec, root: Path) -> dict[str, Path]:
         # The GGUF embeds its tokenizer. QW2's companion pin hashes the
         # singleton inventory, while a direct GGUF pin hashes its bytes.
         if (spec.asset_sha256 not in (inventory_digest, records[0]["sha256"])
-                or spec.tokenizer_sha256 != spec.asset_sha256
-                or spec.prompt_sha256 != sha256(_EXTRACTION_PROMPT).hexdigest()):
-            raise ValueError("GGUF or extraction prompt digest mismatch")
+                or spec.tokenizer_sha256 != spec.asset_sha256):
+            raise ValueError("GGUF digest mismatch")
         return {"weights": paths[0]}
 
     tokenizer = [record for record in records if record["path"] in _QW2_TOKENIZER_FILES]
@@ -202,7 +209,7 @@ def _verified_paths(spec: ProfileSpec, asset_root: Path) -> dict[str, Path]:
     if len(pins) != len(spec.assets) or "weights" not in pins:
         raise ValueError("Missing or duplicate asset role")
     if spec.profile_id == "llm-extract":
-        required = {"prompt": spec.prompt_sha256, "runtime": spec.runtime_sha256, "cuda_dll": spec.cuda_dll_sha256}
+        required = {"prompt": spec.prompt_sha256}
     else:
         required = {"tokenizer": spec.tokenizer_sha256}
     if any(digest is None or pins.get(role) != digest for role, digest in required.items()):
@@ -211,9 +218,31 @@ def _verified_paths(spec: ProfileSpec, asset_root: Path) -> dict[str, Path]:
     return {asset.role: _verify_asset(root, asset) for asset in spec.assets}
 
 
+def _verify_profile_pins(spec: ProfileSpec, runtime_root: Path | None) -> None:
+    if spec.profile_id == "e5-small":
+        prefixes = {"query": spec.query_prefix, "passage": spec.passage_prefix}
+        if spec.prompt_sha256 != canonical_digest(prefixes):
+            raise ValueError("Embedding prefix digest mismatch")
+    elif spec.profile_id == "llm-extract":
+        if spec.prompt_sha256 != sha256(_EXTRACTION_PROMPT).hexdigest():
+            raise ValueError("Extraction prompt digest mismatch")
+        if runtime_root is None or spec.runtime_variant != "cuda13":
+            raise ValueError("Missing CUDA runtime configuration")
+        bundle = read_bundles().get("cuda13")
+        if (bundle is None or bundle.dll_asset is None
+                or spec.runtime != f"llama.cpp/{bundle.release.tag}"
+                or spec.runtime_sha256 != bundle.release.sha256
+                or spec.cuda_dll_sha256 != bundle.dll_sha256):
+            raise ValueError("Runtime manifest pin mismatch")
+        _require_local_directory(runtime_root)
+        if bundle.installed(runtime_root) is None:
+            raise ValueError("Pinned runtime is not installed")
+
+
 @dataclass(frozen=True)
 class ProfileRegistry:
     profiles: tuple[ProfileSpec, ...] = tuple(DEFAULT_PROFILES.values())
+    approved: Mapping[str, ProfileSpec] = field(default_factory=lambda: DEFAULT_PROFILES)
 
     def verify_and_load(
         self,
@@ -224,20 +253,21 @@ class ProfileRegistry:
         host: HostCapabilities,
         loader: Callable[[ProfileSpec, Mapping[str, Path]], _LoadResult],
         network_policy: str = "offline",
+        runtime_root: Path | None = None,
     ) -> _LoadResult:
         """Verify local profile files, then pass their paths to the loader.
 
-        The caller keeps the registered asset root stable through loading.
-        QW2 roots contain model files. Runtime archive pins are part of the
-        approved specification and are used by the runtime installer.
+        The caller keeps the registered roots stable through loading.
+        For llm-extract, runtime_root is the registered data root passed to
+        the runtime installer. QW2 asset roots contain model files.
         """
-        approved = DEFAULT_PROFILES.get(profile_id)
+        approved = self.approved.get(profile_id)
         matching = tuple(spec for spec in self.profiles if spec.profile_id == profile_id)
         if approved is None or len(matching) != 1:
             raise _error("UNSUPPORTED", "Profile is not approved or registered uniquely.")
         if approved != matching[0]:
             raise _error("INTEGRITY_FAILED", "The registered profile differs from its approved specification.")
-        spec = approved
+        spec = matching[0]
         policy = spec.device_policy
         if device not in policy.allowlist:
             raise _error("UNSUPPORTED", "Device is not allowed for this profile.")
@@ -251,12 +281,12 @@ class ProfileRegistry:
             )
             if not has_cuda or not 0 < spec.required_vram <= policy.vram_cap:
                 raise _error("INSUFFICIENT_VRAM", "CUDA GPU 0 cannot meet the profile VRAM requirement.", retryable=True)
-        ram_cap = min(policy.ram_cap, host.ram_total_bytes)
-        if not 0 < spec.required_ram <= ram_cap:
+        if not 0 < spec.required_ram <= min(policy.ram_cap, host.ram_free_bytes):
             raise _error("INSUFFICIENT_MEMORY", "Host cannot meet the profile RAM requirement.", retryable=True)
 
         try:
+            _verify_profile_pins(spec, runtime_root)
             verified_paths = _verified_paths(spec, asset_root)
-        except (OSError, ValueError):
+        except (KeyError, OSError, TypeError, ValueError):
             raise _error("INTEGRITY_FAILED", "A profile pin or local asset failed verification.") from None
         return loader(spec, verified_paths)

@@ -1,5 +1,7 @@
+import ast
 from dataclasses import replace
 from hashlib import sha256
+import json
 from pathlib import Path
 import socket
 import stat
@@ -9,16 +11,15 @@ from urllib import request
 
 import pytest
 
+from cognia.application.qw2_compare import EXTRACTION_TEMPLATE
 from cognia.contracts.lab import GpuInfo, HostCapabilities, LabError, SamplingParams, canonical_digest
+from cognia.lab.engines.runtime_bundle import read_bundles
 import cognia.runtime.profiles as profiles
 
 
 GIB = 1024**3
 SHIPPED_PROFILES = profiles.DEFAULT_PROFILES
-QW2_PROMPT = (
-    b"/no_think\nExtract one named entity or identifier from the passage. "
-    b"Reply with its text only.\n{source_text}"
-)
+QW2_PROMPT = EXTRACTION_TEMPLATE.encode("utf-8")
 
 
 def _digest(payload):
@@ -36,14 +37,30 @@ def host():
     )
 
 
+def _write_runtime_receipts(root):
+    bundle = read_bundles()["cuda13"]
+    release = bundle.release
+    destination = root / "runtimes" / "llama.cpp" / f"{release.tag}-{release.variant}"
+    destination.mkdir(parents=True)
+    (destination / "llama-server.exe").write_bytes(b"synthetic executable")
+    (destination / "cudart.dll").write_bytes(b"synthetic DLL")
+    (destination / ".cognia-runtime.json").write_text(json.dumps({
+        "asset": release.asset, "size": release.size, "sha256": release.sha256,
+        "executable": "llama-server.exe",
+    }), encoding="utf-8")
+    (destination / ".cognia-cuda.json").write_text(json.dumps({
+        "sha256": bundle.dll_sha256, "files": ["cudart.dll"],
+    }), encoding="utf-8")
+    return destination
+
+
 @pytest.fixture
-def specs(tmp_path, monkeypatch):
+def specs(tmp_path):
+    _write_runtime_receipts(tmp_path / "runtime-data")
     payloads = {
         "llm-extract": {
             "weights": ("Qwen3-1.7B-Q4_K_M.gguf", b"synthetic GGUF"),
-            "prompt": ("extract.txt", b"/no_think\n{source_text}"),
-            "runtime": ("llama-b13171-bin-win-cuda-13.5-x64.zip", b"synthetic runtime"),
-            "cuda_dll": ("cudart-llama-bin-win-cuda-13.5-x64.zip", b"synthetic CUDA DLLs"),
+            "prompt": ("extract.txt", QW2_PROMPT),
         },
         "e5-small": {
             "weights": ("model.safetensors", b"synthetic safetensors"),
@@ -63,12 +80,10 @@ def specs(tmp_path, monkeypatch):
         digests = {asset.role: asset.sha256 for asset in assets}
         result[profile_id] = replace(
             profiles.DEFAULT_PROFILES[profile_id], revision="1" * 40, assets=tuple(assets), asset_sha256=None,
-            tokenizer_sha256=digests.get("tokenizer"), prompt_sha256=digests.get("prompt"),
-            runtime_sha256=digests.get("runtime"), cuda_dll_sha256=digests.get("cuda_dll"),
+            tokenizer_sha256=digests.get("tokenizer"),
             required_vram=6 * GIB if profile_id == "llm-extract" else 0,
             required_ram=9 * GIB if profile_id == "llm-extract" else 2 * GIB,
         )
-    monkeypatch.setattr(profiles, "DEFAULT_PROFILES", result)
     return result
 
 
@@ -77,11 +92,11 @@ def loader():
     return Mock(return_value=sentinel.loaded)
 
 
-def _verify(profile_id, specs, tmp_path, device, host, loader, **options):
-    registry = profiles.ProfileRegistry(profiles=tuple(specs.values()))
+def _verify(profile_id, specs, tmp_path, device, host, loader, *, approved=None, **options):
+    registry = profiles.ProfileRegistry(profiles=tuple(specs.values()), approved=specs if approved is None else approved)
     return registry.verify_and_load(
         profile_id, asset_root=tmp_path / profile_id, device=device,
-        host=host, loader=loader, **options,
+        host=host, loader=loader, runtime_root=tmp_path / "runtime-data", **options,
     )
 
 
@@ -107,7 +122,44 @@ def _flip_byte(payload):
     return bytes([payload[0] ^ 1]) + payload[1:]
 
 
-def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader, monkeypatch):
+def test_mfx34_qw2_prompt_pin_is_a_literal():
+    tree = ast.parse(Path(profiles.__file__).read_text(encoding="utf-8"))
+    pins = [node.value for node in ast.walk(tree) if isinstance(node, ast.keyword) and node.arg == "prompt_sha256"]
+    assert any(isinstance(pin, ast.Constant) and pin.value == _digest(QW2_PROMPT) for pin in pins)
+
+
+@pytest.mark.parametrize("case", ["prompt", "prefix", "runtime", "cuda-dll", "not-installed", "receipt"])
+def test_mfx34_qw2_rejects_drift_before_load(case, tmp_path, host, loader, monkeypatch):
+    profile_id, device = ("e5-small", "cpu") if case == "prefix" else ("llm-extract", "cuda:0")
+    spec = SHIPPED_PROFILES[profile_id]
+    root = tmp_path / profile_id
+    root.mkdir()
+    name = spec.entry_file or "tokenizer.json"
+    payload = b"synthetic QW2 asset"
+    (root / name).write_bytes(payload)
+    digest = canonical_digest([{"path": name, "size": len(payload), "sha256": _digest(payload)}])
+    spec = replace(spec, asset_sha256=digest, tokenizer_sha256=digest)
+    runtime_root = tmp_path / "runtime-data"
+    if case == "not-installed":
+        runtime_root.mkdir()
+    elif device == "cuda:0":
+        destination = _write_runtime_receipts(runtime_root)
+        if case == "receipt":
+            (destination / ".cognia-cuda.json").write_text('{"sha256":"wrong","files":["cudart.dll"]}', encoding="utf-8")
+    if case == "prompt":
+        drifted = _flip_byte(QW2_PROMPT)
+        monkeypatch.setattr(profiles, "_EXTRACTION_PROMPT", drifted)
+    elif case == "prefix":
+        spec = replace(spec, query_prefix=_flip_byte(spec.query_prefix.encode()).decode())
+    elif case in ("runtime", "cuda-dll"):
+        field = "runtime_sha256" if case == "runtime" else "cuda_dll_sha256"
+        spec = replace(spec, **{field: _flip_byte(bytes.fromhex(getattr(spec, field))).hex()})
+    approved = {profile_id: spec}
+    _assert_blocked("INTEGRITY_FAILED", profile_id, approved, tmp_path, device, host, loader)
+
+
+def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
+    _write_runtime_receipts(tmp_path / "runtime-data")
     llm = profiles.DEFAULT_PROFILES["llm-extract"]
     assert llm.revision == "d7f544eead698dbd1f15126ef60b45a1e1933222"
     assert llm.asset_sha256 == llm.tokenizer_sha256 == (
@@ -117,7 +169,8 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader, monkeypatch):
         "unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf", "llama.cpp/b13171",
     )
     assert (llm.quantization, llm.license) == ("Q4_K_M", "apache-2.0")
-    assert (llm.required_vram, llm.required_ram) == (8 * GIB, 12 * GIB)
+    assert (1126 + 256 + llm.context_tokens) * 1024**2 == llm.required_vram
+    assert llm.required_vram < llm.required_ram < 12 * GIB
     assert (llm.device_policy.vram_cap, llm.device_policy.ram_cap) == (8 * GIB, 12 * GIB)
 
     embedding = profiles.DEFAULT_PROFILES["e5-small"]
@@ -128,8 +181,10 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader, monkeypatch):
     assert embedding.tokenizer_sha256 == "9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee"
     assert (embedding.pooling, embedding.l2_normalized, embedding.dimensions) == ("mean", True, 384)
     assert (embedding.query_prefix, embedding.passage_prefix) == ("query: ", "passage: ")
-    assert (embedding.required_ram, embedding.device_policy.ram_cap) == (12 * GIB, 12 * GIB)
+    assert embedding.prompt_sha256 == canonical_digest({"query": "query: ", "passage": "passage: "})
+    assert (embedding.required_ram, embedding.device_policy.ram_cap) == (llm.required_ram, 12 * GIB)
     assert (embedding.required_vram, embedding.device_policy.vram_cap) == (0, 0)
+    host = host.model_copy(update={"ram_free_bytes": llm.required_ram})
 
     # Exercise the materialized QW2 layout with synthetic file contents.
     for spec, device, payloads in (
@@ -151,22 +206,16 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader, monkeypatch):
         tokenizer_digest = canonical_digest([row for row in records if row["path"].startswith("tokenizer")])
         approved = replace(spec, asset_sha256=asset_digest,
                            tokenizer_sha256=asset_digest if spec.entry_file else tokenizer_digest)
-        monkeypatch.setattr(profiles, "DEFAULT_PROFILES", {spec.profile_id: approved})
-        registry = profiles.ProfileRegistry(profiles=(approved,))
-        assert registry.verify_and_load(
-            spec.profile_id, asset_root=root, device=device, host=host, loader=loader,
-        ) is sentinel.loaded
+        assert _verify(spec.profile_id, {spec.profile_id: approved}, tmp_path, device, host, loader) is sentinel.loaded
         loader.assert_called_once()
         assert set(loader.call_args.args[1].values()) == {root / name for name in payloads}
         loader.reset_mock()
         if spec.entry_file:
             raw_digest = _digest(payloads[spec.entry_file])
             direct = replace(approved, asset_sha256=raw_digest, tokenizer_sha256=raw_digest)
-            monkeypatch.setattr(profiles, "DEFAULT_PROFILES", {spec.profile_id: direct})
             assert _verify(spec.profile_id, {spec.profile_id: direct}, tmp_path, device, host, loader) is sentinel.loaded
             loader.assert_called_once()
             loader.reset_mock()
-        monkeypatch.setattr(profiles, "DEFAULT_PROFILES", {spec.profile_id: approved})
         drifted = root / (spec.entry_file or "tokenizer_config.json")
         drifted.write_bytes(_flip_byte(drifted.read_bytes()))
         _assert_blocked("INTEGRITY_FAILED", spec.profile_id, {spec.profile_id: approved}, tmp_path, device, host, loader)
@@ -174,7 +223,13 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader, monkeypatch):
 
 def test_at10_rejects_substituted_approved_profile(specs, tmp_path, host, loader):
     substituted = {**specs, "llm-extract": replace(specs["llm-extract"], revision="2" * 40)}
-    _assert_blocked("INTEGRITY_FAILED", "llm-extract", substituted, tmp_path, "cuda:0", host, loader)
+    _assert_blocked("INTEGRITY_FAILED", "llm-extract", substituted, tmp_path, "cuda:0", host, loader, approved=specs)
+
+
+def test_at10_loads_matched_registry_spec(specs, tmp_path, host, loader):
+    registered = replace(specs["e5-small"])
+    _verify("e5-small", {**specs, "e5-small": registered}, tmp_path, "cpu", host, loader, approved=specs)
+    assert loader.call_args.args[0] is registered
 
 
 def test_mfx34_profile_checks_reparse_points_from_asset_root(specs, tmp_path, host, loader, monkeypatch):
@@ -284,7 +339,7 @@ def test_at10_llm_rejects_insufficient_resources(case, specs, tmp_path, host, lo
     elif case == "vram-cap":
         specs[profile_id] = replace(spec, required_vram=8 * GIB + 1)
     elif case == "low-ram":
-        host = host.model_copy(update={"ram_total_bytes": spec.required_ram - 1, "ram_free_bytes": 0})
+        host = host.model_copy(update={"ram_free_bytes": spec.required_ram - 1})
     else:
         specs[profile_id] = replace(spec, required_ram=12 * GIB + 1)
 
@@ -310,7 +365,7 @@ def test_at10_embedding_rejects_cuda(specs, tmp_path, host, loader):
 
 def test_at10_embedding_rejects_insufficient_ram(specs, tmp_path, host, loader):
     ram = specs["e5-small"].required_ram - 1
-    host = host.model_copy(update={"ram_total_bytes": ram, "ram_free_bytes": 0})
+    host = host.model_copy(update={"ram_free_bytes": ram})
     _assert_blocked("INSUFFICIENT_MEMORY", "e5-small", specs, tmp_path, "cpu", host, loader)
 
 
