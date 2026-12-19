@@ -42,6 +42,12 @@ def compare_local_candidate(
     The dense loader uses the registry's verified paths to load a handle for
     the supplied engine and device.
     """
+    for lookup_id, overlay_candidate in overlay_candidates.items():
+        if lookup_id != overlay_candidate["id"]:
+            raise ValueError(
+                f"Invalid overlay mapping: key {lookup_id!r} does not match candidate id {overlay_candidate['id']!r}."
+            )
+
     retrieved: list[str] = []
     seen: set[str] = set()
 

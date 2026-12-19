@@ -233,3 +233,39 @@ def test_local_candidates_empty_dense_batches_skip_loading(e5_ports, batches) ->
     engine.embed.assert_not_called()
     assert result.retrieved_candidate_ids == ("B",)
     assert result.embedding_profile_id is None
+
+
+def test_overlay_rejects_mismatched_candidate_id(e5_ports) -> None:
+    candidate = _candidate("A", "approval required")
+    mismatched = _candidate("outside", "approval required")
+    ports, _, _, _ = e5_ports
+    lexical_search = Mock(return_value=["authorized"])
+
+    with pytest.raises(ValueError, match="overlay.*(key|mapping|candidate)"):
+        _compare(
+            candidate, query_text="approval",
+            overlay_candidates={"authorized": mismatched},
+            authorized_ids={"A", "authorized"}, entity_ids_by_label={},
+            lexical_search=lexical_search,
+            dense_batches=({"authorized": _vector(1.0, 0.0)},), **ports,
+        )
+
+    lexical_search.assert_not_called()
+    ports["embed_loader"].assert_not_called()
+
+
+def test_overlay_accepts_matching_candidate_id() -> None:
+    candidate = _candidate("A", "approval required")
+    rival = _candidate("B", "approval required")
+    lexical_search = Mock(return_value=["B"])
+
+    result = _compare(
+        candidate, query_text="approval", overlay_candidates={"B": rival},
+        authorized_ids={"A", "B"}, entity_ids_by_label={}, lexical_search=lexical_search,
+    )
+
+    lexical_search.assert_called_once_with("approval")
+    assert result.retrieved_candidate_ids == ("B",)
+    assert result.comparison.relations == {
+        ("A", "B"): "equivalent", ("B", "A"): "equivalent",
+    }
