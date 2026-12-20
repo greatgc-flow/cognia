@@ -136,7 +136,7 @@ def check_startup_admission(
             checks["lock"] = {"available": available, "reason": reason}
         else:
             available = not (report.missing or report.no_wheel)
-            reason = None if available else "Offline lock has missing packages or compatible wheels."
+            reason = None if available else "Offline lock is missing required packages or compatible wheels."
             checks["lock"] = {
                 "available": available,
                 "missing": report.missing,
