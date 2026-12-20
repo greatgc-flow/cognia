@@ -1,4 +1,4 @@
-"""Plan taxonomy membership against an existing scope catalog."""
+"""Plan taxonomy membership and maintenance against an existing scope catalog."""
 
 from collections.abc import Mapping, Set
 from dataclasses import dataclass
@@ -12,6 +12,21 @@ class Placement:
     item_id: str
     kind: Literal["primary", "secondary", "pending"]
     node_id: str | None
+
+
+@dataclass(frozen=True)
+class MaintenanceProposal:
+    kind: Literal["split", "merge"]
+    node_id: str
+    requires_review: Literal[True] = True
+
+
+@dataclass(frozen=True)
+class MaintenancePlan:
+    touched_nodes: tuple[str, ...]
+    deferred_nodes: tuple[str, ...]
+    proposals: tuple[MaintenanceProposal, ...]
+    applied_moves: tuple[()] = ()
 
 
 def _catalog_depths(parents: Mapping[str, str | None]) -> dict[str, int]:
@@ -65,3 +80,35 @@ def plan_membership(
         if node != owner
     )
     return (home, *links)
+
+
+def plan_maintenance(
+    parents: Mapping[str, str | None],
+    token_counts: Mapping[str, int],
+    *,
+    cooldown_active: Set[str],
+    max_nodes: int = 64,
+    split_threshold: int = 3000,
+    merge_threshold: int = 1250,
+) -> MaintenancePlan:
+    """Validate the catalog, then propose reviewed changes for a bounded batch."""
+    _catalog_depths(parents)
+    ordered_nodes = tuple(sorted(parents))
+    budget = max(0, max_nodes)
+    touched_nodes = ordered_nodes[:budget]
+    deferred_nodes = ordered_nodes[budget:]
+    proposals: list[MaintenanceProposal] = []
+    for node in touched_nodes:
+        tokens = token_counts.get(node)
+        if tokens is None:
+            continue
+        if tokens > split_threshold:
+            proposals.append(MaintenanceProposal("split", node))
+        elif (
+            tokens < merge_threshold
+            and parents[node] is not None
+            and node not in cooldown_active
+        ):
+            proposals.append(MaintenanceProposal("merge", node))
+
+    return MaintenancePlan(touched_nodes, deferred_nodes, tuple(proposals))
