@@ -343,3 +343,39 @@ def test_g4_startup_admission_without_lock(tmp_path) -> None:
     assert result.admitted is True
     assert len(result.checks) == 4
     assert "lock" not in result.checks
+
+
+def test_g4_profile_admits_verified_profile(tmp_path) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    result = _admit(
+        root, db_path, ctx,
+        qualifier=lambda *_args: (root, None),
+        profile_check=lambda: {"available": True, "profile_id": "llm-compile"},
+    )
+    assert result.admitted is True
+    assert result.checks["profile"]["available"] is True
+    assert result.checks["profile"]["profile_id"] == "llm-compile"
+    assert result.reasons == ()
+
+
+@pytest.mark.parametrize(
+    "profile_check",
+    [
+        pytest.param(lambda: False, id="false"),
+        pytest.param(lambda: {"available": False, "reason": "drift"}, id="unavailable"),
+        pytest.param(lambda: (_ for _ in ()).throw(ValueError("secret-token /private/path")), id="raises"),
+    ],
+)
+def test_g4_profile_blocks_unverified_or_raising_profile(tmp_path, profile_check) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    result = _admit(
+        root, db_path, ctx,
+        qualifier=lambda *_args: (root, None),
+        profile_check=profile_check,
+    )
+    assert result.admitted is False
+    assert result.checks["profile"]["available"] is False
+    assert "profile unavailable" in result.reasons
+    reported = str(result.checks["profile"].get("reason", "")) + str(result.reasons)
+    assert reported.count("secret-token") == 0
+    assert reported.count("/private/path") == 0
