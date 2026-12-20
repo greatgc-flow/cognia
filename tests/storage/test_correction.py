@@ -97,6 +97,53 @@ def test_mfx24_history(store: BitemporalStore) -> None:
         assert store.query(NAMESPACE, valid_at=valid_at, known_at=known_at) == ()
 
 
+def test_mfx24_history_suppresses_revoked_by_default(store: BitemporalStore) -> None:
+    _apply_april_correction(store)
+    store.revoke(NAMESPACE, SOURCE_REF)
+
+    assert store.history(NAMESPACE, ENTRY_ID) == ()
+    assert len(store.history(NAMESPACE, ENTRY_ID, include_revoked=True)) == 2
+
+
+def test_mfx27_valid_before_start(store: BitemporalStore) -> None:
+    assert store.query(
+        NAMESPACE,
+        valid_at="2025-12-15T00:00:00Z",
+        known_at="2026-03-15T00:00:00Z",
+    ) == ()
+
+
+def test_mfx24_distinct_source_revocation() -> None:
+    distinct_store = BitemporalStore()
+    distinct_store.record_version(
+        NAMESPACE,
+        ENTRY_ID,
+        content=ORIGINAL_CONTENT,
+        valid_from=JAN_START,
+        known_from=MAR_START,
+        source_refs=("source-a",),
+    )
+    distinct_store.apply_correction(
+        NAMESPACE,
+        ENTRY_ID,
+        base_rev=1,
+        content=CORRECTED_CONTENT,
+        valid_from=JAN_START,
+        known_from=APR_START,
+        source_refs=("source-b",),
+    )
+    distinct_store.revoke(NAMESPACE, "source-a")
+
+    assert distinct_store.query(
+        NAMESPACE, valid_at=JAN_VALID_AT, known_at=MAR_SNAPSHOT
+    ) == ()
+    assert distinct_store.query(
+        NAMESPACE, valid_at=JAN_VALID_AT, known_at=APR_SNAPSHOT
+    ) == ()
+    assert distinct_store.history(NAMESPACE, ENTRY_ID) == ()
+    assert len(distinct_store.history(NAMESPACE, ENTRY_ID, include_revoked=True)) == 2
+
+
 def test_mfx12_correct(store: BitemporalStore) -> None:
     head = _apply_april_correction(store)
     history = store.history(NAMESPACE, ENTRY_ID)
