@@ -168,6 +168,34 @@ def test_at24_subtree() -> None:
     assert parents == original_parents
 
 
+def test_at24_resumable_cursor() -> None:
+    node_ids = [f"node-{index:02}" for index in range(65)]
+    root = node_ids[0]
+    parents = {node_id: None if node_id == root else root for node_id in reversed(node_ids)}
+    token_counts = dict.fromkeys(node_ids, 2000)
+    token_counts["node-64"] = 3010
+
+    plan1 = plan_maintenance(parents, token_counts, cooldown_active=set())
+
+    assert len(plan1.touched_nodes) == 64
+    assert plan1.deferred_nodes == ("node-64",)
+    assert plan1.next_cursor == "node-63"
+    assert plan1.proposals == ()
+
+    plan2 = plan_maintenance(
+        parents, token_counts, cooldown_active=set(), start_after=plan1.next_cursor,
+    )
+
+    assert plan2.touched_nodes == ("node-64",)
+    assert plan2.deferred_nodes == ()
+    assert plan2.next_cursor is None
+    assert [(proposal.kind, proposal.node_id) for proposal in plan2.proposals] == [
+        ("split", "node-64"),
+    ]
+    assert plan2.proposals[0].requires_review is True
+    assert plan2.applied_moves == ()
+
+
 def test_at24_approval() -> None:
     parents = {"split-root": None, "merge-leaf": "split-root", "small-root": None}
     token_counts = {"split-root": 3001, "merge-leaf": 1249, "small-root": 1000}
@@ -218,5 +246,16 @@ def test_nk1_taxonomy_negative_coverage(opc_atom: Atom) -> None:
         primary_matches=set(), secondary_facets={"facet"},
     )
     assert [(p.item_id, p.kind, p.node_id) for p in pending] == [
+        (ITEM_ID, "pending", None),
+    ]
+
+
+def test_nk1_unknown_primary_id_with_eligible_facet(opc_atom: Atom) -> None:
+    placements = plan_membership(
+        ITEM_ID, opc_atom, {"facet": None},
+        primary_matches={"unknown-scope"}, secondary_facets={"facet"},
+    )
+
+    assert [(p.item_id, p.kind, p.node_id) for p in placements] == [
         (ITEM_ID, "pending", None),
     ]

@@ -1,5 +1,6 @@
 """Plan taxonomy membership and maintenance against an existing scope catalog."""
 
+from bisect import bisect_right
 from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from typing import Literal
@@ -27,6 +28,7 @@ class MaintenancePlan:
     deferred_nodes: tuple[str, ...]
     proposals: tuple[MaintenanceProposal, ...]
     applied_moves: tuple[()] = ()
+    next_cursor: str | None = None
 
 
 def _catalog_depths(parents: Mapping[str, str | None]) -> dict[str, int]:
@@ -90,13 +92,18 @@ def plan_maintenance(
     max_nodes: int = 64,
     split_threshold: int = 3000,
     merge_threshold: int = 1250,
+    start_after: str | None = None,
 ) -> MaintenancePlan:
-    """Validate the catalog, then propose reviewed changes for a bounded batch."""
+    """Plan a bounded batch in node ID order, exclusive of start_after.
+
+    Return the last touched ID as the cursor only when more nodes remain.
+    """
     _catalog_depths(parents)
     ordered_nodes = tuple(sorted(parents))
-    budget = max(0, max_nodes)
-    touched_nodes = ordered_nodes[:budget]
-    deferred_nodes = ordered_nodes[budget:]
+    start = 0 if start_after is None else bisect_right(ordered_nodes, start_after)
+    end = start + max(0, max_nodes)
+    touched_nodes = ordered_nodes[start:end]
+    deferred_nodes = ordered_nodes[end:]
     proposals: list[MaintenanceProposal] = []
     for node in touched_nodes:
         tokens = token_counts.get(node)
@@ -111,4 +118,7 @@ def plan_maintenance(
         ):
             proposals.append(MaintenanceProposal("merge", node))
 
-    return MaintenancePlan(touched_nodes, deferred_nodes, tuple(proposals))
+    next_cursor = touched_nodes[-1] if touched_nodes and deferred_nodes else None
+    return MaintenancePlan(
+        touched_nodes, deferred_nodes, tuple(proposals), next_cursor=next_cursor,
+    )
