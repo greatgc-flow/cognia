@@ -262,9 +262,69 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
         "unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf", "llama.cpp/b13171",
     )
     assert (llm.quantization, llm.license) == ("Q4_K_M", "apache-2.0")
-    assert (1126 + 256 + llm.context_tokens) * 1024**2 == llm.required_vram
+    assert (1126 + 256 + 461) * 1024**2 == llm.required_vram
     assert llm.required_vram < llm.required_ram < 12 * GIB
     assert (llm.device_policy.vram_cap, llm.device_policy.ram_cap) == (8 * GIB, 12 * GIB)
+
+
+def test_at10_llm_kv_estimate_calibrated():
+    for profile_id in ("llm-extract", "llm-compile"):
+        spec = profiles.DEFAULT_PROFILES[profile_id]
+        assert spec.required_vram == 1843 * 1024**2
+        assert spec.required_ram == (1843 + 1024) * 1024**2
+        assert spec.required_vram < 8 * GIB
+        assert spec.required_ram < 12 * GIB
+
+
+def test_mfx34_vram_free_gate_rejects_low_free_vram(specs, tmp_path, host, loader):
+    spec = specs["llm-extract"]
+    gpu, = host.gpus
+    low_free_host = host.model_copy(update={
+        "gpus": (gpu.model_copy(update={"vram_total_bytes": 12 * GIB, "vram_free_bytes": GIB}),),
+    })
+    with pytest.raises(LabError) as error:
+        _verify("llm-extract", specs, tmp_path, "cuda:0", low_free_host, loader)
+    assert error.value.info.code == "INSUFFICIENT_VRAM"
+    assert error.value.info.retryable is True
+    loader.assert_not_called()
+
+    for free_bytes in (spec.required_vram, None):
+        loader.reset_mock()
+        enough_host = host.model_copy(update={
+            "gpus": (gpu.model_copy(update={
+                "vram_total_bytes": 12 * GIB, "vram_free_bytes": free_bytes,
+            }),),
+        })
+        _verify("llm-extract", specs, tmp_path, "cuda:0", enough_host, loader)
+        loader.assert_called_once()
+
+
+def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
+    _write_runtime_receipts(tmp_path / "runtime-data")
+    llm = profiles.DEFAULT_PROFILES["llm-extract"]
+    assert llm.revision == "d7f544eead698dbd1f15126ef60b45a1e1933222"
+    assert llm.asset_sha256 == llm.tokenizer_sha256 == (
+        "e89c47d190d480623dbc4b74d191051fc50026ecba57e5b67752e9946455fc2f"
+    )
+    assert (llm.repo_id, llm.entry_file, llm.runtime) == (
+        "unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf", "llama.cpp/b13171",
+    )
+    assert (llm.quantization, llm.license) == ("Q4_K_M", "apache-2.0")
+    assert (1126 + 256 + 461) * 1024**2 == llm.required_vram
+    assert llm.required_vram < llm.required_ram < 12 * GIB
+    assert (llm.device_policy.vram_cap, llm.device_policy.ram_cap) == (8 * GIB, 12 * GIB)
+
+    embedding = profiles.DEFAULT_PROFILES["e5-small"]
+    assert (embedding.repo_id, embedding.revision, embedding.license) == (
+        "intfloat/multilingual-e5-small", "614241f622f53c4eeff9890bdc4f31cfecc418b3", "mit",
+    )
+    assert embedding.asset_sha256 == "caf5a76888fae44aeec58b2ab28c943d6bc6e511c93e3be8b01a0c81e840a510"
+    assert embedding.tokenizer_sha256 == "9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee"
+    assert (embedding.pooling, embedding.l2_normalized, embedding.dimensions) == ("mean", True, 384)
+    assert (embedding.query_prefix, embedding.passage_prefix) == ("query: ", "passage: ")
+    assert embedding.prompt_sha256 == canonical_digest({"query": "query: ", "passage": "passage: "})
+    assert (embedding.required_ram, embedding.device_policy.ram_cap) == (llm.required_ram, 12 * GIB)
+    assert (embedding.required_vram, embedding.device_policy.vram_cap) == (0, 0)
 
     embedding = profiles.DEFAULT_PROFILES["e5-small"]
     assert (embedding.repo_id, embedding.revision, embedding.license) == (

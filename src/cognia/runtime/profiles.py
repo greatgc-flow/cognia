@@ -17,8 +17,9 @@ from cognia.lab.engines.runtime_bundle import read_bundles
 _MIB = 1024**2
 _GIB = 1024 * _MIB
 _EXTRACTION_CONTEXT_TOKENS = 4096
+_KV_CACHE_ESTIMATE_MIB = 461
 # Packet estimates: about 1.1 GiB of GGUF weights, plus workspace and KV cache.
-_LLM_ESTIMATE = (1126 + 256 + _EXTRACTION_CONTEXT_TOKENS) * _MIB
+_LLM_ESTIMATE = (1126 + 256 + _KV_CACHE_ESTIMATE_MIB) * _MIB
 # Reserve 1 GiB for the CPU embedder, including weights and inference workspace.
 _COMBINED_RAM_ESTIMATE = _LLM_ESTIMATE + _GIB
 _REVISION = re.compile(r"[0-9a-f]{40}")
@@ -340,7 +341,9 @@ class ProfileRegistry:
 
         if device == "cuda:0":
             has_cuda = any(
-                gpu.index == 0 and gpu.backend == "cuda" and gpu.vram_total_bytes >= spec.required_vram
+                gpu.index == 0 and gpu.backend == "cuda"
+                and (gpu.vram_free_bytes if gpu.vram_free_bytes is not None else gpu.vram_total_bytes)
+                >= spec.required_vram
                 for gpu in host.gpus
             )
             if not has_cuda or not 0 < spec.required_vram <= policy.vram_cap:
