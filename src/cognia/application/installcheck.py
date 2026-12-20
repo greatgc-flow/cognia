@@ -8,6 +8,7 @@ from typing import Protocol
 import sqlite3
 
 from cognia.application import ingest
+from cognia.application.install_lock import check_offline_lock
 from cognia.contracts import cks
 from cognia.contracts.ports import CaptureContext, NotFound
 from cognia.storage import migrations
@@ -57,8 +58,9 @@ def check_startup_admission(
     contracts_factory: Callable[[], object] = cks.Contracts,
     allow_pending: bool = True,
     migration_connection: Callable[[Path], sqlite3.Connection] | None = None,
+    lock_path: Path | None = None,
 ) -> StartupAdmission:
-    """Run four offline, read-only checks before admitting application startup."""
+    """Run read-only startup checks, including closure for an optional trusted lock path."""
     checks: dict[str, dict[str, object]] = {}
     reasons: list[str] = []
 
@@ -125,6 +127,26 @@ def check_startup_admission(
         reasons.append("contract schemas unavailable")
 
     admitted = all(bool(checks[name]["available"]) for name in ("fts5", "root", "migrations", "schemas"))
+    if lock_path is not None:
+        try:
+            report = check_offline_lock(lock_path)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            available = False
+            reason = "Offline lock could not be read or is invalid."
+            checks["lock"] = {"available": available, "reason": reason}
+        else:
+            available = not (report.missing or report.no_wheel)
+            reason = None if available else "Offline lock has missing packages or compatible wheels."
+            checks["lock"] = {
+                "available": available,
+                "missing": report.missing,
+                "no_wheel": report.no_wheel,
+                "reason": reason,
+            }
+        if reason is not None:
+            reasons.append(reason)
+        admitted = admitted and available
+
     return StartupAdmission(admitted, checks, tuple(reasons))
 
 
