@@ -2,10 +2,11 @@
 
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set as AbstractSet
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 from cognia.compiler.compare import Candidate, Comparator, ComparisonResult, Overlay
-from cognia.contracts.lab import Engine, HostCapabilities, LoadedModel
+from cognia.contracts.lab import Engine, ErrorInfo, HostCapabilities, LabError, LoadedModel
 from cognia.retrieval.exact_dense import scan_exact_dense
 from cognia.runtime.profiles import ProfileRegistry, ProfileSpec
 
@@ -64,14 +65,18 @@ def compare_local_candidate(
     for candidate_id in lexical_search(query_text):
         add(candidate_id)
 
-    batches = tuple(batch for batch in dense_batches if batch)
+    batch_iterator = (batch for batch in dense_batches if batch)
+    first_batch = next(batch_iterator, None)
     embedding_profile_id: str | None = None
-    if batches:
+    if first_batch is not None:
         if (
             registry is None or embed_engine is None or embed_loader is None
             or host is None or asset_root is None
         ):
-            raise ValueError("Dense retrieval requires a profile registry, engine, loader, host, and asset root.")
+            raise LabError(ErrorInfo(
+                code="INVALID_ARGUMENT", stage="retrieve", retryable=False,
+                message="Dense retrieval requires a profile registry, engine, loader, host, and asset root.",
+            ))
 
         loaded = registry.verify_and_load(
             embed_profile_id, asset_root=asset_root, device=embed_device, host=host,
@@ -87,7 +92,9 @@ def compare_local_candidate(
             scores = scan_exact_dense(
                 query_vectors[0], profile_id=spec.profile_id, dimension=spec.dimensions or 0,
                 authorized_ids=authorized_ids,
-                read_batches=lambda _authorized, _profile, _dimension, _budget: batches,
+                read_batches=lambda _authorized, _profile, _dimension, _budget: chain(
+                    (first_batch,), batch_iterator,
+                ),
                 limit=dense_top_k, max_batch_bytes=max_batch_bytes,
             )
             for candidate_id, _score in scores:
