@@ -131,7 +131,7 @@ def _validate_dissent(
     verify: Callable[[str, bytes, bytes], bool],
 ) -> str | None:
     decision = vote.get("decision")
-    if type(decision) is not str or not decision:
+    if type(decision) is not str or decision != "REJECT":
         return None
 
     def canonicalize_vote(payload: object) -> bytes:

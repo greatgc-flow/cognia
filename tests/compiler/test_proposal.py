@@ -217,7 +217,11 @@ def test_mfx10_edit(review_proposal):
             )
 
 
-@pytest.mark.parametrize("rejection", ["stale", "malformed", "bad-signature", "valid"])
+@pytest.mark.parametrize(
+    "rejection",
+    ["stale", "malformed", "bad-signature", "valid", "reject", "  "],
+    ids=["stale", "malformed", "bad-signature", "valid", "lowercase", "whitespace"],
+)
 def test_at12_dissent(review_proposal, rejection):
     (rule,) = review_proposal.atoms
     packet = review.audit_proposal(review_proposal, compare_with_rival(rule, rule))
@@ -232,6 +236,8 @@ def test_at12_dissent(review_proposal, rejection):
         del dissent["signature"]
     elif rejection == "bad-signature":
         dissent["signature"] = b"forged"
+    elif rejection in {"reject", "  "}:
+        dissent = signed_vote(changeset, "reviewer-four", rejection)
     votes = (*approvals, dissent)
 
     verifier = Mock(side_effect=verify_vote)
