@@ -42,6 +42,17 @@ def compare_local_candidate(
     The dense loader uses the registry's verified paths to load a handle for
     the supplied engine and device.
     """
+    authorized_overlay: dict[str, Candidate] = {}
+    for lookup_id in overlay_candidates:
+        if lookup_id not in authorized_ids:
+            continue
+        overlay_candidate = overlay_candidates[lookup_id]
+        if lookup_id != overlay_candidate["id"]:
+            raise ValueError(
+                f"Invalid overlay mapping: key {lookup_id!r} does not match candidate id {overlay_candidate['id']!r}."
+            )
+        authorized_overlay[lookup_id] = overlay_candidate
+
     retrieved: list[str] = []
     seen: set[str] = set()
 
@@ -85,15 +96,14 @@ def compare_local_candidate(
             embed_engine.unload(loaded)
 
     selected = [
-        overlay_candidates[candidate_id]
+        authorized_overlay[candidate_id]
         for candidate_id in retrieved
-        if candidate_id in overlay_candidates
+        if candidate_id in authorized_overlay
     ]
     selected_ids = {item["id"] for item in selected}
-    for rival in overlay_candidates.values():
-        if rival["mandatory"] and rival["id"] not in selected_ids and rival["id"] in authorized_ids:
+    for lookup_id, rival in authorized_overlay.items():
+        if rival["mandatory"] and lookup_id not in selected_ids:
             selected.append(rival)
-            selected_ids.add(rival["id"])
 
     overlay: Overlay = {
         "candidates": tuple(selected),

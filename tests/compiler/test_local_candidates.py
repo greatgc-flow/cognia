@@ -233,3 +233,80 @@ def test_local_candidates_empty_dense_batches_skip_loading(e5_ports, batches) ->
     engine.embed.assert_not_called()
     assert result.retrieved_candidate_ids == ("B",)
     assert result.embedding_profile_id is None
+
+
+def test_overlay_rejects_mismatched_candidate_id(e5_ports, monkeypatch) -> None:
+    from cognia.compiler.local_candidates import Comparator
+
+    candidate = _candidate("A", "approval required")
+    mismatched = _candidate("outside", "approval required")
+    ports, _, _, _ = e5_ports
+    lexical_search = Mock(return_value=["authorized"])
+    compare_overlay = Mock()
+    monkeypatch.setattr(Comparator, "compare_overlay", compare_overlay)
+
+    with pytest.raises(ValueError, match="overlay.*(key|mapping|candidate)"):
+        _compare(
+            candidate, query_text="approval",
+            overlay_candidates={"authorized": mismatched},
+            authorized_ids={"A", "authorized"}, entity_ids_by_label={},
+            lexical_search=lexical_search,
+            dense_batches=({"authorized": _vector(1.0, 0.0)},), **ports,
+        )
+
+    lexical_search.assert_not_called()
+    ports["embed_loader"].assert_not_called()
+    compare_overlay.assert_not_called()
+
+
+def test_overlay_accepts_matching_candidate_id(e5_ports) -> None:
+    candidate = _candidate("A", "approval required")
+    rival = _candidate("B", "approval required")
+    ports, _, _, _ = e5_ports
+    lexical_search = Mock(return_value=["B"])
+
+    result = _compare(
+        candidate, query_text="approval", overlay_candidates={"B": rival},
+        authorized_ids={"A", "B"}, entity_ids_by_label={}, lexical_search=lexical_search, **ports,
+    )
+
+    lexical_search.assert_called_once_with("approval")
+    ports["embed_loader"].assert_not_called()
+    assert result.retrieved_candidate_ids == ("B",)
+    assert result.comparison.relations == {
+        ("A", "B"): "equivalent", ("B", "A"): "equivalent",
+    }
+
+
+def test_overlay_ignores_unauthorized_mismatched_candidate_id() -> None:
+    candidate = _candidate("A", "approval required")
+    rival = _candidate("B", "approval required")
+    mismatched = _candidate("outside", "approval required", mandatory=True)
+    result = _compare(
+        candidate, query_text="approval", overlay_candidates={"B": rival, "unrelated": mismatched},
+        authorized_ids={"A", "B"}, entity_ids_by_label={}, lexical_search=lambda _: ["B"],
+    )
+
+    assert result.retrieved_candidate_ids == ("B",)
+    assert result.comparison.relations == {
+        ("A", "B"): "equivalent", ("B", "A"): "equivalent",
+    }
+
+
+def test_overlay_accepts_matching_candidate_id_from_dense_retrieval(e5_ports) -> None:
+    candidate = _candidate("A", "approval required")
+    rival = _candidate("B", "approval required")
+    ports, spec, paths, loaded = e5_ports
+    result = _compare(
+        candidate, query_text="approval", overlay_candidates={"B": rival},
+        authorized_ids={"A", "B"}, entity_ids_by_label={}, lexical_search=lambda _: [],
+        dense_batches=({"B": _vector(1.0, 0.0)},), **ports,
+    )
+
+    ports["embed_loader"].assert_called_once_with(spec, paths)
+    ports["embed_engine"].embed.assert_called_once_with(loaded, ["query: approval"])
+    ports["embed_engine"].unload.assert_called_once_with(loaded)
+    assert result.retrieved_candidate_ids == ("B",)
+    assert result.comparison.relations == {
+        ("A", "B"): "equivalent", ("B", "A"): "equivalent",
+    }
