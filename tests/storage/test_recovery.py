@@ -1,9 +1,11 @@
 import os
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from cognia.storage import recovery
 from cognia.storage.recovery import repair_missing_objects, scan_startup_consistency
 
 
@@ -68,6 +70,54 @@ def test_mfx26_loss(tmp_path: Path, corrupt: bool) -> None:
     assert report.serve_allowed is False
     assert tuple(report.missing_objects) == (() if corrupt else ("obj-b",))
     assert tuple(report.corrupt_objects) == (("obj-b",) if corrupt else ())
+
+
+def test_repair_rejects_casefold_collisions_before_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    object_dir = tmp_path / "objects"
+    backup_dir = tmp_path / "backup"
+    object_dir.mkdir()
+    backup_dir.mkdir()
+    (backup_dir / "obj-A").write_bytes(b"backup")
+    digest = sha256(b"backup").hexdigest()
+    open_temporary = Mock(wraps=recovery.NamedTemporaryFile)
+
+    monkeypatch.setattr(recovery, "NamedTemporaryFile", open_temporary)
+    with pytest.raises(ValueError, match="object ID must be a portable filename"):
+        repair_missing_objects(
+            object_dir, {"obj-A": digest, "obj-a": digest}, backup_dir=backup_dir
+        )
+
+    open_temporary.assert_not_called()
+    assert list(object_dir.iterdir()) == []
+
+
+def test_scan_reports_unreadable_object_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "obj-a").write_bytes(b"intact")
+    digest = sha256(b"intact").hexdigest()
+    file_digest = recovery.file_digest
+
+    def fail_first_read(source, algorithm):
+        if Path(source.name).name == "obj-a":
+            raise OSError("simulated inventory read failure")
+        return file_digest(source, algorithm)
+
+    monkeypatch.setattr(recovery, "file_digest", fail_first_read)
+    report = scan_startup_consistency(
+        tmp_path,
+        {"obj-a": digest, "obj-b": digest},
+        committed_receipts={},
+        pending_outbox=(),
+        active_generation="gen-1",
+        staged_generations={},
+    )
+
+    assert report.corrupt_objects == ("obj-a",)
+    assert report.missing_objects == ("obj-b",)
+    assert report.serve_allowed is False
 
 
 def test_recovery_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -30,15 +30,19 @@ class RepairResult:
 
 def _validated_object_ids(expected_inventory: Mapping[str, str]) -> list[str]:
     object_ids = sorted(expected_inventory)
+    seen: set[str] = set()
     for object_id in object_ids:
+        folded_id = object_id.casefold()
         if (
             not object_id
+            or folded_id in seen
             or object_id.endswith((".", " "))
             or any(char in object_id for char in '/\\:<>"|?*')
             or any(ord(char) < 32 for char in object_id)
             or PureWindowsPath(object_id).is_reserved()
         ):
             raise ValueError("object ID must be a portable filename")
+        seen.add(folded_id)
     return object_ids
 
 
@@ -72,7 +76,12 @@ def scan_startup_consistency(
     missing_objects: list[str] = []
     corrupt_objects: list[str] = []
     for object_id in object_ids:
-        digest = _object_digest(_object_path(root, object_id))
+        path = _object_path(root, object_id)
+        try:
+            digest = _object_digest(path)
+        except OSError:
+            corrupt_objects.append(object_id)
+            continue
         if digest is None:
             missing_objects.append(object_id)
         elif digest != expected_inventory[object_id].lower():
