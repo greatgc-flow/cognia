@@ -10,7 +10,7 @@ import pytest
 
 from cognia.compiler.atoms import Atom, Condition
 from cognia.compiler.compare import Candidate
-from cognia.contracts.lab import HostCapabilities, LabError, LoadedModel
+from cognia.contracts.lab import ErrorInfo, HostCapabilities, LabError, LoadedModel
 from cognia.domain.anchors import make_anchor
 from cognia.runtime.profiles import DEFAULT_PROFILES, PinnedAsset, ProfileRegistry
 
@@ -233,6 +233,78 @@ def test_local_candidates_empty_dense_batches_skip_loading(e5_ports, batches) ->
     engine.embed.assert_not_called()
     assert result.retrieved_candidate_ids == ("B",)
     assert result.embedding_profile_id is None
+
+
+def test_dense_batches_stream_lazily(e5_ports, monkeypatch) -> None:
+    from cognia.compiler import local_candidates
+
+    ports, _, _, loaded = e5_ports
+    yielded = 0
+
+    def batches():
+        nonlocal yielded
+        for index in range(3):
+            yielded += 1
+            yield {f"candidate-{index}": _vector(1.0, 0.0)}
+
+    scan_calls = []
+
+    def scan(_query, *, read_batches, **_kwargs):
+        assert yielded == 1
+        scanned = tuple(read_batches(None, None, None, None))
+        scan_calls.append(scanned)
+        return []
+
+    monkeypatch.setattr(local_candidates, "scan_exact_dense", scan)
+    def load(*_args, **_kwargs):
+        assert yielded == 1
+        return loaded
+
+    def embed(*_args):
+        assert yielded == 1
+        return [_vector(1.0, 0.0).tolist()]
+
+    ports["embed_loader"].side_effect = load
+    ports["embed_engine"].embed.side_effect = embed
+    _compare(
+        _candidate("A", "approval required"), query_text="approval", overlay_candidates={},
+        authorized_ids={"A"}, entity_ids_by_label={}, lexical_search=lambda _: [],
+        dense_batches=batches(), **ports,
+    )
+    assert yielded == 3
+    assert len(scan_calls) == 1 and len(scan_calls[0]) == 3
+
+    yielded = 0
+    ports["embed_loader"].side_effect = None
+    ports["embed_loader"].return_value = loaded
+    ports["embed_engine"].unload.reset_mock()
+    ports["embed_engine"].embed.side_effect = RuntimeError("embed failed")
+    with pytest.raises(RuntimeError, match="embed failed"):
+        _compare(
+            _candidate("A", "approval required"), query_text="approval", overlay_candidates={},
+            authorized_ids={"A"}, entity_ids_by_label={}, lexical_search=lambda _: [],
+            dense_batches=batches(), **ports,
+        )
+    assert yielded == 1
+    ports["embed_engine"].unload.assert_called_once_with(loaded)
+
+
+@pytest.mark.parametrize("missing", ["registry", "embed_engine", "embed_loader", "host", "asset_root"])
+def test_missing_dense_dependencies_raise_lab_error(e5_ports, missing) -> None:
+    ports, _, _, _ = e5_ports
+    loader = ports["embed_loader"]
+    ports[missing] = None
+    with pytest.raises(LabError) as error:
+        _compare(
+            _candidate("A", "approval required"), query_text="approval", overlay_candidates={},
+            authorized_ids={"A"}, entity_ids_by_label={}, lexical_search=lambda _: [],
+            dense_batches=({"A": _vector(1.0, 0.0)},), **ports,
+        )
+    assert error.value.info == ErrorInfo(
+        code="INVALID_ARGUMENT", stage="retrieve", retryable=False,
+        message="Dense retrieval requires a profile registry, engine, loader, host, and asset root.",
+    )
+    loader.assert_not_called()
 
 
 def test_overlay_rejects_mismatched_candidate_id(e5_ports, monkeypatch) -> None:
