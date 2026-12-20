@@ -4,7 +4,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 import sqlite3
 
 from cognia.application import ingest
@@ -59,6 +59,7 @@ def check_startup_admission(
     allow_pending: bool = True,
     migration_connection: Callable[[Path], sqlite3.Connection] | None = None,
     lock_path: Path | None = None,
+    profile_check: Callable[[], Mapping[str, object] | bool] | None = None,
 ) -> StartupAdmission:
     """Run read-only startup checks, including closure for an optional trusted lock path."""
     checks: dict[str, dict[str, object]] = {}
@@ -146,6 +147,25 @@ def check_startup_admission(
         if reason is not None:
             reasons.append(reason)
         admitted = admitted and available
+
+    if profile_check is not None:
+        try:
+            profile = profile_check()
+            if profile is True:
+                profile_result: dict[str, object] = {"available": True, "reason": None}
+            elif isinstance(profile, Mapping) and profile.get("available") is True:
+                profile_result = {"available": True, "reason": None}
+                profile_id = profile.get("profile_id")
+                if isinstance(profile_id, str):
+                    profile_result["profile_id"] = profile_id
+            else:
+                raise ValueError
+        except Exception:
+            checks["profile"] = {"available": False, "reason": "Profile check failed."}
+            reasons.append("profile unavailable")
+            admitted = False
+        else:
+            checks["profile"] = profile_result
 
     return StartupAdmission(admitted, checks, tuple(reasons))
 
