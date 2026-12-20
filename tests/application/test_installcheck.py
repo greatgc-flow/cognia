@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import platform
 import sqlite3
 import socket
 import subprocess
@@ -256,6 +257,9 @@ def test_g4_startup_admission_lock_closure(tmp_path, monkeypatch) -> None:
         calls["subprocess"] += 1
         raise AssertionError("startup admission attempted subprocess access")
 
+    # Cache stdlib host metadata before guarding Cognia's I/O.
+    platform.uname()
+    platform.version()
     monkeypatch.setattr(socket, "getaddrinfo", forbidden_outbound)
     monkeypatch.setattr(socket, "create_connection", forbidden_outbound)
     monkeypatch.setattr(socket.socket, "connect", forbidden_outbound)
@@ -272,6 +276,16 @@ def test_g4_startup_admission_lock_closure(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(Path, "open", tracked_open)
 
     healthy_lock = _startup_lock(tmp_path, include_wheel=True)
+    (tmp_path / "gap").mkdir()
+    gap_lock = _startup_lock(tmp_path / "gap", include_wheel=False)
+    missing_path = tmp_path / "missing.lock"
+    malformed_path = tmp_path / "malformed.lock"
+    malformed_path.write_text("[[package]\n", encoding="utf-8")
+
+    def snapshot():
+        return {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    before = snapshot()
     writes.clear()
     healthy = _admit(root, db_path, ctx, lock_path=healthy_lock)
     assert healthy.admitted is True
@@ -282,19 +296,18 @@ def test_g4_startup_admission_lock_closure(tmp_path, monkeypatch) -> None:
     assert healthy.reasons == ()
     assert writes == []
 
-    gap_lock = _startup_lock(tmp_path, include_wheel=False)
     writes.clear()
     gap = _admit(root, db_path, ctx, lock_path=gap_lock)
     assert gap.admitted is False
     assert gap.checks["lock"]["available"] is False
     assert gap.checks["lock"]["missing"] == []
     assert gap.checks["lock"]["no_wheel"] == ["fixture-wheel"]
+    assert gap.checks["lock"]["reason"] == "Offline lock is missing required packages or compatible wheels."
+    assert gap.reasons == ("Offline lock is missing required packages or compatible wheels.",)
     assert len(gap.checks) == 5
     assert writes == []
 
-    for invalid_lock in (tmp_path / "missing.lock", tmp_path / "malformed.lock"):
-        if invalid_lock.name == "malformed.lock":
-            invalid_lock.write_text("[[package]\n", encoding="utf-8")
+    for invalid_lock in (missing_path, malformed_path):
         writes.clear()
         rejected = _admit(root, db_path, ctx, lock_path=invalid_lock)
         assert rejected.admitted is False
@@ -304,6 +317,24 @@ def test_g4_startup_admission_lock_closure(tmp_path, monkeypatch) -> None:
         assert writes == []
 
     assert calls == {"outbound": 0, "subprocess": 0}
+    assert snapshot() == before
+
+
+def test_g4_startup_admission_lock_missing_dependency(tmp_path) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path / "target")
+    lock = tmp_path / "uv.lock"
+    lock.write_text('version = 1\nrevision = 5\nrequires-python = ">=3.12"\n\n[[package]]\nname = "cognia"\nversion = "0.0.1"\nsource = { editable = "." }\ndependencies = [{ name = "missing-pkg" }]\n', encoding="utf-8")
+    before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    result = _admit(root, db_path, ctx, lock_path=lock)
+    reason = "Offline lock is missing required packages or compatible wheels."
+    assert result.admitted is False
+    assert result.checks["lock"]["available"] is False
+    assert result.checks["lock"]["missing"] == ["missing-pkg"]
+    assert result.checks["lock"]["no_wheel"] == []
+    assert result.checks["lock"]["reason"] == reason
+    assert reason in result.reasons
+    after = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    assert after == before
 
 
 def test_g4_startup_admission_without_lock(tmp_path) -> None:
