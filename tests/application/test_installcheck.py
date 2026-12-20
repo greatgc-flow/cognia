@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+import socket
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -221,3 +223,92 @@ def test_g4_startup_admission_all_pass_and_schema_fail(tmp_path) -> None:
     )
     assert failed.admitted is False
     assert failed.checks["schemas"]["available"] is False
+
+
+def _startup_lock(tmp_path: Path, *, include_wheel: bool = True) -> Path:
+    path = tmp_path / "uv.lock"
+    package = """[[package]]
+name = "cognia"
+version = "0.0.1"
+source = { editable = "." }
+dependencies = [{ name = "fixture-wheel" }]
+
+[[package]]
+name = "fixture-wheel"
+version = "1.0"
+source = { registry = "https://pypi.org/simple" }
+"""
+    if include_wheel:
+        package += 'wheels = [{ url = "https://files.invalid/fixture_wheel-1.0-py3-none-any.whl", hash = "sha256:' + "0" * 64 + '", size = 1 }]\n'
+    path.write_text('version = 1\nrevision = 5\nrequires-python = ">=3.12"\n\n' + package, encoding="utf-8")
+    return path
+
+
+def test_g4_startup_admission_lock_closure(tmp_path, monkeypatch) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path / "healthy")
+    calls = {"outbound": 0, "subprocess": 0}
+
+    def forbidden_outbound(*_args, **_kwargs):
+        calls["outbound"] += 1
+        raise AssertionError("startup admission attempted network access")
+
+    def forbidden_subprocess(*_args, **_kwargs):
+        calls["subprocess"] += 1
+        raise AssertionError("startup admission attempted subprocess access")
+
+    monkeypatch.setattr(socket, "getaddrinfo", forbidden_outbound)
+    monkeypatch.setattr(socket, "create_connection", forbidden_outbound)
+    monkeypatch.setattr(socket.socket, "connect", forbidden_outbound)
+    monkeypatch.setattr(socket.socket, "connect_ex", forbidden_outbound)
+    monkeypatch.setattr(subprocess, "Popen", forbidden_subprocess)
+    writes = []
+    original_open = Path.open
+
+    def tracked_open(path, mode="r", *args, **kwargs):
+        if any(flag in mode for flag in "wax+"):
+            writes.append(path)
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+
+    healthy_lock = _startup_lock(tmp_path, include_wheel=True)
+    writes.clear()
+    healthy = _admit(root, db_path, ctx, lock_path=healthy_lock)
+    assert healthy.admitted is True
+    assert len(healthy.checks) == 5
+    assert healthy.checks["lock"]["available"] is True
+    assert healthy.checks["lock"]["missing"] == []
+    assert healthy.checks["lock"]["no_wheel"] == []
+    assert healthy.reasons == ()
+    assert writes == []
+
+    gap_lock = _startup_lock(tmp_path, include_wheel=False)
+    writes.clear()
+    gap = _admit(root, db_path, ctx, lock_path=gap_lock)
+    assert gap.admitted is False
+    assert gap.checks["lock"]["available"] is False
+    assert gap.checks["lock"]["missing"] == []
+    assert gap.checks["lock"]["no_wheel"] == ["fixture-wheel"]
+    assert len(gap.checks) == 5
+    assert writes == []
+
+    for invalid_lock in (tmp_path / "missing.lock", tmp_path / "malformed.lock"):
+        if invalid_lock.name == "malformed.lock":
+            invalid_lock.write_text("[[package]\n", encoding="utf-8")
+        writes.clear()
+        rejected = _admit(root, db_path, ctx, lock_path=invalid_lock)
+        assert rejected.admitted is False
+        assert rejected.checks["lock"]["available"] is False
+        assert len(rejected.checks) == 5
+        assert rejected.checks["lock"]["reason"]
+        assert writes == []
+
+    assert calls == {"outbound": 0, "subprocess": 0}
+
+
+def test_g4_startup_admission_without_lock(tmp_path) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    result = _admit(root, db_path, ctx)
+    assert result.admitted is True
+    assert len(result.checks) == 4
+    assert "lock" not in result.checks
