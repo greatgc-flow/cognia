@@ -136,6 +136,16 @@ class BitemporalStore:
                         hits.append(record)
         return tuple(hits)
 
-    def history(self, namespace: str, entry_id: str) -> tuple[CorrectionRecord, ...]:
+    def history(
+        self, namespace: str, entry_id: str, *, include_revoked: bool = False
+    ) -> tuple[CorrectionRecord, ...]:
         with self._lock:
-            return self._versions.get((namespace, entry_id), ())
+            versions = self._versions.get((namespace, entry_id), ())
+            if include_revoked:
+                return versions
+            revoked = self._revocations.get(namespace, set())
+            if entry_id in revoked or any(
+                not revoked.isdisjoint(record.source_refs) for record in versions
+            ):
+                return ()
+            return versions
