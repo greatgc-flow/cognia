@@ -1,6 +1,6 @@
 """Acceptance tests for the R1a retrieval inventory."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -233,3 +233,87 @@ def test_view_lineage(catalog: CatalogVerification, case: str) -> None:
         assert unit.lineage_refs
         for ref in unit.lineage_refs:
             assert (ref["namespace"], ref["kind"], ref["id"], ref["revision"]) in VALID_LINEAGE
+
+
+def _build_snapshot_inventory(
+    catalog: CatalogVerification, candidates: Iterable[ViewUnit], policy: FakePolicy | None = None
+) -> ViewUnitMap:
+    return build_view_units(
+        generation=GENERATION,
+        namespace=NAMESPACE,
+        revision=REVISION,
+        catalog=catalog,
+        policy=FakePolicy() if policy is None else policy,
+        candidates=candidates,
+        valid_lineage_refs=VALID_LINEAGE,
+    )
+
+
+def test_mfx16_units_preserves_source_namespace_after_yield(catalog: CatalogVerification) -> None:
+    source = RefV1(namespace=NAMESPACE, kind="source", id="source-1", revision=6)
+    first = replace(_unit("first"), source_ref=source)
+    second = replace(_unit("second"), source_ref=source)
+
+    def candidates() -> Iterator[ViewUnit]:
+        yield first
+        source["namespace"] = "external"
+        yield second
+
+    inventory = _build_snapshot_inventory(catalog, candidates())
+    (staged,) = inventory.units_by_view["evidence"]
+    assert staged.unit_id == first.unit_id
+    assert staged.source_ref["namespace"] == NAMESPACE
+    assert set(inventory.fts_map) == set(inventory.lineage_by_unit) == {first.unit_id}
+
+
+def test_view_lineage_preserves_resolved_ref_after_yield(catalog: CatalogVerification) -> None:
+    ref = RefV1(namespace=NAMESPACE, kind="source", id="source-1", revision=6)
+    expected = dict(ref)
+    first = replace(_unit("first"), lineage_refs=(ref,))
+    second = _unit("second", "wiki")
+
+    def candidates() -> Iterator[ViewUnit]:
+        yield first
+        ref["namespace"] = "external"
+        ref["revision"] = REVISION + 1
+        yield second
+
+    inventory = _build_snapshot_inventory(catalog, candidates())
+    (staged,) = inventory.units_by_view["evidence"]
+    assert staged.lineage_refs == (expected,)
+    assert inventory.lineage_by_unit[first.unit_id] == (expected,)
+    assert inventory.units_by_view["wiki"] == (second,)
+
+
+@pytest.mark.parametrize("location", ["source", "unit-lineage", "lineage-map"])
+def test_staged_refs_are_read_only_copies(catalog: CatalogVerification, location: str) -> None:
+    candidate = _unit("first")
+    inventory = _build_snapshot_inventory(catalog, (candidate,))
+    (staged,) = inventory.units_by_view["evidence"]
+    refs, originals = {
+        "source": ((staged.source_ref,), (candidate.source_ref,)),
+        "unit-lineage": (staged.lineage_refs, candidate.lineage_refs),
+        "lineage-map": (inventory.lineage_by_unit[candidate.unit_id], candidate.lineage_refs),
+    }[location]
+    for ref, original in zip(refs, originals, strict=True):
+        with pytest.raises(TypeError):
+            ref["namespace"] = "external"  # type: ignore[index]
+        assert ref is not original
+        assert ref == original
+
+
+def test_view_lineage_snapshots_refs_before_policy_checks(catalog: CatalogVerification) -> None:
+    source = RefV1(namespace=NAMESPACE, kind="source", id="source-1", revision=6)
+    lineage = RefV1(namespace=NAMESPACE, kind="source", id="source-2", revision=REVISION)
+    candidate = replace(_unit("first"), source_ref=source, lineage_refs=(lineage,))
+
+    class MutatingPolicy(FakePolicy):
+        def allows(self, ref: str) -> bool:
+            source["namespace"] = "external"
+            lineage["namespace"] = "external"
+            return True
+
+    inventory = _build_snapshot_inventory(catalog, (candidate,), MutatingPolicy())
+    (staged,) = inventory.units_by_view["evidence"]
+    assert staged.source_ref["namespace"] == NAMESPACE
+    assert staged.lineage_refs[0]["namespace"] == NAMESPACE
