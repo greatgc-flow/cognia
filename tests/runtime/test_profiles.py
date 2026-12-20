@@ -251,6 +251,38 @@ def test_mfx34_qw2_rejects_drift_before_load(case, tmp_path, host, loader, monke
     _assert_blocked("INTEGRITY_FAILED", profile_id, approved, tmp_path, device, host, loader)
 
 
+def test_at10_llm_kv_estimate_calibrated():
+    for profile_id in ("llm-extract", "llm-compile"):
+        spec = profiles.DEFAULT_PROFILES[profile_id]
+        assert spec.required_vram == 1843 * 1024**2
+        assert spec.required_ram == (1843 + 1024) * 1024**2
+        assert spec.required_vram < 8 * GIB
+        assert spec.required_ram < 12 * GIB
+
+
+def test_mfx34_vram_free_gate_rejects_low_free_vram(specs, tmp_path, host, loader):
+    spec = specs["llm-extract"]
+    gpu, = host.gpus
+    low_free_host = host.model_copy(update={
+        "gpus": (gpu.model_copy(update={"vram_total_bytes": 12 * GIB, "vram_free_bytes": GIB}),),
+    })
+    with pytest.raises(LabError) as error:
+        _verify("llm-extract", specs, tmp_path, "cuda:0", low_free_host, loader)
+    assert error.value.info.code == "INSUFFICIENT_VRAM"
+    assert error.value.info.retryable is True
+    loader.assert_not_called()
+
+    for free_bytes in (spec.required_vram, None):
+        loader.reset_mock()
+        enough_host = host.model_copy(update={
+            "gpus": (gpu.model_copy(update={
+                "vram_total_bytes": 12 * GIB, "vram_free_bytes": free_bytes,
+            }),),
+        })
+        _verify("llm-extract", specs, tmp_path, "cuda:0", enough_host, loader)
+        loader.assert_called_once()
+
+
 def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
     _write_runtime_receipts(tmp_path / "runtime-data")
     llm = profiles.DEFAULT_PROFILES["llm-extract"]
@@ -262,7 +294,7 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
         "unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf", "llama.cpp/b13171",
     )
     assert (llm.quantization, llm.license) == ("Q4_K_M", "apache-2.0")
-    assert (1126 + 256 + llm.context_tokens) * 1024**2 == llm.required_vram
+    assert (1126 + 256 + 461) * 1024**2 == llm.required_vram
     assert llm.required_vram < llm.required_ram < 12 * GIB
     assert (llm.device_policy.vram_cap, llm.device_policy.ram_cap) == (8 * GIB, 12 * GIB)
 
