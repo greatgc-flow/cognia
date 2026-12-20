@@ -160,7 +160,7 @@ def check_startup_admission(
                     profile_result["profile_id"] = profile_id
             else:
                 raise ValueError
-        except (ValueError, KeyError, OSError, TypeError, LookupError):
+        except Exception:
             checks["profile"] = {"available": False, "reason": "Profile check failed."}
             reasons.append("profile unavailable")
             admitted = False
