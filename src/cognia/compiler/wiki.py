@@ -144,6 +144,18 @@ def apply_wiki_patch(
     for name, value in patch.ops:
         if name not in _PATCH_FIELDS:
             raise ValueError("INVALID_PATCH_OP")
+        if name == "reorder_items":
+            current_items = updated.get("items")
+            if (
+                not isinstance(value, tuple)
+                or not isinstance(current_items, (list, tuple))
+                or len(value) != len(current_items)
+                or not all(isinstance(item_id, str) for item_id in current_items)
+            ):
+                raise ValueError("INVALID_PATCH_OP")
+            reordered_ids = set(value)
+            if len(reordered_ids) != len(value) or reordered_ids != set(current_items):
+                raise ValueError("INVALID_PATCH_OP")
         updated[_PATCH_FIELDS[name]] = list(value) if isinstance(value, tuple) else value
     return updated
 

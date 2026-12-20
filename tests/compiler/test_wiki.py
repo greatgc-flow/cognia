@@ -133,6 +133,28 @@ def test_dto06_patch_and_edges():
             wiki.validate_lineage_edges((*edges, (derived, relation, knowledge)))
 
 
+@pytest.mark.parametrize(
+    "item_ids",
+    (["a"], ["a", "a"], ["a", "unknown"]),
+    ids=("omitted-item", "duplicate-item", "unknown-id"),
+)
+def test_dto06_rejects_non_permutation_and_preserves_page(item_ids: list[str]):
+    page = {"page_id": "policy", "revision": 2, "title": "Draft", "items": ["a", "b"]}
+    original = deepcopy(page)
+    patch = wiki.build_wiki_patch(
+        "policy",
+        2,
+        (
+            {"op": "set_title", "value": "Release policy"},
+            {"op": "reorder_items", "value": item_ids},
+        ),
+    )
+
+    with pytest.raises(ValueError, match="^INVALID_PATCH_OP$"):
+        wiki.apply_wiki_patch(page, patch, approved_digest=patch.digest)
+    assert page == original
+
+
 def test_mfx40_stale_and_digest():
     page = {
         "page_id": "policy", "revision": 2, "title": "Draft", "text": "Old",
