@@ -121,6 +121,46 @@ def build_changeset(
     )
 
 
+def _validate_dissent(
+    change: Mapping[str, object],
+    vote: Mapping[str, object],
+    parents: Mapping[str, str | None],
+    *,
+    now: datetime,
+    canonicalize: Callable[[object], bytes],
+    verify: Callable[[str, bytes, bytes], bool],
+) -> str | None:
+    decision = vote.get("decision")
+    if type(decision) is not str or not decision:
+        return None
+
+    def canonicalize_vote(payload: object) -> bytes:
+        # A3 requires APPROVE at its decision gate. Verify the original signed decision.
+        if isinstance(payload, dict) and "decision" in payload:
+            return _canonical_bytes({**payload, "decision": decision}, canonicalize)
+        return canonicalize(payload)
+
+    verifying = False
+
+    def verify_vote(signer: str, digest: bytes, signature: bytes) -> bool:
+        nonlocal verifying
+        verifying = True
+        valid = verify(signer, digest, signature)
+        verifying = False
+        return valid
+
+    try:
+        return validate_review(
+            change, {**vote, "decision": "APPROVE"}, parents,
+            now=now, canonicalize=canonicalize_vote, verify=verify_vote,
+        )
+    except ValueError:
+        # A verifier failure leaves the vote's authenticity unknown.
+        if verifying:
+            raise
+        return None
+
+
 def evaluate_review(
     changeset: Mapping[str, object],
     approvals: Sequence[Mapping[str, object]],
@@ -136,26 +176,35 @@ def evaluate_review(
 
     votes = tuple(deepcopy(dict(vote)) for vote in approvals)
     change = deepcopy(dict(changeset))
-    dissent = tuple(vote for vote in votes if vote.get("decision") != "APPROVE")
+    dissent: list[Mapping[str, object]] = []
     digest = None
     for vote in votes:
         if vote.get("decision") == "APPROVE":
             digest = validate_review(
                 change, vote, parents, now=now, canonicalize=canonicalize, verify=verify,
             )
+        else:
+            dissent_digest = _validate_dissent(
+                change, vote, parents, now=now, canonicalize=canonicalize, verify=verify,
+            )
+            if dissent_digest is not None:
+                digest = dissent_digest
+                dissent.append(vote)
 
+    if digest is None:
+        raise ValueError("NOT_APPROVED")
     if dissent:
         return ReviewDecision(
             committed=False,
             status="dissent",
-            proposal_digest=digest if digest is not None else _proposal_digest(change, canonicalize),
+            proposal_digest=digest,
             approved_changes=(),
             votes=votes,
-            dissent=dissent,
+            dissent=tuple(dissent),
         )
 
     changes = change["changes"]
-    assert digest is not None and isinstance(changes, list)  # Validated by A3.
+    assert isinstance(changes, list)  # Validated by A3.
     return ReviewDecision(
         committed=True,
         status="approved",

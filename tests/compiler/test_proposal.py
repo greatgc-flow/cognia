@@ -217,22 +217,43 @@ def test_mfx10_edit(review_proposal):
             )
 
 
-def test_at12_dissent(review_proposal):
+@pytest.mark.parametrize("rejection", ["stale", "malformed", "bad-signature", "valid"])
+def test_at12_dissent(review_proposal, rejection):
     (rule,) = review_proposal.atoms
-    changeset = assemble(review.audit_proposal(review_proposal, compare_with_rival(rule, rule)))
-    dissent = signed_vote(changeset, "reviewer-three", "REJECT")
-    votes = (signed_vote(changeset, "reviewer-one"), signed_vote(changeset, "reviewer-two"), dissent)
+    packet = review.audit_proposal(review_proposal, compare_with_rival(rule, rule))
+    changeset = assemble(packet)
+    reviewers = ("reviewer-one", "reviewer-two", "reviewer-three")
+    approvals = tuple(signed_vote(changeset, reviewer) for reviewer in reviewers)
+    dissent = signed_vote(changeset, "reviewer-four", "REJECT")
+    if rejection == "stale":
+        stale_changeset = assemble(packet, {"source": 1, "knowledge": 1, "taxonomy": 3})
+        dissent = signed_vote(stale_changeset, "reviewer-four", "REJECT")
+    elif rejection == "malformed":
+        del dissent["signature"]
+    elif rejection == "bad-signature":
+        dissent["signature"] = b"forged"
+    votes = (*approvals, dissent)
 
     verifier = Mock(side_effect=verify_vote)
     decision = evaluate_review(
         changeset, votes, PARENTS, now=NOW, canonicalize=canonical_json, verify=verifier,
     )
-    assert decision.proposal_digest == dissent["proposal_digest"]
-    assert decision.committed is False
-    assert decision.approved_changes == ()
+    assert decision.proposal_digest == changeset["proposal_digest"]
     assert decision.votes == votes
-    assert decision.dissent == (dissent,)
-    assert {call.args[0] for call in verifier.call_args_list} == {"reviewer-one", "reviewer-two"}
+    if rejection == "valid":
+        assert decision.committed is False
+        assert decision.status == "dissent"
+        assert decision.approved_changes == ()
+        assert decision.dissent == (dissent,)
+    else:
+        assert decision.committed is True
+        assert decision.status == "approved"
+        assert decision.approved_changes == tuple(changeset["changes"])
+        assert decision.dissent == ()
+    expected_reviewers = set(reviewers)
+    if rejection in {"bad-signature", "valid"}:
+        expected_reviewers.add("reviewer-four")
+    assert {call.args[0] for call in verifier.call_args_list} == expected_reviewers
     with pytest.raises(AttributeError):
         setattr(decision, "committed", True)
 
