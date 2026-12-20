@@ -1,0 +1,175 @@
+"""Compiler entry points for Wiki projection and structured edits."""
+
+import json
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
+from graphlib import CycleError, TopologicalSorter
+from hashlib import sha256
+from html import escape
+from urllib.parse import quote
+
+from cognia.compiler.taxonomy import Placement, _catalog_depths
+
+
+def _item_link(page_id: str, item_id: str) -> str:
+    label = escape(item_id).replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+    return f"[{label}]({quote(page_id, safe='')}#{quote(item_id, safe='')})"
+
+
+def render_wiki_pages(
+    parents: Mapping[str, str | None],
+    items: Mapping[str, str],
+    exception_links: Mapping[str, str],
+    placements: Iterable[Placement],
+) -> dict[str, str]:
+    """Render primary content, secondary references, and rule-to-exception links."""
+    _catalog_depths(parents)
+    owners: dict[str, str] = {}
+    references: dict[str, set[str]] = defaultdict(set)
+    for placement in placements:
+        if placement.kind == "pending":
+            continue
+        item_id, page_id = placement.item_id, placement.node_id
+        if page_id is None or page_id not in parents:
+            raise ValueError("UNKNOWN_PAGE")
+        if item_id not in items:
+            raise ValueError("UNKNOWN_ITEM")
+        if placement.kind == "primary":
+            if item_id in owners and owners[item_id] != page_id:
+                raise ValueError("DUPLICATE_OWNER")
+            owners[item_id] = page_id
+        else:
+            references[page_id].add(item_id)
+
+    exceptions: dict[str, list[str]] = defaultdict(list)
+    for exception_id, rule_id in sorted(exception_links.items()):
+        if exception_id in owners and rule_id in owners:
+            exceptions[rule_id].append(exception_id)
+
+    sections: dict[str, list[str]] = {page_id: [] for page_id in sorted(parents)}
+    for item_id, page_id in sorted(owners.items()):
+        section = [f'<a id="{escape(item_id)}"></a>', f"## {item_id}", items[item_id]]
+        section.extend(
+            f"Exception: {_item_link(owners[exception_id], exception_id)}"
+            for exception_id in exceptions.get(item_id, ())
+        )
+        sections[page_id].append("\n\n".join(section))
+
+    for page_id, item_ids in references.items():
+        sections[page_id].extend(
+            f"See {_item_link(owners[item_id], item_id)}"
+            for item_id in sorted(item_ids)
+            if item_id in owners and owners[item_id] != page_id
+        )
+    return {page_id: "\n\n".join(parts) for page_id, parts in sections.items()}
+
+
+def split_and_rename_page(
+    old_page_id: str,
+    new_page_id: str,
+    placements: Iterable[Placement],
+    split_destinations: Mapping[str, str],
+) -> tuple[tuple[Placement, ...], dict[str, str]]:
+    """Move placements while retaining the item IDs used by exception links."""
+    moved: list[Placement] = []
+    for placement in placements:
+        if placement.node_id == old_page_id:
+            destination = new_page_id
+            if placement.kind == "primary":
+                destination = split_destinations.get(placement.item_id, new_page_id)
+            placement = replace(placement, node_id=destination)
+        moved.append(placement)
+    aliases = {old_page_id: new_page_id} if old_page_id != new_page_id else {}
+    return tuple(moved), aliases
+
+
+def resolve_alias(page_id: str, aliases: Mapping[str, str]) -> str:
+    """Resolve one alias lookup to its recorded page ID."""
+    return aliases.get(page_id, page_id)
+
+
+_PATCH_FIELDS = {"set_title": "title", "set_text": "text", "reorder_items": "items"}
+PatchValue = str | tuple[str, ...]
+PatchOperations = tuple[tuple[str, PatchValue], ...]
+
+
+@dataclass(frozen=True)
+class WikiPatch:
+    page_id: str
+    base_rev: int
+    ops: PatchOperations
+    digest: str
+
+
+def _patch_digest(page_id: str, base_rev: int, ops: PatchOperations) -> str:
+    payload = json.dumps((page_id, base_rev, ops), separators=(",", ":"))
+    return sha256(payload.encode("utf-8")).hexdigest()
+
+
+def build_wiki_patch(
+    page_id: str, base_rev: int, ops: Iterable[Mapping[str, object]]
+) -> WikiPatch:
+    """Stage immutable structured operations and digest them in supplied order."""
+    parsed_ops: list[tuple[str, PatchValue]] = []
+    for operation in ops:
+        name, value = operation.get("op"), operation.get("value")
+        if not isinstance(name, str) or name not in _PATCH_FIELDS:
+            raise ValueError("INVALID_PATCH_OP")
+        if name == "reorder_items":
+            if not isinstance(value, (tuple, list)) or not all(
+                isinstance(item_id, str) for item_id in value
+            ):
+                raise ValueError("INVALID_PATCH_OP")
+            parsed_ops.append((name, tuple(value)))
+        else:
+            if not isinstance(value, str):
+                raise ValueError("INVALID_PATCH_OP")
+            parsed_ops.append((name, value))
+    frozen_ops = tuple(parsed_ops)
+    return WikiPatch(page_id, base_rev, frozen_ops, _patch_digest(page_id, base_rev, frozen_ops))
+
+
+def apply_wiki_patch(
+    page: Mapping[str, object], patch: WikiPatch, *, approved_digest: str
+) -> dict[str, object]:
+    """Apply an approved edit to a page copy for the caller to stage."""
+    if patch.base_rev != page["revision"] or patch.page_id != page["page_id"]:
+        raise ValueError("REBASE_REQUIRED")
+    if approved_digest != patch.digest or patch.digest != _patch_digest(
+        patch.page_id, patch.base_rev, patch.ops
+    ):
+        raise ValueError("APPROVAL_MISMATCH")
+    updated = dict(page)
+    for name, value in patch.ops:
+        if name not in _PATCH_FIELDS:
+            raise ValueError("INVALID_PATCH_OP")
+        updated[_PATCH_FIELDS[name]] = list(value) if isinstance(value, tuple) else value
+    return updated
+
+
+LineageRef = tuple[str, str, int]
+LineageEdge = tuple[LineageRef, str, LineageRef]
+_RELATIONS = {
+    "parsed_from": ("span", {"source_version"}),
+    "chunk_of": ("chunk", {"span"}),
+    "extracted_from": ("atom", {"span"}),
+    "represents": ("knowledge_rev", {"atom"}),
+    "derived_from": ("knowledge_rev", {"knowledge_rev"}),
+    "renders": ("wiki_section", {"knowledge_rev"}),
+    "indexes": ("index_unit", {"span", "chunk", "atom", "knowledge_rev", "wiki_section"}),
+}
+
+
+def validate_lineage_edges(edges: Iterable[LineageEdge]) -> None:
+    """Validate endpoint kinds and require an acyclic derived-to-input graph."""
+    graph: TopologicalSorter[LineageRef] = TopologicalSorter()
+    for derived, relation, source in edges:
+        allowed = _RELATIONS.get(relation)
+        if allowed is None or derived[0] != allowed[0] or source[0] not in allowed[1]:
+            raise ValueError("INVALID_LINEAGE_EDGE")
+        graph.add(derived, source)
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        raise ValueError("CYCLE") from exc
