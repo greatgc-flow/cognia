@@ -120,6 +120,34 @@ def test_scan_reports_unreadable_object_and_continues(
     assert report.serve_allowed is False
 
 
+def test_scan_reports_unresolvable_object_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked_path = tmp_path.resolve() / "obj-a"
+    blocked_path.write_bytes(b"intact")
+    digest = sha256(b"intact").hexdigest()
+    resolve = Path.resolve
+
+    def resolve_with_permission_error(path: Path, *, strict: bool = False) -> Path:
+        if path == blocked_path:
+            raise PermissionError("simulated object path resolution failure")
+        return resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_with_permission_error)
+    report = scan_startup_consistency(
+        tmp_path,
+        {"obj-a": digest, "obj-b": digest},
+        committed_receipts={},
+        pending_outbox=(),
+        active_generation="gen-1",
+        staged_generations={},
+    )
+
+    assert report.corrupt_objects == ("obj-a",)
+    assert report.missing_objects == ("obj-b",)
+    assert report.serve_allowed is False
+
+
 def test_recovery_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     object_dir = tmp_path / "objects"
     backup_dir = tmp_path / "backup"

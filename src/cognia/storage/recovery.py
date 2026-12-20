@@ -76,8 +76,8 @@ def scan_startup_consistency(
     missing_objects: list[str] = []
     corrupt_objects: list[str] = []
     for object_id in object_ids:
-        path = _object_path(root, object_id)
         try:
+            path = _object_path(root, object_id)
             digest = _object_digest(path)
         except OSError:
             corrupt_objects.append(object_id)
