@@ -4,12 +4,13 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 
 ## Hard rules
 
-- Owner rule: follow `docs/WORKING-INSTRUCTIONS.md` (COMMON + CASE A; CASE C for data/sync/external operations). Keep PASS, FAIL, NOT_RUN and review-pending distinct; classify every finding (regression, pre-existing, follow-up, integration-pending, evidence-gap, environment/upstream, enhancement, duplicate).
+- Apply `docs/WORKING-INSTRUCTIONS.md` COMMON and the relevant cases. Use COMMON §§6–7 for status words and finding classes. Cognia normally uses CASE A and adds CASE C for data, sync or external operations.
 
-- Strict TDD: implementer runs red before coding, checks the expected cause, implements minimally, runs green, refactors and reruns. Stop on unexpected failures or setup errors. Explain test changes after red and rerun red for new behavior.
+- Follow the phase in the brief. Before implementation, the assigned runner observes the specified red cause. Stop on unexpected causes or setup errors. Implement minimally, run green, refactor and rerun. Explain test corrections and show red again for new behavior.
 - Preserve requirement/test IDs (R, AT, X, I, G, C, O, MFX, UI, DTO, M-O). Name tests after their oracle, e.g. `test_ui02_rejects_malicious_url`.
 - Edit only the paths your brief assigns. `docs/design/package/`, `docs/DECISIONS.md` and `src/cognia/contracts/` belong to the lead: propose contract changes in your reply.
 - Leave Git writes to the lead. No installs or downloads without authorization. Keep PROVISIONAL work within stated gates and flag unresolved decisions.
+- Use realistic paths in the approved threat model. Record exotic races, crash windows and hostile-local-writer cases as follow-ups.
 - No network in tests; deterministic fakes. Real-model or network tests carry `@pytest.mark.live` (skipped by default).
 - Security: bind 127.0.0.1 only; no `trust_remote_code`, pickle loading or `shell=True`; validate user paths against registered roots; never log or return secrets.
 - Dependencies: standard library first; runtime deps are in `pyproject.toml`; ask before adding one.
