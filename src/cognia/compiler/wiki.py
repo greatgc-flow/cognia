@@ -2,14 +2,62 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from html import escape
 from urllib.parse import quote
 
-from cognia.compiler.taxonomy import Placement, _catalog_depths
+from cognia.compiler.taxonomy import (
+    MaintenanceProposal,
+    Placement,
+    _catalog_depths,
+    plan_maintenance,
+)
+
+
+@dataclass(frozen=True)
+class WikiMaintenancePlan:
+    touched_nodes: tuple[str, ...]
+    deferred_nodes: tuple[str, ...]
+    proposals: tuple[MaintenanceProposal, ...]
+    blocked_cooldown_nodes: tuple[str, ...]
+    applied_moves: tuple[()] = ()
+
+
+def plan_wiki_maintenance(
+    parents: Mapping[str, str | None],
+    token_counts: Mapping[str, int],
+    *,
+    cooldown_active: Set[str],
+    max_nodes: int = 64,
+    split_threshold: int = 3000,
+    merge_threshold: int = 1250,
+) -> WikiMaintenancePlan:
+    """Plan reviewed Wiki moves subject to the cooldown on each page."""
+    # Collect eligible merges as well as splits before applying Wiki cooldown.
+    plan = plan_maintenance(
+        parents,
+        token_counts,
+        cooldown_active=frozenset(),
+        max_nodes=max_nodes,
+        split_threshold=split_threshold,
+        merge_threshold=merge_threshold,
+    )
+    proposals: list[MaintenanceProposal] = []
+    blocked_nodes: list[str] = []
+    for proposal in plan.proposals:
+        if proposal.node_id in cooldown_active:
+            blocked_nodes.append(proposal.node_id)
+        else:
+            proposals.append(proposal)
+    return WikiMaintenancePlan(
+        touched_nodes=plan.touched_nodes,
+        deferred_nodes=plan.deferred_nodes,
+        proposals=tuple(proposals),
+        blocked_cooldown_nodes=tuple(sorted(blocked_nodes)),
+    )
 
 
 def _item_link(page_id: str, item_id: str) -> str:

@@ -4,6 +4,7 @@ import pytest
 
 from cognia.compiler import wiki
 from cognia.compiler.taxonomy import Placement
+from cognia.compiler.wiki import plan_wiki_maintenance
 
 
 def test_mfx06_wiki_and_mfx07_page():
@@ -176,3 +177,61 @@ def test_mfx40_stale_and_digest():
     with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
         wiki.apply_wiki_patch(page, revised, approved_digest=approved.digest)
     assert page == original
+
+
+@pytest.mark.parametrize(("tokens", "kind"), [(3010, "split"), (1000, "merge")])
+def test_mfx30_cooldown(tokens: int, kind: str):
+    parents = {"policy": None, "exceptions": "policy"}
+    token_counts = {"exceptions": tokens}
+    cooldown_active = {"exceptions"}
+
+    blocked = plan_wiki_maintenance(parents, token_counts, cooldown_active=cooldown_active)
+
+    assert len(blocked.proposals) == 0
+    assert len(blocked.applied_moves) == 0
+    assert blocked.blocked_cooldown_nodes == ("exceptions",)
+    assert cooldown_active == {"exceptions"}
+
+    cooldown_active.clear()
+    eligible = plan_wiki_maintenance(parents, token_counts, cooldown_active=cooldown_active)
+
+    assert len(eligible.proposals) == 1
+    proposal = eligible.proposals[0]
+    assert (proposal.node_id, proposal.kind) == ("exceptions", kind)
+    assert proposal.requires_review is True
+    assert len(eligible.blocked_cooldown_nodes) == 0
+    assert len(eligible.applied_moves) == 0
+    assert parents == {"policy": None, "exceptions": "policy"}
+    assert token_counts == {"exceptions": tokens}
+    assert cooldown_active == set()
+
+
+def test_mfx30_cooldown_preserves_budget_and_validation():
+    parents: dict[str, str | None] = {"page-00": None}
+    parents.update({f"page-{index:02d}": "page-00" for index in range(1, 65)})
+    token_counts = {"page-64": 3010}
+    cooldown_active = {"page-64"}
+
+    plan = plan_wiki_maintenance(parents, token_counts, cooldown_active=cooldown_active)
+
+    assert len(plan.touched_nodes) == 64
+    assert plan.deferred_nodes == ("page-64",)
+    assert plan.proposals == ()
+    assert plan.blocked_cooldown_nodes == ()
+
+    for invalid_parents, error in (
+        ({"a": "b", "b": "a"}, "CYCLE"),
+        ({"a": "missing"}, "UNKNOWN_PARENT"),
+    ):
+        invalid_token_counts = {"a": 3010}
+        invalid_cooldown = {"a"}
+        original_parents = invalid_parents.copy()
+
+        with pytest.raises(ValueError, match=f"^{error}$"):
+            plan_wiki_maintenance(
+                invalid_parents, invalid_token_counts, cooldown_active=invalid_cooldown
+            )
+
+        assert invalid_parents == original_parents
+        assert invalid_token_counts == {"a": 3010}
+        assert invalid_cooldown == {"a"}
