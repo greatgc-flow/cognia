@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from unittest.mock import Mock, call
 
 import pytest
@@ -172,7 +173,7 @@ def test_mfx11_dirty() -> None:
     assert run_stage.call_args_list == [call(source_a), call(span_a), call(index_a)]
 
 
-def test_mfx12_submit() -> None:
+def test_mfx12_submit_reads_approved_canonical_content_at_new_revision() -> None:
     coordinator = ChangeCoordinator(revisions={NAMESPACE: 1})
     packet = _packet()
     first = _changeset(packet, "proposer-a", 1)
@@ -193,6 +194,7 @@ def test_mfx12_submit() -> None:
     assert receipt.owner_id == "proposer-a"
     assert receipt.proposal_digest == first["proposal_digest"]
     assert receipt.approved_changes == tuple(first["changes"])
+    assert coordinator.read_canonical(NAMESPACE) == (2, tuple(first["changes"]))
     assert len(coordinator._owners) == 1
     committed_owners = deepcopy(coordinator._owners)
 
@@ -211,9 +213,10 @@ def test_mfx12_submit() -> None:
 
     assert coordinator._revisions == {NAMESPACE: 2}
     assert coordinator._owners == committed_owners
+    assert coordinator.read_canonical(NAMESPACE) == (2, tuple(first["changes"]))
 
 
-def test_mfx27_patch() -> None:
+def test_mfx27_patch_rejects_content_changed_after_approval() -> None:
     store = BitemporalStore()
     original = store.record_version(
         NAMESPACE,
@@ -225,14 +228,25 @@ def test_mfx27_patch() -> None:
     )
     coordinator = ChangeCoordinator(corrections=store)
     correction_known_from = "2026-04-15T00:00:00Z"
-    approval_digest = "a" * 64
+    approved_content = "Escalate within one hour"
+    approved_payload = {
+        "namespace": NAMESPACE,
+        "entry_id": "escalation-rule",
+        "base_rev": 1,
+        "content": approved_content,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_to": None,
+        "known_from": correction_known_from,
+        "source_refs": ("april-evidence",),
+    }
+    approval_digest = sha256(_canonicalize(approved_payload)).hexdigest()
 
-    def apply_correction():
+    def apply_correction(content: str = approved_content):
         return coordinator.apply_correction(
             namespace=NAMESPACE,
             entry_id="escalation-rule",
             base_rev=1,
-            content="Escalate within one hour",
+            content=content,
             valid_from="2026-01-01T00:00:00Z",
             known_from=correction_known_from,
             source_refs=("april-evidence",),
@@ -240,6 +254,10 @@ def test_mfx27_patch() -> None:
             expected_digest=approval_digest,
         )
 
+    with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
+        apply_correction("Escalate within three hours")
+
+    assert store.history(NAMESPACE, "escalation-rule") == (original,)
     receipt = apply_correction()
     assert receipt.proposal_digest == approval_digest
     assert receipt.record.revision == 2
@@ -251,6 +269,54 @@ def test_mfx27_patch() -> None:
         apply_correction()
 
     assert store.history(NAMESPACE, "escalation-rule") == history
+
+
+def test_mfx11_resumes_pending_rebuild_without_replaying_completed_stages() -> None:
+    coordinator = ChangeCoordinator(revisions={NAMESPACE: 1})
+    packet = _packet()
+    approved = _changeset(packet, "proposer-a", 1)
+    source = _ref("source_version", "source-a")
+    span = _ref("span", "span-a")
+    index = _ref("index_unit", "index-a")
+    edges: tuple[LineageEdge, ...] = (
+        {"from_ref": index, "to_ref": span, "relation": "indexes"},
+        {"from_ref": span, "to_ref": source, "relation": "parsed_from"},
+    )
+    completed: list[RefV1] = []
+
+    def complete(ref: RefV1) -> StageOutput:
+        completed.append(ref)
+        return StageOutput(ref=ref, owner="proposer-a", edges=())
+
+    def fail_on_span(ref: RefV1) -> StageOutput:
+        if ref == span:
+            raise RuntimeError("span failed")
+        return complete(ref)
+
+    run_stage = Mock(side_effect=fail_on_span)
+    with pytest.raises(RuntimeError, match="^span failed$"):
+        coordinator.commit_proposal(
+            packet,
+            author_id="proposer-a",
+            namespace=NAMESPACE,
+            expected_revisions={NAMESPACE: 1},
+            approvals=(_approval(approved),),
+            parents={},
+            now=NOW,
+            canonicalize=_canonicalize,
+            verify=_verify,
+            lineage_edges=edges,
+            changed_refs=(source,),
+            dirty_budget=1,
+            run_stage=run_stage,
+        )
+
+    assert coordinator._revisions == {NAMESPACE: 2}
+    assert run_stage.call_args_list == [call(source), call(span)]
+    digest = approved["proposal_digest"]
+    assert coordinator.resume_rebuild(digest, run_stage=complete) == (span, index)
+    assert coordinator.resume_rebuild(digest, run_stage=complete) == ()
+    assert completed == [source, span, index]
 
 
 def test_mfx40_rebase() -> None:
