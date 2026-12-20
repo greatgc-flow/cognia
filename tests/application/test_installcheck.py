@@ -316,6 +316,10 @@ def test_g4_startup_admission_lock_closure(tmp_path, monkeypatch) -> None:
         assert rejected.checks["lock"]["reason"]
         assert writes == []
 
+    profile = _admit(root, db_path, ctx, profile_check=lambda: True)
+    assert profile.admitted is True
+    assert profile.checks["profile"] == {"available": True, "reason": None}
+    assert writes == []
     assert calls == {"outbound": 0, "subprocess": 0}
     assert snapshot() == before
 
@@ -343,3 +347,74 @@ def test_g4_startup_admission_without_lock(tmp_path) -> None:
     assert result.admitted is True
     assert len(result.checks) == 4
     assert "lock" not in result.checks
+    assert "profile" not in result.checks
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        pytest.param(
+            {"available": True, "profile_id": "llm-compile"},
+            {"available": True, "reason": None, "profile_id": "llm-compile"},
+            id="verified-id",
+        ),
+        pytest.param(
+            {"available": True, "profile_id": 42},
+            {"available": True, "reason": None},
+            id="non-string-id",
+        ),
+    ],
+)
+def test_g4_profile_admits_verified_profile(tmp_path, profile, expected) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    result = _admit(
+        root, db_path, ctx,
+        qualifier=lambda *_args: (root, None),
+        profile_check=lambda: profile,
+    )
+    assert result.admitted is True
+    assert result.checks["profile"] == expected
+    assert result.reasons == ()
+
+
+def _raise_profile_value_error() -> bool:
+    raise ValueError("secret-token /private/path")
+
+
+def _raise_profile_runtime_error() -> bool:
+    raise RuntimeError("SECRET-SENTINEL")
+
+
+@pytest.mark.parametrize(
+    "profile_check",
+    [
+        pytest.param(lambda: False, id="false"),
+        pytest.param(
+            lambda: {
+                "available": False,
+                "reason": "secret-token /private/path",
+                "profile_id": "PRIVATE-PROFILE-SENTINEL",
+            },
+            id="unavailable",
+        ),
+        pytest.param(lambda: {"available": 1}, id="truthy-availability"),
+        pytest.param(lambda: "unexpected", id="unexpected-type"),
+        pytest.param(_raise_profile_value_error, id="raises"),
+        pytest.param(_raise_profile_runtime_error, id="runtime-error"),
+    ],
+)
+def test_g4_profile_blocks_unverified_or_raising_profile(tmp_path, profile_check) -> None:
+    root, db_path, ctx = _startup_fixture(tmp_path)
+    result = _admit(
+        root, db_path, ctx,
+        qualifier=lambda *_args: (root, None),
+        profile_check=profile_check,
+    )
+    assert result.admitted is False
+    reported = str(result)
+    for sentinel in (
+        "secret-token", "/private/path", "PRIVATE-PROFILE-SENTINEL", "SECRET-SENTINEL",
+    ):
+        assert sentinel not in reported
+    assert result.checks["profile"] == {"available": False, "reason": "Profile check failed."}
+    assert result.reasons == ("profile unavailable",)
