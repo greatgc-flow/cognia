@@ -49,13 +49,16 @@ def plan_membership(
     Only catalog nodes can receive placements. The home comes first, followed
     by secondary references in node ID order.
     """
+    # Keep atom in the typed API because the caller evaluates matches for it.
     depths = _catalog_depths(parents)
     eligible = primary_matches & depths.keys()
     deepest = max((depths[node] for node in eligible), default=-1)
     deepest_matches = [node for node in eligible if depths[node] == deepest]
     owner = deepest_matches[0] if len(deepest_matches) == 1 else None
+    if owner is None:
+        return (Placement(item_id, "pending", None),)
 
-    home = Placement(item_id, "pending" if owner is None else "primary", owner)
+    home = Placement(item_id, "primary", owner)
     links = tuple(
         Placement(item_id, "secondary", node)
         for node in sorted(secondary_facets & depths.keys())

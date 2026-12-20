@@ -4,8 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from cognia.compiler.taxonomy import plan_membership
 from cognia.compiler.atoms import Atom
+from cognia.compiler.taxonomy import plan_membership
 from cognia.domain.anchors import Anchor
 
 
@@ -68,6 +68,27 @@ def test_mfx06_ambiguous(opc_atom: Atom, primary_matches: frozenset[str]) -> Non
     placements = plan_membership(
         ITEM_ID, opc_atom, parents,
         primary_matches=primary_matches, secondary_facets=frozenset(),
+    )
+
+    assert [(p.item_id, p.kind, p.node_id) for p in placements] == [
+        (ITEM_ID, "pending", None),
+    ]
+
+
+def test_mfx06_ambiguous_owner_returns_only_pending_placement(opc_atom: Atom) -> None:
+    parents = {
+        "industrial": None,
+        "opc-ua": "industrial",
+        "automation": "industrial",
+        "network": None,
+    }
+
+    placements = plan_membership(
+        ITEM_ID,
+        opc_atom,
+        parents,
+        primary_matches={"opc-ua", "automation"},
+        secondary_facets={"network"},
     )
 
     assert [(p.item_id, p.kind, p.node_id) for p in placements] == [
