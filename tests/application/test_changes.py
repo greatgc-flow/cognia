@@ -319,6 +319,40 @@ def test_mfx11_resumes_pending_rebuild_without_replaying_completed_stages() -> N
     assert completed == [source, span, index]
 
 
+def test_mfx11_commit_without_runner_keeps_dirty_stages_resumable() -> None:
+    coordinator = ChangeCoordinator(revisions={NAMESPACE: 1})
+    packet = _packet()
+    approved = _changeset(packet, "proposer-a", 1)
+    source = _ref("source_version", "source-a")
+    span = _ref("span", "span-a")
+    edges: tuple[LineageEdge, ...] = (
+        {"from_ref": span, "to_ref": source, "relation": "parsed_from"},
+    )
+
+    receipt = coordinator.commit_proposal(
+        packet,
+        author_id="proposer-a",
+        namespace=NAMESPACE,
+        expected_revisions={NAMESPACE: 1},
+        approvals=(_approval(approved),),
+        parents={},
+        now=NOW,
+        canonicalize=_canonicalize,
+        verify=_verify,
+        lineage_edges=edges,
+        changed_refs=(source,),
+    )
+
+    assert coordinator.read_canonical(NAMESPACE) == (2, tuple(approved["changes"]))
+    assert receipt.scheduled_refs == (source, span)
+
+    run_stage = Mock(return_value=Mock(spec=StageOutput))
+    digest = receipt.proposal_digest
+    assert coordinator.resume_rebuild(digest, run_stage=run_stage) == (source, span)
+    assert coordinator.resume_rebuild(digest, run_stage=run_stage) == ()
+    assert run_stage.call_args_list == [call(source), call(span)]
+
+
 def test_mfx40_rebase() -> None:
     page_id = "escalation"
     current_page = {"page_id": page_id, "revision": 2, "title": "Escalation", "text": "Current"}

@@ -164,9 +164,7 @@ class ChangeCoordinator:
     ) -> tuple[RefV1, ...]:
         remaining = pending.refs[pending.next_stage:]
         try:
-            if run_stage is None:
-                pending.next_stage = len(pending.refs)
-            else:
+            if run_stage is not None:
                 for ref in remaining:
                     run_stage(ref.copy())
                     pending.next_stage += 1
