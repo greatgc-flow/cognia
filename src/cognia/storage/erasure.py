@@ -4,7 +4,7 @@ import os
 import re
 import stat
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from typing import Literal
 
@@ -122,13 +122,18 @@ def _is_link(entry: os.stat_result) -> bool:
     )
 
 
-def _validate_directory(directory: Path) -> None:
+def _validate_directory(directory: Path) -> os.stat_result:
     try:
         entry = directory.lstat()
+        if _is_link(entry) or not stat.S_ISDIR(entry.st_mode):
+            raise ValueError("INVALID_PATH")
+        absolute = os.path.abspath(directory)
+        resolved = os.path.realpath(directory, strict=True)
     except (OSError, ValueError) as exc:
         raise ValueError("INVALID_PATH") from exc
-    if _is_link(entry) or not stat.S_ISDIR(entry.st_mode):
+    if os.path.normcase(resolved) != os.path.normcase(absolute):
         raise ValueError("INVALID_PATH")
+    return entry
 
 
 def _validate_filename(name: str) -> None:
@@ -166,9 +171,11 @@ def execute_erasure(
     deletes erasable primary objects while backups remain in pending_backups
     until retirement. Backup copies are left untouched.
     """
-    _validate_directory(object_dir)
+    object_entry = _validate_directory(object_dir)
     if backup_dir is not None:
-        _validate_directory(backup_dir)
+        backup_entry = _validate_directory(backup_dir)
+        if os.path.samestat(object_entry, backup_entry):
+            raise ValueError("INVALID_PATH")
     elif inventory.managed_backups or receipts:
         raise ValueError("INVALID_PATH")
 
@@ -179,6 +186,9 @@ def execute_erasure(
         raise ValueError("INVALID_PATH")
     for receipt in receipts:
         _validate_filename(receipt.backup_id)
+    retired_managed = inventory.retired_backups & inventory.managed_backups
+    for name in retired_managed:
+        _validate_filename(name)
 
     # Match directory entry names exactly, including on case-insensitive filesystems.
     present_names = candidates.intersection(path.name for path in object_dir.iterdir())
@@ -195,6 +205,10 @@ def execute_erasure(
         effective_receipts = tuple(
             receipt for receipt in receipts if _entry_stat(backup_dir / receipt.backup_id) is None
         )
+        restored_backups = frozenset(
+            name for name in retired_managed if _entry_stat(backup_dir / name) is not None
+        )
+        inventory = replace(inventory, retired_backups=inventory.retired_backups - restored_backups)
     plan = evaluate_erasure(ctx, event=event, permit=permit, inventory=inventory, receipts=effective_receipts)
     if plan.status in ("HELD", "DENIED"):
         return ErasureExecutionResult(plan, frozenset(), frozenset(existing), frozenset())

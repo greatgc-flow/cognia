@@ -257,6 +257,73 @@ def test_mfx37_backup_exec_pending_and_retired(tmp_path: Path, object_dir: Path)
     assert _object_contents(object_dir) == {"unrelated": b"unrelated"}
 
 
+def test_mfx37_exec_keeps_existing_retired_backup_pending(tmp_path: Path, object_dir: Path) -> None:
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    backup = backup_dir / "bk-1"
+    backup.write_bytes(b"restored backup")
+    inventory = _inventory(managed=frozenset({"bk-1"}), retired=frozenset({"bk-1"}))
+
+    pending = execute_erasure(
+        _ctx(), event=_event(), permit=_permit(), inventory=inventory,
+        object_dir=object_dir, backup_dir=backup_dir,
+    )
+
+    assert pending.plan.status == "PURGE_PENDING"
+    assert pending.plan.pending_backups == frozenset({"bk-1"})
+    assert backup.read_bytes() == b"restored backup"
+
+    backup.unlink()
+    purged = execute_erasure(
+        _ctx(), event=_event(), permit=_permit(), inventory=inventory,
+        object_dir=object_dir, backup_dir=backup_dir,
+    )
+
+    assert purged.plan.status == "PURGED"
+    assert purged.plan.pending_backups == frozenset()
+
+
+def test_mfx37_exec_rejects_same_object_and_backup_directory(object_dir: Path) -> None:
+    before = _object_contents(object_dir)
+    inventory = _inventory(managed=frozenset({"obj-t1"}))
+
+    with pytest.raises(ValueError, match=r"^INVALID_PATH$"):
+        execute_erasure(
+            _ctx(), event=_event(), permit=_permit(), inventory=inventory,
+            object_dir=object_dir, backup_dir=object_dir,
+        )
+
+    assert _object_contents(object_dir) == before
+
+
+@pytest.mark.parametrize("redirected_directory", ["objects", "backups"])
+def test_erasure_rejects_redirected_ancestor_before_deletion(
+    tmp_path: Path, object_dir: Path, monkeypatch: pytest.MonkeyPatch, redirected_directory: str,
+) -> None:
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    (backup_dir / "bk-1").write_bytes(b"backup copy")
+    before_objects = _object_contents(object_dir)
+    before_backups = _object_contents(backup_dir)
+    redirected = tmp_path / redirected_directory
+    realpath = os.path.realpath
+
+    def resolve_redirected(path, *args, **kwargs):
+        if Path(path) == redirected:
+            return str(tmp_path / "other-parent" / redirected_directory)
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", resolve_redirected)
+    with pytest.raises(ValueError, match=r"^INVALID_PATH$"):
+        execute_erasure(
+            _ctx(), event=_event(), permit=_permit(), inventory=_inventory(managed=frozenset({"bk-1"})),
+            object_dir=object_dir, backup_dir=backup_dir,
+        )
+
+    assert _object_contents(object_dir) == before_objects
+    assert _object_contents(backup_dir) == before_backups
+
+
 def test_mfx37_pending_exec_deletes_primary_objects_and_preserves_backup(
     tmp_path: Path, object_dir: Path,
 ) -> None:
