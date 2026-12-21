@@ -16,6 +16,7 @@ from huggingface_hub import constants
 
 from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
 from cognia.application.models import InspectResult, PlanSelection, VariantInfo
+from cognia.application.policy_config import load_policy_slo_config
 from cognia.application.ports import ProgressFn
 from cognia.application.redact import redact, redact_info
 from cognia.application.refs import parse_ref
@@ -269,9 +270,10 @@ class _MetadataRead:
 
 
 class _Jobs(SQLiteJobStore):
-    def __init__(self, path: Path, caps: HostCapabilities, *, gpu_generation: bool) -> None:
+    def __init__(self, path: Path, caps: HostCapabilities, *, gpu_generation: bool,
+                 disk_free_floor_bytes: int) -> None:
         super().__init__(path)
-        self._admission = ResourceAdmission(caps)
+        self._admission = ResourceAdmission(caps, disk_free_floor_bytes=disk_free_floor_bytes)
         self._gate = Condition()
         self._gpu_generation = gpu_generation
         self._ownership: ExitStack | None = None
@@ -521,6 +523,7 @@ def storage_error(exc: NotFound | OSError) -> LabError:
 def build_service(data_root: Path | str, *, install_llama: bool = False,
                   runtime_archives: Path | None = None) -> _WiredLabService:
     """Build the local service. Runtime acquisition requires an explicit install request."""
+    slo = load_policy_slo_config().slo
     with ExitStack() as ownership:
         try:
             root = prepare_data_root(Path(data_root).absolute())
@@ -531,7 +534,10 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
             ownership.enter_context(open_namespace(
                 name, authorities=[(name, root / "publication.sqlite")], import_roots={},
             ))
-            service = _build_owned_service(BlobStore(root), install_llama, runtime_archives)
+            service = _build_owned_service(
+                BlobStore(root), install_llama, runtime_archives,
+                disk_free_floor_bytes=slo.disk_free_floor_bytes,
+            )
         except NamespaceBusy:
             raise
         except NotFound as exc:
@@ -541,7 +547,8 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
         return service
 
 
-def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives: Path | None) -> _WiredLabService:
+def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives: Path | None, *,
+                         disk_free_floor_bytes: int) -> _WiredLabService:
     root = blobs.root
     system = SystemHostProbe(root)
     caps = system.probe()
@@ -565,7 +572,8 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
     registry = SQLiteArtifactRegistry(blobs)
     for name in ("jobs.sqlite3", "jobs.sqlite3-wal", "jobs.sqlite3-shm", "jobs.sqlite3-journal"):
         blobs.child(root, name)
-    jobs = _Jobs(root / "jobs.sqlite3", caps, gpu_generation=release.variant != "cpu")
+    jobs = _Jobs(root / "jobs.sqlite3", caps, gpu_generation=release.variant != "cpu",
+                 disk_free_floor_bytes=disk_free_floor_bytes)
     with ExitStack() as startup:
         startup.callback(jobs.close)
         jobs.reconcile_startup()

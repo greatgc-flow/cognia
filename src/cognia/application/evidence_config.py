@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -10,6 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from cognia.application.guard import Policy
+from cognia.application.policy_config import service_config_path
 from cognia.compiler.spans import SpanBatch
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
@@ -87,14 +87,6 @@ class _LocalEvidenceConfig:
         return units, {"wiki.md": b"".join(text), "dense.bin": b""}
 
 
-def _service_file() -> Path | None:
-    override = os.environ.get("COGNIA_SERVICE_CONFIG")
-    if override is not None:
-        return Path(override) if override else None
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    return Path(local_app_data) / "cognia" / "service.toml" if local_app_data else None
-
-
 def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
     path = Path(value)
     if not path.is_absolute():
@@ -135,7 +127,7 @@ def _entry(fields: object) -> _LocalEvidenceConfig:
 def load(data_root: Path) -> _LocalEvidenceConfig | None:
     """Load the sole matching entry, failing closed on invalid provisioning."""
     try:
-        location = _service_file()
+        location = service_config_path()
         if location is None:
             return None
         requested = data_root.resolve()

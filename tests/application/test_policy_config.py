@@ -1,5 +1,6 @@
 """NC1 offline oracles for the five consumed operator settings."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
@@ -18,9 +19,10 @@ from cognia.application.policy_config import (
     RuntimePolicySloConfig,
     SloConfig,
 )
-from cognia.application import evidence_config, guard
+from cognia.application import evidence_config, guard, wiring
+from cognia.application.facade import Facade
 from cognia.compiler.wiki import plan_wiki_maintenance
-from cognia.contracts.lab import HostCapabilities, ResourceRequest
+from cognia.contracts.lab import HostCapabilities, JobKind, JobState, LabError, ResourceRequest
 from cognia.contracts.ports import AuthorityContext
 from cognia.domain.review import validate_review
 from cognia.runtime.admission import ResourceAdmission, Verdict
@@ -261,3 +263,90 @@ def test_nc1_example_toml_parses_to_approved_defaults():
     example = Path(__file__).resolve().parents[2] / "src/cognia/application/service.example.toml"
     assert example.is_file()
     assert load_policy_slo_config(example) == RuntimePolicySloConfig() == APPROVED
+
+
+@pytest.fixture
+def service_file(tmp_path, monkeypatch):
+    service = tmp_path / "service.toml"
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(service))
+    return service
+
+
+def _facade(dispatcher):
+    policy = Mock()
+    policy.authorize.return_value = True
+    return Facade(
+        dispatcher, policy=policy, current_epoch=lambda _: 7,
+        resolve_pin=lambda _, pin: pin, clock=lambda: NOW,
+    )
+
+
+@pytest.mark.parametrize(("setting", "limit"), [
+    ("query_fanout_cap", 1),
+    ("query_hard_deadline_ms", 1000),
+])
+def test_nc1_facade_rejects_query_over_configured_slo(service_file, setting, limit):
+    dispatcher = Mock()
+    dispatcher.dispatch.side_effect = ValueError("NOT_FOUND")
+    identity = AuthorityContext("service-reader", "notes", ("local",), "pin1", "reader", 7)
+    request = {
+        "version": "1.0", "request_id": "req1", "trace_id": "trace1",
+        "namespace": "notes", "scope_ids": ["local"], "snapshot": "pin1",
+        "deadline_at": "2026-12-21T00:00:02Z",
+        "budget": {"max_bytes": 1024, "max_items": 10, "max_tokens": 100, "max_fanout": 2},
+        "payload": {"ref": {"namespace": "notes", "kind": "span", "id": "doc:1", "revision": 1}},
+    }
+    _, baseline = _facade(dispatcher).execute("read", request, identity=identity, client="test")
+    assert baseline["error"]["code"] == "NOT_FOUND"
+    dispatcher.dispatch.reset_mock()
+
+    service_file.write_text(f"[slo]\n{setting} = {limit}\n", encoding="utf-8")
+    _, configured = _facade(dispatcher).execute("read", request, identity=identity, client="test")
+    assert configured["error"]["code"] == "BUDGET_EXHAUSTED"
+    dispatcher.dispatch.assert_not_called()
+
+
+def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file, monkeypatch):
+    caps = HostCapabilities(
+        os="linux", python="3.12", cpu_logical=8, ram_total_bytes=32 * GIB,
+        ram_free_bytes=24 * GIB, disk_free_bytes=25 * GIB, gpus=(),
+    )
+    monkeypatch.setattr(wiring, "SystemHostProbe", Mock(return_value=Mock(probe=Mock(return_value=caps))))
+    monkeypatch.setattr(wiring, "prepare_data_root", lambda root: root)
+    monkeypatch.setattr(wiring, "open_namespace", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(wiring, "BlobStore", lambda root: Mock(root=root))
+    monkeypatch.setattr(wiring, "SQLiteArtifactRegistry", Mock())
+    monkeypatch.setattr(wiring, "read_bundles", Mock(return_value={
+        "cpu": Mock(release=Mock(variant="cpu"), installed=Mock(return_value=None)),
+    }))
+    for adapter in ("LlamaCppEngine", "TransformersEngine", "HfHubCatalog", "HttpsFetcher"):
+        monkeypatch.setattr(wiring, adapter, Mock())
+    resources = ResourceRequest(ram_bytes=0, vram_bytes=0, disk_bytes=2 * GIB, gpu_exclusive=False)
+
+    baseline_root = service_file.parent / "baseline"
+    baseline_root.mkdir()
+    baseline = wiring.build_service(baseline_root)
+    try:
+        job = baseline.store.submit(JobKind.GENERATE, "baseline", {}, resources)
+        assert baseline.store.claim(job.job_id).state == JobState.RUNNING
+    finally:
+        baseline.store.close()
+
+    service_file.write_text(f"[slo]\ndisk_free_floor_bytes = {24 * GIB}\n", encoding="utf-8")
+    configured_root = service_file.parent / "configured"
+    configured_root.mkdir()
+    configured = wiring.build_service(configured_root)
+    try:
+        job = configured.store.submit(JobKind.GENERATE, "configured", {}, resources)
+        with pytest.raises(LabError) as error:
+            configured.store.claim(job.job_id)
+        assert error.value.info.code == "INSUFFICIENT_DISK"
+    finally:
+        configured.store.close()
+
+
+def test_nc1_facade_start_rejects_invalid_service_file(service_file):
+    service_file.write_text("[slo]\nquery_fanout_cap = 0\n", encoding="utf-8")
+    with pytest.raises(PolicyConfigError) as error:
+        _facade(Mock())
+    assert error.value.code == "OUT_OF_RANGE"

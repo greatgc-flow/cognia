@@ -16,6 +16,7 @@ from typing import cast
 
 from cognia.application import guard
 from cognia.application.dispatch import Dispatcher
+from cognia.application.policy_config import load_policy_slo_config
 from cognia.application.redact import redact, redact_json
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
@@ -111,6 +112,7 @@ class Facade:
         current_epoch: Callable[[str], int], resolve_pin: Callable[[str, str], str | None],
         clock: Callable[[], datetime],
     ) -> None:
+        self._slo = load_policy_slo_config().slo
         self._dispatcher = dispatcher
         self._policy = policy
         self._current_epoch = current_epoch
@@ -184,6 +186,8 @@ class Facade:
             guard.forward(
                 operation, admission, identity=current, policy=self._policy, now=now,
                 send=lambda *_: None, lease=lease, provider=provider,
+                max_fanout=self._slo.query_fanout_cap,
+                max_query_deadline_ms=self._slo.query_hard_deadline_ms,
             )
         except cks.ContractViolation:
             raise _Rejection("INVALID_REQUEST") from None
@@ -245,6 +249,8 @@ class Facade:
         guard.forward(
             operation, request, identity=replace(identity, policy_epoch=final_epoch),
             policy=self._policy, now=now, send=lambda *_: None, provider=provider,
+            max_fanout=self._slo.query_fanout_cap,
+            max_query_deadline_ms=self._slo.query_hard_deadline_ms,
         )
         for ref in _refs(result):
             if (ref["namespace"] != identity.namespace
