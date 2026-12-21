@@ -248,6 +248,30 @@ def test_mfx36_move_refreshes_projection_when_resuming():
     assert resumed.receipts[0].provenance_fingerprint != first.receipts[0].provenance_fingerprint
 
 
+def test_mfx36_resume_rejects_old_origin_after_checkpointed_move():
+    moved, pending = _source_ref(0), _source_ref(1)
+    key = _ref_key(moved)
+    inputs = _rebuild_inputs((moved, pending))
+    move = _register_move(inputs, moved)
+    deltas = {11: (moved, pending)}
+    first = run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,), max_units=1)
+    assert first.completed is False
+    assert tuple(output.ref for output in first.outputs) == (moved,)
+    assert first.aliases[move[1]] == moved
+    inputs["current_records"][key] = inputs["prior_records"][key]
+    callbacks = (
+        inputs["is_authorized"], inputs["parse_source"], inputs["embed_source"], inputs["build_stage"]
+    )
+    for callback in callbacks:
+        callback.reset_mock()
+
+    with pytest.raises(ValueError, match="move destination"):
+        run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+
+    for callback in callbacks:
+        callback.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "change", ["record_text", "policy_epoch", "effective_scope_ids", "scope_order"]
 )
@@ -358,6 +382,34 @@ def test_mfx39_resume_rebuilds_copied_outputs_when_journal_develops_gap():
     assert resumed.reused_vector_refs == ()
     assert inputs["parse_source"].call_args_list == [call(rebuilt), call(copied), call(pending)]
     assert inputs["embed_source"].call_args_list == inputs["parse_source"].call_args_list
+
+
+def test_mfx39_resume_matches_uninterrupted_run_when_journal_gap_closes():
+    copied, reused, rebuilt, pending = tuple(_source_ref(index) for index in range(4))
+    refs = (copied, reused, rebuilt, pending)
+
+    def make_inputs() -> RebuildInputs:
+        inputs = _rebuild_inputs(refs)
+        inputs["target_revision"] = 12
+        for ref in (rebuilt, pending):
+            key = _ref_key(ref)
+            inputs["current_records"][key] = _edited(inputs["current_records"][key])
+        return inputs
+
+    inputs = make_inputs()
+    first = run_shadow_rebuild(**inputs, deltas={12: ()}, max_units=3)
+    assert first.completed is False
+    assert first.parsed_refs == first.embedded_refs == refs[:3]
+
+    deltas = {11: (reused, rebuilt, pending), 12: ()}
+    uninterrupted = run_shadow_rebuild(**make_inputs(), deltas=deltas)
+    resumed = run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+
+    assert resumed.completed is True
+    assert resumed.outputs == uninterrupted.outputs
+    assert resumed.receipts == uninterrupted.receipts
+    assert inputs["parse_source"].call_args_list == [call(ref) for ref in refs]
+    assert inputs["embed_source"].call_args_list == [call(ref) for ref in refs]
 
 
 @pytest.mark.parametrize("change", ["effective_scopes", "parser"])
