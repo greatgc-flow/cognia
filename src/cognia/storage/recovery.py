@@ -1,7 +1,7 @@
 """Check and repair caller-supplied object inventories at startup."""
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import file_digest
 from pathlib import Path, PureWindowsPath
@@ -26,6 +26,14 @@ class RepairResult:
     repaired_objects: tuple[str, ...]
     untouched_objects: tuple[str, ...]
     unrecoverable_objects: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StartupRecoveryResult:
+    initial_scan: RecoveryReport
+    repair: RepairResult | None
+    final_scan: RecoveryReport
+    serve_allowed: bool
 
 
 def _validated_object_ids(expected_inventory: Mapping[str, str]) -> list[str]:
@@ -110,7 +118,12 @@ def scan_startup_consistency(
     )
 
 
-def _restore_verified_backup(backup: Path, target: Path, expected_digest: str) -> bool:
+def _restore_verified_backup(
+    backup: Path,
+    target: Path,
+    expected_digest: str,
+    before_replace: Callable[[str, Path], None] | None,
+) -> bool:
     try:
         source = backup.open("rb")
     except FileNotFoundError:
@@ -124,6 +137,10 @@ def _restore_verified_backup(backup: Path, target: Path, expected_digest: str) -
             temporary.seek(0)
             if file_digest(temporary, "sha256").hexdigest() != expected_digest:
                 return False
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        if before_replace is not None:
+            before_replace(target.name, target)
         os.replace(temp_path, target)
         return True
     finally:
@@ -136,8 +153,9 @@ def repair_missing_objects(
     expected_inventory: Mapping[str, str],
     *,
     backup_dir: Path,
+    before_replace: Callable[[str, Path], None] | None = None,
 ) -> RepairResult:
-    """Restore only damaged inventory entries with a matching backup digest."""
+    """Restore damaged entries from verified backups, with an optional pre-replace hook."""
     object_ids = _validated_object_ids(expected_inventory)
     object_root = object_dir.resolve()
     backup_root = backup_dir.resolve()
@@ -149,7 +167,9 @@ def repair_missing_objects(
         expected_digest = expected_inventory[object_id].lower()
         if _object_digest(target) == expected_digest:
             untouched_objects.append(object_id)
-        elif _restore_verified_backup(_object_path(backup_root, object_id), target, expected_digest):
+        elif _restore_verified_backup(
+            _object_path(backup_root, object_id), target, expected_digest, before_replace
+        ):
             repaired_objects.append(object_id)
         else:
             unrecoverable_objects.append(object_id)
@@ -159,3 +179,37 @@ def repair_missing_objects(
         untouched_objects=tuple(untouched_objects),
         unrecoverable_objects=tuple(unrecoverable_objects),
     )
+
+
+def recover_startup(
+    object_dir: Path,
+    expected_inventory: Mapping[str, str],
+    *,
+    backup_dir: Path,
+    committed_receipts: Mapping[str, str],
+    pending_outbox: Sequence[str],
+    active_generation: str,
+    staged_generations: Mapping[str, bool],
+    before_replace: Callable[[str, Path], None] | None = None,
+) -> StartupRecoveryResult:
+    """Repair a damaged inventory and determine whether startup can serve."""
+
+    def scan() -> RecoveryReport:
+        return scan_startup_consistency(
+            object_dir,
+            expected_inventory,
+            committed_receipts=committed_receipts,
+            pending_outbox=pending_outbox,
+            active_generation=active_generation,
+            staged_generations=staged_generations,
+        )
+
+    initial_scan = scan()
+    if initial_scan.serve_allowed:
+        return StartupRecoveryResult(initial_scan, None, initial_scan, True)
+
+    repair = repair_missing_objects(
+        object_dir, expected_inventory, backup_dir=backup_dir, before_replace=before_replace
+    )
+    final_scan = scan()
+    return StartupRecoveryResult(initial_scan, repair, final_scan, final_scan.serve_allowed)
