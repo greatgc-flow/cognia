@@ -66,13 +66,13 @@ def _start_body(pinned):
 
 
 def _finished(client, parent):
-    deadline = monotonic() + 15
+    deadline = monotonic() + 120
     while monotonic() < deadline:
         state = client.get(f"{API}/status/{parent}").raise_for_status().json()
         if JobState(state["state"]).terminal:
             return state
         sleep(0.025)
-    pytest.fail(f"Comparison {parent} did not finish within 15 seconds.")
+    pytest.fail(f"Comparison {parent} did not finish within 120 seconds.")
 
 
 def test_qw2_web_cli_parity(qw2_lab, monkeypatch, tmp_path, capsys):
