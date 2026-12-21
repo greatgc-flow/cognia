@@ -1,7 +1,9 @@
 """Offline shadow rebuild and registered source moves."""
 
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
 from typing import Protocol
 
 from cognia.contracts.ports import RefV1, SourceOrigin, SourceVersion
@@ -10,7 +12,6 @@ from cognia.storage.reference import StageOutput
 
 
 _RefKey = tuple[str, str, str, int]
-_ProjectionWork = tuple[bool, tuple[float, ...] | None]
 _ALL_STAGES = frozenset({"parse", "visibility", "lineage", "embed"})
 
 
@@ -49,10 +50,7 @@ class ShadowCheckpoint:
     aliases: tuple[tuple[SourceOrigin, RefV1], ...]
     completed_outputs: tuple[StageOutput, ...]
     receipts: tuple[ShadowProjectionReceipt, ...]
-    fully_rebuilt_keys: tuple[_RefKey, ...] = ()
-    completed_stage_inputs: tuple[tuple[_RefKey, StageInputs], ...] = ()
-    completed_projection_work: tuple[tuple[_RefKey, _ProjectionWork], ...] = ()
-    move_destinations: tuple[tuple[_RefKey, SourceOrigin], ...] = ()
+    input_digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,6 +70,10 @@ class ShadowRebuildResult:
 
 def _ref_key(ref: RefV1) -> _RefKey:
     return ref["namespace"], ref["kind"], ref["id"], ref["revision"]
+
+
+def _origin_key(origin: SourceOrigin) -> tuple[str, str, str]:
+    return origin.kind, origin.root_id, origin.key
 
 
 def _receipt(
@@ -114,7 +116,11 @@ def run_shadow_rebuild(
     checkpoint: ShadowCheckpoint | None = None,
     max_units: int | None = None,
 ) -> ShadowRebuildResult:
-    """Project a pinned inventory and resume completed work within its policy epoch."""
+    """Project a pinned inventory with deterministic stage callbacks.
+
+    Supply the full input snapshot, including the pre-move registry and moves,
+    on every batch. Callback behavior is pinned by the supplied stage inputs.
+    """
     if (
         not isinstance(shadow_generation, str)
         or not shadow_generation.strip()
@@ -127,20 +133,10 @@ def run_shadow_rebuild(
     ):
         raise ValueError("INVALID_REQUEST")
 
-    if checkpoint is not None and (
-        checkpoint.shadow_generation != shadow_generation
-        or checkpoint.target_revision != target_revision
-        or checkpoint.policy_epoch != policy_epoch
-    ):
-        raise ValueError("STALE_CHECKPOINT")
-
     refs = {_ref_key(ref): ref for ref in inventory}
     ordered_refs = sorted(refs.items())
-    registry = dict(checkpoint.aliases) if checkpoint is not None else dict(aliases)
-    moves_by_source = (
-        {key[:3]: (key, destination) for key, destination in checkpoint.move_destinations}
-        if checkpoint is not None else {}
-    )
+    registry = dict(aliases)
+    moves_by_source: dict[tuple[str, str, str], tuple[_RefKey, SourceOrigin]] = {}
     for old, new in moves:
         registry = move_source_alias(registry, old, new)
         key = _ref_key(registry[old])
@@ -151,15 +147,11 @@ def run_shadow_rebuild(
         if key[:3] in moves_by_source:
             active_move_keys.setdefault(key[:3], []).append(key)
 
-    move_destinations: dict[_RefKey, SourceOrigin] = {}
     for identity, (registered_key, destination) in moves_by_source.items():
-        keys = active_move_keys.get(identity, [registered_key])
-        for key in keys:
+        for key in active_move_keys.get(identity, [registered_key]):
             record = current_records.get(key)
             if record is not None and record.source.origin != destination:
                 raise ValueError("current record origin must match move destination")
-        # Bind aliases and checkpoints to the latest inventory revision of the moved source.
-        move_destinations[keys[-1]] = destination
 
     for origin, ref in registry.items():
         keys = active_move_keys.get(_ref_key(ref)[:3])
@@ -171,25 +163,37 @@ def run_shadow_rebuild(
     changed = set() if journal_gap else {_ref_key(ref) for rev in revisions for ref in deltas[rev]}
     allowed = {key: ref for key, ref in ordered_refs if is_authorized(ref)}
     prior_by_key = {} if journal_gap else {_ref_key(output.ref): output for output in prior_outputs}
-    outputs: dict[_RefKey, StageOutput] = {}
-    receipts: dict[_RefKey, ShadowProjectionReceipt] = {}
-    checkpoint_outputs = (
+    payload = (
+        "shadow-rebuild-v1", shadow_generation, policy_epoch, after_revision, target_revision,
+        sorted((_origin_key(origin), ref) for origin, ref in aliases.items()),
+        [(_origin_key(old), _origin_key(new)) for old, new in moves],
+        [(rev, sorted({_ref_key(ref) for ref in delta})) for rev, delta in sorted(deltas.items())],
+        ordered_refs, list(allowed),
+        [(key, asdict(output)) for key, output in sorted(prior_by_key.items())],
+        [(key, asdict(record)) for key, record in sorted(prior_records.items())],
+        [(key, asdict(record)) for key, record in sorted(current_records.items())],
+    )
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    input_digest = sha256(encoded).hexdigest()
+    if checkpoint is not None and checkpoint.input_digest != input_digest:
+        checkpoint = None
+
+    outputs = (
         {_ref_key(output.ref): output for output in checkpoint.completed_outputs}
         if checkpoint is not None else {}
     )
-    checkpoint_receipts = (
+    receipts = (
         {_ref_key(receipt.source_ref): receipt for receipt in checkpoint.receipts}
         if checkpoint is not None else {}
     )
-    checkpoint_inputs = dict(checkpoint.completed_stage_inputs) if checkpoint is not None else {}
-    checkpoint_work = dict(checkpoint.completed_projection_work) if checkpoint is not None else {}
-    completed_work: dict[_RefKey, _ProjectionWork] = {}
 
-    pending: list[tuple[RefV1, ShadowSourceRecord, _ProjectionWork]] = []
+    pending: list[tuple[RefV1, ShadowSourceRecord, bool, tuple[float, ...] | None]] = []
     for key, ref in allowed.items():
         record = current_records[key]
         if record.stage_inputs["policy_epoch"] != policy_epoch:
             raise ValueError("INVALID_REQUEST")
+        if key in outputs:
+            continue
         prior = None if journal_gap else prior_records.get(key)
         stages = (
             _ALL_STAGES if prior is None else dirty_stages(prior.stage_inputs, record.stage_inputs)
@@ -217,35 +221,14 @@ def run_shadow_rebuild(
             continue
 
         vector = prior.vector if prior is not None and same_embedding_inputs else None
-        work = ("parse" in stages, vector)
-        receipt = checkpoint_receipts.get(key)
-        # The work decision covers parsing and the prior vector selected for projection.
-        # Stage inputs and the receipt cover the current record.
-        if (
-            key in checkpoint_outputs
-            and checkpoint_work.get(key) == work
-            and checkpoint_inputs.get(key) == record.stage_inputs
-            and receipt is not None
-            and receipt == _receipt(
-                ref,
-                replace(record, vector=receipt.vector),
-                policy_epoch,
-                vector_reused=receipt.vector_reused,
-            )
-        ):
-            outputs[key] = checkpoint_outputs[key]
-            receipts[key] = receipt
-            completed_work[key] = work
-        else:
-            pending.append((ref, record, work))
+        pending.append((ref, record, "parse" in stages, vector))
 
     parsed: list[RefV1] = []
     embedded: list[RefV1] = []
     reused: list[RefV1] = []
     batch = pending[:max_units]
-    for ref, record, work in batch:
+    for ref, record, needs_parse, vector in batch:
         key = _ref_key(ref)
-        needs_parse, vector = work
         vector_reused = vector is not None
         if needs_parse:
             parse_source(ref)
@@ -258,13 +241,9 @@ def run_shadow_rebuild(
         projected = replace(record, vector=vector)
         outputs[key] = build_stage(ref, use_cache=False, record=projected)
         receipts[key] = _receipt(ref, projected, policy_epoch, vector_reused=vector_reused)
-        completed_work[key] = work
 
     ordered_outputs = tuple(outputs[key] for key in allowed if key in outputs)
     ordered_receipts = tuple(receipts[key] for key in allowed if key in receipts)
-    ordered_aliases = tuple(
-        sorted(registry.items(), key=lambda item: (item[0].kind, item[0].root_id, item[0].key))
-    )
     return ShadowRebuildResult(
         shadow_generation=shadow_generation,
         target_revision=target_revision,
@@ -279,17 +258,10 @@ def run_shadow_rebuild(
             shadow_generation=shadow_generation,
             target_revision=target_revision,
             policy_epoch=policy_epoch,
-            aliases=ordered_aliases,
+            aliases=tuple(sorted(registry.items(), key=lambda item: _origin_key(item[0]))),
             completed_outputs=ordered_outputs,
             receipts=ordered_receipts,
-            fully_rebuilt_keys=tuple(sorted(
-                key for key, work in completed_work.items() if work == (True, None)
-            )),
-            completed_stage_inputs=tuple(
-                (key, current_records[key].stage_inputs.copy()) for key in allowed if key in outputs
-            ),
-            completed_projection_work=tuple(sorted(completed_work.items())),
-            move_destinations=tuple(sorted(move_destinations.items())),
+            input_digest=input_digest,
         ),
         completed=len(batch) == len(pending),
     )

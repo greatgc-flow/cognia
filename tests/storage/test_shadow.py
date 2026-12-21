@@ -205,6 +205,28 @@ def test_mfx36_move_rejects_unmoved_projection_record():
     inputs["build_stage"].assert_not_called()
 
 
+def test_mfx36_resume_rejects_new_alias_collision_before_projection():
+    moved, other = _source_ref(0), _source_ref(1)
+    inputs = _rebuild_inputs((moved, other))
+    deltas = {11: (moved, other)}
+    move = _register_move(inputs, moved)
+    first = run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,), max_units=1)
+    assert first.completed is False
+    inputs["aliases"][move[1]] = other
+    callbacks = (inputs["parse_source"], inputs["embed_source"], inputs["build_stage"])
+    for callback in callbacks:
+        callback.reset_mock()
+
+    with pytest.raises(ValueError, match="destination alias belongs to another source") as fresh:
+        run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,))
+    with pytest.raises(ValueError) as resumed:
+        run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,), checkpoint=first.checkpoint)
+
+    assert resumed.value.args == fresh.value.args
+    for callback in callbacks:
+        callback.assert_not_called()
+
+
 @pytest.mark.parametrize("resume", [False, True], ids=["new-move", "checkpointed-move"])
 def test_mfx36_move_checks_and_projects_active_source_revision(resume):
     old_ref = _source_ref(0)
@@ -217,7 +239,6 @@ def test_mfx36_move_checks_and_projects_active_source_revision(resume):
     if resume:
         first = run_shadow_rebuild(**inputs, deltas={11: (old_ref,)}, moves=moves)
         checkpoint = first.checkpoint
-        moves = ()
 
     active = _record(active_ref)
     inputs["inventory"] = (active_ref,)
@@ -240,7 +261,6 @@ def test_mfx36_move_checks_and_projects_active_source_revision(resume):
 
     assert result.completed is True
     assert result.aliases[new] == result.aliases[old] == active_ref
-    assert result.checkpoint.move_destinations == ((_ref_key(active_ref), new),)
     assert tuple(output.ref for output in result.outputs) == (active_ref,)
     (receipt,) = result.receipts
     assert receipt.source_ref == active_ref
@@ -315,7 +335,7 @@ def test_mfx36_resume_rejects_old_origin_after_checkpointed_move():
         callback.reset_mock()
 
     with pytest.raises(ValueError, match="move destination"):
-        run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+        run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,), checkpoint=first.checkpoint)
 
     for callback in callbacks:
         callback.assert_not_called()
@@ -398,7 +418,7 @@ def test_mfx39_resume_retains_vectors_delivered_to_projection():
     deltas = {11: (edited,)}
 
     first = run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,), max_units=1)
-    resumed = run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+    resumed = run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,), checkpoint=first.checkpoint)
 
     prior_vector = inputs["prior_records"][_ref_key(moved)].vector
     fresh_vector = inputs["embed_source"].return_value
@@ -427,9 +447,11 @@ def test_mfx39_resume_rebuilds_copied_outputs_when_journal_develops_gap():
     resumed = run_shadow_rebuild(**inputs, deltas={12: ()}, checkpoint=first.checkpoint)
 
     assert resumed.completed is True
-    assert resumed.parsed_refs == resumed.embedded_refs == (copied, pending)
+    assert resumed.parsed_refs == resumed.embedded_refs == (rebuilt, copied, pending)
     assert resumed.reused_vector_refs == ()
-    assert inputs["parse_source"].call_args_list == [call(rebuilt), call(copied), call(pending)]
+    assert inputs["parse_source"].call_args_list == [
+        call(ref) for ref in (rebuilt, rebuilt, copied, pending)
+    ]
     assert inputs["embed_source"].call_args_list == inputs["parse_source"].call_args_list
 
 
@@ -457,8 +479,8 @@ def test_mfx39_resume_matches_uninterrupted_run_when_journal_gap_closes():
     assert resumed.completed is True
     assert resumed.outputs == uninterrupted.outputs
     assert resumed.receipts == uninterrupted.receipts
-    assert inputs["parse_source"].call_args_list == [call(ref) for ref in refs]
-    assert inputs["embed_source"].call_args_list == [call(ref) for ref in refs]
+    assert inputs["parse_source"].call_args_list == [call(ref) for ref in (*refs[:3], rebuilt, pending)]
+    assert inputs["embed_source"].call_args_list == inputs["parse_source"].call_args_list
 
 
 @pytest.mark.parametrize("change", ["effective_scopes", "parser"])
@@ -503,6 +525,65 @@ def test_mfx39_resume_rebuilds_projection_when_inputs_change(change):
     assert compare_builds(reference=expected.outputs, incremental=resumed.outputs) == ()
 
 
+@pytest.mark.parametrize(
+    "change", ["epoch", "aliases", "moves", "journal", "scopes", "profile", "authorization", "revision"]
+)
+def test_mfx39_resume_discards_checkpoint_when_any_input_changes(change):
+    refs = tuple(_source_ref(index) for index in range(3))
+    inputs = _rebuild_inputs(refs)
+    inputs["target_revision"] = 12
+    inputs["current_records"] = {
+        key: _edited(record) for key, record in inputs["current_records"].items()
+    }
+    deltas = {11: refs, 12: ()}
+    moves = ()
+    if change == "moves":
+        old, new = _register_move(inputs, refs[-1])
+        key = _ref_key(refs[-1])
+        inputs["current_records"][key] = _edited(inputs["current_records"][key])
+        intermediate = replace(new, key=f"staging/{old.key}")
+        moves = ((old, intermediate), (intermediate, new))
+    first = run_shadow_rebuild(**inputs, deltas=deltas, moves=moves, max_units=1)
+    assert first.completed is False
+    assert first.parsed_refs == first.embedded_refs == refs[:1]
+
+    if change == "epoch":
+        inputs["policy_epoch"] += 1
+        for key, record in inputs["current_records"].items():
+            inputs["current_records"][key] = replace(
+                record, stage_inputs={**record.stage_inputs, "policy_epoch": inputs["policy_epoch"]}
+            )
+    elif change == "aliases":
+        origin = inputs["current_records"][_ref_key(refs[-1])].source.origin
+        inputs["aliases"][replace(origin, key="extra.md")] = refs[-1]
+    elif change == "moves":
+        moves = ((old, new),)
+    elif change == "journal":
+        deltas = {11: (), 12: refs}
+    elif change == "authorization":
+        inputs["is_authorized"].side_effect = lambda ref: ref != refs[-1]
+    elif change == "revision":
+        active = refs[-1].copy()
+        active["revision"] = 2
+        inputs["inventory"] = (*refs[:-1], active)
+        inputs["current_records"][_ref_key(active)] = _edited(_record(active))
+    else:
+        key = _ref_key(refs[-1])
+        record = inputs["current_records"][key]
+        stage_inputs = record.stage_inputs.copy()
+        if change == "scopes":
+            stage_inputs["effective_scope_ids"] = ("project",)
+        else:
+            stage_inputs["embedding_profile"] = "embedding-v2"
+        inputs["current_records"][key] = replace(record, stage_inputs=stage_inputs)
+
+    fresh = run_shadow_rebuild(**inputs, deltas=deltas, moves=moves)
+    resumed = run_shadow_rebuild(**inputs, deltas=deltas, moves=moves, checkpoint=first.checkpoint)
+
+    assert resumed == fresh
+    assert resumed.parsed_refs[:1] == resumed.embedded_refs[:1] == refs[:1]
+
+
 def test_mfx39_resume():
     refs = tuple(_source_ref(index) for index in range(4))
     inputs = _rebuild_inputs(refs)
@@ -522,7 +603,12 @@ def test_mfx39_resume():
     assert inputs["parse_source"].call_args_list == [call(ref) for ref in refs[:2]]
     assert inputs["embed_source"].call_args_list == [call(ref) for ref in refs[:2]]
 
-    resumed = run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint, max_units=2)
+    reordered = inputs.copy()
+    reordered["inventory"] = inputs["inventory"][::-1]
+    reordered["aliases"] = dict(reversed(inputs["aliases"].items()))
+    resumed = run_shadow_rebuild(
+        **reordered, deltas={11: refs[::-1]}, checkpoint=first.checkpoint, max_units=2
+    )
 
     assert resumed.completed is True
     assert compare_builds(reference=uninterrupted.outputs, incremental=resumed.outputs) == ()
@@ -545,12 +631,14 @@ def test_mfx39_resume():
 
     stale_epoch = inputs.copy()
     stale_epoch["policy_epoch"] += 1
-    with pytest.raises(ValueError, match="^STALE_CHECKPOINT$"):
+    with pytest.raises(ValueError, match="^INVALID_REQUEST$"):
         run_shadow_rebuild(**stale_epoch, deltas=deltas, checkpoint=first.checkpoint)
     stale_target = inputs.copy()
     stale_target["target_revision"] += 1
-    with pytest.raises(ValueError, match="^STALE_CHECKPOINT$"):
-        run_shadow_rebuild(**stale_target, deltas={11: refs, 12: ()}, checkpoint=first.checkpoint)
+    later_deltas = {11: refs, 12: ()}
+    assert run_shadow_rebuild(**stale_target, deltas=later_deltas, checkpoint=first.checkpoint) == (
+        run_shadow_rebuild(**stale_target, deltas=later_deltas)
+    )
 
     gap = _rebuild_inputs(refs)
     gap["target_revision"] = 12
