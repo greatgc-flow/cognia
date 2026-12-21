@@ -241,9 +241,8 @@ def run_shadow_rebuild(
 
         vector = prior.vector if prior is not None and same_embedding_inputs else None
         move = moves_by_source.get(key[:3])
-        if not journal_gap and move is not None and key[3] > move[0][3]:
+        if vector is None and not journal_gap and move is not None and key[3] > move[0][3]:
             vector_prior = prior_records.get(move[0])
-            vector = None
             if vector_prior is not None:
                 move_stages = dirty_stages(vector_prior.stage_inputs, record.stage_inputs)
                 if _same_embedding_inputs(vector_prior, record, move_stages, policy_epoch):

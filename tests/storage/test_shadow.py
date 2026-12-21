@@ -249,7 +249,9 @@ def test_mfx39_resume_without_checkpointed_moves_rebuilds_from_supplied_inputs()
     assert [item.args[0] for item in inputs["build_stage"].call_args_list] == [moved, other]
 
 
-@pytest.mark.parametrize("case", ["fresh", "changed-checkpoint", "resume", "changed-profile"])
+@pytest.mark.parametrize(
+    "case", ["fresh", "changed-checkpoint", "resume", "changed-profile", "same-revision-prior"]
+)
 def test_mfx36_move_checks_and_projects_active_source_revision(case):
     earlier, old_ref = _source_ref(0), _source_ref(1)
     active_ref = old_ref.copy()
@@ -263,6 +265,9 @@ def test_mfx36_move_checks_and_projects_active_source_revision(case):
         checkpoint = first.checkpoint
 
     active = _record(active_ref)
+    if case == "same-revision-prior":
+        inputs["prior_records"][_ref_key(active_ref)] = replace(active, vector=(0.6, 0.8))
+        inputs["prior_records"][_ref_key(old_ref)] = _edited(inputs["prior_records"][_ref_key(old_ref)])
     inputs["inventory"] = (earlier, active_ref) if case == "resume" else (active_ref,)
     deltas = {11: inputs["inventory"]}
     inputs["current_records"][_ref_key(active_ref)] = active
@@ -310,7 +315,8 @@ def test_mfx36_move_checks_and_projects_active_source_revision(case):
         assert result.embedded_refs == ()
         assert result.reused_vector_refs == (active_ref,)
         assert receipt.vector_reused is True
-        vector = inputs["prior_records"][_ref_key(old_ref)].vector
+        prior_ref = active_ref if case == "same-revision-prior" else old_ref
+        vector = inputs["prior_records"][_ref_key(prior_ref)].vector
     assert receipt.vector == vector
     inputs["build_stage"].assert_called_once_with(
         active_ref, use_cache=False, record=replace(moved, vector=vector)
