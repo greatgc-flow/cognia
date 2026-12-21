@@ -293,13 +293,16 @@ def test_o4_doctor_detects_lock_and_escape(tmp_path):
     report = portable.doctor_root(_CTX, root=root, db_name="../x.sqlite3")
     assert (report.healthy, report.issues) == (False, ("ESCAPE_DENIED",))
     link = tmp_path / "linked-root"
-    if os.name == "nt":
-        subprocess.run(
-            [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", "mklink", "/J", str(link), str(root)],
-            check=True, capture_output=True,
-        )
-    else:
-        link.symlink_to(root, target_is_directory=True)
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", "mklink", "/J", str(link), str(root)],
+                check=True, capture_output=True,
+            )
+        else:
+            link.symlink_to(root, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"could not create the directory junction or symlink: {exc}")
     report = portable.doctor_root(_CTX, root=link, db_name=_DB)
     assert (report.healthy, report.issues) == (False, ("ESCAPE_DENIED",))
 
@@ -348,6 +351,61 @@ def test_o4_doctor_reports_nonexistent_root(tmp_path):
     root = tmp_path / "absent"
     report = portable.doctor_root(_CTX, root=root, db_name=_DB)
     assert report == portable.RootDoctorReport(root, False, False, False, False, None, 0, ("MISSING_DB",))
+
+
+def test_o4_doctor_reports_unreadable_lock(tmp_path):
+    root = tmp_path / "root"
+    (root / ".portable.lock").mkdir(parents=True)
+
+    report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+
+    assert report.issues == ("UNREADABLE_ROOT",)
+
+
+@pytest.mark.parametrize("entry", ["root", "sidecar"])
+def test_o4_doctor_reports_unreadable_entry(tmp_path, monkeypatch, entry):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / _DB).touch()
+    unreadable = root if entry == "root" else root / f"{_DB}-journal"
+    lstat = portable._lstat
+
+    def fail_lstat(path):
+        if path == unreadable:
+            raise PermissionError("unreadable entry")
+        return lstat(path)
+
+    monkeypatch.setattr(portable, "_lstat", fail_lstat)
+    report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+
+    assert report.issues == ("UNREADABLE_ROOT",)
+
+
+@pytest.mark.parametrize("message", ["x", "ROOT_BUSY"])
+def test_o4_doctor_reports_unexpected_check_error(tmp_path, monkeypatch, message):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / _DB).touch()
+    check_entry = portable._check_entry
+
+    def fail_sidecar_check(path):
+        if path == root / f"{_DB}-journal":
+            raise ValueError(message)
+        check_entry(path)
+
+    monkeypatch.setattr(portable, "_check_entry", fail_sidecar_check)
+    report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+
+    assert report.issues == ("UNREADABLE_ROOT",)
+
+
+def test_o4_read_only_sqlite_accepts_string_path(tmp_path):
+    path = tmp_path / _DB
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA user_version = 42")
+
+    with closing(portable._open_sqlite(str(path), read_only=True)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (42,)
 
 
 def test_o4_doctor_reports_uncheckpointed_wal(tmp_path):

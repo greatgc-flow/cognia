@@ -58,13 +58,15 @@ def doctor_root(ctx: AuthorityContext, *, root: Path, db_name: str = publish._ST
     ):
         return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
     db_path = root / db_name
+    acquiring_lock = False
     try:
         _check_entry(root)
         _check_entry(db_path)
-    except (OSError, ValueError):
-        return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
-    try:
+        if _lstat(root) is None:
+            return RootDoctorReport(root, False, False, False, False, None, 0, ("MISSING_DB",))
+        acquiring_lock = True
         with RootLock(root, create=False):
+            acquiring_lock = False
             if not db_path.is_file():
                 return RootDoctorReport(root, False, True, False, False, None, 0, ("MISSING_DB",))
             try:
@@ -90,16 +92,15 @@ def doctor_root(ctx: AuthorityContext, *, root: Path, db_name: str = publish._ST
                 return RootDoctorReport(root, False, True, True, False, None, 0, ("INTEGRITY_FAILED",))
             return RootDoctorReport(root, True, True, True, True, row[0], pending, ())
     except ValueError as exc:
-        if str(exc) != "ROOT_BUSY":
-            return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
-    except (FileNotFoundError, NotADirectoryError):
-        return RootDoctorReport(root, False, False, False, False, None, 0, ("MISSING_DB",))
+        if not acquiring_lock or exc.args != ("ROOT_BUSY",):
+            issue = "ESCAPE_DENIED" if exc.args == ("ESCAPE_DENIED",) else "UNREADABLE_ROOT"
+            return RootDoctorReport(root, False, False, False, False, None, 0, (issue,))
     except OSError:
-        pass
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("UNREADABLE_ROOT",))
     try:
         db_present = db_path.is_file()
     except OSError:
-        db_present = False
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("UNREADABLE_ROOT",))
     return RootDoctorReport(root, False, False, db_present, False, None, 0, ("ROOT_BUSY",))
 
 
@@ -189,10 +190,10 @@ def _remove_staged(path: Path) -> None:
             pass
 
 
-def _open_sqlite(path: Path, *, read_only: bool = False, immutable: bool = False) -> sqlite3.Connection:
+def _open_sqlite(path: str | Path, *, read_only: bool = False, immutable: bool = False) -> sqlite3.Connection:
     # Single reviewed SQLite producer for relocation rehearsal; paths are caller-validated roots.
     query = "?mode=ro&immutable=1" if immutable else "?mode=ro"
-    target = path.as_uri() + query if read_only else path
+    target = Path(path).as_uri() + query if read_only else path
     return sqlite3.connect(target, uri=read_only, isolation_level=None)
 
 
