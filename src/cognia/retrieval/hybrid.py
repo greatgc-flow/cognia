@@ -4,6 +4,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from hashlib import sha256
+from json import dumps
 from pathlib import Path
 from secrets import token_urlsafe
 from threading import Lock
@@ -23,7 +25,7 @@ from cognia.runtime.profiles import ProfileSpec
 _MAX_CACHE_ENTRIES = 64
 _MAX_CURSORS = 128
 _Request = tuple[str, str, bool, int]
-_CacheKey = tuple[_Request, int, tuple[str, ...]]
+_CacheKey = tuple[_Request, int, bytes]
 _HitKey = str | tuple[str, str, str, int]
 
 
@@ -62,8 +64,9 @@ class _Ranking:
 class _Cursor:
     request: _Request
     policy_epoch: int
-    seen: frozenset[_HitKey]
-    result_unit_ids: frozenset[str]
+    authorized_digest: bytes
+    ranking: _Ranking
+    offset: int
 
 
 def _hit_key(ref: RefV1 | None, evidence_key: str | None) -> _HitKey:
@@ -123,7 +126,12 @@ class HybridRetriever:
 
     @staticmethod
     def _allows_unit(unit: ViewUnit, policy: Policy) -> bool:
-        return policy.allows(unit.unit_id) and policy.allows(unit.leaf_id)
+        if not policy.allows(unit.unit_id) or not policy.allows(unit.leaf_id):
+            return False
+        if unit.view == "evidence":
+            return True
+        ref_id = unit.source_ref.get("id")
+        return isinstance(ref_id, str) and policy.allows(ref_id)
 
     def _rank(
         self, query: str, policy: Policy, authorized: set[str], strict: bool, limit: int,
@@ -216,8 +224,7 @@ class HybridRetriever:
         generation = self._materialized.generation
         epoch = policy.epoch
         request = (generation, query, strict, limit)
-        seen: frozenset[_HitKey] = frozenset()
-        cursor_unit_ids: frozenset[str] = frozenset()
+        state = None
         if cursor is not None:
             with self._lock:
                 state = self._cursors.get(cursor)
@@ -225,10 +232,6 @@ class HybridRetriever:
                 raise ValueError("CURSOR_INVALID")
             if state.policy_epoch != epoch or epoch != self._materialized.policy_epoch:
                 raise ValueError("CURSOR_EXPIRED")
-            if any(not self._allows_unit(self._units[unit_id], policy) for unit_id in state.result_unit_ids):
-                raise ValueError("CURSOR_EXPIRED")
-            seen = state.seen
-            cursor_unit_ids = state.result_unit_ids
 
         calls = 0
 
@@ -241,28 +244,36 @@ class HybridRetriever:
 
         if epoch != self._materialized.policy_epoch:
             return empty()
-        authorized = tuple(sorted(
+        authorized = {
             unit_id for unit_id, unit in self._units.items() if self._allows_unit(unit, policy)
-        ))
-        key = (request, epoch, authorized)
-        with self._lock:
-            ranking = self._cache.get(key)
-
+        }
         if policy.epoch != epoch:
             return empty()
-        if ranking is None or any(
-            policy.allows(source) != allowed for source, allowed in ranking.anchor_permissions
-        ):
-            ranking, calls = self._rank(query, policy, set(authorized), strict, limit)
+
+        authorized_digest = sha256(dumps(sorted(authorized)).encode("utf-8")).digest()
+        key = (request, epoch, authorized_digest)
+        if state is None:
+            with self._lock:
+                ranking = self._cache.get(key)
+            if ranking is None or any(
+                policy.allows(source) != allowed for source, allowed in ranking.anchor_permissions
+            ):
+                ranking, calls = self._rank(query, policy, authorized, strict, limit)
+            offset = 0
+        else:
+            ranking = state.ranking
+            if state.authorized_digest != authorized_digest or any(
+                policy.allows(source) != allowed for source, allowed in ranking.anchor_permissions
+            ):
+                raise ValueError("CURSOR_EXPIRED")
+            offset = state.offset
 
         if policy.epoch != epoch:
             return empty()
         if strict and ranking.incomplete:
             return empty(failed=True)
 
-        remaining = tuple(
-            hit for hit in ranking.hits if _hit_key(hit.canonical_ref, hit.evidence_unit_key) not in seen
-        )
+        remaining = ranking.hits[offset:]
         context = None
         if expand_context and self._context_reader is not None:
             context = self._context_reader.build(
@@ -272,7 +283,7 @@ class HybridRetriever:
             context = _filter_context(context, policy)
 
         page_hits = remaining[:page_size]
-        pending = remaining[len(page_hits):]
+        next_offset = offset + len(page_hits)
         page = deepcopy(tuple(
             hit for hit in page_hits if self._allows_unit(self._units[hit.unit_id], policy)
         ))
@@ -287,18 +298,14 @@ class HybridRetriever:
 
         next_cursor = None
         with self._lock:
-            if not ranking.incomplete:
+            if state is None and not ranking.incomplete:
                 self._cache[key] = ranking
                 self._cache.move_to_end(key)
                 if len(self._cache) > _MAX_CACHE_ENTRIES:
                     self._cache.popitem(last=False)
-            if pending:
+            if next_offset < len(ranking.hits):
                 next_cursor = token_urlsafe(24)
-                self._cursors[next_cursor] = _Cursor(
-                    request, epoch,
-                    seen.union(_hit_key(hit.canonical_ref, hit.evidence_unit_key) for hit in page),
-                    cursor_unit_ids.union(hit.unit_id for hit in (*page, *pending)),
-                )
+                self._cursors[next_cursor] = _Cursor(request, epoch, authorized_digest, ranking, next_offset)
                 if len(self._cursors) > _MAX_CURSORS:
                     self._cursors.popitem(last=False)
 

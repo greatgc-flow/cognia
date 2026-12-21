@@ -17,7 +17,7 @@ from cognia.contracts.ports import Lease, RefV1
 from cognia.domain.anchors import Anchor
 from cognia.retrieval.catalog import verify_generation
 from cognia.retrieval.context import ContextGroup, ContextReader
-from cognia.retrieval.lexical import LexicalIndex
+from cognia.retrieval.lexical import LexicalHit, LexicalIndex
 from cognia.retrieval.materialize import (
     DensePlacement,
     materialize_generation,
@@ -80,7 +80,7 @@ def _fetch_context(generation: str, partition: str, leaf: str) -> tuple[ContextG
 
 
 @pytest.fixture
-def retriever_factory(tmp_path: Path) -> Iterator[partial[HybridRetriever]]:
+def retriever_factory(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[partial[HybridRetriever]]:
     records = (
         ("primary", "P1", "leaf-primary", "rules 0012", (1.0, 0.0)),
         ("0012", "P1", "leaf-exact", "literal identifier", (0.0, 1.0)),
@@ -89,7 +89,10 @@ def retriever_factory(tmp_path: Path) -> Iterator[partial[HybridRetriever]]:
     )
     sources = {unit_id: _source(f"source-{unit_id}") for unit_id, *_ in records}
     units = tuple(
-        ViewUnit(unit_id, "evidence", partition, leaf, sources[unit_id], body, (sources[unit_id],))
+        ViewUnit(
+            unit_id, "atom" if unit_id == "primary" and getattr(request, "param", False) else "evidence",
+            partition, leaf, sources[unit_id], body, (sources[unit_id],),
+        )
         for unit_id, partition, leaf, body, _ in records
     )
     required = (("P1", "placement-p1"), ("P2", "placement-p2"))
@@ -214,6 +217,28 @@ def test_mfx16_cache(retriever_factory: partial[HybridRetriever]) -> None:
     narrowest = retriever.search(query=QUERY, policy=restricted_units)
     assert {hit.unit_id for hit in narrowest.hits} == {"primary", "0012", "unit-open"}
     assert "source-restricted" not in repr(narrowest.hits)
+
+
+@pytest.mark.parametrize("retriever_factory", [True], indirect=True)
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+def test_mfx16_denied_canonical_ref_is_absent(
+    retriever_factory: partial[HybridRetriever], warm: bool,
+) -> None:
+    ref = _source("source-primary")
+    retriever = retriever_factory(lexical=None, anchors_by_unit={})
+    policy = SearchPolicy()
+    if warm:
+        broad = retriever.search(query=QUERY, policy=policy)
+        assert any(hit.unit_id == "primary" and hit.canonical_ref == ref for hit in broad.hits)
+        cached = retriever.search(query=QUERY, policy=policy)
+        assert cached.hits == broad.hits
+        assert cached.query_embed_calls == 0
+
+    policy.denied = frozenset({ref["id"]})
+    result = retriever.search(query=QUERY, policy=policy)
+
+    assert ref["id"] not in repr(result.hits)
+    assert {hit.unit_id for hit in result.hits} == {"0012", "unit-restricted", "unit-open"}
 
 
 def test_mfx17_exact(retriever_factory: partial[HybridRetriever]) -> None:
@@ -371,13 +396,67 @@ def test_mfx24_cursor_expires_on_revocation_without_epoch_bump(
     assert {hit.unit_id for hit in restarted.hits} == {hit.unit_id for hit in ranked.hits} - {revoked_unit}
 
 
-def test_mfx16_final_recheck_drops_only_hits_revoked_after_ranking(
+def test_mfx24_cursor_expires_on_revocation_below_limit(
     retriever_factory: partial[HybridRetriever],
+) -> None:
+    retriever = retriever_factory()
+    policy = SearchPolicy()
+    ranked = retriever.search(query=QUERY, policy=policy, limit=3)
+    third = ranked.hits[2].unit_id
+    assert third in {"primary", "unit-open", "unit-restricted"}
+    first = retriever.search(query=QUERY, policy=policy, limit=2, page_size=1)
+    assert first.next_cursor is not None
+
+    policy.denied = frozenset({third})
+    with pytest.raises(ValueError, match="^CURSOR_EXPIRED$"):
+        retriever.search(query=QUERY, policy=policy, limit=2, page_size=1, cursor=first.next_cursor)
+
+
+def test_mfx20_cursor_keeps_original_window_after_partition_recovery(
+    retriever_factory: partial[HybridRetriever],
+) -> None:
+    recovered = False
+
+    def fetch(root: Path, placement: DensePlacement) -> Mapping[str, memoryview]:
+        if recovered:
+            return read_dense_placement(root, placement)
+        return _fetch_with_p2_timeout(root, placement)
+
+    lexical = Mock(spec=LexicalIndex)
+    lexical.lookup.return_value = [
+        LexicalHit(unit_id, _anchor(_source(f"source-{unit_id}"), QUERY))
+        for unit_id in ("unit-restricted", "unit-open")
+    ]
+    retriever = retriever_factory(lexical=lexical, partition_fetch=fetch)
+    policy = SearchPolicy()
+    window = retriever.search(query=QUERY, policy=policy, limit=2)
+    assert tuple(hit.unit_id for hit in window.hits) == ("primary", "unit-restricted")
+    first = retriever.search(query=QUERY, policy=policy, limit=2, page_size=1)
+    assert first.status == "PARTIAL"
+    assert first.next_cursor is not None
+
+    recovered = True
+    second = retriever.search(query=QUERY, policy=policy, limit=2, page_size=1, cursor=first.next_cursor)
+
+    assert first.hits + second.hits == window.hits
+    assert second.next_cursor is None
+    assert second.query_embed_calls == 0
+    fresh = retriever.search(query=QUERY, policy=policy, limit=2)
+    assert fresh.status == "OK"
+    assert {hit.unit_id for hit in fresh.hits} == {"unit-restricted", "unit-open"}
+
+
+@pytest.mark.parametrize(
+    ("retriever_factory", "revoked_id"), [(False, "leaf-primary"), (True, "source-primary")],
+    indirect=["retriever_factory"],
+)
+def test_mfx16_final_recheck_drops_only_hits_revoked_after_ranking(
+    retriever_factory: partial[HybridRetriever], revoked_id: str,
 ) -> None:
     policy = SearchPolicy()
 
     def fetch_and_revoke(generation: str, partition: str, leaf: str) -> tuple[ContextGroup, ...]:
-        policy.denied = frozenset({"leaf-primary"})
+        policy.denied = frozenset({revoked_id})
         return _fetch_context(generation, partition, leaf)
 
     materialized = retriever_factory.keywords["materialized"]
@@ -388,7 +467,9 @@ def test_mfx16_final_recheck_drops_only_hits_revoked_after_ranking(
         neighbors=lambda ref, policy: (),
     )
     fetch = Mock(wraps=read_dense_placement)
-    retriever = retriever_factory(partition_fetch=fetch, context_reader=reader)
+    retriever = retriever_factory(
+        partition_fetch=fetch, context_reader=reader, anchors_by_unit={}, lexical=None,
+    )
 
     result = retriever.search(query=QUERY, policy=policy, expand_context=True)
 
