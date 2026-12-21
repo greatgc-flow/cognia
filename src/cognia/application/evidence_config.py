@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -10,8 +10,10 @@ from pathlib import Path
 from cognia.application.guard import Policy
 from cognia.application.policy_config import SloConfig
 from cognia.compiler.spans import SpanBatch
+from cognia.compiler.wiki import WikiMaintenancePlan, plan_wiki_maintenance
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
+from cognia.domain.review import validate_review
 
 
 _FIELDS = {
@@ -54,6 +56,8 @@ class _LocalEvidenceConfig:
     registered_roots: Mapping[tuple[str, str], Path]
     parser_fp: str = _PARSER_FP
     model_profiles: Sequence[object] = ()
+    validate_review: Callable[..., str] = validate_review
+    plan_wiki_maintenance: Callable[..., WikiMaintenancePlan] = plan_wiki_maintenance
 
     def current_epoch(self, namespace: str) -> int:
         return self.identity.policy_epoch if namespace == self.identity.namespace else 0

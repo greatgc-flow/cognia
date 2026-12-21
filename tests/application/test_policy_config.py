@@ -1,6 +1,6 @@
 """NC1 offline oracles for the five consumed operator settings."""
 
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
@@ -330,12 +330,18 @@ def service_file(tmp_path, monkeypatch):
     return service
 
 
-def test_nc1_evidence_start_reads_service_toml_once(service_file, monkeypatch):
+@pytest.mark.parametrize(("setting", "limit"), [
+    ("query_fanout_cap", 1),
+    ("query_hard_deadline_ms", 1000),
+])
+def test_nc1_evidence_start_enforces_query_slo_with_one_toml_read(
+    service_file, monkeypatch, setting, limit,
+):
     data_root = service_file.parent / "data"
     import_root = service_file.parent / "documents"
     import_root.mkdir()
     service_file.write_text(
-        "[slo]\nquery_fanout_cap = 1\n" + _evidence_toml(data_root, import_root),
+        f"[slo]\n{setting} = {limit}\n" + _evidence_toml(data_root, import_root),
         encoding="utf-8",
     )
     loader = Mock(wraps=tomllib.load)
@@ -392,7 +398,8 @@ def test_nc1_facade_rejects_query_over_configured_slo(service_file, setting, lim
     dispatcher.dispatch.assert_not_called()
 
 
-def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file, monkeypatch):
+@pytest.fixture
+def lab_startup(monkeypatch):
     caps = HostCapabilities(
         os="linux", python="3.12", cpu_logical=8, ram_total_bytes=32 * GIB,
         ram_free_bytes=24 * GIB, disk_free_bytes=25 * GIB, gpus=(),
@@ -407,6 +414,9 @@ def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file,
     }))
     for adapter in ("LlamaCppEngine", "TransformersEngine", "HfHubCatalog", "HttpsFetcher"):
         monkeypatch.setattr(wiring, adapter, Mock())
+
+
+def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file, lab_startup):
     resources = ResourceRequest(ram_bytes=0, vram_bytes=0, disk_bytes=2 * GIB, gpu_exclusive=False)
 
     baseline_root = service_file.parent / "baseline"
@@ -429,6 +439,76 @@ def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file,
         assert error.value.info.code == "INSUFFICIENT_DISK"
     finally:
         configured.store.close()
+
+
+@pytest.fixture(params=["evidence", "lab"])
+def policy_startup(request, service_file):
+    data_root = service_file.parent / "data"
+    data_root.mkdir()
+    if request.param == "evidence":
+        import_root = service_file.parent / "documents"
+        import_root.mkdir()
+        provisioning = _evidence_toml(data_root, import_root)
+
+        def start(policy_toml):
+            service_file.write_text(policy_toml + provisioning, encoding="utf-8")
+            config = wiring.load_evidence_config(data_root)
+            assert config is not None
+            return config
+
+        return start
+
+    request.getfixturevalue("lab_startup")
+    cleanup = ExitStack()
+    request.addfinalizer(cleanup.close)
+
+    def start(policy_toml):
+        service_file.write_text(policy_toml, encoding="utf-8")
+        root = data_root / ("configured" if policy_toml else "baseline")
+        root.mkdir()
+        service = wiring.build_service(root)
+        cleanup.callback(service.store.close)
+        return service
+
+    return start
+
+
+def test_nc1_startup_rejects_approval_over_configured_ttl(policy_startup):
+    change = {"author_id": "author", "namespace": "notes", "changes": [], "expected_revisions": {}}
+
+    def canonicalize(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    digest = sha256(b"cognia.review.v1\n" + canonicalize(change)).hexdigest()
+    approval = {
+        "proposal_digest": digest, "reviewer_id": "reviewer", "decision": "APPROVE",
+        "policy_epoch": 7, "signature": b"fixture-signature", "expires_at": "2026-12-21T01:00:01Z",
+    }
+
+    def review(service):
+        return getattr(service, "validate_review", validate_review)(
+            change, approval, {}, now=NOW, canonicalize=canonicalize, verify=Mock(return_value=True),
+        )
+
+    assert review(policy_startup("")) == digest
+    configured = policy_startup("[policy]\napproval_ttl_max_seconds = 3600\n")
+    with pytest.raises(ValueError, match="^APPROVAL_TTL_EXCEEDED$"):
+        review(configured)
+
+
+def test_nc1_startup_blocks_wiki_move_under_configured_cooldown(policy_startup):
+    def plan(service):
+        return getattr(service, "plan_wiki_maintenance", plan_wiki_maintenance)(
+            {"policy": None, "exceptions": "policy"}, {"exceptions": 3010},
+            cooldown_active=set(), now=NOW,
+            last_moved_at={"exceptions": NOW - timedelta(seconds=604_800)},
+        )
+
+    baseline = plan(policy_startup(""))
+    assert tuple(proposal.node_id for proposal in baseline.proposals) == ("exceptions",)
+    configured = plan(policy_startup("[policy]\nwiki_cooldown_seconds = 604801\n"))
+    assert configured.blocked_cooldown_nodes == ("exceptions",)
+    assert configured.proposals == ()
 
 
 def test_nc1_service_start_rejects_invalid_service_file(service_file):

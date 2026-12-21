@@ -9,6 +9,7 @@ import subprocess
 import tomllib
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from threading import Condition
 from uuid import uuid4
@@ -19,17 +20,19 @@ from cognia.application import evidence_config
 from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
 from cognia.application.models import InspectResult, PlanSelection, VariantInfo
 from cognia.application.policy_config import (
-    PolicyConfigError, parse_policy_slo_config, service_config_path,
+    PolicyConfig, PolicyConfigError, parse_policy_slo_config, service_config_path,
 )
 from cognia.application.ports import ProgressFn
 from cognia.application.redact import redact, redact_info
 from cognia.application.refs import parse_ref
+from cognia.compiler.wiki import WikiMaintenancePlan, plan_wiki_maintenance
 from cognia.contracts.lab import (
     CancelToken, Compatibility, DownloadPlan, Engine, EngineId, ErrorInfo, HostCapabilities, HubCatalog,
     InstalledArtifact, JobKind, JobReceipt, JobState, LabError, ModelProfile, PinnedRepo, PlannedFile,
     RepoRef, ResourceRequest, canonical_digest,
 )
 from cognia.contracts.ports import NotFound
+from cognia.domain.review import validate_review
 from cognia.lab.artifacts.hub import HfHubCatalog
 from cognia.lab.artifacts.install import HttpsFetcher, install
 from cognia.lab.artifacts.planner import (
@@ -366,6 +369,8 @@ class _WiredLabService(LabService):
     store: _Jobs
     registry: SQLiteArtifactRegistry
     installer: _Installer
+    validate_review: Callable[..., str]
+    plan_wiki_maintenance: Callable[..., WikiMaintenancePlan]
 
     def _compat(self, files: list[PlannedFile], card: dict) -> Compatibility:
         # Ordinary acquisition uses the GGUF planner. Approved embedding
@@ -536,6 +541,11 @@ def read_service_document(source: Path | None) -> dict:
         raise PolicyConfigError("INVALID_CONFIG_SYNTAX", "Invalid service TOML") from None
 
 
+def _bind_policy(service: evidence_config._LocalEvidenceConfig | _WiredLabService, policy: PolicyConfig) -> None:
+    service.validate_review = partial(validate_review, max_approval_ttl_seconds=policy.approval_ttl_max_seconds)
+    service.plan_wiki_maintenance = partial(plan_wiki_maintenance, cooldown_seconds=policy.wiki_cooldown_seconds)
+
+
 def load_evidence_config(data_root: Path) -> evidence_config._LocalEvidenceConfig | None:
     location = service_config_path()
     if location is None:
@@ -550,7 +560,10 @@ def load_evidence_config(data_root: Path) -> evidence_config._LocalEvidenceConfi
     except (OSError, RuntimeError, ValueError):
         return None
     settings = parse_policy_slo_config(document)
-    return evidence_config.provision(requested, locations, document.get("evidence", []), settings.slo)
+    config = evidence_config.provision(requested, locations, document.get("evidence", []), settings.slo)
+    if config is not None:
+        _bind_policy(config, settings.policy)
+    return config
 
 
 def build_service(data_root: Path | str, *, install_llama: bool = False,
@@ -571,6 +584,7 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
                 BlobStore(root), install_llama, runtime_archives,
                 disk_free_floor_bytes=settings.slo.disk_free_floor_bytes,
             )
+            _bind_policy(service, settings.policy)
         except NamespaceBusy:
             raise
         except NotFound as exc:
