@@ -35,6 +35,75 @@ class RelocationResult:
     pending_purges: int
 
 
+@dataclass(frozen=True)
+class RootDoctorReport:
+    root: Path
+    healthy: bool
+    lock_available: bool
+    db_present: bool
+    integrity_ok: bool
+    policy_epoch: int | None
+    pending_purges: int
+    issues: tuple[str, ...]
+
+
+def doctor_root(ctx: AuthorityContext, *, root: Path, db_name: str = publish._STATE) -> RootDoctorReport:
+    """Inspect a relocated authority root without activating or modifying it."""
+    root = Path(root)
+    if (
+        not isinstance(db_name, str)
+        or db_name in ("", "..")
+        or PureWindowsPath(db_name).name != db_name
+        or PurePosixPath(db_name).name != db_name
+    ):
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
+    db_path = root / db_name
+    acquiring_lock = False
+    try:
+        _check_entry(root)
+        _check_entry(db_path)
+        if _lstat(root) is None:
+            return RootDoctorReport(root, False, False, False, False, None, 0, ("MISSING_DB",))
+        acquiring_lock = True
+        with RootLock(root, create=False):
+            acquiring_lock = False
+            if not db_path.is_file():
+                return RootDoctorReport(root, False, True, False, False, None, 0, ("MISSING_DB",))
+            try:
+                # Immutable opens avoid sidecar writes but cannot replay journal data.
+                for suffix in ("-journal", "-wal"):
+                    sidecar = Path(f"{db_path}{suffix}")
+                    _check_entry(sidecar)
+                    info = _lstat(sidecar)
+                    if info is not None and info.st_size:
+                        raise sqlite3.DatabaseError("database requires journal inspection")
+                with closing(_open_sqlite(db_path.absolute(), read_only=True, immutable=True)) as conn:
+                    if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise sqlite3.DatabaseError("integrity check failed")
+                    row = conn.execute(
+                        "SELECT policy_epoch FROM namespace_policy WHERE namespace = ?", (ctx.namespace,),
+                    ).fetchone()
+                    if row is None or len(row) != 1 or not isinstance(row[0], int):
+                        raise sqlite3.DatabaseError("namespace policy missing")
+                    pending = conn.execute(
+                        "SELECT count(*) FROM purge_intent WHERE state = 'pending'",
+                    ).fetchone()[0]
+            except sqlite3.DatabaseError:
+                return RootDoctorReport(root, False, True, True, False, None, 0, ("INTEGRITY_FAILED",))
+            return RootDoctorReport(root, True, True, True, True, row[0], pending, ())
+    except ValueError as exc:
+        if not acquiring_lock or exc.args != ("ROOT_BUSY",):
+            issue = "ESCAPE_DENIED" if exc.args == ("ESCAPE_DENIED",) else "UNREADABLE_ROOT"
+            return RootDoctorReport(root, False, False, False, False, None, 0, (issue,))
+    except OSError:
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("UNREADABLE_ROOT",))
+    try:
+        db_present = db_path.is_file()
+    except OSError:
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("UNREADABLE_ROOT",))
+    return RootDoctorReport(root, False, False, db_present, False, None, 0, ("ROOT_BUSY",))
+
+
 def _lstat(path: Path) -> os.stat_result | None:
     try:
         return os.lstat(path)
@@ -55,17 +124,25 @@ def _check_entry(path: Path) -> None:
 
 
 class RootLock:
-    """Exclusive non-blocking lock on root/.portable.lock, released on exit."""
+    """Lock root/.portable.lock without blocking, optionally probing only if it exists."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, create: bool = True) -> None:
         self._root = Path(root)
+        self._create = create
         self._fd: int | None = None
 
     def __enter__(self) -> "RootLock":
         _check_entry(self._root)
         path = self._root / _LOCK
         _check_entry(path)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        flags = os.O_RDWR | os.O_CREAT if self._create else os.O_RDWR
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileNotFoundError:
+            if self._create or not self._root.is_dir():
+                raise
+            # There is no existing lock holder to contend with.
+            return self
         try:
             if os.name == "nt":
                 import msvcrt
@@ -113,9 +190,10 @@ def _remove_staged(path: Path) -> None:
             pass
 
 
-def _open_sqlite(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+def _open_sqlite(path: str | Path, *, read_only: bool = False, immutable: bool = False) -> sqlite3.Connection:
     # Single reviewed SQLite producer for relocation rehearsal; paths are caller-validated roots.
-    target = Path(path).as_uri() + "?mode=ro" if read_only else path
+    query = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    target = Path(path).as_uri() + query if read_only else path
     return sqlite3.connect(target, uri=read_only, isolation_level=None)
 
 
