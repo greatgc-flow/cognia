@@ -74,7 +74,7 @@ State: Engineering L3 progress 53/67 (79%, up from 41/67 on 12-19; ag.deepthink 
 
 ## State (max 5 lines)
 
-- Current SHA — `dev` `aacbbd5` (pushed 2026-12-21; dev full non-live 3537 passed, 7 skipped at NE2 merge). Owner pending: ratify past dev merges (audit High 1), X-ASSETS, browser slot, D2/D4/Q4, A4/A5 PROVISIONAL, CANCELLED→409, D6 init stub, X-PROFILE.
+- Current SHA — `dev` `aacbbd5` (pushed 2026-12-21; dev full non-live 3537 passed, 7 skipped at NE2 merge). Owner pending (2026-12-21 all recommended options adopted, DECISIONS.md): only the X-REVIEWER name and the browser walkthrough time remain; X-POLICY/X-SLO drafts are lead-owned.
 - Peerhub — Installed 0.43.2 FAIL on its own ag read-only tool-denial probe; repo HEAD (unreleased v0.43.2+9) installed in `D:/Engram2/_sys/env/venv`. ag read-only is BLOCKED: saved probe row FAIL (missing structured denial), matching fingerprint (`_pkg/briefs/diag-ag-ro.out.md`). Codex 0.177.4.
 - E1 — Merged tree `f3b5262`; lead full non-live PASS: lane 1,296 passed, 2 skipped; merged dev 1,300 passed, 2 skipped, 12 live deselected. M2 issue #1 awaits owner approval of design A and threat model; E2a retains a reasoned M2 skip. NOT_RUN: NTFS process-death, POSIX race checks, live, pyright. Integration-pending: real T3 receipt producer and A5 policy/ledger writers must honor binding and CAS visibility guard.
 - Waves 6–7 — F3 merged `3b1d60e`; C3 `ab1dbea` and D6 `25916b0`. Lead full non-live on `25916b0`: 1,282 passed, 2 skipped, 12 live deselected. NOT_RUN: live, pyright, browser.

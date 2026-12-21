@@ -144,3 +144,14 @@ Owner answered Q1-Q6 of the X-PROFILE packet (`_pkg/briefs/x-profile-packet/PACK
 - Pins: model revisions and SHA-256 come from the QW2-recorded run (packet A1/A5), supplied by the lead (NM1 fix brief `w8-nm-profiles.fix1.md`); no new download.
 - Prompt: the S3 WF02 M04-05 extraction prompt is a new frozen prompt, approved together with the S3 review; its hash is recorded through P1.
 - P1 (`runtime/profiles`, NM1 nm-profiles) implements the profile; S3 may start after P1 merges.
+
+## Owner pending list resolved: all recommended options (OWNER DECISION, 2026-12-21)
+
+Source: owner reply "전부 권장안." on 2026-12-21 ~15:35 KST to the lead's numbered list (items 1-11). Each line states the adopted recommendation.
+- X-PROFILE final pin (P1/S3): the 2026-12-20 profile stands; the owner authorized downloading the pinned `intfloat/multilingual-e5-small` @`614241f622f53c4eeff9890bdc4f31cfecc418b3` (done 2026-12-21 to `_pkg/downloads/e5-small-614241f/`, file SHA-256 equal to HF LFS ETags). The profile is final once the NL1 live conformance passes on host GPU0. Lead live/GPU use is authorized when resources are free and other processes are not affected.
+- X-REVIEWER: one independent human reviewer with no implementation authorship; owner to name the person and slot (pending the name only).
+- X-ASSETS / D2 / D4 / Q4: comparison pins Qwen3-1.7B Q4_K_M, multilingual-e5-small and multilingual-e5-large are approved as lawful local assets; one 30-minute manual browser walkthrough slot by the owner (time pending).
+- X-POLICY and X-SLO: the lead drafts from the current PROVISIONAL dev values and V2 measurements; the owner approves the drafts before G2/G4.
+- X-GOLD: starts after X-REVIEWER is named. X-OPTIONAL: G3 stays deferred.
+- Ratified: lead merge decisions past the review-round limit under the 2026-12-13 dev grant (the `_pkg/briefs/w8-*.merge-decision.md` files, audit High 1); A4/A5 PROVISIONAL safety decisions as implemented; CANCELLED->409 mapping and the D6 init stub as implemented; M2 storage identity design A with the Windows/NTFS-only threat model.
+- Unchanged: X-RELEASE-REVIEW, X-RELEASE and X-MAIN stay owner gates at G4.
