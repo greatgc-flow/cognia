@@ -195,6 +195,88 @@ def test_mfx22_incomplete(build: Build, failure: str) -> None:
     assert build.pointer.read_bytes() == PRIOR_POINTER
 
 
+def test_mfx22_rejects_duplicate_partition_placements_before_embedding(build: Build) -> None:
+    required = (*REQUIRED, ("north", "dense-north-second"))
+    batches: list[Sequence[str]] = []
+
+    def embed(texts: Sequence[str]) -> list[tuple[float, ...]]:
+        batches.append(texts)
+        return _embed(texts)
+
+    with pytest.raises(ValueError, match="^INCOMPLETE_BUILD$"):
+        build.materialize(required=required, embed=embed)
+
+    assert build.pointer.read_bytes() == PRIOR_POINTER
+    assert build.guard.calls == []
+    assert batches == []
+    assert not (build.root / "staging").exists()
+
+
+def test_mfx22_rejects_empty_required_partition_before_embedding(build: Build) -> None:
+    assert build.catalog.complete
+    build.policy.denied.update(
+        leaf for leaf, partition in build.catalog.owners_by_leaf.items() if partition == "south"
+    )
+    verified = verify_generation(
+        GENERATION,
+        (("north", frozenset({"leaf-1", "leaf-2"})),
+         ("south", frozenset({"leaf-3", "leaf-4", "leaf-5"}))),
+        REQUIRED,
+        ((GENERATION, "north", "dense-north"),),
+    )
+    assert not verified.complete
+    assert verified.gaps == (("south", None),)
+    batches: list[Sequence[str]] = []
+
+    def embed(texts: Sequence[str]) -> list[tuple[float, ...]]:
+        batches.append(texts)
+        return _embed(texts)
+
+    with pytest.raises(ValueError, match="^INCOMPLETE_BUILD$"):
+        build.materialize(embed=embed)
+
+    assert build.pointer.read_bytes() == PRIOR_POINTER
+    assert build.guard.calls == []
+    assert batches == []
+    assert not (build.root / "staging").exists()
+
+
+def test_rerun_rebuilds_stale_staging_without_touching_active_rows(build: Build) -> None:
+    staging = build.root / "staging"
+    active_row = staging / "generation-1" / "north__dense-north.f32"
+    active_row.parent.mkdir(parents=True)
+    active_row.write_bytes(b"published rows")
+    target = staging / GENERATION
+    target.mkdir()
+    stale_row = target / "north__dense-north.f32"
+    stale_row.write_bytes(b"partial rows")
+
+    result = build.materialize()
+
+    assert result.swapped and result.catalog.complete
+    assert json.loads(build.pointer.read_bytes())["generation"] == GENERATION
+    assert active_row.read_bytes() == b"published rows"
+    assert set(target.iterdir()) == {build.root / item.relative_path for item in result.placements}
+    assert set(read_dense_placement(build.root, result.placements[0])) == {
+        "atom-north", "evidence-north",
+    }
+
+
+def test_rerun_rejects_active_target_without_touching_published_rows(build: Build) -> None:
+    result = build.materialize()
+    pointer = build.pointer.read_bytes()
+    published_rows = {
+        build.root / item.relative_path: (build.root / item.relative_path).read_bytes()
+        for item in result.placements
+    }
+
+    with pytest.raises(ValueError, match="^STALE_GENERATION$"):
+        build.materialize()
+
+    assert build.pointer.read_bytes() == pointer
+    assert {path: path.read_bytes() for path in published_rows} == published_rows
+
+
 def test_mfx23_placements(build: Build) -> None:
     expected_ids = {
         "north": ("atom-north", "evidence-north"),

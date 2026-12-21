@@ -171,6 +171,28 @@ def _read_pointer(pointer: Path) -> bytes | None:
     return pointer.read_bytes()
 
 
+def _clear_stale_target(target: Path, previous: bytes | None, filenames: set[str]) -> None:
+    _plain_path(target, directory=True, error="INVALID_PATH")
+    if previous is not None:
+        try:
+            active = json.loads(previous)["generation"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError("STALE_GENERATION") from exc
+        if not isinstance(active, str):
+            raise ValueError("STALE_GENERATION")
+        _validate_component(active)
+        if (target.parent / active).resolve() == target.resolve():
+            raise ValueError("STALE_GENERATION")
+
+    files = list(target.iterdir())
+    for path in files:
+        if path.name not in filenames:
+            raise ValueError("INVALID_PATH")
+        _plain_path(path, directory=False, error="INVALID_PATH")
+    for path in files:
+        path.unlink()
+
+
 def _swap_pointer(
     pointer: Path, payload: bytes, previous: bytes | None, policy: Policy, epoch: int,
 ) -> None:
@@ -220,7 +242,9 @@ def materialize_generation(
     for partition, placement_id in required:
         _validate_component(partition)
         _validate_component(placement_id)
-        placement_ids.setdefault(partition, placement_id)
+        if partition in placement_ids:
+            raise ValueError("INCOMPLETE_BUILD")
+        placement_ids[partition] = placement_id
 
     pointer = root / "ACTIVE_GENERATION.json"
     previous = _read_pointer(pointer)
@@ -231,25 +255,35 @@ def materialize_generation(
         if unit.partition not in placement_ids or catalog.owners_by_leaf.get(unit.leaf_id) != unit.partition:
             raise ValueError("INCOMPLETE_BUILD")
         groups.setdefault(unit.partition, []).append(unit)
+    if groups.keys() != placement_ids.keys():
+        raise ValueError("INCOMPLETE_BUILD")
 
     owners: dict[str, set[str]] = {}
     for leaf, partition in catalog.owners_by_leaf.items():
         owners.setdefault(partition, set()).add(leaf)
 
+    filenames = {partition: f"{partition}__{placement_id}.f32" for partition, placement_id in required}
     staging = root / "staging"
     try:
         staging.mkdir()
     except FileExistsError:
         _plain_path(staging, directory=True, error="INVALID_PATH")
     target = staging / generation
-    target.mkdir()
+    try:
+        target.mkdir()
+    except FileExistsError:
+        with lease_guard.guard(lease):
+            _check_epoch(policy, epoch)
+            if _read_pointer(pointer) != previous:
+                raise ValueError("STALE_GENERATION")
+            _clear_stale_target(target, previous, set(filenames.values()))
     files: list[Path] = []
     placements: list[DensePlacement] = []
     swapped = False
     try:
         for partition, group in groups.items():
             placement_id = placement_ids[partition]
-            path = target / f"{partition}__{placement_id}.f32"
+            path = target / filenames[partition]
             _check_epoch(policy, epoch)
             vectors = embed([f"{profile.passage_prefix or ''}{unit.text}" for unit in group])
             _check_epoch(policy, epoch)
