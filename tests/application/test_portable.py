@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -257,12 +258,21 @@ def test_mfx37_replay_failure_rolls_back(tmp_path, monkeypatch):
     assert _no_db(target_root)
 
 
-def test_o4_doctor_healthy_relocated_root(tmp_path):
+@pytest.mark.parametrize("mode", ["existing_lock", "absent_lock", "wal"])
+def test_o4_doctor_healthy_relocated_root(tmp_path, mode):
     source_root, target_root = tmp_path / "root-a", tmp_path / "root-b"
     target_root.mkdir()
     _, ledger = _authority(source_root)
     result = _rehearse(tmp_path, source_root, target_root, ledger=ledger)
+    if mode == "absent_lock":
+        (target_root / ".portable.lock").unlink()
+    if mode == "wal":
+        with closing(sqlite3.connect(result.relocated_path)) as conn:
+            assert conn.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        assert not Path(f"{result.relocated_path}-wal").exists()
+        assert not Path(f"{result.relocated_path}-shm").exists()
     before = result.relocated_path.read_bytes()
+    entries_before = {path.relative_to(target_root) for path in target_root.rglob("*")}
 
     report = portable.doctor_root(_CTX, root=target_root, db_name=_DB)
 
@@ -271,6 +281,7 @@ def test_o4_doctor_healthy_relocated_root(tmp_path):
     )
     assert (report.policy_epoch, report.pending_purges, report.issues) == (result.policy_epoch, 1, ())
     assert result.relocated_path.read_bytes() == before
+    assert {path.relative_to(target_root) for path in target_root.rglob("*")} == entries_before
 
 
 def test_o4_doctor_detects_lock_and_escape(tmp_path):
@@ -280,6 +291,16 @@ def test_o4_doctor_detects_lock_and_escape(tmp_path):
         report = portable.doctor_root(_CTX, root=root, db_name=_DB)
     assert (report.healthy, report.lock_available, report.issues) == (False, False, ("ROOT_BUSY",))
     report = portable.doctor_root(_CTX, root=root, db_name="../x.sqlite3")
+    assert (report.healthy, report.issues) == (False, ("ESCAPE_DENIED",))
+    link = tmp_path / "linked-root"
+    if os.name == "nt":
+        subprocess.run(
+            [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", "mklink", "/J", str(link), str(root)],
+            check=True, capture_output=True,
+        )
+    else:
+        link.symlink_to(root, target_is_directory=True)
+    report = portable.doctor_root(_CTX, root=link, db_name=_DB)
     assert (report.healthy, report.issues) == (False, ("ESCAPE_DENIED",))
 
 
@@ -293,3 +314,50 @@ def test_o4_doctor_detects_missing_and_corrupt_db(tmp_path):
     assert (report.healthy, report.db_present, report.integrity_ok, report.issues) == (
         False, True, False, ("INTEGRITY_FAILED",),
     )
+    empty_policy_root = tmp_path / "no-policy"
+    empty_policy_root.mkdir()
+    with closing(sqlite3.connect(empty_policy_root / _DB)) as conn:
+        conn.execute("CREATE TABLE namespace_policy (namespace TEXT PRIMARY KEY, policy_epoch INTEGER)")
+        conn.execute("CREATE TABLE purge_intent (state TEXT)")
+        conn.execute("INSERT INTO namespace_policy VALUES (?, ?)", (_CTX.namespace, _CTX.policy_epoch))
+        conn.execute("DELETE FROM namespace_policy WHERE namespace = ?", (_CTX.namespace,))
+        conn.commit()
+    report = portable.doctor_root(_CTX, root=empty_policy_root, db_name=_DB)
+    assert (report.healthy, report.db_present, report.integrity_ok, report.issues) == (
+        False, True, False, ("INTEGRITY_FAILED",),
+    )
+
+
+def test_o4_doctor_reports_lock_path_escape(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    check_entry = portable._check_entry
+
+    def reject_lock(path):
+        if path == root / ".portable.lock":
+            raise ValueError("ESCAPE_DENIED")
+        check_entry(path)
+
+    monkeypatch.setattr(portable, "_check_entry", reject_lock)
+    report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+
+    assert report == portable.RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
+
+
+def test_o4_doctor_reports_nonexistent_root(tmp_path):
+    root = tmp_path / "absent"
+    report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+    assert report == portable.RootDoctorReport(root, False, False, False, False, None, 0, ("MISSING_DB",))
+
+
+def test_o4_doctor_reports_uncheckpointed_wal(tmp_path):
+    root = tmp_path / "root"
+    path, _ = _authority(root)
+    with closing(sqlite3.connect(path)) as writer:
+        assert writer.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        writer.execute("PRAGMA user_version = 1")
+        assert Path(f"{path}-wal").stat().st_size > 0
+        report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+
+    assert report == portable.RootDoctorReport(root, False, True, True, False, None, 0, ("INTEGRITY_FAILED",))

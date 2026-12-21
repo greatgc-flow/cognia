@@ -61,14 +61,21 @@ def doctor_root(ctx: AuthorityContext, *, root: Path, db_name: str = publish._ST
     try:
         _check_entry(root)
         _check_entry(db_path)
-    except ValueError:
+    except (OSError, ValueError):
         return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
     try:
-        with RootLock(root):
+        with RootLock(root, create=False):
             if not db_path.is_file():
                 return RootDoctorReport(root, False, True, False, False, None, 0, ("MISSING_DB",))
             try:
-                with closing(_open_sqlite(db_path, read_only=True)) as conn:
+                # Immutable opens avoid sidecar writes but cannot replay journal data.
+                for suffix in ("-journal", "-wal"):
+                    sidecar = Path(f"{db_path}{suffix}")
+                    _check_entry(sidecar)
+                    info = _lstat(sidecar)
+                    if info is not None and info.st_size:
+                        raise sqlite3.DatabaseError("database requires journal inspection")
+                with closing(_open_sqlite(db_path.absolute(), read_only=True, immutable=True)) as conn:
                     if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                         raise sqlite3.DatabaseError("integrity check failed")
                     row = conn.execute(
@@ -84,8 +91,16 @@ def doctor_root(ctx: AuthorityContext, *, root: Path, db_name: str = publish._ST
             return RootDoctorReport(root, True, True, True, True, row[0], pending, ())
     except ValueError as exc:
         if str(exc) != "ROOT_BUSY":
-            raise
-        return RootDoctorReport(root, False, False, db_path.is_file(), False, None, 0, ("ROOT_BUSY",))
+            return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
+    except (FileNotFoundError, NotADirectoryError):
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("MISSING_DB",))
+    except OSError:
+        pass
+    try:
+        db_present = db_path.is_file()
+    except OSError:
+        db_present = False
+    return RootDoctorReport(root, False, False, db_present, False, None, 0, ("ROOT_BUSY",))
 
 
 def _lstat(path: Path) -> os.stat_result | None:
@@ -108,17 +123,25 @@ def _check_entry(path: Path) -> None:
 
 
 class RootLock:
-    """Exclusive non-blocking lock on root/.portable.lock, released on exit."""
+    """Lock root/.portable.lock without blocking, optionally probing only if it exists."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, create: bool = True) -> None:
         self._root = Path(root)
+        self._create = create
         self._fd: int | None = None
 
     def __enter__(self) -> "RootLock":
         _check_entry(self._root)
         path = self._root / _LOCK
         _check_entry(path)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        flags = os.O_RDWR | os.O_CREAT if self._create else os.O_RDWR
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileNotFoundError:
+            if self._create or not self._root.is_dir():
+                raise
+            # There is no existing lock holder to contend with.
+            return self
         try:
             if os.name == "nt":
                 import msvcrt
@@ -166,9 +189,10 @@ def _remove_staged(path: Path) -> None:
             pass
 
 
-def _open_sqlite(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+def _open_sqlite(path: Path, *, read_only: bool = False, immutable: bool = False) -> sqlite3.Connection:
     # Single reviewed SQLite producer for relocation rehearsal; paths are caller-validated roots.
-    target = Path(path).as_uri() + "?mode=ro" if read_only else path
+    query = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    target = path.as_uri() + query if read_only else path
     return sqlite3.connect(target, uri=read_only, isolation_level=None)
 
 
