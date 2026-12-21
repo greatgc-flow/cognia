@@ -35,6 +35,59 @@ class RelocationResult:
     pending_purges: int
 
 
+@dataclass(frozen=True)
+class RootDoctorReport:
+    root: Path
+    healthy: bool
+    lock_available: bool
+    db_present: bool
+    integrity_ok: bool
+    policy_epoch: int | None
+    pending_purges: int
+    issues: tuple[str, ...]
+
+
+def doctor_root(ctx: AuthorityContext, *, root: Path, db_name: str = publish._STATE) -> RootDoctorReport:
+    """Inspect a relocated authority root without activating or modifying it."""
+    root = Path(root)
+    if (
+        not isinstance(db_name, str)
+        or db_name in ("", "..")
+        or PureWindowsPath(db_name).name != db_name
+        or PurePosixPath(db_name).name != db_name
+    ):
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
+    db_path = root / db_name
+    try:
+        _check_entry(root)
+        _check_entry(db_path)
+    except ValueError:
+        return RootDoctorReport(root, False, False, False, False, None, 0, ("ESCAPE_DENIED",))
+    try:
+        with RootLock(root):
+            if not db_path.is_file():
+                return RootDoctorReport(root, False, True, False, False, None, 0, ("MISSING_DB",))
+            try:
+                with closing(_open_sqlite(db_path, read_only=True)) as conn:
+                    if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise sqlite3.DatabaseError("integrity check failed")
+                    row = conn.execute(
+                        "SELECT policy_epoch FROM namespace_policy WHERE namespace = ?", (ctx.namespace,),
+                    ).fetchone()
+                    if row is None or len(row) != 1 or not isinstance(row[0], int):
+                        raise sqlite3.DatabaseError("namespace policy missing")
+                    pending = conn.execute(
+                        "SELECT count(*) FROM purge_intent WHERE state = 'pending'",
+                    ).fetchone()[0]
+            except sqlite3.DatabaseError:
+                return RootDoctorReport(root, False, True, True, False, None, 0, ("INTEGRITY_FAILED",))
+            return RootDoctorReport(root, True, True, True, True, row[0], pending, ())
+    except ValueError as exc:
+        if str(exc) != "ROOT_BUSY":
+            raise
+        return RootDoctorReport(root, False, False, db_path.is_file(), False, None, 0, ("ROOT_BUSY",))
+
+
 def _lstat(path: Path) -> os.stat_result | None:
     try:
         return os.lstat(path)

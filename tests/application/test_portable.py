@@ -255,3 +255,41 @@ def test_mfx37_replay_failure_rolls_back(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="^synthetic replay failure$"):
         _rehearse(tmp_path, source_root, target_root, ledger=ledger)
     assert _no_db(target_root)
+
+
+def test_o4_doctor_healthy_relocated_root(tmp_path):
+    source_root, target_root = tmp_path / "root-a", tmp_path / "root-b"
+    target_root.mkdir()
+    _, ledger = _authority(source_root)
+    result = _rehearse(tmp_path, source_root, target_root, ledger=ledger)
+    before = result.relocated_path.read_bytes()
+
+    report = portable.doctor_root(_CTX, root=target_root, db_name=_DB)
+
+    assert (report.healthy, report.lock_available, report.db_present, report.integrity_ok) == (
+        True, True, True, True,
+    )
+    assert (report.policy_epoch, report.pending_purges, report.issues) == (result.policy_epoch, 1, ())
+    assert result.relocated_path.read_bytes() == before
+
+
+def test_o4_doctor_detects_lock_and_escape(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with portable.RootLock(root):
+        report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+    assert (report.healthy, report.lock_available, report.issues) == (False, False, ("ROOT_BUSY",))
+    report = portable.doctor_root(_CTX, root=root, db_name="../x.sqlite3")
+    assert (report.healthy, report.issues) == (False, ("ESCAPE_DENIED",))
+
+
+def test_o4_doctor_detects_missing_and_corrupt_db(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+    assert (report.healthy, report.db_present, report.issues) == (False, False, ("MISSING_DB",))
+    (root / _DB).write_bytes(b"not sqlite")
+    report = portable.doctor_root(_CTX, root=root, db_name=_DB)
+    assert (report.healthy, report.db_present, report.integrity_ok, report.issues) == (
+        False, True, False, ("INTEGRITY_FAILED",),
+    )
