@@ -3,7 +3,7 @@
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from secrets import token_urlsafe
 from threading import Lock
@@ -11,7 +11,7 @@ from typing import Literal, cast
 
 from cognia.contracts.ports import RefV1
 from cognia.domain.anchors import Anchor
-from cognia.retrieval.context import ContextReader, ContextResult, Policy
+from cognia.retrieval.context import ContextGroup, ContextReader, ContextResult, Policy
 from cognia.retrieval.exact_dense import scan_exact_dense
 from cognia.retrieval.fusion import RankedRow, RankedShard, fuse_ranked
 from cognia.retrieval.lexical import LexicalIndex
@@ -63,6 +63,7 @@ class _Cursor:
     request: _Request
     policy_epoch: int
     seen: frozenset[_HitKey]
+    result_unit_ids: frozenset[str]
 
 
 def _hit_key(ref: RefV1 | None, evidence_key: str | None) -> _HitKey:
@@ -70,6 +71,19 @@ def _hit_key(ref: RefV1 | None, evidence_key: str | None) -> _HitKey:
         return ref["namespace"], ref["kind"], ref["id"], ref["revision"]
     assert evidence_key is not None
     return evidence_key
+
+
+def _filter_context(context: ContextResult, policy: Policy) -> ContextResult:
+    groups: list[ContextGroup] = []
+    for group in context.groups:
+        members = tuple(member for member in group["members"] if policy.allows(member[0]))
+        if members or not group["members"]:
+            groups.append(ContextGroup(id=group["id"], members=members))
+    return replace(
+        context,
+        groups=tuple(groups),
+        used_tokens=sum(cost for group in groups for _, cost in group["members"]),
+    )
 
 
 class HybridRetriever:
@@ -161,6 +175,8 @@ class HybridRetriever:
             calls = 1
             for placement in placements:
                 placement_ids = authorized.intersection(placement.unit_ids)
+                if not placement_ids:
+                    continue
                 try:
                     batch = self._fetch(self._root, placement)
                 except TimeoutError:
@@ -201,6 +217,7 @@ class HybridRetriever:
         epoch = policy.epoch
         request = (generation, query, strict, limit)
         seen: frozenset[_HitKey] = frozenset()
+        cursor_unit_ids: frozenset[str] = frozenset()
         if cursor is not None:
             with self._lock:
                 state = self._cursors.get(cursor)
@@ -208,7 +225,10 @@ class HybridRetriever:
                 raise ValueError("CURSOR_INVALID")
             if state.policy_epoch != epoch or epoch != self._materialized.policy_epoch:
                 raise ValueError("CURSOR_EXPIRED")
+            if any(not self._allows_unit(self._units[unit_id], policy) for unit_id in state.result_unit_ids):
+                raise ValueError("CURSOR_EXPIRED")
             seen = state.seen
+            cursor_unit_ids = state.result_unit_ids
 
         calls = 0
 
@@ -243,18 +263,22 @@ class HybridRetriever:
         remaining = tuple(
             hit for hit in ranking.hits if _hit_key(hit.canonical_ref, hit.evidence_unit_key) not in seen
         )
-        page = deepcopy(remaining[:page_size])
         context = None
         if expand_context and self._context_reader is not None:
             context = self._context_reader.build(
                 seed_leaves=(self._units[hit.unit_id].leaf_id for hit in remaining), policy=policy,
                 strict=strict, max_leaves=max_leaves, max_tokens=max_tokens,
             )
+            context = _filter_context(context, policy)
 
+        page_hits = remaining[:page_size]
+        pending = remaining[len(page_hits):]
+        page = deepcopy(tuple(
+            hit for hit in page_hits if self._allows_unit(self._units[hit.unit_id], policy)
+        ))
         # A fused hit can carry anchors contributed by another authorized unit.
         if (
-            any(not self._allows_unit(self._units[unit_id], policy) for unit_id in authorized)
-            or any(policy.allows(source) != allowed for source, allowed in ranking.anchor_permissions)
+            any(policy.allows(source) != allowed for source, allowed in ranking.anchor_permissions)
             or policy.epoch != epoch
         ):
             return empty()
@@ -268,11 +292,13 @@ class HybridRetriever:
                 self._cache.move_to_end(key)
                 if len(self._cache) > _MAX_CACHE_ENTRIES:
                     self._cache.popitem(last=False)
-            if len(page) < len(remaining):
+            if pending:
                 next_cursor = token_urlsafe(24)
-                self._cursors[next_cursor] = _Cursor(request, epoch, seen.union(
-                    _hit_key(hit.canonical_ref, hit.evidence_unit_key) for hit in page
-                ))
+                self._cursors[next_cursor] = _Cursor(
+                    request, epoch,
+                    seen.union(_hit_key(hit.canonical_ref, hit.evidence_unit_key) for hit in page),
+                    cursor_unit_ids.union(hit.unit_id for hit in (*page, *pending)),
+                )
                 if len(self._cursors) > _MAX_CURSORS:
                     self._cursors.popitem(last=False)
 

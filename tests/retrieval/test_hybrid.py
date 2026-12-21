@@ -76,7 +76,7 @@ def _fetch_with_p2_timeout(root: Path, placement: DensePlacement) -> Mapping[str
 def _fetch_context(generation: str, partition: str, leaf: str) -> tuple[ContextGroup, ...]:
     if (generation, partition, leaf) != (GENERATION, "P1", "leaf-primary"):
         return ()
-    return (ContextGroup(id=GROUP_ID, members=(("rule-one", 30), ("rule-two", 40))),)
+    return (ContextGroup(id=GROUP_ID, members=(("rule-one", 30), ("leaf-restricted", 40))),)
 
 
 @pytest.fixture
@@ -249,6 +249,23 @@ def test_mfx18_reason(retriever_factory: partial[HybridRetriever]) -> None:
     assert result.context.omitted_group_ids == (GROUP_ID,)
 
 
+def test_mfx16_context_excludes_denied_group_member(
+    retriever_factory: partial[HybridRetriever],
+) -> None:
+    retriever = retriever_factory()
+    policy = SearchPolicy()
+    broad = retriever.search(query=QUERY, policy=policy, expand_context=True)
+    assert "leaf-restricted" in repr(broad.context)
+
+    policy.denied = frozenset({"leaf-restricted"})
+    result = retriever.search(query=QUERY, policy=policy, expand_context=True)
+
+    assert result.context is not None
+    assert "leaf-restricted" not in repr(result.context)
+    assert result.context.groups == (ContextGroup(id=GROUP_ID, members=(("rule-one", 30),)),)
+    assert result.context.used_tokens == 30
+
+
 def test_mfx20_partial(retriever_factory: partial[HybridRetriever]) -> None:
     retriever = retriever_factory(lexical=None, partition_fetch=_fetch_with_p2_timeout)
 
@@ -269,6 +286,22 @@ def test_mfx20_strict(retriever_factory: partial[HybridRetriever]) -> None:
     assert result.hits == ()
     assert result.context is None
     assert result.next_cursor is None
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_mfx20_skips_timeout_partition_without_authorized_units(
+    retriever_factory: partial[HybridRetriever], strict: bool,
+) -> None:
+    fetch = Mock(wraps=_fetch_with_p2_timeout)
+    retriever = retriever_factory(partition_fetch=fetch)
+    policy = SearchPolicy(denied=frozenset({"unit-restricted", "leaf-restricted"}))
+
+    result = retriever.search(query=QUERY, policy=policy, strict=strict)
+
+    assert result.status == "OK"
+    assert result.error_code is None
+    assert {hit.unit_id for hit in result.hits} == {"primary", "0012"}
+    assert [call.args[1].partition for call in fetch.call_args_list] == ["P1"]
 
 
 def test_mfx21_real(retriever_factory: partial[HybridRetriever]) -> None:
@@ -316,6 +349,52 @@ def test_mfx24_query(retriever_factory: partial[HybridRetriever]) -> None:
     assert expired.query_embed_calls == 0
     with pytest.raises(ValueError, match="^CURSOR_EXPIRED$"):
         retriever.search(query=QUERY, policy=policy, page_size=1, cursor=second.next_cursor)
+
+
+@pytest.mark.parametrize("revoke_served", [True, False])
+def test_mfx24_cursor_expires_on_revocation_without_epoch_bump(
+    retriever_factory: partial[HybridRetriever], revoke_served: bool,
+) -> None:
+    retriever = retriever_factory()
+    policy = SearchPolicy()
+    first = retriever.search(query=QUERY, policy=policy, page_size=1)
+    assert first.next_cursor is not None
+    ranked = retriever.search(query=QUERY, policy=policy)
+    assert len(ranked.hits) > 1
+    revoked_unit = first.hits[0].unit_id if revoke_served else ranked.hits[1].unit_id
+
+    policy.denied = frozenset({revoked_unit})
+    with pytest.raises(ValueError, match="^CURSOR_EXPIRED$"):
+        retriever.search(query=QUERY, policy=policy, page_size=1, cursor=first.next_cursor)
+
+    restarted = retriever.search(query=QUERY, policy=policy)
+    assert {hit.unit_id for hit in restarted.hits} == {hit.unit_id for hit in ranked.hits} - {revoked_unit}
+
+
+def test_mfx16_final_recheck_drops_only_hits_revoked_after_ranking(
+    retriever_factory: partial[HybridRetriever],
+) -> None:
+    policy = SearchPolicy()
+
+    def fetch_and_revoke(generation: str, partition: str, leaf: str) -> tuple[ContextGroup, ...]:
+        policy.denied = frozenset({"leaf-primary"})
+        return _fetch_context(generation, partition, leaf)
+
+    materialized = retriever_factory.keywords["materialized"]
+    reader = ContextReader(
+        pin=materialized.catalog,
+        required=tuple((placement.partition, placement.placement_id) for placement in materialized.placements),
+        fetch=fetch_and_revoke,
+        neighbors=lambda ref, policy: (),
+    )
+    fetch = Mock(wraps=read_dense_placement)
+    retriever = retriever_factory(partition_fetch=fetch, context_reader=reader)
+
+    result = retriever.search(query=QUERY, policy=policy, expand_context=True)
+
+    assert "primary" not in {hit.unit_id for hit in result.hits}
+    assert {hit.unit_id for hit in result.hits} == {"0012", "unit-restricted", "unit-open"}
+    assert [call.args[1].partition for call in fetch.call_args_list] == ["P1", "P2"]
 
 
 def test_hybrid_embed(retriever_factory: partial[HybridRetriever]) -> None:
