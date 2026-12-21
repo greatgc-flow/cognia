@@ -7,7 +7,7 @@ import pytest
 from cognia.contracts.ports import RefV1, SourceOrigin, SourceVersion
 from cognia.storage.dependencies import StageInputs, source_fingerprints
 from cognia.storage.reference import StageOutput, compare_builds
-from cognia.storage.shadow import run_shadow_rebuild, ShadowSourceRecord
+from cognia.storage.shadow import ShadowSourceRecord, run_shadow_rebuild
 
 
 def _source_ref(index: int) -> RefV1:
@@ -66,8 +66,10 @@ class RebuildInputs(TypedDict):
     build_stage: Mock
 
 
-def _build_stage(ref: RefV1, *, use_cache: bool) -> StageOutput:
+def _build_stage(ref: RefV1, *, use_cache: bool, record: ShadowSourceRecord) -> StageOutput:
     assert use_cache is False
+    assert record.source.source_ref == ref
+    assert record.vector is not None
     return StageOutput(ref=ref, owner="current-owner", edges=())
 
 
@@ -110,7 +112,10 @@ def test_mfx11_shadow():
     assert result.completed is True
     assert result.parsed_refs == (changed,)
     inputs["parse_source"].assert_called_once_with(changed)
-    inputs["build_stage"].assert_called_once_with(changed, use_cache=False)
+    projected = replace(
+        inputs["current_records"][_ref_key(changed)], vector=inputs["embed_source"].return_value
+    )
+    inputs["build_stage"].assert_called_once_with(changed, use_cache=False, record=projected)
     assert tuple(output.ref for output in result.outputs) == refs
     assert result.outputs[:42] + result.outputs[43:] == (
         inputs["prior_outputs"][:42] + inputs["prior_outputs"][43:]
@@ -141,7 +146,7 @@ def test_mfx36_move():
     assert receipt.content_fingerprint == original.content == moved.content
     assert receipt.provenance_fingerprint == moved.provenance
     assert receipt.provenance_fingerprint != original.provenance
-    inputs["build_stage"].assert_called_once_with(ref, use_cache=False)
+    inputs["build_stage"].assert_called_once_with(ref, use_cache=False, record=after)
 
     inputs["build_stage"].reset_mock()
     destination = inputs["prior_records"][_ref_key(other)].source.origin
@@ -188,6 +193,150 @@ def test_mfx36_vector():
     inputs["embed_source"].assert_called_once_with(ref)
 
 
+def test_mfx36_move_rejects_unmoved_projection_record():
+    ref = _source_ref(0)
+    inputs = _rebuild_inputs((ref,))
+    old = inputs["current_records"][_ref_key(ref)].source.origin
+    new = replace(old, key=f"archive/{old.key}")
+
+    with pytest.raises(ValueError, match="move destination"):
+        run_shadow_rebuild(**inputs, deltas={11: ()}, moves=((old, new),))
+
+    inputs["build_stage"].assert_not_called()
+
+
+def test_mfx36_projection_receipt_tracks_validity_change():
+    ref = _source_ref(0)
+    key = _ref_key(ref)
+    inputs = _rebuild_inputs((ref,))
+    current = replace(inputs["current_records"][key], origin_valid_until="2027-01-01")
+    inputs["current_records"][key] = current
+    expected = source_fingerprints(
+        current.source,
+        normalized_text_digest=current.normalized_text_digest,
+        origin_valid_until=current.origin_valid_until,
+    )
+
+    result = run_shadow_rebuild(**inputs, deltas={11: ()})
+
+    (receipt,) = result.receipts
+    assert (receipt.content_fingerprint, receipt.provenance_fingerprint) == (
+        expected.content,
+        expected.provenance,
+    )
+    assert result.outputs != inputs["prior_outputs"]
+
+
+def test_mfx36_move_refreshes_projection_when_resuming():
+    ref, pending = _source_ref(0), _source_ref(1)
+    inputs = _rebuild_inputs((ref, pending))
+    deltas = {11: (ref, pending)}
+    first = run_shadow_rebuild(**inputs, deltas=deltas, max_units=1)
+    old, new = _register_move(inputs, ref)
+
+    resumed = run_shadow_rebuild(
+        **inputs, deltas=deltas, moves=((old, new),), checkpoint=first.checkpoint
+    )
+
+    current = inputs["current_records"][_ref_key(ref)]
+    expected = source_fingerprints(
+        current.source,
+        normalized_text_digest=current.normalized_text_digest,
+        origin_valid_until=current.origin_valid_until,
+    )
+    assert resumed.receipts[0].provenance_fingerprint == expected.provenance
+    assert resumed.receipts[0].provenance_fingerprint != first.receipts[0].provenance_fingerprint
+
+
+@pytest.mark.parametrize(
+    "change", ["record_text", "policy_epoch", "effective_scope_ids", "scope_order"]
+)
+def test_mfx36_vector_rejects_changed_inputs_on_move(change):
+    ref = _source_ref(0)
+    key = _ref_key(ref)
+    inputs = _rebuild_inputs((ref,))
+    if change == "scope_order":
+        prior = inputs["prior_records"][key]
+        before = prior.stage_inputs.copy()
+        before["effective_scope_ids"] = ("team", "project")
+        inputs["prior_records"][key] = replace(prior, stage_inputs=before)
+    move = _register_move(inputs, ref)
+    current = inputs["current_records"][key]
+    stage_inputs = current.stage_inputs.copy()
+    if change == "policy_epoch":
+        stage_inputs["policy_epoch"] = inputs["policy_epoch"] = 8
+    elif change == "effective_scope_ids":
+        stage_inputs["effective_scope_ids"] = ("project",)
+    elif change == "scope_order":
+        stage_inputs["effective_scope_ids"] = ("project", "team")
+    else:
+        current = replace(current, normalized_text_digest="new-text")
+    inputs["current_records"][key] = replace(current, stage_inputs=stage_inputs)
+
+    result = run_shadow_rebuild(**inputs, deltas={11: ()}, moves=(move,))
+
+    assert result.reused_vector_refs == ()
+    assert result.embedded_refs == (ref,)
+    inputs["embed_source"].assert_called_once_with(ref)
+
+
+def test_mfx36_vector_rebuilds_clean_output_at_new_policy_epoch():
+    ref = _source_ref(0)
+    inputs = _rebuild_inputs((ref,))
+    inputs["policy_epoch"] = 8
+
+    result = run_shadow_rebuild(**inputs, deltas={11: ()})
+
+    assert result.outputs != inputs["prior_outputs"]
+    assert result.embedded_refs == (ref,)
+    assert result.reused_vector_refs == ()
+    assert result.receipts[0].vector_reused is False
+
+
+def test_mfx39_resume_retains_vectors_delivered_to_projection():
+    moved, edited = _source_ref(0), _source_ref(1)
+    inputs = _rebuild_inputs((moved, edited))
+    move = _register_move(inputs, moved)
+    key = _ref_key(edited)
+    inputs["current_records"][key] = _edited(inputs["current_records"][key])
+    deltas = {11: (edited,)}
+
+    first = run_shadow_rebuild(**inputs, deltas=deltas, moves=(move,), max_units=1)
+    resumed = run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+
+    prior_vector = inputs["prior_records"][_ref_key(moved)].vector
+    fresh_vector = inputs["embed_source"].return_value
+    assert [
+        item.kwargs["record"].vector for item in inputs["build_stage"].call_args_list
+    ] == [prior_vector, fresh_vector]
+    assert tuple(receipt.vector for receipt in resumed.checkpoint.receipts) == (
+        prior_vector, fresh_vector
+    )
+    assert resumed.receipts[0] == first.receipts[0]
+    inputs["embed_source"].assert_called_once_with(edited)
+
+
+def test_mfx39_resume_rebuilds_copied_outputs_when_journal_develops_gap():
+    rebuilt, copied, pending = (_source_ref(index) for index in range(3))
+    inputs = _rebuild_inputs((rebuilt, copied, pending))
+    inputs["target_revision"] = 12
+    for ref in (rebuilt, pending):
+        key = _ref_key(ref)
+        inputs["current_records"][key] = _edited(inputs["current_records"][key])
+    first = run_shadow_rebuild(**inputs, deltas={11: (rebuilt, pending), 12: ()}, max_units=1)
+    assert first.completed is False
+    assert first.parsed_refs == first.embedded_refs == (rebuilt,)
+    assert first.outputs[1] == inputs["prior_outputs"][1]
+
+    resumed = run_shadow_rebuild(**inputs, deltas={12: ()}, checkpoint=first.checkpoint)
+
+    assert resumed.completed is True
+    assert resumed.parsed_refs == resumed.embedded_refs == (copied, pending)
+    assert resumed.reused_vector_refs == ()
+    assert inputs["parse_source"].call_args_list == [call(rebuilt), call(copied), call(pending)]
+    assert inputs["embed_source"].call_args_list == inputs["parse_source"].call_args_list
+
+
 def test_mfx39_resume():
     refs = tuple(_source_ref(index) for index in range(4))
     inputs = _rebuild_inputs(refs)
@@ -217,7 +366,16 @@ def test_mfx39_resume():
     assert resumed.parsed_refs == resumed.embedded_refs == refs[2:]
     assert inputs["parse_source"].call_args_list == [call(ref) for ref in refs]
     assert inputs["embed_source"].call_args_list == [call(ref) for ref in refs]
-    assert inputs["build_stage"].call_args_list == [call(ref, use_cache=False) for ref in refs]
+    assert inputs["build_stage"].call_args_list == [
+        call(
+            ref,
+            use_cache=False,
+            record=replace(
+                inputs["current_records"][_ref_key(ref)], vector=inputs["embed_source"].return_value
+            ),
+        )
+        for ref in refs
+    ]
 
     stale_epoch = inputs.copy()
     stale_epoch["policy_epoch"] += 1
@@ -241,4 +399,13 @@ def test_mfx39_resume():
     assert all(receipt.vector_reused is False for receipt in rebuilt.receipts)
     assert gap["parse_source"].call_args_list == [call(ref) for ref in refs[:3]]
     assert gap["embed_source"].call_args_list == [call(ref) for ref in refs[:3]]
-    assert gap["build_stage"].call_args_list == [call(ref, use_cache=False) for ref in refs[:3]]
+    assert gap["build_stage"].call_args_list == [
+        call(
+            ref,
+            use_cache=False,
+            record=replace(
+                gap["current_records"][_ref_key(ref)], vector=gap["embed_source"].return_value
+            ),
+        )
+        for ref in refs[:3]
+    ]

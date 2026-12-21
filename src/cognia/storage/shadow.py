@@ -1,11 +1,12 @@
 """Offline shadow rebuild and registered source moves."""
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Protocol
 
 from cognia.contracts.ports import RefV1, SourceOrigin, SourceVersion
 from cognia.storage.dependencies import StageInputs, dirty_stages, move_source_alias, source_fingerprints
-from cognia.storage.reference import StageBuilder, StageOutput
+from cognia.storage.reference import StageOutput
 
 
 _RefKey = tuple[str, str, str, int]
@@ -21,6 +22,12 @@ class ShadowSourceRecord:
     vector: tuple[float, ...] | None = None
 
 
+class ShadowStageBuilder(Protocol):
+    def __call__(
+        self, ref: RefV1, *, use_cache: bool, record: ShadowSourceRecord
+    ) -> StageOutput: ...
+
+
 @dataclass(frozen=True)
 class ShadowProjectionReceipt:
     source_ref: RefV1
@@ -30,6 +37,7 @@ class ShadowProjectionReceipt:
     policy_epoch: int
     effective_scope_ids: tuple[str, ...]
     vector_reused: bool
+    vector: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +48,7 @@ class ShadowCheckpoint:
     aliases: tuple[tuple[SourceOrigin, RefV1], ...]
     completed_outputs: tuple[StageOutput, ...]
     receipts: tuple[ShadowProjectionReceipt, ...]
+    fully_rebuilt_keys: tuple[_RefKey, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,7 @@ def _receipt(
         policy_epoch=policy_epoch,
         effective_scope_ids=tuple(record.stage_inputs["effective_scope_ids"]),
         vector_reused=vector_reused,
+        vector=record.vector,
     )
 
 
@@ -95,7 +105,7 @@ def run_shadow_rebuild(
     is_authorized: Callable[[RefV1], bool],
     parse_source: Callable[[RefV1], None],
     embed_source: Callable[[RefV1], tuple[float, ...]],
-    build_stage: StageBuilder,
+    build_stage: ShadowStageBuilder,
     moves: Sequence[tuple[SourceOrigin, SourceOrigin]] = (),
     checkpoint: ShadowCheckpoint | None = None,
     max_units: int | None = None,
@@ -121,69 +131,99 @@ def run_shadow_rebuild(
         raise ValueError("STALE_CHECKPOINT")
 
     registry = dict(checkpoint.aliases) if checkpoint is not None else dict(aliases)
+    move_destinations: dict[_RefKey, SourceOrigin] = {}
     for old, new in moves:
         registry = move_source_alias(registry, old, new)
+        move_destinations[_ref_key(registry[old])] = new
 
     revisions = range(after_revision + 1, target_revision + 1)
     journal_gap = any(revision not in deltas for revision in revisions)
     changed = set() if journal_gap else {_ref_key(ref) for rev in revisions for ref in deltas[rev]}
     refs = {_ref_key(ref): ref for ref in inventory}
     allowed = {key: ref for key, ref in sorted(refs.items()) if is_authorized(ref)}
+    for key in allowed.keys() & move_destinations.keys():
+        if current_records[key].source.origin != move_destinations[key]:
+            raise ValueError("current record origin must match move destination")
+
     prior_by_key = {} if journal_gap else {_ref_key(output.ref): output for output in prior_outputs}
     outputs: dict[_RefKey, StageOutput] = {}
     receipts: dict[_RefKey, ShadowProjectionReceipt] = {}
+    fully_rebuilt: set[_RefKey] = set()
     if checkpoint is not None:
+        fully_rebuilt.update(key for key in checkpoint.fully_rebuilt_keys if key in allowed)
+        checkpoint_receipts = {
+            _ref_key(receipt.source_ref): receipt for receipt in checkpoint.receipts
+        }
         for output in checkpoint.completed_outputs:
             key = _ref_key(output.ref)
-            if key in allowed:
-                outputs[key] = output
-        for receipt in checkpoint.receipts:
-            key = _ref_key(receipt.source_ref)
-            if key in outputs:
-                receipts[key] = receipt
+            # A journal gap requires both fresh parsing and fresh embedding.
+            if key not in allowed or (journal_gap and key not in fully_rebuilt):
+                continue
+            receipt = checkpoint_receipts.get(key)
+            if receipt is None or (
+                key in move_destinations
+                and receipt.provenance_fingerprint != _receipt(
+                    output.ref, current_records[key], policy_epoch, vector_reused=False
+                ).provenance_fingerprint
+            ):
+                fully_rebuilt.discard(key)
+                continue
+            outputs[key] = output
+            receipts[key] = receipt
 
-    pending: list[tuple[RefV1, ShadowSourceRecord, ShadowSourceRecord | None, frozenset[str]]] = []
+    pending: list[tuple[RefV1, ShadowSourceRecord, frozenset[str], tuple[float, ...] | None]] = []
     for key, ref in allowed.items():
         if key in outputs:
             continue
         record = current_records[key]
         prior = None if journal_gap else prior_records.get(key)
-        stages = _ALL_STAGES if prior is None else dirty_stages(prior.stage_inputs, record.stage_inputs)
+        stages = (
+            _ALL_STAGES if prior is None else dirty_stages(prior.stage_inputs, record.stage_inputs)
+        )
+        same_embedding_inputs = (
+            prior is not None
+            and "embed" not in stages
+            and prior.normalized_text_digest == record.normalized_text_digest
+            and prior.stage_inputs["policy_epoch"] == record.stage_inputs["policy_epoch"] == policy_epoch
+            and prior.stage_inputs["effective_scope_ids"] == record.stage_inputs["effective_scope_ids"]
+        )
         if (
             prior is not None
             and key in prior_by_key
             and key not in changed
             and not stages
-            and prior.source.origin == record.source.origin
+            and same_embedding_inputs
+            and prior.source == record.source
+            and prior.origin_valid_until == record.origin_valid_until
         ):
             outputs[key] = prior_by_key[key]
-            receipts[key] = _receipt(ref, prior, policy_epoch, vector_reused=False)
+            receipts[key] = _receipt(
+                ref, replace(record, vector=prior.vector), policy_epoch, vector_reused=False
+            )
         else:
-            pending.append((ref, record, prior, stages))
+            vector = prior.vector if prior is not None and same_embedding_inputs else None
+            pending.append((ref, record, stages, vector))
 
     parsed: list[RefV1] = []
     embedded: list[RefV1] = []
     reused: list[RefV1] = []
     batch = pending[:max_units]
-    for ref, record, prior, stages in batch:
-        vector_reused = (
-            prior is not None
-            and prior.vector is not None
-            and "embed" not in stages
-            and record.stage_inputs["policy_epoch"] == policy_epoch
-        )
-        receipt = _receipt(ref, record, policy_epoch, vector_reused=vector_reused)
+    for ref, record, stages, vector in batch:
+        key = _ref_key(ref)
+        vector_reused = vector is not None
         if "parse" in stages:
             parse_source(ref)
             parsed.append(ref)
-        if vector_reused:
-            reused.append(ref)
-        else:
-            embed_source(ref)
+        if vector is None:
+            vector = embed_source(ref)
             embedded.append(ref)
-        key = _ref_key(ref)
-        outputs[key] = build_stage(ref, use_cache=False)
-        receipts[key] = receipt
+            if "parse" in stages:
+                fully_rebuilt.add(key)
+        else:
+            reused.append(ref)
+        projected = replace(record, vector=vector)
+        outputs[key] = build_stage(ref, use_cache=False, record=projected)
+        receipts[key] = _receipt(ref, projected, policy_epoch, vector_reused=vector_reused)
 
     ordered_outputs = tuple(outputs[key] for key in allowed if key in outputs)
     ordered_receipts = tuple(receipts[key] for key in allowed if key in receipts)
@@ -207,6 +247,7 @@ def run_shadow_rebuild(
             aliases=ordered_aliases,
             completed_outputs=ordered_outputs,
             receipts=ordered_receipts,
+            fully_rebuilt_keys=tuple(sorted(fully_rebuilt)),
         ),
         completed=len(batch) == len(pending),
     )
