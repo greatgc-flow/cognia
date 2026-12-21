@@ -81,11 +81,12 @@ def forward(operation: str, request: dict, *, identity: AuthorityContext, policy
         if limit is not None:
             validate_setting("slo", key, limit)
     deadline = datetime.fromisoformat(request["deadline_at"])
-    if max_fanout is not None and request["budget"]["max_fanout"] > max_fanout:
-        raise ValueError("BUDGET_EXHAUSTED")
-    if (max_query_deadline_ms is not None and operation in {"read", "search", "trace"}
-            and deadline - now > timedelta(milliseconds=max_query_deadline_ms)):
-        raise ValueError("BUDGET_EXHAUSTED")
+    if operation in {"read", "search", "trace"}:
+        if max_fanout is not None and request["budget"]["max_fanout"] > max_fanout:
+            raise ValueError("BUDGET_EXHAUSTED")
+        if (max_query_deadline_ms is not None
+                and deadline - now > timedelta(milliseconds=max_query_deadline_ms)):
+            raise ValueError("BUDGET_EXHAUSTED")
     payload = request["payload"]
     if "content_utf8" in payload:
         byte_limit = min(_CAPTURE_BYTES, request["budget"]["max_bytes"])

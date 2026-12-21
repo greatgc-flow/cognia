@@ -1,7 +1,6 @@
 """Load the operator settings consumed by review, Wiki, guard, and admission."""
 
 import os
-import tomllib
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -90,16 +89,13 @@ def service_config_path() -> Path | None:
 
 
 def load_policy_slo_config(path: Path | None = None) -> RuntimePolicySloConfig:
+    from cognia.application.wiring import read_service_document
+
     source = path if path is not None else service_config_path()
-    if source is None:
-        return _DEFAULTS
-    try:
-        with source.open("rb") as stream:
-            document = tomllib.load(stream)
-    except FileNotFoundError:
-        return _DEFAULTS
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-        raise PolicyConfigError("INVALID_CONFIG_SYNTAX", "Invalid service TOML") from None
+    return parse_policy_slo_config(read_service_document(source))
+
+
+def parse_policy_slo_config(document: dict) -> RuntimePolicySloConfig:
     _reject_unknown(document, {"evidence", *_SETTINGS})
     return RuntimePolicySloConfig(
         policy=PolicyConfig(**_read_table(document, "policy")),

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
 from cognia.application.guard import Policy
-from cognia.application.policy_config import service_config_path
+from cognia.application.policy_config import SloConfig
 from cognia.compiler.spans import SpanBatch
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
@@ -32,6 +31,7 @@ _PARSER_FP = sha256(b"builtin-local: UTF-8 line spans with endings, v1").hexdige
 @dataclass(frozen=True)
 class _LocalEvidencePolicy:
     identity: AuthorityContext
+    slo: SloConfig
 
     def authorize(self, actor: str, action: str, ref: RefV1 | None, epoch: int) -> bool:
         identity = self.identity
@@ -97,7 +97,7 @@ def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
     return canonical
 
 
-def _entry(fields: object) -> _LocalEvidenceConfig:
+def _entry(fields: object, slo: SloConfig) -> _LocalEvidenceConfig:
     if not isinstance(fields, dict) or fields.keys() != _FIELDS:
         raise ValueError
     if (fields["profile"] != "builtin-local" or fields["policy"] != "local-evidence"
@@ -120,28 +120,26 @@ def _entry(fields: object) -> _LocalEvidenceConfig:
         fields["actor"], namespace, tuple(fields["scopes"]), None, fields["role"], fields["policy_epoch"],
     )
     return _LocalEvidenceConfig(
-        _absolute_path(fields["service_root"]), identity, _LocalEvidencePolicy(identity), root_id, registered,
+        _absolute_path(fields["service_root"]), identity, _LocalEvidencePolicy(identity, slo), root_id, registered,
     )
 
 
 def load(data_root: Path) -> _LocalEvidenceConfig | None:
     """Load the sole matching entry, failing closed on invalid provisioning."""
+    from cognia.application.wiring import load_evidence_config
+
+    return load_evidence_config(data_root)
+
+
+def provision(
+    requested: Path, locations: tuple[Path, Path], entries: object, slo: SloConfig,
+) -> _LocalEvidenceConfig | None:
+    if not isinstance(entries, list):
+        return None
     try:
-        location = service_config_path()
-        if location is None:
-            return None
-        requested = data_root.resolve()
-        source = location.resolve(strict=True)
-        locations = (location.absolute(), source)
-        if any(path.is_relative_to(requested) for path in locations):
-            return None
-        with source.open("rb") as stream:
-            entries = tomllib.load(stream).get("evidence", [])
-        if not isinstance(entries, list):
-            return None
         configs = {}
         for fields in entries:
-            config = _entry(fields)
+            config = _entry(fields, slo)
             root = config.service_root
             protected_roots = (root, *config.registered_roots.values())
             if root in configs or any(path.is_relative_to(base) for path in locations for base in protected_roots):

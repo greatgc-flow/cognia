@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from pathlib import Path
@@ -14,9 +15,12 @@ from uuid import uuid4
 
 from huggingface_hub import constants
 
+from cognia.application import evidence_config
 from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
 from cognia.application.models import InspectResult, PlanSelection, VariantInfo
-from cognia.application.policy_config import load_policy_slo_config
+from cognia.application.policy_config import (
+    PolicyConfigError, parse_policy_slo_config, service_config_path,
+)
 from cognia.application.ports import ProgressFn
 from cognia.application.redact import redact, redact_info
 from cognia.application.refs import parse_ref
@@ -520,10 +524,39 @@ def storage_error(exc: NotFound | OSError) -> LabError:
     ))
 
 
+def read_service_document(source: Path | None) -> dict:
+    if source is None:
+        return {}
+    try:
+        with source.open("rb") as stream:
+            return tomllib.load(stream)
+    except FileNotFoundError:
+        return {}
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raise PolicyConfigError("INVALID_CONFIG_SYNTAX", "Invalid service TOML") from None
+
+
+def load_evidence_config(data_root: Path) -> evidence_config._LocalEvidenceConfig | None:
+    location = service_config_path()
+    if location is None:
+        return None
+    try:
+        requested = data_root.resolve()
+        source = location.resolve(strict=True)
+        locations = (location.absolute(), source)
+        if any(path.is_relative_to(requested) for path in locations):
+            return None
+        document = read_service_document(source)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    settings = parse_policy_slo_config(document)
+    return evidence_config.provision(requested, locations, document.get("evidence", []), settings.slo)
+
+
 def build_service(data_root: Path | str, *, install_llama: bool = False,
                   runtime_archives: Path | None = None) -> _WiredLabService:
     """Build the local service. Runtime acquisition requires an explicit install request."""
-    slo = load_policy_slo_config().slo
+    settings = parse_policy_slo_config(read_service_document(service_config_path()))
     with ExitStack() as ownership:
         try:
             root = prepare_data_root(Path(data_root).absolute())
@@ -536,7 +569,7 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
             ))
             service = _build_owned_service(
                 BlobStore(root), install_llama, runtime_archives,
-                disk_free_floor_bytes=slo.disk_free_floor_bytes,
+                disk_free_floor_bytes=settings.slo.disk_free_floor_bytes,
             )
         except NamespaceBusy:
             raise

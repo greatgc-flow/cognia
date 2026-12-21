@@ -16,7 +16,8 @@ from typing import cast
 
 from cognia.application import guard
 from cognia.application.dispatch import Dispatcher
-from cognia.application.policy_config import load_policy_slo_config
+from cognia.application.evidence_config import _LocalEvidencePolicy
+from cognia.application.policy_config import SloConfig
 from cognia.application.redact import redact, redact_json
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
@@ -110,9 +111,11 @@ class Facade:
     def __init__(
         self, dispatcher: Dispatcher, *, policy: guard.Policy,
         current_epoch: Callable[[str], int], resolve_pin: Callable[[str, str], str | None],
-        clock: Callable[[], datetime],
+        clock: Callable[[], datetime], slo: SloConfig | None = None,
     ) -> None:
-        self._slo = load_policy_slo_config().slo
+        if slo is None:
+            slo = policy.slo if isinstance(policy, _LocalEvidencePolicy) else SloConfig()
+        self._slo = slo
         self._dispatcher = dispatcher
         self._policy = policy
         self._current_epoch = current_epoch

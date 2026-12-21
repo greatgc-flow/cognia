@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 from struct import pack
+import tomllib
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -19,7 +20,7 @@ from cognia.application.policy_config import (
     RuntimePolicySloConfig,
     SloConfig,
 )
-from cognia.application import evidence_config, guard, wiring
+from cognia.application import evidence, evidence_config, guard, wiring
 from cognia.application.facade import Facade
 from cognia.compiler.wiki import plan_wiki_maintenance
 from cognia.contracts.lab import HostCapabilities, JobKind, JobState, LabError, ResourceRequest
@@ -36,14 +37,8 @@ APPROVED = RuntimePolicySloConfig(
 )
 
 
-def test_nc1_defaults_on_missing_file_and_missing_tables(tmp_path, monkeypatch):
-    service = tmp_path / "service.toml"
-    data_root = tmp_path / "data"
-    import_root = tmp_path / "documents"
-    data_root.mkdir()
-    import_root.mkdir()
-    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(service))
-    evidence = f"""\
+def _evidence_toml(data_root, import_root):
+    return f"""\
 [[evidence]]
 service_root = {json.dumps(data_root.as_posix())}
 namespace = "notes"
@@ -56,12 +51,22 @@ root_id = "documents"
 profile = "builtin-local"
 import_roots = {{ documents = {json.dumps(import_root.as_posix())} }}
 """
+
+
+def test_nc1_defaults_on_missing_file_and_missing_tables(tmp_path, monkeypatch):
+    service = tmp_path / "service.toml"
+    data_root = tmp_path / "data"
+    import_root = tmp_path / "documents"
+    data_root.mkdir()
+    import_root.mkdir()
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(service))
+    provisioning = _evidence_toml(data_root, import_root)
     assert load_policy_slo_config() == APPROVED
-    for content in ("", evidence):
+    for content in ("", provisioning):
         service.write_text(content, encoding="utf-8")
         assert load_policy_slo_config() == APPROVED
 
-    service.write_text(evidence + "\n[policy]\n[slo]\n", encoding="utf-8")
+    service.write_text(provisioning + "\n[policy]\n[slo]\n", encoding="utf-8")
     assert load_policy_slo_config() == APPROVED
     config = evidence_config.load(data_root)
     assert config is not None
@@ -133,6 +138,29 @@ def test_nc1_review_enforces_approval_ttl_max(limit, last_valid):
     assert review(last_valid) == digest
     with pytest.raises(ValueError, match="^APPROVAL_TTL_EXCEEDED$"):
         review(last_valid + 1)
+
+
+@pytest.mark.parametrize("limit", [-1, 0, True])
+def test_nc1_review_rejects_invalid_direct_ttl_limit(limit):
+    with pytest.raises(ValueError, match="^NONCANONICAL$"):
+        validate_review(
+            {}, {}, {}, now=NOW, canonicalize=Mock(), verify=Mock(),
+            max_approval_ttl_seconds=limit,
+        )
+
+
+@pytest.mark.parametrize(("now", "moved_at", "seconds"), [
+    (None, NOW, 60),
+    (NOW.replace(tzinfo=None), NOW, 60),
+    (NOW, NOW.replace(tzinfo=None), 60),
+    (NOW, NOW, -1),
+])
+def test_nc1_wiki_rejects_invalid_direct_cooldown(now, moved_at, seconds):
+    with pytest.raises(ValueError, match="^INVALID_COOLDOWN$"):
+        plan_wiki_maintenance(
+            {"exceptions": None}, {"exceptions": 3010}, cooldown_active=set(),
+            now=now, last_moved_at={"exceptions": moved_at}, cooldown_seconds=seconds,
+        )
 
 
 @pytest.mark.parametrize(("seconds", "boundary"), [(None, 604_800), (60, 60)])
@@ -213,6 +241,26 @@ def test_nc1_guard_enforces_fanout_and_query_deadline(guarded_read):
     send.assert_called_once_with("read", payload, "pin1")
 
 
+def test_nc1_guard_allows_capture_over_query_fanout_cap():
+    identity = AuthorityContext("service-owner", "notes", ("local",), "pin1", "owner", 7)
+    payload = {"root_id": "documents", "relative_path": "note.txt"}
+    request = {
+        "version": "1.0", "request_id": "req1", "trace_id": "trace1",
+        "namespace": "notes", "scope_ids": ["local"], "snapshot": "pin1",
+        "deadline_at": "2026-12-21T00:00:02Z", "idempotency_key": "capture1",
+        "budget": {"max_bytes": 1024, "max_items": 10, "max_tokens": 100, "max_fanout": 2},
+        "payload": payload,
+    }
+    policy = Mock()
+    policy.authorize.return_value = True
+    send = Mock(return_value="forwarded")
+    assert guard.forward(
+        "capture", request, identity=identity, policy=policy, now=NOW, send=send,
+        max_fanout=1, max_query_deadline_ms=1000,
+    ) == "forwarded"
+    send.assert_called_once_with("capture", payload, "pin1")
+
+
 @pytest.mark.parametrize(("option", "key", "value", "code"), [
     ("max_fanout", "query_fanout_cap", True, "INVALID_CONFIG_TYPE"),
     ("max_fanout", "query_fanout_cap", 0, "OUT_OF_RANGE"),
@@ -259,6 +307,16 @@ def test_nc1_admission_enforces_disk_free_floor():
     assert admission.admit("contended", five_gib).verdict is Verdict.ADMIT
 
 
+@pytest.mark.parametrize("floor", [-1, True])
+def test_nc1_admission_rejects_invalid_direct_disk_free_floor(floor):
+    caps = HostCapabilities(
+        os="windows", python="3.12", cpu_logical=8, ram_total_bytes=32 * GIB,
+        ram_free_bytes=24 * GIB, disk_free_bytes=25 * GIB, gpus=(),
+    )
+    with pytest.raises(ValueError, match="^INVALID_DISK_FLOOR$"):
+        ResourceAdmission(caps, disk_free_floor_bytes=floor)
+
+
 def test_nc1_example_toml_parses_to_approved_defaults():
     example = Path(__file__).resolve().parents[2] / "src/cognia/application/service.example.toml"
     assert example.is_file()
@@ -272,12 +330,39 @@ def service_file(tmp_path, monkeypatch):
     return service
 
 
-def _facade(dispatcher):
+def test_nc1_evidence_start_reads_service_toml_once(service_file, monkeypatch):
+    data_root = service_file.parent / "data"
+    import_root = service_file.parent / "documents"
+    import_root.mkdir()
+    service_file.write_text(
+        "[slo]\nquery_fanout_cap = 1\n" + _evidence_toml(data_root, import_root),
+        encoding="utf-8",
+    )
+    loader = Mock(wraps=tomllib.load)
+    monkeypatch.setattr(tomllib, "load", loader)
+    monkeypatch.setattr(evidence, "_now", lambda: NOW)
+    service = evidence.open_evidence(data_root)
+    assert service is not None
+    loader.assert_called_once()
+    request = {
+        "version": "1.0", "request_id": "req1", "trace_id": "trace1",
+        "namespace": "notes", "scope_ids": ["local"], "snapshot": "latest",
+        "deadline_at": "2026-12-21T00:00:02Z",
+        "budget": {"max_bytes": 1024, "max_items": 10, "max_tokens": 100, "max_fanout": 2},
+        "payload": {"ref": {"namespace": "notes", "kind": "span", "id": "doc:1", "revision": 1}},
+    }
+    for _ in range(2):
+        result = service.dispatch("read", request)
+        assert result["error"]["code"] == "BUDGET_EXHAUSTED"
+    loader.assert_called_once()
+
+
+def _facade(dispatcher, *, slo=None):
     policy = Mock()
     policy.authorize.return_value = True
     return Facade(
         dispatcher, policy=policy, current_epoch=lambda _: 7,
-        resolve_pin=lambda _, pin: pin, clock=lambda: NOW,
+        resolve_pin=lambda _, pin: pin, clock=lambda: NOW, slo=slo,
     )
 
 
@@ -301,7 +386,8 @@ def test_nc1_facade_rejects_query_over_configured_slo(service_file, setting, lim
     dispatcher.dispatch.reset_mock()
 
     service_file.write_text(f"[slo]\n{setting} = {limit}\n", encoding="utf-8")
-    _, configured = _facade(dispatcher).execute("read", request, identity=identity, client="test")
+    configured_facade = _facade(dispatcher, slo=load_policy_slo_config().slo)
+    _, configured = configured_facade.execute("read", request, identity=identity, client="test")
     assert configured["error"]["code"] == "BUDGET_EXHAUSTED"
     dispatcher.dispatch.assert_not_called()
 
@@ -345,8 +431,8 @@ def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file,
         configured.store.close()
 
 
-def test_nc1_facade_start_rejects_invalid_service_file(service_file):
+def test_nc1_service_start_rejects_invalid_service_file(service_file):
     service_file.write_text("[slo]\nquery_fanout_cap = 0\n", encoding="utf-8")
     with pytest.raises(PolicyConfigError) as error:
-        _facade(Mock())
+        wiring.build_service(service_file.parent / "data")
     assert error.value.code == "OUT_OF_RANGE"
