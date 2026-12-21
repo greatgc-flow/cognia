@@ -249,50 +249,71 @@ def test_mfx39_resume_without_checkpointed_moves_rebuilds_from_supplied_inputs()
     assert [item.args[0] for item in inputs["build_stage"].call_args_list] == [moved, other]
 
 
-@pytest.mark.parametrize("resume", [False, True], ids=["new-move", "checkpointed-move"])
-def test_mfx36_move_checks_and_projects_active_source_revision(resume):
-    old_ref = _source_ref(0)
+@pytest.mark.parametrize("case", ["fresh", "changed-checkpoint", "resume", "changed-profile"])
+def test_mfx36_move_checks_and_projects_active_source_revision(case):
+    earlier, old_ref = _source_ref(0), _source_ref(1)
     active_ref = old_ref.copy()
     active_ref["revision"] = 2
-    inputs = _rebuild_inputs((old_ref,))
+    inputs = _rebuild_inputs((earlier, old_ref) if case == "resume" else (old_ref,))
     old, new = _register_move(inputs, old_ref)
     moves = ((old, new),)
     checkpoint = None
-    if resume:
+    if case == "changed-checkpoint":
         first = run_shadow_rebuild(**inputs, deltas={11: (old_ref,)}, moves=moves)
         checkpoint = first.checkpoint
 
     active = _record(active_ref)
-    inputs["inventory"] = (active_ref,)
+    inputs["inventory"] = (earlier, active_ref) if case == "resume" else (active_ref,)
+    deltas = {11: inputs["inventory"]}
     inputs["current_records"][_ref_key(active_ref)] = active
     callbacks = (inputs["parse_source"], inputs["embed_source"], inputs["build_stage"])
     for callback in callbacks:
         callback.reset_mock()
 
     with pytest.raises(ValueError, match="move destination"):
-        run_shadow_rebuild(**inputs, deltas={11: (active_ref,)}, moves=moves, checkpoint=checkpoint)
+        run_shadow_rebuild(**inputs, deltas=deltas, moves=moves, checkpoint=checkpoint)
 
     for callback in callbacks:
         callback.assert_not_called()
 
-    moved = replace(active, source=replace(active.source, origin=new))
+    moved = replace(active, source=replace(active.source, origin=new), vector=None)
+    if case == "changed-profile":
+        moved.stage_inputs["embedding_profile"] = "embedding-v2"
     inputs["current_records"][_ref_key(active_ref)] = moved
-    result = run_shadow_rebuild(
-        **inputs, deltas={11: (active_ref,)}, moves=moves, checkpoint=checkpoint
-    )
+    if case == "resume":
+        first = run_shadow_rebuild(**inputs, deltas=deltas, moves=moves, max_units=1)
+        assert first.completed is False
+        assert tuple(output.ref for output in first.outputs) == (earlier,)
+        checkpoint = first.checkpoint
+        for callback in callbacks:
+            callback.reset_mock()
+    result = run_shadow_rebuild(**inputs, deltas=deltas, moves=moves, checkpoint=checkpoint)
 
     assert result.completed is True
     assert result.aliases[new] == result.aliases[old] == active_ref
-    assert tuple(output.ref for output in result.outputs) == (active_ref,)
-    (receipt,) = result.receipts
+    assert tuple(output.ref for output in result.outputs) == inputs["inventory"]
+    receipt = result.receipts[-1]
     assert receipt.source_ref == active_ref
     assert receipt.provenance_fingerprint == source_fingerprints(
         moved.source,
         normalized_text_digest=moved.normalized_text_digest,
         origin_valid_until=moved.origin_valid_until,
     ).provenance
+    if case == "changed-profile":
+        inputs["embed_source"].assert_called_once_with(active_ref)
+        assert result.embedded_refs == (active_ref,)
+        assert result.reused_vector_refs == ()
+        assert receipt.vector_reused is False
+        vector = inputs["embed_source"].return_value
+    else:
+        inputs["embed_source"].assert_not_called()
+        assert result.embedded_refs == ()
+        assert result.reused_vector_refs == (active_ref,)
+        assert receipt.vector_reused is True
+        vector = inputs["prior_records"][_ref_key(old_ref)].vector
+    assert receipt.vector == vector
     inputs["build_stage"].assert_called_once_with(
-        active_ref, use_cache=False, record=replace(moved, vector=inputs["embed_source"].return_value)
+        active_ref, use_cache=False, record=replace(moved, vector=vector)
     )
 
 

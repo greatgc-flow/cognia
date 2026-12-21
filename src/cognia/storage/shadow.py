@@ -76,6 +76,17 @@ def _origin_key(origin: SourceOrigin) -> tuple[str, str, str]:
     return origin.kind, origin.root_id, origin.key
 
 
+def _same_embedding_inputs(
+    prior: ShadowSourceRecord, record: ShadowSourceRecord, stages: frozenset[str], policy_epoch: int
+) -> bool:
+    return (
+        "embed" not in stages
+        and prior.normalized_text_digest == record.normalized_text_digest
+        and prior.stage_inputs["policy_epoch"] == record.stage_inputs["policy_epoch"] == policy_epoch
+        and prior.stage_inputs["effective_scope_ids"] == record.stage_inputs["effective_scope_ids"]
+    )
+
+
 def _receipt(
     ref: RefV1, record: ShadowSourceRecord, policy_epoch: int, *, vector_reused: bool
 ) -> ShadowProjectionReceipt:
@@ -173,8 +184,9 @@ def run_shadow_rebuild(
     changed = set() if journal_gap else {_ref_key(ref) for rev in revisions for ref in deltas[rev]}
     allowed = {key: ref for key, ref in ordered_refs if is_authorized(ref)}
     prior_by_key = {} if journal_gap else {_ref_key(output.ref): output for output in prior_outputs}
+    # Earlier checkpoints may contain projections embedded before move reuse was supported.
     payload = (
-        "shadow-rebuild-v1", shadow_generation, policy_epoch, after_revision, target_revision,
+        "shadow-rebuild-v2", shadow_generation, policy_epoch, after_revision, target_revision,
         sorted((_origin_key(origin), ref) for origin, ref in aliases.items()),
         [(_origin_key(old), _origin_key(new)) for old, new in moves],
         [(rev, sorted({_ref_key(ref) for ref in delta})) for rev, delta in sorted(deltas.items())],
@@ -210,10 +222,7 @@ def run_shadow_rebuild(
         )
         same_embedding_inputs = (
             prior is not None
-            and "embed" not in stages
-            and prior.normalized_text_digest == record.normalized_text_digest
-            and prior.stage_inputs["policy_epoch"] == record.stage_inputs["policy_epoch"] == policy_epoch
-            and prior.stage_inputs["effective_scope_ids"] == record.stage_inputs["effective_scope_ids"]
+            and _same_embedding_inputs(prior, record, stages, policy_epoch)
         )
         if (
             prior is not None
@@ -231,6 +240,14 @@ def run_shadow_rebuild(
             continue
 
         vector = prior.vector if prior is not None and same_embedding_inputs else None
+        move = moves_by_source.get(key[:3])
+        if not journal_gap and move is not None and key[3] > move[0][3]:
+            vector_prior = prior_records.get(move[0])
+            vector = None
+            if vector_prior is not None:
+                move_stages = dirty_stages(vector_prior.stage_inputs, record.stage_inputs)
+                if _same_embedding_inputs(vector_prior, record, move_stages, policy_epoch):
+                    vector = vector_prior.vector
         pending.append((ref, record, "parse" in stages, vector))
 
     parsed: list[RefV1] = []
