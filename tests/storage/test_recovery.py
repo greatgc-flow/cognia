@@ -6,7 +6,25 @@ from unittest.mock import Mock
 import pytest
 
 from cognia.storage import recovery
-from cognia.storage.recovery import repair_missing_objects, scan_startup_consistency
+from cognia.storage.recovery import (
+    recover_startup,
+    repair_missing_objects,
+    scan_startup_consistency,
+)
+
+
+def _snapshot(path: Path) -> tuple[int, int, str]:
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size, sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def recovery_dirs(tmp_path: Path) -> tuple[Path, Path]:
+    object_dir = tmp_path / "objects"
+    backup_dir = tmp_path / "backup"
+    object_dir.mkdir()
+    backup_dir.mkdir()
+    return object_dir, backup_dir
 
 
 def test_mfx14_reboot(tmp_path: Path) -> None:
@@ -148,11 +166,10 @@ def test_scan_reports_unresolvable_object_and_continues(
     assert report.serve_allowed is False
 
 
-def test_recovery_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    object_dir = tmp_path / "objects"
-    backup_dir = tmp_path / "backup"
-    object_dir.mkdir()
-    backup_dir.mkdir()
+def test_recovery_scope(
+    recovery_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    object_dir, backup_dir = recovery_dirs
     payloads = {"obj-a": b"first", "obj-b": b"second", "obj-c": b"third"}
     expected_inventory = {key: sha256(payload).hexdigest() for key, payload in payloads.items()}
     for object_id, payload in payloads.items():
@@ -164,11 +181,7 @@ def test_recovery_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         path.write_bytes(payloads[path.name])
         os.utime(path, ns=(old_timestamp_ns, old_timestamp_ns))
 
-    def snapshot(path: Path) -> tuple[int, int, str]:
-        stat = path.stat()
-        return stat.st_mtime_ns, stat.st_size, sha256(path.read_bytes()).hexdigest()
-
-    before = [snapshot(path) for path in intact_paths]
+    before = [_snapshot(path) for path in intact_paths]
     replaced_paths: list[Path] = []
     replace = os.replace
 
@@ -184,7 +197,7 @@ def test_recovery_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     assert result.untouched_objects == ("obj-a", "obj-c")
     assert not result.unrecoverable_objects
     assert replaced_paths == [object_dir / "obj-b"]
-    assert [snapshot(path) for path in intact_paths] == before
+    assert [_snapshot(path) for path in intact_paths] == before
     assert (object_dir / "obj-b").read_bytes() == payloads["obj-b"]
 
     report = scan_startup_consistency(
@@ -196,3 +209,170 @@ def test_recovery_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         staged_generations={},
     )
     assert report.serve_allowed is True
+
+
+def test_o8_failpoint_leaves_no_partial_or_temp_files(
+    recovery_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    object_dir, backup_dir = recovery_dirs
+    intact = object_dir / "obj-a"
+    missing = object_dir / "obj-b"
+    intact.write_bytes(b"intact")
+    old_timestamp_ns = 1_600_000_000_000_000_000
+    os.utime(intact, ns=(old_timestamp_ns, old_timestamp_ns))
+    before = _snapshot(intact)
+    (backup_dir / "obj-b").write_bytes(b"original")
+    expected_inventory = {
+        "obj-a": sha256(b"intact").hexdigest(),
+        "obj-b": sha256(b"original").hexdigest(),
+    }
+    replace = Mock(wraps=os.replace)
+    fsync = Mock(wraps=os.fsync)
+
+    def fail_before_replace(object_id: str, target: Path) -> None:
+        assert object_id == "obj-b"
+        assert target == missing.resolve()
+        assert not target.exists()
+        fsync.assert_called_once()
+        temporary_paths = [path for path in object_dir.iterdir() if path != intact]
+        assert len(temporary_paths) == 1
+        assert temporary_paths[0].read_bytes() == b"original"
+        raise RuntimeError("FAILPOINT")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery.os, "replace", replace)
+        patch.setattr(recovery.os, "fsync", fsync)
+        with pytest.raises(RuntimeError, match="^FAILPOINT$"):
+            recover_startup(
+                object_dir,
+                expected_inventory,
+                backup_dir=backup_dir,
+                committed_receipts={},
+                pending_outbox=(),
+                active_generation="gen-1",
+                staged_generations={},
+                before_replace=fail_before_replace,
+            )
+
+    replace.assert_not_called()
+    assert not missing.exists()
+    assert list(object_dir.iterdir()) == [intact]
+    assert _snapshot(intact) == before
+    assert intact.read_bytes() == b"intact"
+
+    report = scan_startup_consistency(
+        object_dir,
+        expected_inventory,
+        committed_receipts={},
+        pending_outbox=(),
+        active_generation="gen-1",
+        staged_generations={},
+    )
+    assert report.serve_allowed is False
+
+    retried = recover_startup(
+        object_dir,
+        expected_inventory,
+        backup_dir=backup_dir,
+        committed_receipts={},
+        pending_outbox=(),
+        active_generation="gen-1",
+        staged_generations={},
+    )
+    assert retried.serve_allowed is True
+    assert missing.read_bytes() == b"original"
+
+
+def test_o8_recover_startup_heals_loss_without_swapping_orphans(
+    recovery_dirs: tuple[Path, Path],
+) -> None:
+    object_dir, backup_dir = recovery_dirs
+    payloads = {"obj-a": b"intact", "obj-b": b"missing", "obj-c": b"original"}
+    (object_dir / "obj-a").write_bytes(payloads["obj-a"])
+    (object_dir / "obj-c").write_bytes(b"corrupt")
+    for object_id in ("obj-b", "obj-c"):
+        (backup_dir / object_id).write_bytes(payloads[object_id])
+    expected_inventory = {
+        object_id: sha256(payload).hexdigest() for object_id, payload in payloads.items()
+    }
+
+    result = recover_startup(
+        object_dir,
+        expected_inventory,
+        backup_dir=backup_dir,
+        committed_receipts={"event-1": "receipt-1"},
+        pending_outbox=("event-1", "event-1"),
+        active_generation="gen-1",
+        staged_generations={"gen-orphan": False},
+    )
+
+    assert result.initial_scan.serve_allowed is False
+    assert result.initial_scan.missing_objects == ("obj-b",)
+    assert result.initial_scan.corrupt_objects == ("obj-c",)
+    assert result.repair is not None
+    assert result.repair.repaired_objects == ("obj-b", "obj-c")
+    assert result.repair.untouched_objects == ("obj-a",)
+    assert result.final_scan.serve_allowed is True
+    assert result.serve_allowed is True
+    assert result.final_scan.active_generation == "gen-1"
+    assert result.final_scan.pointer_swaps == 0
+    assert result.final_scan.orphan_generations == ("gen-orphan",)
+    assert result.final_scan.reconciled_receipts == ("receipt-1",)
+    assert (object_dir / "obj-b").read_bytes() == payloads["obj-b"]
+    assert (object_dir / "obj-c").read_bytes() == payloads["obj-c"]
+
+
+def test_o8_recover_startup_healthy_skips_repair(
+    recovery_dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    object_dir, backup_dir = recovery_dirs
+    (object_dir / "obj-a").write_bytes(b"intact")
+    expected_inventory = {"obj-a": sha256(b"intact").hexdigest()}
+    replace = Mock(wraps=os.replace)
+    repair = Mock(wraps=repair_missing_objects)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery.os, "replace", replace)
+        patch.setattr(recovery, "repair_missing_objects", repair)
+        result = recover_startup(
+            object_dir,
+            expected_inventory,
+            backup_dir=backup_dir,
+            committed_receipts={},
+            pending_outbox=(),
+            active_generation="gen-1",
+            staged_generations={},
+        )
+
+    assert result.repair is None
+    assert result.final_scan is result.initial_scan
+    assert result.serve_allowed is True
+    repair.assert_not_called()
+    replace.assert_not_called()
+
+
+@pytest.mark.parametrize("backup_payload", [None, b"corrupt"], ids=["absent", "corrupt"])
+def test_o8_recover_startup_unrecoverable_blocks_serve(
+    recovery_dirs: tuple[Path, Path], backup_payload: bytes | None
+) -> None:
+    object_dir, backup_dir = recovery_dirs
+    if backup_payload is not None:
+        (backup_dir / "obj-b").write_bytes(backup_payload)
+    expected_inventory = {"obj-b": sha256(b"original").hexdigest()}
+
+    result = recover_startup(
+        object_dir,
+        expected_inventory,
+        backup_dir=backup_dir,
+        committed_receipts={},
+        pending_outbox=(),
+        active_generation="gen-1",
+        staged_generations={},
+    )
+
+    assert result.repair is not None
+    assert result.repair.unrecoverable_objects == ("obj-b",)
+    assert result.final_scan.missing_objects == ("obj-b",)
+    assert result.final_scan.serve_allowed is False
+    assert result.serve_allowed is False
+    assert list(object_dir.iterdir()) == []
