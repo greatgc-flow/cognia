@@ -174,6 +174,49 @@ def test_local_prompt_indices_cite_original_primary_spans(local_assets: LocalFix
     assert atom.evidence == batch.primary[1].anchor
 
 
+def test_mfx02_invalid_span_utf8_raises_bad_request(local_assets: LocalFixture) -> None:
+    raw = b"\xff\xfe"
+    source = RefV1(kind="source_version", id="source-local-invalid-utf8")
+    parser_fp = sha256(b"test parser").hexdigest()
+    anchor = Anchor(source=source, start_byte=0, end_byte=len(raw), quote_hash=sha256(raw).hexdigest(), parser_fp=parser_fp)
+    batch = SpanBatch(source, parser_fp, (PrimarySpan(0, len(raw), sha256(raw).hexdigest(), "text", anchor),), {})
+    engine = FakeEngine(_MERGE_OUTPUT)
+
+    with pytest.raises(LabError) as exc:
+        extract_local_proposal(
+            raw, batch, registry=local_assets.registry(), engine=engine, host=local_assets.host,
+            asset_root=local_assets.asset_root, runtime_root=None, cancel=FakeCancel(),
+        )
+
+    assert (exc.value.info.code, exc.value.info.stage, exc.value.info.retryable) == ("BAD_REQUEST", "extract", False)
+    assert len(engine.generations) == 0
+    assert len(engine.loads) == len(engine.unloads)
+
+
+def test_mfx02_pending_invalid_utf8_ignored(local_assets: LocalFixture) -> None:
+    raw, valid_batch = _input(_MERGE)
+    valid, = valid_batch.primary
+    assert valid.anchor is not None
+    invalid = b"\xff\xfe"
+    raw = invalid + raw
+    anchor = Anchor(
+        source=valid_batch.source, start_byte=len(invalid), end_byte=len(raw),
+        quote_hash=valid.anchor["quote_hash"], parser_fp=valid.anchor["parser_fp"],
+    )
+    pending = PrimarySpan(0, len(invalid), sha256(invalid).hexdigest(), "text", None)
+    anchored = replace(valid, start_byte=len(invalid), end_byte=len(raw), anchor=anchor)
+    batch = replace(valid_batch, primary=(pending, anchored))
+    engine = FakeEngine(_MERGE_OUTPUT.replace('"span_index": 0', '"span_index": 1'))
+
+    result = extract_local_proposal(
+        raw, batch, registry=local_assets.registry(), engine=engine, host=local_assets.host,
+        asset_root=local_assets.asset_root, runtime_root=None, cancel=FakeCancel(),
+    )
+
+    assert result.proposal.coverage_gaps == ()
+    assert len(result.proposal.atoms) == 1
+
+
 @pytest.mark.parametrize(
     "invalid_fields",
     [
