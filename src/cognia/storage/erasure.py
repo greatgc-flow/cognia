@@ -160,10 +160,17 @@ def execute_erasure(
     backup_dir: Path | None = None,
     receipts: Sequence[BackupRetirementReceipt] = (),
 ) -> ErasureExecutionResult:
-    """Execute an erasure plan against disposable fixture directories."""
+    """Execute an erasure plan against disposable fixture directories.
+
+    Per the NE2 execution contract (w8-NE2.block.txt, line 20), PURGE_PENDING
+    deletes erasable primary objects while backups remain in pending_backups
+    until retirement. Backup copies are left untouched.
+    """
     _validate_directory(object_dir)
     if backup_dir is not None:
         _validate_directory(backup_dir)
+    elif inventory.managed_backups or receipts:
+        raise ValueError("INVALID_PATH")
 
     candidates = inventory.target_objects | inventory.descendant_objects
     for name in candidates:
@@ -175,13 +182,13 @@ def execute_erasure(
 
     # Match directory entry names exactly, including on case-insensitive filesystems.
     present_names = candidates.intersection(path.name for path in object_dir.iterdir())
-    existing: dict[str, os.stat_result] = {}
+    existing: set[str] = set()
     for name in present_names:
         entry = _entry_stat(object_dir / name)
         if entry is not None:
-            if _is_link(entry) or stat.S_ISDIR(entry.st_mode):
+            if _is_link(entry) or not stat.S_ISREG(entry.st_mode):
                 raise ValueError("INVALID_PATH")
-            existing[name] = entry
+            existing.add(name)
 
     effective_receipts = receipts
     if backup_dir is not None:
@@ -193,10 +200,9 @@ def execute_erasure(
         return ErasureExecutionResult(plan, frozenset(), frozenset(existing), frozenset())
 
     deleted: set[str] = set()
-    for name in plan.erasable_objects & existing.keys():
-        if stat.S_ISREG(existing[name].st_mode):
-            (object_dir / name).unlink()
-            deleted.add(name)
+    for name in sorted(plan.erasable_objects & existing):
+        (object_dir / name).unlink()
+        deleted.add(name)
     return ErasureExecutionResult(
         plan=plan,
         deleted_objects=frozenset(deleted),

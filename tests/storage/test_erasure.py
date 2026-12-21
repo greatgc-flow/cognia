@@ -257,7 +257,74 @@ def test_mfx37_backup_exec_pending_and_retired(tmp_path: Path, object_dir: Path)
     assert _object_contents(object_dir) == {"unrelated": b"unrelated"}
 
 
-@pytest.mark.parametrize("invalid", ["traversal", "directory", "symlink", "reparse-point"])
+def test_mfx37_pending_exec_deletes_primary_objects_and_preserves_backup(
+    tmp_path: Path, object_dir: Path,
+) -> None:
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    backup = backup_dir / "bk-1"
+    backup.write_bytes(b"backup copy")
+    inventory = _inventory(managed=frozenset({"bk-1"}))
+
+    result = execute_erasure(
+        _ctx(), event=_event(), permit=_permit(), inventory=inventory,
+        object_dir=object_dir, backup_dir=backup_dir,
+    )
+
+    assert result.plan.status == "PURGE_PENDING"
+    assert result.plan.pending_backups == frozenset({"bk-1"})
+    assert result.deleted_objects == frozenset({"obj-d1", "obj-t1", "obj-t2"})
+    assert _object_contents(object_dir) == {"unrelated": b"unrelated"}
+    assert backup.read_bytes() == b"backup copy"
+
+
+@pytest.mark.parametrize(
+    ("managed", "receipts"),
+    [
+        pytest.param(frozenset({"bk-1"}), (_receipt(),), id="managed-with-receipt"),
+        pytest.param(frozenset({"bk-1"}), (), id="managed-only"),
+        pytest.param(frozenset(), (_receipt(),), id="receipt-only"),
+    ],
+)
+def test_mfx37_exec_requires_backup_directory_before_deletion(
+    managed: frozenset[str], receipts: tuple[BackupRetirementReceipt, ...], object_dir: Path,
+) -> None:
+    before = _object_contents(object_dir)
+
+    with pytest.raises(ValueError, match=r"^INVALID_PATH$"):
+        execute_erasure(
+            _ctx(), event=_event(), permit=_permit(), inventory=_inventory(managed=managed),
+            object_dir=object_dir, backup_dir=None, receipts=receipts,
+        )
+
+    assert _object_contents(object_dir) == before
+
+
+def test_erasure_unlinks_in_sorted_order_until_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    names = [f"obj-{index}" for index in range(10)]
+    for name in names:
+        (tmp_path / name).write_bytes(name.encode())
+    attempts: list[str] = []
+    real_unlink = Path.unlink
+
+    def fail_last_unlink(path: Path) -> None:
+        attempts.append(path.name)
+        if path.name == names[-1]:
+            raise PermissionError("simulated unlink failure")
+        real_unlink(path)
+
+    monkeypatch.setattr(Path, "unlink", fail_last_unlink)
+    with pytest.raises(PermissionError, match="simulated unlink failure"):
+        execute_erasure(
+            _ctx(), event=_event(), permit=_permit(), object_dir=tmp_path,
+            inventory=_inventory(target=frozenset(names), descendants=frozenset()),
+        )
+
+    assert attempts == names
+    assert _object_contents(tmp_path) == {names[-1]: names[-1].encode()}
+
+
+@pytest.mark.parametrize("invalid", ["traversal", "directory", "symlink", "reparse-point", "fifo"])
 def test_erasure_rejects_escape_before_deletion(
     invalid: str, object_dir: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -268,13 +335,13 @@ def test_erasure_rejects_escape_before_deletion(
     entry = object_dir / "invalid-entry"
     if invalid == "directory":
         entry.mkdir()
-    elif invalid in {"symlink", "reparse-point"}:
+    elif invalid in {"symlink", "reparse-point", "fifo"}:
         entry.write_bytes(b"invalid entry")
         real_lstat = os.lstat
         entry_stat = real_lstat(entry)
         invalid_stat = Mock(
             spec=entry_stat,
-            st_mode=stat.S_IFLNK if invalid == "symlink" else entry_stat.st_mode,
+            st_mode={"symlink": stat.S_IFLNK, "fifo": stat.S_IFIFO}.get(invalid, entry_stat.st_mode),
             st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT if invalid == "reparse-point" else 0,
         )
 
