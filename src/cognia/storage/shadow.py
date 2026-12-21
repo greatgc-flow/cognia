@@ -49,6 +49,7 @@ class ShadowCheckpoint:
     completed_outputs: tuple[StageOutput, ...]
     receipts: tuple[ShadowProjectionReceipt, ...]
     fully_rebuilt_keys: tuple[_RefKey, ...] = ()
+    completed_stage_inputs: tuple[tuple[_RefKey, StageInputs], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -149,33 +150,40 @@ def run_shadow_rebuild(
     outputs: dict[_RefKey, StageOutput] = {}
     receipts: dict[_RefKey, ShadowProjectionReceipt] = {}
     fully_rebuilt: set[_RefKey] = set()
-    if checkpoint is not None:
-        fully_rebuilt.update(key for key in checkpoint.fully_rebuilt_keys if key in allowed)
-        checkpoint_receipts = {
-            _ref_key(receipt.source_ref): receipt for receipt in checkpoint.receipts
-        }
-        for output in checkpoint.completed_outputs:
-            key = _ref_key(output.ref)
-            # A journal gap requires both fresh parsing and fresh embedding.
-            if key not in allowed or (journal_gap and key not in fully_rebuilt):
-                continue
-            receipt = checkpoint_receipts.get(key)
-            if receipt is None or (
-                key in move_destinations
-                and receipt.provenance_fingerprint != _receipt(
-                    output.ref, current_records[key], policy_epoch, vector_reused=False
-                ).provenance_fingerprint
-            ):
-                fully_rebuilt.discard(key)
-                continue
-            outputs[key] = output
-            receipts[key] = receipt
+    checkpoint_outputs = (
+        {_ref_key(output.ref): output for output in checkpoint.completed_outputs}
+        if checkpoint is not None else {}
+    )
+    checkpoint_receipts = (
+        {_ref_key(receipt.source_ref): receipt for receipt in checkpoint.receipts}
+        if checkpoint is not None else {}
+    )
+    checkpoint_inputs = dict(checkpoint.completed_stage_inputs) if checkpoint is not None else {}
+    checkpoint_rebuilt = set(checkpoint.fully_rebuilt_keys) if checkpoint is not None else set()
 
     pending: list[tuple[RefV1, ShadowSourceRecord, frozenset[str], tuple[float, ...] | None]] = []
     for key, ref in allowed.items():
-        if key in outputs:
-            continue
         record = current_records[key]
+        receipt = checkpoint_receipts.get(key)
+        # The receipt covers provenance and content. Stage inputs also cover parser and trust.
+        if (
+            key in checkpoint_outputs
+            and (not journal_gap or key in checkpoint_rebuilt)
+            and checkpoint_inputs.get(key) == record.stage_inputs
+            and receipt is not None
+            and receipt == _receipt(
+                ref,
+                replace(record, vector=receipt.vector),
+                policy_epoch,
+                vector_reused=receipt.vector_reused,
+            )
+        ):
+            outputs[key] = checkpoint_outputs[key]
+            receipts[key] = receipt
+            if key in checkpoint_rebuilt:
+                fully_rebuilt.add(key)
+            continue
+
         prior = None if journal_gap else prior_records.get(key)
         stages = (
             _ALL_STAGES if prior is None else dirty_stages(prior.stage_inputs, record.stage_inputs)
@@ -248,6 +256,9 @@ def run_shadow_rebuild(
             completed_outputs=ordered_outputs,
             receipts=ordered_receipts,
             fully_rebuilt_keys=tuple(sorted(fully_rebuilt)),
+            completed_stage_inputs=tuple(
+                (key, current_records[key].stage_inputs.copy()) for key in allowed if key in outputs
+            ),
         ),
         completed=len(batch) == len(pending),
     )

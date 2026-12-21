@@ -337,6 +337,48 @@ def test_mfx39_resume_rebuilds_copied_outputs_when_journal_develops_gap():
     assert inputs["embed_source"].call_args_list == inputs["parse_source"].call_args_list
 
 
+@pytest.mark.parametrize("change", ["effective_scopes", "parser"])
+def test_mfx39_resume_rebuilds_projection_when_inputs_change(change):
+    ref, pending = _source_ref(0), _source_ref(1)
+    key = _ref_key(ref)
+    inputs = _rebuild_inputs((ref, pending))
+    current = inputs["current_records"][key]
+    before = current.stage_inputs.copy()
+    before["effective_scope_ids"] = ("team", "project")
+    current = replace(current, stage_inputs=before, vector=None)
+    inputs["prior_records"][key] = inputs["current_records"][key] = current
+    deltas = {11: (ref, pending)}
+
+    first = run_shadow_rebuild(**inputs, deltas=deltas, max_units=1)
+    assert first.completed is False
+    assert first.embedded_refs == (ref,)
+    assert first.receipts[0].vector == (0.0, 1.0)
+
+    after = before.copy()
+    if change == "effective_scopes":
+        after["effective_scope_ids"] = ("team",)
+    else:
+        after["parser"] = "parser-v2"
+    current = replace(current, stage_inputs=after)
+    inputs["current_records"][key] = current
+    fresh_vector = (0.5, 0.5)
+    inputs["embed_source"].return_value = fresh_vector
+    expected = run_shadow_rebuild(**inputs, deltas=deltas)
+    inputs["embed_source"].reset_mock()
+    inputs["build_stage"].reset_mock()
+
+    resumed = run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+
+    assert resumed.completed is True
+    inputs["embed_source"].assert_called_once_with(ref)
+    inputs["build_stage"].assert_any_call(
+        ref, use_cache=False, record=replace(current, vector=fresh_vector)
+    )
+    assert resumed.parsed_refs == expected.parsed_refs
+    assert resumed.receipts == expected.receipts
+    assert compare_builds(reference=expected.outputs, incremental=resumed.outputs) == ()
+
+
 def test_mfx39_resume():
     refs = tuple(_source_ref(index) for index in range(4))
     inputs = _rebuild_inputs(refs)
