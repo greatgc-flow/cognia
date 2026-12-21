@@ -1,0 +1,205 @@
+"""NC1 offline oracles for the five consumed operator settings."""
+
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from cognia.application.policy_config import (
+    load_policy_slo_config,
+    PolicyConfig,
+    PolicyConfigError,
+    RuntimePolicySloConfig,
+    SloConfig,
+)
+from cognia.application import evidence_config, guard
+from cognia.compiler.wiki import plan_wiki_maintenance
+from cognia.contracts.lab import HostCapabilities, ResourceRequest
+from cognia.contracts.ports import AuthorityContext
+from cognia.domain.review import validate_review
+from cognia.runtime.admission import ResourceAdmission, Verdict
+
+
+NOW = datetime(2026, 12, 21, tzinfo=UTC)
+GIB = 1024**3
+APPROVED = RuntimePolicySloConfig(
+    policy=PolicyConfig(approval_ttl_max_seconds=604_800, wiki_cooldown_seconds=604_800),
+    slo=SloConfig(query_fanout_cap=8, query_hard_deadline_ms=5000, disk_free_floor_bytes=20 * GIB),
+)
+
+
+def test_nc1_defaults_on_missing_file_and_missing_tables(tmp_path, monkeypatch):
+    service = tmp_path / "service.toml"
+    data_root = tmp_path / "data"
+    import_root = tmp_path / "documents"
+    data_root.mkdir()
+    import_root.mkdir()
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(service))
+    evidence = f"""\
+[[evidence]]
+service_root = {json.dumps(data_root.as_posix())}
+namespace = "notes"
+actor = "service-user"
+scopes = ["local"]
+role = "owner"
+policy_epoch = 7
+policy = "local-evidence"
+root_id = "documents"
+profile = "builtin-local"
+import_roots = {{ documents = {json.dumps(import_root.as_posix())} }}
+"""
+    assert load_policy_slo_config() == APPROVED
+    for content in ("", evidence):
+        service.write_text(content, encoding="utf-8")
+        assert load_policy_slo_config() == APPROVED
+
+    service.write_text(evidence + "\n[policy]\n[slo]\n", encoding="utf-8")
+    assert load_policy_slo_config() == APPROVED
+    config = evidence_config.load(data_root)
+    assert config is not None
+    assert config.service_root == data_root.resolve()
+    assert config.registered_roots == {("notes", "documents"): import_root.resolve()}
+
+
+def test_nc1_overrides_from_single_toml(tmp_path, monkeypatch):
+    monkeypatch.delenv("COGNIA_SERVICE_CONFIG", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    service = tmp_path / "cognia" / "service.toml"
+    service.parent.mkdir()
+    service.write_text(
+        "[policy]\napproval_ttl_max_seconds = 3600\n"
+        "[slo]\nquery_fanout_cap = 128\ndisk_free_floor_bytes = 1073741824\n",
+        encoding="utf-8",
+    )
+    assert load_policy_slo_config() == RuntimePolicySloConfig(
+        policy=PolicyConfig(approval_ttl_max_seconds=3600, wiki_cooldown_seconds=604_800),
+        slo=SloConfig(query_fanout_cap=128, query_hard_deadline_ms=5000, disk_free_floor_bytes=GIB),
+    )
+
+
+@pytest.mark.parametrize(("content", "code"), [
+    ("[policy", "INVALID_CONFIG_SYNTAX"),
+    ("policy = []", "INVALID_CONFIG_TYPE"),
+    ("[slo]\nquery_fanout_cap = true", "INVALID_CONFIG_TYPE"),
+    ("[policy]\nwiki_cooldown_seconds = 1.0", "INVALID_CONFIG_TYPE"),
+    ("[other]", "UNKNOWN_CONFIG_KEY"),
+    ("[policy]\ncursor_ttl_seconds = 300", "UNKNOWN_CONFIG_KEY"),
+    ("[policy]\nprotected_data_admission = 'denied'", "UNKNOWN_CONFIG_KEY"),
+    ("[slo]\nrpo_crash_restart_seconds = 0", "UNKNOWN_CONFIG_KEY"),
+    ("[slo]\nquery_fanout_cap = 129", "OUT_OF_RANGE"),
+    ("[slo]\nquery_fanout_cap = 0", "OUT_OF_RANGE"),
+    ("[slo]\nquery_hard_deadline_ms = 0", "OUT_OF_RANGE"),
+    ("[slo]\ndisk_free_floor_bytes = -1", "OUT_OF_RANGE"),
+    ("[policy]\napproval_ttl_max_seconds = 0", "OUT_OF_RANGE"),
+    ("[policy]\nwiki_cooldown_seconds = -1", "OUT_OF_RANGE"),
+])
+def test_nc1_strict_validation_rejects_unknown_immutable_and_out_of_range(tmp_path, content, code):
+    service = tmp_path / "service.toml"
+    service.write_text(content, encoding="utf-8")
+    with pytest.raises(PolicyConfigError) as error:
+        load_policy_slo_config(service)
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize(("limit", "last_valid"), [(None, 604_800), (3600, 3600)])
+def test_nc1_review_enforces_approval_ttl_max(limit, last_valid):
+    change = {"author_id": "author", "namespace": "notes", "changes": [], "expected_revisions": {}}
+
+    def canonicalize(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    digest = sha256(b"cognia.review.v1\n" + canonicalize(change)).hexdigest()
+    approval = {
+        "proposal_digest": digest, "reviewer_id": "reviewer", "decision": "APPROVE",
+        "policy_epoch": 7, "signature": b"fixture-signature",
+    }
+    options = {} if limit is None else {"max_approval_ttl_seconds": limit}
+
+    def review(ttl):
+        expires_at = (NOW + timedelta(seconds=ttl)).isoformat().replace("+00:00", "Z")
+        return validate_review(
+            change, approval | {"expires_at": expires_at}, {}, now=NOW,
+            canonicalize=canonicalize, verify=Mock(return_value=True), **options,
+        )
+
+    assert review(last_valid) == digest
+    with pytest.raises(ValueError, match="^APPROVAL_TTL_EXCEEDED$"):
+        review(last_valid + 1)
+
+
+@pytest.mark.parametrize(("seconds", "boundary"), [(None, 604_800), (60, 60)])
+def test_nc1_wiki_enforces_cooldown_duration(seconds, boundary):
+    options = {} if seconds is None else {"cooldown_seconds": seconds}
+
+    def plan(age):
+        return plan_wiki_maintenance(
+            {"policy": None, "exceptions": "policy"}, {"exceptions": 3010},
+            cooldown_active=set(), now=NOW,
+            last_moved_at={"exceptions": NOW - timedelta(seconds=age)}, **options,
+        )
+
+    blocked = plan(boundary - 1)
+    assert blocked.blocked_cooldown_nodes == ("exceptions",)
+    assert blocked.proposals == ()
+    eligible = plan(boundary)
+    assert eligible.blocked_cooldown_nodes == ()
+    assert len(eligible.proposals) == 1
+    assert eligible.proposals[0].node_id == "exceptions"
+
+
+def test_nc1_guard_enforces_fanout_and_query_deadline():
+    identity = AuthorityContext("service-reader", "notes", ("local",), "pin1", "reader", 7)
+    policy = Mock()
+    policy.authorize.return_value = True
+    send = Mock(return_value="forwarded")
+    payload = {"ref": {"namespace": "notes", "kind": "span", "id": "doc:1", "revision": 1}}
+
+    def forward(fanout, deadline_ms):
+        deadline = NOW + timedelta(milliseconds=deadline_ms)
+        request = {
+            "version": "1.0", "request_id": "req1", "trace_id": "trace1",
+            "namespace": "notes", "scope_ids": ["local"], "snapshot": "pin1",
+            "deadline_at": deadline.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "budget": {"max_bytes": 1024, "max_items": 10, "max_tokens": 100, "max_fanout": fanout},
+            "payload": payload,
+        }
+        return guard.forward(
+            "read", request, identity=identity, policy=policy, now=NOW, send=send,
+            max_fanout=8, max_query_deadline_ms=5000,
+        )
+
+    assert forward(8, 5000) == "forwarded"
+    with pytest.raises(ValueError, match="^BUDGET_EXHAUSTED$"):
+        forward(9, 5000)
+    with pytest.raises(ValueError, match="^BUDGET_EXHAUSTED$"):
+        forward(8, 5001)
+    send.assert_called_once_with("read", payload, "pin1")
+
+
+def test_nc1_admission_enforces_disk_free_floor():
+    caps = HostCapabilities(
+        os="windows", python="3.12", cpu_logical=8, ram_total_bytes=32 * GIB,
+        ram_free_bytes=24 * GIB, disk_free_bytes=25 * GIB, gpus=(),
+    )
+    admission = ResourceAdmission(caps, disk_free_floor_bytes=20 * GIB)
+    five_gib = ResourceRequest(ram_bytes=0, vram_bytes=0, disk_bytes=5 * GIB, gpu_exclusive=False)
+    six_gib = ResourceRequest(ram_bytes=0, vram_bytes=0, disk_bytes=6 * GIB, gpu_exclusive=False)
+
+    assert admission.admit("fits", five_gib).verdict is Verdict.ADMIT
+    rejected = admission.admit("too-large", six_gib)
+    assert rejected.verdict is Verdict.REJECT
+    assert rejected.error is not None and rejected.error.code == "INSUFFICIENT_DISK"
+    queued = admission.admit("contended", five_gib)
+    assert queued.verdict is Verdict.QUEUE
+    assert queued.error is not None and queued.error.code == "INSUFFICIENT_DISK"
+    admission.release("fits")
+    assert admission.admit("contended", five_gib).verdict is Verdict.ADMIT
+
+
+def test_nc1_example_toml_parses_to_approved_defaults():
+    example = Path(__file__).resolve().parents[2] / "src/cognia/application/service.example.toml"
+    assert example.is_file()
+    assert load_policy_slo_config(example) == RuntimePolicySloConfig() == APPROVED

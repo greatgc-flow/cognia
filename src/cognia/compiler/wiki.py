@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from html import escape
@@ -15,6 +16,21 @@ from cognia.compiler.taxonomy import (
     _catalog_depths,
     plan_maintenance,
 )
+
+
+DEFAULT_WIKI_COOLDOWN_SECONDS = 604_800
+
+
+def active_cooldown_nodes(
+    last_moved_at: Mapping[str, datetime], *, now: datetime,
+    cooldown_seconds: int = DEFAULT_WIKI_COOLDOWN_SECONDS,
+) -> frozenset[str]:
+    if type(cooldown_seconds) is not int or cooldown_seconds < 0 or now.utcoffset() is None:
+        raise ValueError("INVALID_COOLDOWN")
+    if any(moved_at.utcoffset() is None for moved_at in last_moved_at.values()):
+        raise ValueError("INVALID_COOLDOWN")
+    duration = timedelta(seconds=cooldown_seconds)
+    return frozenset(node for node, moved_at in last_moved_at.items() if now - moved_at < duration)
 
 
 @dataclass(frozen=True)
@@ -34,8 +50,17 @@ def plan_wiki_maintenance(
     max_nodes: int = 64,
     split_threshold: int = 3000,
     merge_threshold: int = 1250,
+    last_moved_at: Mapping[str, datetime] | None = None,
+    now: datetime | None = None,
+    cooldown_seconds: int = DEFAULT_WIKI_COOLDOWN_SECONDS,
 ) -> WikiMaintenancePlan:
     """Plan reviewed Wiki moves subject to the cooldown on each page."""
+    if last_moved_at is not None:
+        if now is None:
+            raise ValueError("INVALID_COOLDOWN")
+        cooldown_active = cooldown_active | active_cooldown_nodes(
+            last_moved_at, now=now, cooldown_seconds=cooldown_seconds,
+        )
     # Collect eligible merges as well as splits before applying Wiki cooldown.
     plan = plan_maintenance(
         parents,

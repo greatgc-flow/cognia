@@ -1,7 +1,7 @@
 """CKS request admission, result checks and safe usage events."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable, Protocol, TypeVar
 
 from cognia.application.redact import redact
@@ -67,18 +67,25 @@ def record_usage(audit: Audit, *, trace_id: str, wall_ms: int, count: dict,
 
 def forward(operation: str, request: dict, *, identity: AuthorityContext, policy: Policy,
             now: datetime, send: Callable[[str, dict, str | None], T], audit: Audit | None = None,
-            lease: Lease | None = None, provider: dict | None = None) -> T:
+            lease: Lease | None = None, provider: dict | None = None,
+            max_fanout: int | None = None, max_query_deadline_ms: int | None = None) -> T:
     """Dispatch the operation and payload with the authorized service snapshot."""
     if operation not in cks.operations():
         raise ValueError("Unknown operation")
     cks.validate_request(operation, request)
+    deadline = datetime.fromisoformat(request["deadline_at"])
+    if max_fanout is not None and request["budget"]["max_fanout"] > max_fanout:
+        raise ValueError("BUDGET_EXHAUSTED")
+    if (max_query_deadline_ms is not None and operation in {"read", "search", "trace"}
+            and deadline - now > timedelta(milliseconds=max_query_deadline_ms)):
+        raise ValueError("BUDGET_EXHAUSTED")
     payload = request["payload"]
     if "content_utf8" in payload:
         byte_limit = min(_CAPTURE_BYTES, request["budget"]["max_bytes"])
         if len(payload["content_utf8"].encode("utf-8")) > byte_limit:
             raise ValueError("BUDGET_EXHAUSTED")
     event = {"trace_id": redact(request["trace_id"]), "operation": operation}
-    expired = _expiry_code(now, datetime.fromisoformat(request["deadline_at"]), lease)
+    expired = _expiry_code(now, deadline, lease)
     if expired:
         if audit is not None:
             audit.record(event | {"code": expired})
