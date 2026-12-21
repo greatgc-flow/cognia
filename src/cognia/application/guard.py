@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Callable, Protocol, TypeVar
 
+from cognia.application.policy_config import validate_setting
 from cognia.application.redact import redact
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, Lease, RefV1
@@ -73,6 +74,12 @@ def forward(operation: str, request: dict, *, identity: AuthorityContext, policy
     if operation not in cks.operations():
         raise ValueError("Unknown operation")
     cks.validate_request(operation, request)
+    for key, limit in (
+        ("query_fanout_cap", max_fanout),
+        ("query_hard_deadline_ms", max_query_deadline_ms),
+    ):
+        if limit is not None:
+            validate_setting("slo", key, limit)
     deadline = datetime.fromisoformat(request["deadline_at"])
     if max_fanout is not None and request["budget"]["max_fanout"] > max_fanout:
         raise ValueError("BUDGET_EXHAUSTED")

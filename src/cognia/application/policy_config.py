@@ -1,11 +1,12 @@
 """Load the operator settings consumed by review, Wiki, guard, and admission."""
 
+import os
 import tomllib
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
-from cognia.application import evidence_config
 from cognia.compiler.wiki import DEFAULT_WIKI_COOLDOWN_SECONDS
 from cognia.domain.review import DEFAULT_APPROVAL_TTL_MAX_SECONDS
 
@@ -56,25 +57,40 @@ def _reject_unknown(values: dict, allowed, prefix: str = "") -> None:
         raise PolicyConfigError("UNKNOWN_CONFIG_KEY", prefix + min(unknown))
 
 
+def validate_setting(table: str, key: str, value: object) -> int:
+    """Validate a configured value or a direct consumer override."""
+    kind, _, minimum, maximum = _SETTINGS[table][key]
+    if type(value) is not kind:
+        raise PolicyConfigError("INVALID_CONFIG_TYPE", f"{table}.{key}")
+    number = cast(int, value)
+    if number < minimum or (maximum is not None and number > maximum):
+        raise PolicyConfigError("OUT_OF_RANGE", f"{table}.{key}")
+    return number
+
+
 def _read_table(document: dict, table: str) -> dict[str, int]:
     values = document.get(table, {})
     if not isinstance(values, dict):
         raise PolicyConfigError("INVALID_CONFIG_TYPE", table)
     settings = _SETTINGS[table]
     _reject_unknown(values, settings.keys(), table + ".")
-    parsed = {}
-    for key, (kind, default, minimum, maximum) in settings.items():
-        value = values.get(key, default)
-        if type(value) is not kind:
-            raise PolicyConfigError("INVALID_CONFIG_TYPE", f"{table}.{key}")
-        if value < minimum or (maximum is not None and value > maximum):
-            raise PolicyConfigError("OUT_OF_RANGE", f"{table}.{key}")
-        parsed[key] = value
-    return parsed
+    return {
+        key: validate_setting(table, key, values.get(key, default))
+        for key, (_, default, _, _) in settings.items()
+    }
+
+
+def service_config_path() -> Path | None:
+    """Resolve the operator's service.toml path."""
+    override = os.environ.get("COGNIA_SERVICE_CONFIG")
+    if override is not None:
+        return Path(override) if override else None
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    return Path(local_app_data) / "cognia" / "service.toml" if local_app_data else None
 
 
 def load_policy_slo_config(path: Path | None = None) -> RuntimePolicySloConfig:
-    source = path if path is not None else evidence_config._service_file()
+    source = path if path is not None else service_config_path()
     if source is None:
         return _DEFAULTS
     try:

@@ -2,9 +2,12 @@
 
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
+from struct import pack
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -150,14 +153,38 @@ def test_nc1_wiki_enforces_cooldown_duration(seconds, boundary):
     assert eligible.proposals[0].node_id == "exceptions"
 
 
-def test_nc1_guard_enforces_fanout_and_query_deadline():
+@pytest.mark.parametrize("age", [59, 60])
+def test_nc1_wiki_uses_elapsed_cooldown_across_dst(age):
+    transition = datetime(2026, 3, 8, 7, tzinfo=UTC)
+    # TZif fixture with one spring-forward transition, independent of system tzdata.
+    tzif = (
+        pack(">4sc15x6i", b"TZif", b"\0", 0, 0, 0, 1, 2, 8)
+        + pack(">iBibBibB", int(transition.timestamp()), 1, -18000, 0, 0, -14400, 1, 4)
+        + b"EST\0EDT\0"
+    )
+    zone = ZoneInfo.from_file(BytesIO(tzif), key="Test/SpringForward")
+    now = transition + timedelta(seconds=30)
+    plan = plan_wiki_maintenance(
+        {"policy": None, "exceptions": "policy"}, {"exceptions": 3010},
+        cooldown_active=set(), now=now.astimezone(zone),
+        last_moved_at={"exceptions": (now - timedelta(seconds=age)).astimezone(zone)},
+        cooldown_seconds=60,
+    )
+    assert plan.blocked_cooldown_nodes == (("exceptions",) if age < 60 else ())
+    assert tuple(proposal.node_id for proposal in plan.proposals) == (
+        () if age < 60 else ("exceptions",)
+    )
+
+
+@pytest.fixture
+def guarded_read():
     identity = AuthorityContext("service-reader", "notes", ("local",), "pin1", "reader", 7)
     policy = Mock()
     policy.authorize.return_value = True
     send = Mock(return_value="forwarded")
     payload = {"ref": {"namespace": "notes", "kind": "span", "id": "doc:1", "revision": 1}}
 
-    def forward(fanout, deadline_ms):
+    def forward(fanout, deadline_ms, *, max_fanout=8, max_query_deadline_ms=5000):
         deadline = NOW + timedelta(milliseconds=deadline_ms)
         request = {
             "version": "1.0", "request_id": "req1", "trace_id": "trace1",
@@ -168,15 +195,46 @@ def test_nc1_guard_enforces_fanout_and_query_deadline():
         }
         return guard.forward(
             "read", request, identity=identity, policy=policy, now=NOW, send=send,
-            max_fanout=8, max_query_deadline_ms=5000,
+            max_fanout=max_fanout, max_query_deadline_ms=max_query_deadline_ms,
         )
 
+    return forward, send, payload
+
+
+def test_nc1_guard_enforces_fanout_and_query_deadline(guarded_read):
+    forward, send, payload = guarded_read
     assert forward(8, 5000) == "forwarded"
     with pytest.raises(ValueError, match="^BUDGET_EXHAUSTED$"):
         forward(9, 5000)
     with pytest.raises(ValueError, match="^BUDGET_EXHAUSTED$"):
         forward(8, 5001)
     send.assert_called_once_with("read", payload, "pin1")
+
+
+@pytest.mark.parametrize(("option", "key", "value", "code"), [
+    ("max_fanout", "query_fanout_cap", True, "INVALID_CONFIG_TYPE"),
+    ("max_fanout", "query_fanout_cap", 0, "OUT_OF_RANGE"),
+    ("max_fanout", "query_fanout_cap", 129, "OUT_OF_RANGE"),
+    ("max_query_deadline_ms", "query_hard_deadline_ms", 5000.0, "INVALID_CONFIG_TYPE"),
+    ("max_query_deadline_ms", "query_hard_deadline_ms", 0, "OUT_OF_RANGE"),
+])
+def test_nc1_guard_rejects_invalid_slo_limits(guarded_read, option, key, value, code):
+    forward, send, _ = guarded_read
+    with pytest.raises(PolicyConfigError, match=rf"^{code}: slo\.{key}$"):
+        forward(1, 1, **{option: value})
+    send.assert_not_called()
+
+
+def test_nc1_public_service_path_honors_override_and_local_fallback(monkeypatch):
+    from cognia.application.policy_config import service_config_path
+
+    monkeypatch.setenv("LOCALAPPDATA", "local-app-data")
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", "custom.toml")
+    assert service_config_path() == Path("custom.toml")
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", "")
+    assert service_config_path() is None
+    monkeypatch.delenv("COGNIA_SERVICE_CONFIG")
+    assert service_config_path() == Path("local-app-data") / "cognia" / "service.toml"
 
 
 def test_nc1_admission_enforces_disk_free_floor():

@@ -4,7 +4,7 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from html import escape
@@ -30,7 +30,11 @@ def active_cooldown_nodes(
     if any(moved_at.utcoffset() is None for moved_at in last_moved_at.values()):
         raise ValueError("INVALID_COOLDOWN")
     duration = timedelta(seconds=cooldown_seconds)
-    return frozenset(node for node, moved_at in last_moved_at.items() if now - moved_at < duration)
+    now_utc = now.astimezone(UTC)
+    return frozenset(
+        node for node, moved_at in last_moved_at.items()
+        if now_utc - moved_at.astimezone(UTC) < duration
+    )
 
 
 @dataclass(frozen=True)
