@@ -192,7 +192,7 @@ def extract_local_proposal(
         network_policy=network_policy, runtime_root=runtime_root,
     )
     try:
-        if loaded.device != device:
+        if loaded.device != device and not (device.startswith("cuda:") and loaded.device == f"{device}+cpu"):
             raise _error("UNSUPPORTED", "The extraction engine loaded on an unapproved device.")
         # Atom citations index batch.primary, including positions skipped here.
         spans = [

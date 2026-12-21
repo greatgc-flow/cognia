@@ -2,6 +2,8 @@ import ast
 from dataclasses import replace
 from hashlib import sha256
 import json
+import math
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -13,9 +15,15 @@ from urllib import request
 import pytest
 
 from cognia.application.qw2_compare import EXTRACTION_TEMPLATE
-from cognia.contracts.lab import GpuInfo, HostCapabilities, LabError, SamplingParams, canonical_digest
+from cognia.compiler.local import _default_artifact
+from cognia.contracts.lab import (
+    ChatMessage, GpuInfo, HostCapabilities, LabError, ModelProfile, SamplingParams, canonical_digest,
+)
+from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.lab.engines.runtime_bundle import read_bundles
+from cognia.lab.engines.transformers_engine import TransformersEngine
 import cognia.runtime.profiles as profiles
+from cognia.system.host import SystemHostProbe
 
 
 GIB = 1024**3
@@ -136,7 +144,10 @@ def _with_synthetic_model_pins(spec, payloads):
     digests = {"weights": model_digest, "tokenizer": tokenizer_digest, "prompt": spec.prompt_sha256}
     return replace(
         spec, asset_sha256=model_digest, tokenizer_sha256=tokenizer_digest,
-        assets=tuple(replace(asset, sha256=digests[asset.role]) for asset in spec.assets),
+        assets=tuple(
+            replace(asset, sha256=digests[asset.role]) if asset.role in digests else asset
+            for asset in spec.assets
+        ),
     )
 
 
@@ -147,7 +158,7 @@ def _write_shipped_layout(spec, tmp_path):
         _write_runtime_receipts(tmp_path / "runtime-data")
         payloads = {spec.entry_file: b"synthetic GGUF", "extract.txt": QW2_PROMPT}
     else:
-        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}"}
+        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}", "config.json": b"{}"}
     for filename, payload in payloads.items():
         (root / filename).write_bytes(payload)
     return payloads
@@ -175,6 +186,33 @@ def test_mfx34_loads_assets_with_matching_digests_and_unpinned_sizes(tmp_path, h
     approved = replace(spec, asset_sha256=None, assets=assets, tokenizer_sha256=_digest(payloads["tokenizer.json"]))
 
     _assert_loaded(spec.profile_id, {spec.profile_id: approved}, tmp_path, "cpu", host, loader)
+    loader.reset_mock()
+    (tmp_path / spec.profile_id / "config.json").write_bytes(b'{"changed":true}')
+    _assert_blocked("INTEGRITY_FAILED", spec.profile_id, {spec.profile_id: approved}, tmp_path, "cpu", host, loader)
+
+
+@pytest.mark.parametrize(
+    ("role", "filename", "file_sha256"),
+    [
+        ("weights", "model.safetensors", "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477"),
+        ("tokenizer", "tokenizer.json", "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"),
+    ],
+)
+def test_mfx34_e5_assets_verify_with_per_file_digests(tmp_path, monkeypatch, role, filename, file_sha256):
+    path = tmp_path / filename
+    payload = b"synthetic local model file"
+    path.write_bytes(payload)
+    asset, = (asset for asset in SHIPPED_PROFILES["e5-small"].assets if asset.role == role)
+    assert asset.relative_path == filename
+
+    def fixture_file_digest(stream, algorithm):
+        # Stand in for the large pinned file while exercising the real pin comparison.
+        assert algorithm == "sha256"
+        assert stream.read() == payload
+        return SimpleNamespace(hexdigest=lambda: file_sha256)
+
+    monkeypatch.setattr(profiles, "file_digest", fixture_file_digest)
+    assert profiles._verify_asset(tmp_path, replace(asset, size_bytes=None)) == path
 
 
 @pytest.mark.parametrize(
@@ -228,7 +266,7 @@ def test_mfx34_qw2_rejects_drift_before_load(case, tmp_path, host, loader, monke
     if spec.entry_file:
         payloads = {spec.entry_file: b"synthetic GGUF", "extract.txt": QW2_PROMPT}
     else:
-        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}"}
+        payloads = {"model.safetensors": b"synthetic safetensors", "tokenizer.json": b"{}", "config.json": b"{}"}
     for name, payload in payloads.items():
         (root / name).write_bytes(payload)
     spec = _with_synthetic_model_pins(spec, payloads)
@@ -302,8 +340,8 @@ def test_at10_default_qw2_pins_and_caps(tmp_path, host, loader):
     assert (embedding.repo_id, embedding.revision, embedding.license) == (
         "intfloat/multilingual-e5-small", "614241f622f53c4eeff9890bdc4f31cfecc418b3", "mit",
     )
-    assert embedding.asset_sha256 == "caf5a76888fae44aeec58b2ab28c943d6bc6e511c93e3be8b01a0c81e840a510"
-    assert embedding.tokenizer_sha256 == "9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee"
+    assert embedding.asset_sha256 is None
+    assert embedding.tokenizer_sha256 == "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
     assert (embedding.pooling, embedding.l2_normalized, embedding.dimensions) == ("mean", True, 384)
     assert (embedding.query_prefix, embedding.passage_prefix) == ("query: ", "passage: ")
     assert embedding.prompt_sha256 == canonical_digest({"query": "query: ", "passage": "passage: "})
@@ -584,3 +622,91 @@ def test_at10_llm_compile_profile(tmp_path, host, loader):
         ("cuda:0", gpu_less, "INSUFFICIENT_VRAM"),
     ):
         _assert_blocked(code, "llm-compile", {"llm-compile": approved}, tmp_path, device, blocked_host, loader)
+
+
+@pytest.mark.live
+def test_at10_llm_live():
+    asset_value = os.environ.get("COGNIA_LLM_ASSET_ROOT")
+    runtime_value = os.environ.get("COGNIA_RUNTIME_ROOT")
+    if not asset_value or not runtime_value:
+        missing = [name for name, value in (
+            ("COGNIA_LLM_ASSET_ROOT", asset_value), ("COGNIA_RUNTIME_ROOT", runtime_value),
+        ) if not value]
+        pytest.skip(f"set {', '.join(missing)} for the local llm-extract profile")
+    asset_root = Path(asset_value).resolve(strict=True)
+    runtime_root = Path(runtime_value).resolve(strict=True)
+    host = SystemHostProbe(asset_root).probe()
+    required_vram = SHIPPED_PROFILES["llm-extract"].required_vram
+    if not any(
+        gpu.index == 0 and gpu.backend == "cuda" and gpu.vram_free_bytes is not None
+        and gpu.vram_free_bytes >= required_vram
+        for gpu in host.gpus
+    ):
+        pytest.skip("CUDA GPU 0 lacks the free VRAM required by llm-extract")
+    executable = read_bundles()["cuda13"].installed(runtime_root)
+    assert executable is not None, "COGNIA_RUNTIME_ROOT lacks the verified b13171-cuda13 installation"
+    engine = LlamaCppEngine(asset_root.parent, executable, "b13171", variant="cuda13", host=lambda: host)
+    params = SamplingParams(temperature=0, seed=7, max_tokens=16)
+
+    def load(spec, paths):
+        artifact = _default_artifact(spec, paths, asset_root)
+        profile = ModelProfile(
+            profile_id=spec.profile_id, artifact_id=artifact.artifact_id, engine=engine.engine_id,
+            entry_file=spec.entry_file, quantization=spec.quantization,
+            context_tokens=spec.context_tokens, gpu_layers=-1, params=params,
+        )
+        return engine.load(profile, artifact)
+
+    registry = profiles.ProfileRegistry()
+    options = dict(asset_root=asset_root, device="cuda:0", host=host, runtime_root=runtime_root)
+    blocked_loader = Mock(wraps=load)
+    with pytest.raises(LabError) as caught:
+        registry.verify_and_load("llm-extract", loader=blocked_loader, network_policy="allow_hub", **options)
+    assert caught.value.info.code == "UNSUPPORTED"
+    blocked_loader.assert_not_called()
+
+    loaded = registry.verify_and_load("llm-extract", loader=load, network_policy="offline", **options)
+    try:
+        assert loaded.profile_id == "llm-extract"
+        assert loaded.device in ("cuda:0", "cuda:0+cpu")
+        events = list(engine.generate(
+            loaded, [ChatMessage(role="user", content="Say hello.")], params, SimpleNamespace(cancelled=lambda: False),
+        ))
+        assert any(event.type == "delta" and event.text for event in events)
+        assert any(event.type == "usage" for event in events)
+        assert events[-1].type == "done"
+    finally:
+        engine.unload(loaded)
+
+
+@pytest.mark.live
+def test_at10_embedding_live():
+    asset_value = os.environ.get("COGNIA_E5_ASSET_ROOT")
+    if not asset_value:
+        pytest.skip("set COGNIA_E5_ASSET_ROOT to a verified local multilingual-e5-small safetensors directory")
+    asset_root = Path(asset_value).resolve(strict=True)
+    host = SystemHostProbe(asset_root).probe()
+    engine = TransformersEngine(asset_root.parent, host=lambda: host, cpu_embedding=("mean", 384))
+
+    def load(spec, paths):
+        artifact = _default_artifact(spec, paths, asset_root)
+        profile = ModelProfile(
+            profile_id=spec.profile_id, artifact_id=artifact.artifact_id, engine=engine.engine_id,
+            task="embedding", context_tokens=512,
+        )
+        return engine.load(profile, artifact)
+
+    loaded = profiles.ProfileRegistry().verify_and_load(
+        "e5-small", asset_root=asset_root, device="cpu", host=host, loader=load, network_policy="offline",
+    )
+    try:
+        assert loaded.profile_id == "e5-small"
+        assert loaded.device == "cpu"
+        vectors = engine.embed(loaded, ["query: hello", "passage: hello"])
+        assert len(vectors) == 2
+        for vector in vectors:
+            assert len(vector) == 384
+            assert all(math.isfinite(value) for value in vector)
+            assert abs(math.hypot(*vector) - 1.0) <= 1e-4
+    finally:
+        engine.unload(loaded)
