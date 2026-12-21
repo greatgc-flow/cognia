@@ -66,6 +66,7 @@ class FakeLlamaHTTP:
         self.closed = threading.Event()
         self.waiting = threading.Event()
         self.cancel_mode = False
+        self.reasoning_content = None
         self.requests = []
 
     def request(self, port, method, path, **kwargs):
@@ -80,6 +81,10 @@ class FakeLlamaHTTP:
         assert api_key == self.requests[0][3]["api_key"]
         self.requests.append((port, "POST", path, body))
         register_close(self.closed.set)
+        if self.reasoning_content is not None:
+            payload = {"choices": [{"delta": {"reasoning_content": self.reasoning_content}}]}
+            yield f"data: {json.dumps(payload)}\n".encode()
+            yield b"\n"
         yield b'data: {"choices":[{"delta":{"content":"hello"}}]}\r\n'
         yield b"\r\n"
         if self.cancel_mode:
@@ -127,6 +132,34 @@ def test_ui05_llama_stream_and_observed_usage(tmp_path):
     engine.unload(loaded)
     engine.unload(loaded)
     assert len(stops) == 1
+
+
+def test_ui05_llama_disables_thinking_in_chat_request(tmp_path):
+    transport = FakeLlamaHTTP()
+    engine = fake_llama(tmp_path, transport, [], [])
+    profile, artifact = model_fixture(tmp_path / "model")
+    loaded = engine.load(profile, artifact)
+    try:
+        list(engine.generate(loaded, [ChatMessage(role="user", content="hi")], profile.params, Cancel()))
+        _, method, path, body = transport.requests[-1]
+        assert (method, path) == ("POST", "/v1/chat/completions")
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    finally:
+        engine.unload(loaded)
+
+
+def test_ui05_llama_ignores_reasoning_content_and_emits_only_content_delta(tmp_path):
+    transport = FakeLlamaHTTP()
+    transport.reasoning_content = "synthetic reasoning"
+    engine = fake_llama(tmp_path, transport, [], [])
+    profile, artifact = model_fixture(tmp_path / "model")
+    loaded = engine.load(profile, artifact)
+    try:
+        events = list(engine.generate(loaded, [ChatMessage(role="user", content="hi")], profile.params, Cancel()))
+        assert [event.text for event in events if event.type == "delta"] == ["hello"]
+        assert events[-1].type == "done"
+    finally:
+        engine.unload(loaded)
 
 
 def test_ui05_llama_embeddings_preserve_input_order(tmp_path):

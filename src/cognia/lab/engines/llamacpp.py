@@ -400,8 +400,13 @@ class LlamaCppEngine:
         observed: dict[str, float] = {}
         try:
             watcher.start()
-            body = {**params.model_dump(exclude_none=True), "stream": True,
-                    "timings_per_token": True, "messages": [item.model_dump() for item in messages]}
+            body = {
+                **params.model_dump(exclude_none=True),
+                "stream": True,
+                "timings_per_token": True,
+                "messages": [item.model_dump() for item in messages],
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
             with reader_lock:
                 if cancelled():
                     return
