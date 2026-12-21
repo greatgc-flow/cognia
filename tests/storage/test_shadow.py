@@ -227,6 +227,28 @@ def test_mfx36_resume_rejects_new_alias_collision_before_projection():
         callback.assert_not_called()
 
 
+def test_mfx39_resume_without_checkpointed_moves_rebuilds_from_supplied_inputs():
+    moved, other = _source_ref(0), _source_ref(1)
+    inputs = _rebuild_inputs((moved, other))
+    old, destination = _register_move(inputs, moved)
+    deltas = {11: (moved, other)}
+    first = run_shadow_rebuild(**inputs, deltas=deltas, moves=((old, destination),), max_units=1)
+    assert first.completed is False
+    assert tuple(output.ref for output in first.outputs) == (moved,)
+    assert first.aliases[destination] == moved
+
+    fresh = run_shadow_rebuild(**inputs, deltas=deltas)
+    inputs["build_stage"].reset_mock()
+
+    resumed = run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+
+    assert resumed == fresh
+    assert resumed.completed is True
+    assert resumed.aliases == inputs["aliases"]
+    assert destination not in resumed.aliases
+    assert [item.args[0] for item in inputs["build_stage"].call_args_list] == [moved, other]
+
+
 @pytest.mark.parametrize("resume", [False, True], ids=["new-move", "checkpointed-move"])
 def test_mfx36_move_checks_and_projects_active_source_revision(resume):
     old_ref = _source_ref(0)
@@ -526,9 +548,9 @@ def test_mfx39_resume_rebuilds_projection_when_inputs_change(change):
 
 
 @pytest.mark.parametrize(
-    "change", ["epoch", "aliases", "moves", "journal", "scopes", "profile", "authorization", "revision"]
+    "change", ["aliases", "moves", "journal", "scopes", "profile", "authorization", "revision"]
 )
-def test_mfx39_resume_discards_checkpoint_when_any_input_changes(change):
+def test_mfx39_resume_discards_checkpoint_when_inputs_change_within_same_target(change):
     refs = tuple(_source_ref(index) for index in range(3))
     inputs = _rebuild_inputs(refs)
     inputs["target_revision"] = 12
@@ -547,13 +569,7 @@ def test_mfx39_resume_discards_checkpoint_when_any_input_changes(change):
     assert first.completed is False
     assert first.parsed_refs == first.embedded_refs == refs[:1]
 
-    if change == "epoch":
-        inputs["policy_epoch"] += 1
-        for key, record in inputs["current_records"].items():
-            inputs["current_records"][key] = replace(
-                record, stage_inputs={**record.stage_inputs, "policy_epoch": inputs["policy_epoch"]}
-            )
-    elif change == "aliases":
+    if change == "aliases":
         origin = inputs["current_records"][_ref_key(refs[-1])].source.origin
         inputs["aliases"][replace(origin, key="extra.md")] = refs[-1]
     elif change == "moves":
@@ -582,6 +598,38 @@ def test_mfx39_resume_discards_checkpoint_when_any_input_changes(change):
 
     assert resumed == fresh
     assert resumed.parsed_refs[:1] == resumed.embedded_refs[:1] == refs[:1]
+
+
+@pytest.mark.parametrize("mismatch", ["shadow_generation", "target_revision", "policy_epoch"])
+def test_mfx39_resume_rejects_stale_checkpoint_before_callbacks(mismatch):
+    ref, pending = _source_ref(0), _source_ref(1)
+    inputs = _rebuild_inputs((ref, pending))
+    deltas = {11: (ref, pending)}
+    first = run_shadow_rebuild(**inputs, deltas=deltas, max_units=1)
+    assert first.completed is False
+
+    if mismatch == "shadow_generation":
+        inputs["shadow_generation"] = "shadow-2"
+    elif mismatch == "target_revision":
+        inputs["target_revision"] = 12
+        deltas[12] = ()
+    else:
+        inputs["policy_epoch"] = 8
+        inputs["current_records"] = {
+            key: replace(record, stage_inputs={**record.stage_inputs, "policy_epoch": 8})
+            for key, record in inputs["current_records"].items()
+        }
+    callbacks = (
+        inputs["is_authorized"], inputs["parse_source"], inputs["embed_source"], inputs["build_stage"]
+    )
+    for callback in callbacks:
+        callback.reset_mock()
+
+    with pytest.raises(ValueError, match="^STALE_CHECKPOINT$"):
+        run_shadow_rebuild(**inputs, deltas=deltas, checkpoint=first.checkpoint)
+
+    for callback in callbacks:
+        callback.assert_not_called()
 
 
 def test_mfx39_resume():
@@ -628,17 +676,6 @@ def test_mfx39_resume():
         )
         for ref in refs
     ]
-
-    stale_epoch = inputs.copy()
-    stale_epoch["policy_epoch"] += 1
-    with pytest.raises(ValueError, match="^INVALID_REQUEST$"):
-        run_shadow_rebuild(**stale_epoch, deltas=deltas, checkpoint=first.checkpoint)
-    stale_target = inputs.copy()
-    stale_target["target_revision"] += 1
-    later_deltas = {11: refs, 12: ()}
-    assert run_shadow_rebuild(**stale_target, deltas=later_deltas, checkpoint=first.checkpoint) == (
-        run_shadow_rebuild(**stale_target, deltas=later_deltas)
-    )
 
     gap = _rebuild_inputs(refs)
     gap["target_revision"] = 12

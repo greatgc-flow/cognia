@@ -118,8 +118,12 @@ def run_shadow_rebuild(
 ) -> ShadowRebuildResult:
     """Project a pinned inventory with deterministic stage callbacks.
 
-    Supply the full input snapshot, including the pre-move registry and moves,
-    on every batch. Callback behavior is pinned by the supplied stage inputs.
+    A checkpoint from a different shadow generation, target revision, or policy
+    epoch raises STALE_CHECKPOINT. Resume requires identical rebuild inputs,
+    including the pre-move alias registry and moves. Within the same generation,
+    target revision, and epoch, changed inputs start a fresh rebuild with the
+    supplied inputs and normal validation. Omitting moves requests a rebuild
+    with no moves. Callback behavior is pinned by the supplied stage inputs.
     """
     if (
         not isinstance(shadow_generation, str)
@@ -132,6 +136,12 @@ def run_shadow_rebuild(
         or (max_units is not None and (type(max_units) is not int or max_units < 1))
     ):
         raise ValueError("INVALID_REQUEST")
+    if checkpoint is not None and (
+        checkpoint.shadow_generation != shadow_generation
+        or checkpoint.target_revision != target_revision
+        or checkpoint.policy_epoch != policy_epoch
+    ):
+        raise ValueError("STALE_CHECKPOINT")
 
     refs = {_ref_key(ref): ref for ref in inventory}
     ordered_refs = sorted(refs.items())
