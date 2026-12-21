@@ -162,6 +162,13 @@ def extract_local_proposal(
     artifact_factory: Callable[[ProfileSpec, Mapping[str, Path]], InstalledArtifact] | None = None,
 ) -> LocalExtractionResult:
     """Extract and check a proposal with at most one repair on malformed output."""
+    try:
+        for span in batch.primary:
+            if span.anchor is not None:
+                raw[span.start_byte:span.end_byte].decode("utf-8")
+    except UnicodeDecodeError:
+        raise _error("BAD_REQUEST", "An anchored source span is not valid UTF-8.") from None
+
     def load(spec: ProfileSpec, paths: Mapping[str, Path]) -> tuple[LoadedModel, ProfileSpec, bytes, SamplingParams]:
         prompt_file = paths.get("prompt")
         prompt = prompt_file.read_bytes() if prompt_file is not None else S3_EXTRACTION_PROMPT
@@ -193,7 +200,10 @@ def extract_local_proposal(
             for index, span in enumerate(batch.primary) if span.anchor is not None
         ]
         # The template's source slot is sent separately as untrusted user content.
-        instructions = prompt.decode("utf-8").removesuffix("{source_text}")
+        try:
+            instructions = prompt.decode("utf-8").removesuffix("{source_text}")
+        except UnicodeDecodeError:
+            raise _error("BAD_REQUEST", "The extraction prompt is not valid UTF-8.") from None
         messages = [
             ChatMessage(role="system", content=instructions),
             ChatMessage(role="user", content=json.dumps(spans, ensure_ascii=False)),
