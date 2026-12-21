@@ -21,8 +21,7 @@ from cognia.contracts.ports import CaptureContext, StoredResult
 from cognia.storage.migrations import MIGRATIONS, migrate
 
 
-_WORKTREE = Path("D:/Engram2/workspace/cognia/.worktrees/a2b-authority")
-_PYTHON = "D:/Engram2/workspace/cognia/.venv/Scripts/python.exe"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 _LEGACY_SQL = Path(__file__).resolve().parents[1] / "fixtures" / "w1a_upgrade" / "authority.sql"
 _CTX = CaptureContext("actor-1", "fixture", ("engineering",), "M1")
 _D1 = sha256(b'["D1"]').hexdigest()
@@ -457,9 +456,7 @@ import sys
 
 try:
     import cognia
-    assert Path(cognia.__file__).resolve().is_relative_to(
-        Path("D:/Engram2/workspace/cognia/.worktrees/a2b-authority/src").resolve()
-    )
+    assert Path(cognia.__file__).resolve().is_relative_to(Path(sys.argv[2]).resolve())
 except (ImportError, AssertionError):
     print("invalid-import", file=sys.stderr, flush=True)
     raise
@@ -481,6 +478,13 @@ with closing(sqlite3.connect(sys.argv[1], timeout=10)) as db:
     db.set_trace_callback(report_begin)
     print(migrate(db, (authority.authority_migration(1),)))
 """
+
+
+def _upgrade_child_command(legacy_path):
+    src = _REPO_ROOT / "src"
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP") if key in os.environ}
+    env["PYTHONPATH"] = src.as_posix()
+    return [sys.executable, "-c", _UPGRADE_CHILD, str(legacy_path), str(src.resolve())], _REPO_ROOT, env
 
 
 def _wait_for_signal(process, expected, deadline):
@@ -510,6 +514,17 @@ def test_authority_upgrade_reaps_child_after_deadline():
     process.wait.assert_called_once_with(timeout=1)
 
 
+def test_authority_upgrade_child_targets_current_repo_root():
+    legacy_path = Path("legacy.db")
+    argv, cwd, env = _upgrade_child_command(legacy_path)
+
+    assert cwd == Path(__file__).resolve().parents[2]
+    assert cwd.is_dir()
+    assert argv == [sys.executable, "-c", _UPGRADE_CHILD, str(legacy_path), str((cwd / "src").resolve())]
+    assert env["PYTHONPATH"] == (cwd / "src").as_posix()
+    assert "a2b-authority" not in _UPGRADE_CHILD
+
+
 @pytest.mark.live
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows NTFS")
 def test_authority_windows_upgrade(db, legacy_path):
@@ -531,14 +546,12 @@ def test_authority_windows_upgrade(db, legacy_path):
     before = _rows(db, _OUTBOX)
     step = authority.authority_migration(1)
     processes = []
-    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP") if key in os.environ}
-    env["PYTHONPATH"] = (_WORKTREE / "src").as_posix()
+    argv, cwd, env = _upgrade_child_command(legacy_path)
     try:
         for _ in range(2):
             try:
                 process = subprocess.Popen(
-                    [_PYTHON, "-c", _UPGRADE_CHILD, str(legacy_path)],
-                    cwd=_WORKTREE, env=env, text=True, stdin=subprocess.PIPE,
+                    argv, cwd=cwd, env=env, text=True, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
             except (FileNotFoundError, PermissionError) as exc:

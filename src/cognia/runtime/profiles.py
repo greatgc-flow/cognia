@@ -44,8 +44,9 @@ S3_PROMPT_SHA256: str = sha256(S3_EXTRACTION_PROMPT).hexdigest()
 _LLM_PROFILE_IDS = frozenset({"llm-extract", "llm-compile"})
 _QW2_GGUF_SHA256 = "e89c47d190d480623dbc4b74d191051fc50026ecba57e5b67752e9946455fc2f"
 _QW2_PROMPT_SHA256 = "05be82601871c67f67abcaccd51ad841982d7f5ab01e266cd1544f011d50c9f2"
-_QW2_EMBEDDING_SHA256 = "caf5a76888fae44aeec58b2ab28c943d6bc6e511c93e3be8b01a0c81e840a510"
-_QW2_EMBEDDING_TOKENIZER_SHA256 = "9b37cccda885a26763f56eaf30250fe9f9a2a6a71799e107328b898aaac9a6ee"
+_E5_WEIGHTS_SHA256 = "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477"
+_E5_TOKENIZER_SHA256 = "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+_E5_CONFIG_SHA256 = "69137736cab8b8903a07fe8afaafdda25aac55415a12a55d1bffa9f581abf959"
 _QW2_GGUF_FILE = "Qwen3-1.7B-Q4_K_M.gguf"
 # The QW2 embedding planner assigns these root files the tokenizer role.
 _QW2_TOKENIZER_FILES = frozenset({
@@ -151,10 +152,11 @@ DEFAULT_PROFILES: Mapping[str, ProfileSpec] = MappingProxyType({
         profile_id="e5-small", repo_id="intfloat/multilingual-e5-small",
         device_policy=DevicePolicy(("cpu",), ram_cap=12 * _GIB), required_ram=_COMBINED_RAM_ESTIMATE,
         revision="614241f622f53c4eeff9890bdc4f31cfecc418b3", license="mit",
-        asset_sha256=_QW2_EMBEDDING_SHA256, tokenizer_sha256=_QW2_EMBEDDING_TOKENIZER_SHA256,
+        tokenizer_sha256=_E5_TOKENIZER_SHA256,
         assets=(
-            PinnedAsset("weights", "model.safetensors", None, _QW2_EMBEDDING_SHA256),
-            PinnedAsset("tokenizer", "tokenizer.json", None, _QW2_EMBEDDING_TOKENIZER_SHA256),
+            PinnedAsset("weights", "model.safetensors", None, _E5_WEIGHTS_SHA256),
+            PinnedAsset("tokenizer", "tokenizer.json", None, _E5_TOKENIZER_SHA256),
+            PinnedAsset("config", "config.json", None, _E5_CONFIG_SHA256),
         ),
         prompt_sha256="5dcb07a11eb86e5f1cfe23ca091ef3957cbd0057b507b6ae61cba9b4f8757318",
         weights_format="safetensors", tokenizer_bundled=True, dimensions=384,

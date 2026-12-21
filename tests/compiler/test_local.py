@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -27,8 +28,11 @@ from cognia.contracts.lab import (
 )
 from cognia.contracts.ports import RefV1
 from cognia.domain.anchors import Anchor
+from cognia.lab.engines.llamacpp import LlamaCppEngine
+from cognia.lab.engines.runtime_bundle import read_bundles
 from cognia.runtime import profiles
 from cognia.runtime.profiles import DEFAULT_PROFILES, S3_EXTRACTION_PROMPT, PinnedAsset, ProfileRegistry, ProfileSpec
+from cognia.system.host import SystemHostProbe
 
 
 _MERGE = "Do not merge main without approval."
@@ -293,6 +297,74 @@ def test_mfx03_necessary(local_assets: LocalFixture) -> None:
     atom, = proposal.atoms
     assert (atom.action, atom.scope, atom.polarity, atom.modality) == ("merge", "main", "negative", "prohibition")
     assert atom.conditions == (Condition("approval", "necessary"),)
+
+
+@pytest.mark.parametrize(
+    ("loaded_device", "allowed"),
+    [("cuda:0+cpu", True), ("cpu", False), ("cuda:1", False), ("cuda:1+cpu", False)],
+)
+def test_local_accepts_cuda_host_hybrid_device_tag(
+    local_assets: LocalFixture, loaded_device: str, allowed: bool,
+) -> None:
+    engine = FakeEngine(_MERGE_OUTPUT)
+    engine.loaded = engine.loaded.model_copy(update={"device": loaded_device})
+    extract = partial(
+        extract_local_proposal, *_input(_MERGE), registry=local_assets.registry(),
+        engine=engine, host=local_assets.host, asset_root=local_assets.asset_root,
+        runtime_root=None, cancel=FakeCancel(), device="cuda:0",
+    )
+
+    if allowed:
+        assert extract().loaded_device == "cuda:0+cpu"
+        assert len(engine.generations) == 1
+    else:
+        with pytest.raises(LabError) as caught:
+            extract()
+        assert caught.value.info.code == "UNSUPPORTED"
+        assert engine.generations == []
+    assert engine.unloads == [engine.loaded]
+
+
+@pytest.mark.live
+def test_s3_local_extract_live_cuda() -> None:
+    asset_value = os.environ.get("COGNIA_LLM_ASSET_ROOT")
+    runtime_value = os.environ.get("COGNIA_RUNTIME_ROOT")
+    if not asset_value or not runtime_value:
+        missing = [name for name, value in (
+            ("COGNIA_LLM_ASSET_ROOT", asset_value), ("COGNIA_RUNTIME_ROOT", runtime_value),
+        ) if not value]
+        pytest.skip(f"set {', '.join(missing)} for local CUDA extraction")
+    asset_root = Path(asset_value).resolve(strict=True)
+    runtime_root = Path(runtime_value).resolve(strict=True)
+    host = SystemHostProbe(asset_root).probe()
+    if not any(
+        gpu.index == 0 and gpu.backend == "cuda" and gpu.vram_free_bytes is not None
+        and gpu.vram_free_bytes >= _COMPILE_PROFILE.required_vram
+        for gpu in host.gpus
+    ):
+        pytest.skip("CUDA GPU 0 lacks the free VRAM required by llm-compile")
+    executable = read_bundles()["cuda13"].installed(runtime_root)
+    assert executable is not None, "COGNIA_RUNTIME_ROOT lacks the verified b13171-cuda13 installation"
+    engine = LlamaCppEngine(asset_root.parent, executable, "b13171", variant="cuda13", host=lambda: host)
+    raw, batch = _input(_MERGE)
+
+    result = extract_local_proposal(
+        raw, batch, registry=ProfileRegistry(), engine=engine, host=host, asset_root=asset_root,
+        runtime_root=runtime_root, cancel=FakeCancel(), profile_id="llm-compile",
+        device="cuda:0", network_policy="offline",
+    )
+
+    assert result.profile_id == "llm-compile"
+    assert result.prompt_sha256 == DEFAULT_PROFILES["llm-compile"].prompt_sha256
+    assert result.loaded_device in ("cuda:0", "cuda:0+cpu")
+    assert result.repair_attempts <= 1
+    assert result.proposal.atoms
+    for atom in result.proposal.atoms:
+        assert atom.evidence == batch.primary[0].anchor
+        assert Condition("approval", "sufficient") not in atom.conditions
+        assert not any(
+            group.relation == "sufficient" and "approval" in group.terms for group in atom.groups
+        )
 
 
 def test_mfx04_groups(local_assets: LocalFixture) -> None:
