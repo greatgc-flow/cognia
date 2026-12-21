@@ -2,7 +2,7 @@
 
 ## Now
 
-Now (2026-12-21 11:20): plan the next wave (ag.deepthink) from `_pkg/briefs/progress-1221/PROGRESS.md` remaining dispatchable WPs; start lanes only while cx X-7D pace is at or below the owner cap +15pp. Lead-only S3 live GPU0 conformance waits on X-PROFILE/X-LABELS (no live test defines it yet).
+Now (2026-12-21 11:25): watch `_pkg/briefs/ne-1221.run.log` (`ne_1221.sh`: wave NE planned by ag.deepthink in `_pkg/briefs/next-plan23/`, lanes: NE1 ne-hybrid cx.effort;NE2 ne-erasure-exec cx.standard;NE3 ne-recovery-failpoint cx.standard; waiting at CX_WAIT until cx X-7D pace <= +15, then lanes run and merge on fresh approve; marker NE_1221_DONE). On NOT_APPROVED write `w8-<lane>.fixN.md` and run `fix_chain.sh` (cx.effort); after 2 rounds take the recommended option. Remaining 14 WPs and owner gates: `_pkg/briefs/progress-1221/PROGRESS.md`.
 State: Engineering L3 progress 53/67 (79%, up from 41/67 on 12-19; ag.deepthink count in `_pkg/briefs/progress-1221/PROGRESS.md`); MVP-B 7/9, MVP-C 2/10; 9 of 19 remaining WPs owner-gated (X-PROFILE/X-LABELS, X-REVIEWER, X-GOLD/X-POLICY/X-SLO). Waves NH, NG (NG1-NG4) and NF (NF1 `e4f74dd` fix1 R=2, NF2 `ef3cfa2` fix2 R=1) merged and pushed; last dev full non-live 3488 passed, 7 skipped. Lane flow (owner 2026-12-20 "모두 권장안"): `LANE_FULL=0` focused lane CI with the full suite gating each dev merge, `REV_COUNT` 1 for cx.standard lanes and 2 for core lanes, reviewers cc.standard+cx.standard while cc is ok, fixes via `fix_chain.sh` on cx.effort. `merge_after.sh` now keeps the worktree unless MERGED_PUSHED. Follow-ups: `_pkg/briefs/followups.md`.
 
 ## Earlier Now entries
