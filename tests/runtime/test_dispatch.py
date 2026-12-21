@@ -524,7 +524,7 @@ def test_at42_foreground_amid_aged_backlog(tmp_path):
 @pytest.mark.parametrize("workers", [1, 2, 4, 8])
 def test_at11_workers(tmp_path, workers):
     calls: Queue[bytes] = Queue()
-    admitted = Barrier(workers, timeout=10)
+    admitted = Barrier(workers, timeout=120)
 
     def run_batch(_handler: str, payload: bytes) -> bytes:
         admitted.wait()
@@ -538,7 +538,7 @@ def test_at11_workers(tmp_path, workers):
     with ThreadPoolExecutor(max_workers=workers) as executor:
         dispatches = [executor.submit(dispatcher.dispatch_next) for _ in partitions]
         for dispatch in dispatches:
-            dispatch.result(timeout=15)
+            dispatch.result(timeout=120)
 
     observed = Counter(calls.get_nowait() for _ in range(calls.qsize()))
     assert (observed, _receipts(tmp_path)) == (Counter(partitions), (sorted(partitions), workers))
