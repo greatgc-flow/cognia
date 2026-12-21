@@ -2,8 +2,8 @@
 
 ## Now
 
-Now (2026-12-20 22:45): next wave when cx X-7D pace drops below +10pp: NG2 `ng-local-utf8-error` (cx.standard, R=1; block `_pkg/briefs/next-plan20/w8-NG2.block.txt`), `merge_after.sh` FULL_FAIL worktree-keep fix, the two CPU-load flaky tests. Lead-only S3 live GPU0 conformance (`@pytest.mark.live`) is pending.
-State: Waves NH and NG merged on `dev` and pushed (HEAD `953ee5a`): NH1 `f1e4382`, NH2 `aa3b9a0`, NH3 `b6ed395`, NH4 `90abcfb`, NG3 `de9e9e9` (fix1, R=1), NG1 `953ee5a` (fix1, R=2). Lane flow since 2026-12-20 (owner "모두 권장안"): `LANE_FULL=0` focused lane CI with the full non-live suite gating each dev merge, `REV_COUNT` 1 for cx.standard small lanes and 2 for core lanes, single-pass all-blocking review prompt. Use `fix_chain.sh` for fix rounds (handles "Stale base"). Tooling follow-ups are in `_pkg/briefs/followups.md`.
+Now (2026-12-21 11:20): plan the next wave (ag.deepthink) from `_pkg/briefs/progress-1221/PROGRESS.md` remaining dispatchable WPs; start lanes only while cx X-7D pace is at or below the owner cap +15pp. Lead-only S3 live GPU0 conformance waits on X-PROFILE/X-LABELS (no live test defines it yet).
+State: Engineering L3 progress 53/67 (79%, up from 41/67 on 12-19; ag.deepthink count in `_pkg/briefs/progress-1221/PROGRESS.md`); MVP-B 7/9, MVP-C 2/10; 9 of 19 remaining WPs owner-gated (X-PROFILE/X-LABELS, X-REVIEWER, X-GOLD/X-POLICY/X-SLO). Waves NH, NG (NG1-NG4) and NF (NF1 `e4f74dd` fix1 R=2, NF2 `ef3cfa2` fix2 R=1) merged and pushed; last dev full non-live 3488 passed, 7 skipped. Lane flow (owner 2026-12-20 "모두 권장안"): `LANE_FULL=0` focused lane CI with the full suite gating each dev merge, `REV_COUNT` 1 for cx.standard lanes and 2 for core lanes, reviewers cc.standard+cx.standard while cc is ok, fixes via `fix_chain.sh` on cx.effort. `merge_after.sh` now keeps the worktree unless MERGED_PUSHED. Follow-ups: `_pkg/briefs/followups.md`.
 
 ## Earlier Now entries
 
@@ -74,7 +74,7 @@ State: Waves NH and NG merged on `dev` and pushed (HEAD `953ee5a`): NH1 `f1e4382
 
 ## State (max 5 lines)
 
-- Current SHA — `dev` `953ee5a` (pushed 2026-12-20; last dev full non-live 3454 passed, 7 skipped at NG1 merge). Owner pending: ratify past dev merges (audit High 1), X-ASSETS, browser slot, D2/D4/Q4, A4/A5 PROVISIONAL, CANCELLED→409, D6 init stub, X-PROFILE.
+- Current SHA — `dev` `ef3cfa2` (pushed 2026-12-21; last dev full non-live 3488 passed, 7 skipped at NF2 merge). Owner pending: ratify past dev merges (audit High 1), X-ASSETS, browser slot, D2/D4/Q4, A4/A5 PROVISIONAL, CANCELLED→409, D6 init stub, X-PROFILE.
 - Peerhub — Installed 0.43.2 FAIL on its own ag read-only tool-denial probe; repo HEAD (unreleased v0.43.2+9) installed in `D:/Engram2/_sys/env/venv`. ag read-only is BLOCKED: saved probe row FAIL (missing structured denial), matching fingerprint (`_pkg/briefs/diag-ag-ro.out.md`). Codex 0.177.4.
 - E1 — Merged tree `f3b5262`; lead full non-live PASS: lane 1,296 passed, 2 skipped; merged dev 1,300 passed, 2 skipped, 12 live deselected. M2 issue #1 awaits owner approval of design A and threat model; E2a retains a reasoned M2 skip. NOT_RUN: NTFS process-death, POSIX race checks, live, pyright. Integration-pending: real T3 receipt producer and A5 policy/ledger writers must honor binding and CAS visibility guard.
 - Waves 6–7 — F3 merged `3b1d60e`; C3 `ab1dbea` and D6 `25916b0`. Lead full non-live on `25916b0`: 1,282 passed, 2 skipped, 12 live deselected. NOT_RUN: live, pyright, browser.
