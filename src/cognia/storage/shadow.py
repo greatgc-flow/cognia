@@ -134,21 +134,42 @@ def run_shadow_rebuild(
     ):
         raise ValueError("STALE_CHECKPOINT")
 
+    refs = {_ref_key(ref): ref for ref in inventory}
+    ordered_refs = sorted(refs.items())
     registry = dict(checkpoint.aliases) if checkpoint is not None else dict(aliases)
-    move_destinations = dict(checkpoint.move_destinations) if checkpoint is not None else {}
+    moves_by_source = (
+        {key[:3]: (key, destination) for key, destination in checkpoint.move_destinations}
+        if checkpoint is not None else {}
+    )
     for old, new in moves:
         registry = move_source_alias(registry, old, new)
-        move_destinations[_ref_key(registry[old])] = new
-    for key, destination in move_destinations.items():
-        record = current_records.get(key)
-        if record is not None and record.source.origin != destination:
-            raise ValueError("current record origin must match move destination")
+        key = _ref_key(registry[old])
+        moves_by_source[key[:3]] = key, new
+
+    active_move_keys: dict[tuple[str, str, str], list[_RefKey]] = {}
+    for key, _ in ordered_refs:
+        if key[:3] in moves_by_source:
+            active_move_keys.setdefault(key[:3], []).append(key)
+
+    move_destinations: dict[_RefKey, SourceOrigin] = {}
+    for identity, (registered_key, destination) in moves_by_source.items():
+        keys = active_move_keys.get(identity, [registered_key])
+        for key in keys:
+            record = current_records.get(key)
+            if record is not None and record.source.origin != destination:
+                raise ValueError("current record origin must match move destination")
+        # Bind aliases and checkpoints to the latest inventory revision of the moved source.
+        move_destinations[keys[-1]] = destination
+
+    for origin, ref in registry.items():
+        keys = active_move_keys.get(_ref_key(ref)[:3])
+        if keys:
+            registry[origin] = refs[keys[-1]]
 
     revisions = range(after_revision + 1, target_revision + 1)
     journal_gap = any(revision not in deltas for revision in revisions)
     changed = set() if journal_gap else {_ref_key(ref) for rev in revisions for ref in deltas[rev]}
-    refs = {_ref_key(ref): ref for ref in inventory}
-    allowed = {key: ref for key, ref in sorted(refs.items()) if is_authorized(ref)}
+    allowed = {key: ref for key, ref in ordered_refs if is_authorized(ref)}
     prior_by_key = {} if journal_gap else {_ref_key(output.ref): output for output in prior_outputs}
     outputs: dict[_RefKey, StageOutput] = {}
     receipts: dict[_RefKey, ShadowProjectionReceipt] = {}
