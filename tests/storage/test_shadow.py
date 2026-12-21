@@ -284,6 +284,11 @@ def test_mfx36_vector_rebuilds_clean_output_at_new_policy_epoch():
     ref = _source_ref(0)
     inputs = _rebuild_inputs((ref,))
     inputs["policy_epoch"] = 8
+    key = _ref_key(ref)
+    current = inputs["current_records"][key]
+    stage_inputs = current.stage_inputs.copy()
+    stage_inputs["policy_epoch"] = inputs["policy_epoch"]
+    inputs["current_records"][key] = replace(current, stage_inputs=stage_inputs)
 
     result = run_shadow_rebuild(**inputs, deltas={11: ()})
 
@@ -291,6 +296,24 @@ def test_mfx36_vector_rebuilds_clean_output_at_new_policy_epoch():
     assert result.embedded_refs == (ref,)
     assert result.reused_vector_refs == ()
     assert result.receipts[0].vector_reused is False
+
+
+def test_nd1_rejects_stale_epoch_current_record():
+    fresh, stale = _source_ref(0), _source_ref(1)
+    inputs = _rebuild_inputs((fresh, stale))
+    inputs["policy_epoch"] = 8
+    key = _ref_key(fresh)
+    current = inputs["current_records"][key]
+    stage_inputs = current.stage_inputs.copy()
+    stage_inputs["policy_epoch"] = inputs["policy_epoch"]
+    inputs["current_records"][key] = replace(current, stage_inputs=stage_inputs)
+
+    with pytest.raises(ValueError, match="^INVALID_REQUEST$"):
+        run_shadow_rebuild(**inputs, deltas={11: ()})
+
+    inputs["parse_source"].assert_not_called()
+    inputs["embed_source"].assert_not_called()
+    inputs["build_stage"].assert_not_called()
 
 
 def test_mfx39_resume_retains_vectors_delivered_to_projection():

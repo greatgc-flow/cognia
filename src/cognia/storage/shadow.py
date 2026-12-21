@@ -164,6 +164,8 @@ def run_shadow_rebuild(
     pending: list[tuple[RefV1, ShadowSourceRecord, frozenset[str], tuple[float, ...] | None]] = []
     for key, ref in allowed.items():
         record = current_records[key]
+        if record.stage_inputs["policy_epoch"] != policy_epoch:
+            raise ValueError("INVALID_REQUEST")
         receipt = checkpoint_receipts.get(key)
         # The receipt covers provenance and content. Stage inputs also cover parser and trust.
         if (
