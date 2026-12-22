@@ -20,7 +20,7 @@ from huggingface_hub import constants
 
 from cognia.application import evidence_config
 from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
-from cognia.application.models import InspectResult, PlanSelection, VariantInfo
+from cognia.application.models import DoctorCheck, DoctorReport, InspectResult, PlanSelection, VariantInfo
 from cognia.application.policy_config import (
     PolicyConfig, PolicyConfigError, parse_policy_slo_config, service_config_path,
 )
@@ -43,6 +43,7 @@ from cognia.lab.artifacts.planner import (
 )
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.artifacts.store import BlobStore, check_cancelled
+from cognia.lab.engines._common import requires_projector
 from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.lab.engines.runtime_bundle import RuntimeSource, read_bundles, select_bundle
 from cognia.lab.engines.transformers_engine import TransformersEngine
@@ -278,7 +279,7 @@ class _Planner:
         selected = {path for path in paths if path.lower().endswith(".gguf")}
         card = catalog.card(repo)
         variants = discover_variants(catalog.list_files(repo),
-                                     requires_mmproj=card.get("pipeline_tag") == "image-text-to-text")
+                                     requires_mmproj=requires_projector(card))
         match = next((variant for variant in variants if variant.compatibility.engine == engine
                       and {file.path for file in variant.files} == selected), None)
         if match is None:
@@ -399,6 +400,22 @@ class _WiredLabService(LabService):
     installer: _Installer
     validate_review: Callable[..., str]
     plan_wiki_maintenance: Callable[..., WikiMaintenancePlan]
+    runtime_damage: str | None = None
+
+    def doctor(self) -> DoctorReport:
+        report = super().doctor()
+        if not self.runtime_damage:
+            return report
+        checks = []
+        for check in report.checks:
+            if check.id == "engine":
+                check = DoctorCheck(
+                    id=check.id, ok=check.ok,
+                    message=f"{check.message} The llama.cpp runtime {self.runtime_damage} is damaged "
+                            "(receipt present, files missing).",
+                    action=check.action or "Run the install command (--install-runtime) to repair it.")
+            checks.append(check)
+        return report.model_copy(update={"checks": tuple(checks)})
 
     def _compat(self, files: list[PlannedFile], card: dict) -> Compatibility:
         # Ordinary acquisition uses the GGUF planner. Approved embedding
@@ -672,6 +689,19 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
         return service
 
 
+def _installed_or_none(bundle, root: Path, damaged: list[str]) -> Path | None:
+    """The installed binary, or None when absent or damaged (damage is logged and recorded)."""
+    try:
+        return bundle.installed(root)
+    except LabError as exc:
+        if exc.info.code != "INTEGRITY_FAILED":
+            raise
+        name = bundle._destination(root).name
+        log.warning("llama.cpp runtime %s is damaged; run --install-runtime to repair it.", name)
+        damaged.append(name)
+        return None
+
+
 def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives: Path | None, *,
                          disk_free_floor_bytes: int = 0) -> _WiredLabService:
     root = blobs.root
@@ -682,13 +712,14 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
     bundles = read_bundles()
     bundle = select_bundle(caps, bundles) if caps.os.lower().startswith("win") or install_llama else bundles["cpu"]
     release = bundle.release
+    damaged: list[str] = []
     if install_llama:
         binary = bundle.install(root, RuntimeSource(bundle, runtime_archives), caps)
     else:
-        binary = bundle.installed(root)
+        binary = _installed_or_none(bundle, root, damaged)
         if binary is None and release.variant != "cpu":
             cpu = bundles["cpu"]
-            if fallback := cpu.installed(root):
+            if fallback := _installed_or_none(cpu, root, damaged):
                 binary, release = fallback, cpu.release
     engine = LlamaCppEngine(root, binary or root, release.tag, variant=release.variant, host=host.probe)
     host.engine = engine
@@ -706,5 +737,7 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
         service = _WiredLabService(catalog=HfHubCatalog(), planner=_Planner(blobs, host),
                                    installer=_Installer(registry, HttpsFetcher()), registry=registry,
                                    jobs=jobs, engines=_EngineSet(engine, transformers), host=host, data_root=root)
+        if damaged and binary is None:
+            service.runtime_damage = damaged[0]
         startup.pop_all()
         return service
