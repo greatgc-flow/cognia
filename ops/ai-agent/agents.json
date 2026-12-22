@@ -1,0 +1,146 @@
+{
+  "_doc": "AI_Agent registry read by ai.py. {root} = this folder, {workspace} = its parent, {engram} = Engram root, {keys} = AI_KEYS_DIR or {workspace}/Keys. No secrets here: tokens live in {keys}/*.env and are copied to each agent's own env_file by `ai connect`.",
+  "defaults": { "model": "qwen4", "effort": "low" },
+  "env": { "PYTHONIOENCODING": "utf-8" },
+  "llm": {
+    "profiles": "{root}/localai/llm-profiles.json",
+    "models_dir": "{root}/localai/runtime/models",
+    "assets": "{root}/localai/assets.json",
+    "assets_base": "{root}/localai",
+    "serve": ["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "{root}/localai/llm-serve.ps1"]
+  },
+  "agents": {
+    "hermes": {
+      "title": "Hermes Agent",
+      "dialect": "hermes",
+      "provider_id": "qwen-local",
+      "cli": ["{root}/hermes/bin/hermes.exe"],
+      "env": { "HERMES_HOME": "{root}/hermes" },
+      "path_prepend": ["{root}/hermes/bin"],
+      "env_file": "{root}/hermes/.env",
+      "config_file": "{root}/hermes/config.yaml",
+      "owner_files": "{root}/hermes-owner",
+      "home": "{root}/hermes",
+      "install": {
+        "kind": "installer_ps1",
+        "url": "https://hermes-agent.nousresearch.com/install.ps1",
+        "args": ["-Commit", "a6a705983d77be85fa50121eb5f7768f4f6c321d", "-HermesHome", "{root}/hermes", "-InstallDir", "{root}/hermes/hermes-agent", "-NonInteractive", "-NoGatewayService"],
+        "drop_user_path": "{root}/hermes/bin"
+      },
+      "gateway": {
+        "run": ["gateway", "run"],
+        "stop": ["gateway", "stop"],
+        "status": ["gateway", "status"],
+        "running_text": "Gateway is running",
+        "log": "{root}/hermes/logs/agent-gateway.out"
+      },
+      "desktop": {
+        "build": ["desktop", "--build-only"],
+        "run_cli": ["desktop"],
+        "log": "{root}/hermes/logs/desktop.out"
+      },
+      "channels": {
+        "telegram": {
+          "guide": "Telegram @BotFather -> /newbot -> copy the token. Your numeric user id: @userinfobot.",
+          "fields": [
+            { "env": "TELEGRAM_BOT_TOKEN", "file": "{keys}/telegram.env", "key": "TELEGRAM_BOT_TOKEN", "secret": true, "exclusive": true },
+            { "env": "TELEGRAM_ALLOWED_USERS", "file": "{keys}/telegram.env", "key": "TELEGRAM_USER_ID" },
+            { "env": "TELEGRAM_HOME_CHANNEL", "file": "{keys}/telegram.env", "key": "TELEGRAM_USER_ID" }
+          ],
+          "config": { "platforms": { "telegram": { "enabled": true } } }
+        },
+        "slack": {
+          "guide": "Run `hermes.cmd slack manifest --write`, then api.slack.com/apps -> Create New App -> From a manifest. App token (xapp-, scope connections:write): Basic Information -> App-Level Tokens. Bot token (xoxb-): Install App. Member id: Slack profile -> Copy member ID.",
+          "fields": [
+            { "env": "SLACK_BOT_TOKEN", "file": "{keys}/hermes.env", "key": "SLACK_BOT_TOKEN", "secret": true, "exclusive": true },
+            { "env": "SLACK_APP_TOKEN", "file": "{keys}/hermes.env", "key": "SLACK_APP_TOKEN", "secret": true, "exclusive": true },
+            { "env": "SLACK_ALLOWED_USERS", "file": "{keys}/hermes.env", "key": "SLACK_USER_ID" }
+          ],
+          "config": { "platforms": { "slack": { "enabled": true } } }
+        }
+      }
+    },
+    "openclaw": {
+      "title": "OpenClaw",
+      "dialect": "openclaw",
+      "provider_id": "local-llm",
+      "cli": ["node", "{root}/openclaw/app/node_modules/openclaw/openclaw.mjs"],
+      "env": {
+        "OPENCLAW_HOME": "{root}/openclaw/home",
+        "OPENCLAW_STATE_DIR": "{root}/openclaw/state",
+        "OPENCLAW_CONFIG_PATH": "{root}/openclaw/state/openclaw.json",
+        "OPENCLAW_WORKSPACE_DIR": "{root}/openclaw/workspace",
+        "OPENCLAW_TRAY_DATA_DIR": "{root}/openclaw/desktop/data"
+      },
+      "env_file": "{root}/openclaw/state/.env",
+      "home": "{root}/openclaw",
+      "install": { "kind": "npm", "prefix": "{root}/openclaw/app" },
+      "base_config": {
+        "gateway": {
+          "mode": "local",
+          "port": 18789,
+          "bind": "loopback",
+          "auth": { "mode": "token", "token": { "source": "env", "provider": "default", "id": "OPENCLAW_GATEWAY_TOKEN" } }
+        }
+      },
+      "generated_secrets": ["OPENCLAW_GATEWAY_TOKEN"],
+      "gateway": {
+        "run": ["gateway", "run"],
+        "port": 18789,
+        "pid_file": "{root}/openclaw/state/ai-gateway.pid",
+        "log": "{root}/openclaw/state/logs/agent-gateway.out"
+      },
+      "desktop": {
+        "asset": {
+          "url": "https://github.com/openclaw/openclaw-windows-node/releases/download/v2026.12.8/OpenClawTray-2026.12.8-win-x64.zip",
+          "sha256": "b01095a1b7083887248029f94f7af6b81ab27eec0276955a310c306d3f41e147",
+          "dest": "{root}/openclaw/desktop/dl/OpenClawTray-2026.12.8-win-x64.zip",
+          "unzip_to": "{root}/openclaw/desktop/app",
+          "creates": "{root}/openclaw/desktop/app/OpenClaw.Tray.WinUI.exe"
+        },
+        "run_exe": ["{root}/openclaw/desktop/app/OpenClaw.Tray.WinUI.exe"],
+        "log": "{root}/openclaw/state/logs/desktop.out",
+        "first_run": {
+          "unless_exists": "{root}/openclaw/desktop/data/gateways.json",
+          "clipboard_secret": "OPENCLAW_GATEWAY_TOKEN",
+          "text": "First launch: choose 'Connect to an existing Gateway', URL ws://127.0.0.1:18789, and paste the token (it is on your clipboard now)."
+        }
+      },
+      "channels": {
+        "telegram": {
+          "guide": "Use a separate bot from Hermes (two gateways cannot poll one bot token): @BotFather -> /newbot -> copy the token.",
+          "fields": [
+            { "env": "TELEGRAM_BOT_TOKEN", "file": "{keys}/openclaw.env", "key": "TELEGRAM_BOT_TOKEN", "secret": true, "exclusive": true },
+            { "env": "TELEGRAM_USER_ID", "file": "{keys}/telegram.env", "key": "TELEGRAM_USER_ID" }
+          ],
+          "config": {
+            "channels": { "telegram": {
+              "enabled": true,
+              "botToken": { "source": "env", "provider": "default", "id": "TELEGRAM_BOT_TOKEN" },
+              "dmPolicy": "allowlist",
+              "allowFrom": ["{value:TELEGRAM_USER_ID}"]
+            } }
+          }
+        },
+        "slack": {
+          "guide": "api.slack.com/apps -> Create New App -> From a manifest (OpenClaw docs: channels/slack/setup, Socket Mode). App token (xapp-, connections:write) and bot token (xoxb-) as for Hermes, but a separate app.",
+          "fields": [
+            { "env": "SLACK_BOT_TOKEN", "file": "{keys}/openclaw.env", "key": "SLACK_BOT_TOKEN", "secret": true, "exclusive": true },
+            { "env": "SLACK_APP_TOKEN", "file": "{keys}/openclaw.env", "key": "SLACK_APP_TOKEN", "secret": true, "exclusive": true },
+            { "env": "SLACK_USER_ID", "file": "{keys}/openclaw.env", "key": "SLACK_USER_ID" }
+          ],
+          "config": {
+            "channels": { "slack": {
+              "enabled": true,
+              "mode": "socket",
+              "botToken": { "source": "env", "provider": "default", "id": "SLACK_BOT_TOKEN" },
+              "appToken": { "source": "env", "provider": "default", "id": "SLACK_APP_TOKEN" },
+              "dmPolicy": "allowlist",
+              "allowFrom": ["{value:SLACK_USER_ID}"]
+            } }
+          }
+        }
+      }
+    }
+  }
+}

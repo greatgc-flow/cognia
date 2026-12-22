@@ -1,5 +1,8 @@
 @echo off
-rem hermes.cmd [ARGS]: Hermes CLI (chat, config, ...) in the Engram env with HERMES_HOME=%~dp0hermes.
+rem hermes.cmd [ARGS]: Hermes CLI (chat, config, ...).
 setlocal
-if not defined ENGRAM_ROOT set "ENGRAM_ROOT=D:\Engram2"
-call "%~dp0_env.cmd" -- "%~dp0hermes\bin\hermes.exe" %*
+if not defined ENGRAM_ROOT for %%I in ("%~dp0..\..") do set "ENGRAM_ROOT=%%~fI"
+set "ENGRAM_HIDDEN_LAUNCH=1"
+rem Arguments travel in a variable: engram open would take a --help meant for the agent as its own.
+set AI_ARGS=%*
+call "%ENGRAM_ROOT%\_sys\cli\engram.cmd" open "%~dp0ai.py" run hermes

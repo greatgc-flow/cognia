@@ -1,0 +1,7 @@
+{
+  "name": "ai-agent-openclaw",
+  "private": true,
+  "description": "Pinned OpenClaw install for AI_Agent (ai.cmd install openclaw).",
+  "dependencies": { "openclaw": "2026.12.17" },
+  "allowScripts": { "openclaw": true }
+}

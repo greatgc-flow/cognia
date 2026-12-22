@@ -26,6 +26,7 @@ Use only when the local model is not enough (hard reasoning, code review, curren
 - Put long input in a file (--query-file); ask for a reply of at most 20 lines.
 - Bound every output you read (head/tail/grep); never paste whole logs.
 - Delivery pitfall: asking from a large directory (e.g. the Windows home dir) fails with `ask_delivery_failed` — the read-only workspace baseline exceeds its limits. Retry with `-w` pointing at a small git-free scratch dir (e.g. the Hermes cache scratch); keep it read-only, never add `--writable`.
+- `-w` path pitfall: pass a NATIVE Windows path (`D:/...`), never an MSYS path like `$TMPDIR` or `/tmp/...` from git-bash — peerhub is a native program that cannot resolve MSYS paths, so every ask fails with `ask_delivery_failed: workspace is not a directory` / `Read-only workspace asks require a verifiable directory`.
 - Live probes (ping tests) and inventory/readiness commands: see references/diagnostics-and-probes.md.
 
 ## Never (without explicit owner approval)

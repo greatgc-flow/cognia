@@ -1,8 +1,0 @@
-# Local default model (owner 2026-12-21; rebuild guide: cognia docs/AI-AGENT-ENV.md).
-providers:
-  qwen-local:
-    base_url: http://127.0.0.1:9931/v1
-    models:
-      qwen4-35b-a3b:
-        reasoning_efforts: [low, high, xhigh]
-        context_window: 65536

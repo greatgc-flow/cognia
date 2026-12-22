@@ -1,9 +1,11 @@
-﻿# llm-serve.ps1 [-Profile qwen4] [-Stop] (2026-12-21): start an on-demand llama-server from llm-profiles.json, or stop it.
+﻿# llm-serve.ps1 [-Profile MODEL] [-Stop] (2026-12-21): start an on-demand llama-server from llm-profiles.json, or stop it.
 # Exit 0 = healthy (already running or started), 3 = GPU0 busy (not enough free VRAM), 1 = failed to start.
 # GPU0 hand-off for other GPU jobs (Cognia live tests): -Yield stops the server and remembers it was running; -Resume restarts it only if a -Yield stopped it.
-param([string]$Profile = "qwen4", [switch]$Stop, [switch]$Yield, [switch]$Resume, [switch]$Status, [int]$TimeoutSec = 600)
+param([string]$Profile = "", [switch]$Stop, [switch]$Yield, [switch]$Resume, [switch]$Status, [int]$TimeoutSec = 600)
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+$sel = "$root/../selection.json"  # written by ai.py; default profile = the selected model
+if (-not $Profile) { $Profile = if (Test-Path $sel) { (Get-Content $sel -Raw | ConvertFrom-Json).model } else { "qwen4" } }
 $p = (Get-Content "$root/llm-profiles.json" -Raw | ConvertFrom-Json).$Profile
 if (-not $p) { Write-Error "unknown profile $Profile"; exit 1 }
 foreach ($k in "server", "model") { if (-not [IO.Path]::IsPathRooted($p.$k)) { $p.$k = Join-Path $root $p.$k } }  # profile paths are relative to this folder (relocatable)
@@ -13,7 +15,7 @@ $yieldFile = "$root/runtime/logs/llm-$Profile.yielded"
 if ($Status) { try { $null = Invoke-RestMethod "$url/health" -TimeoutSec 5; "UP $Profile $url"; exit 0 } catch { "DOWN $Profile $url"; exit 1 } }
 function Send-Notice([string]$text) {
     # Optional owner notice via Telegram Bot API (no LLM tokens). Key file: $env:LLM_NOTIFY_ENV or Keys/telegram.env.
-    $kf = if ($env:LLM_NOTIFY_ENV) { $env:LLM_NOTIFY_ENV } else { "D:/Engram2/workspace/Keys/telegram.env" }
+    $kf = if ($env:LLM_NOTIFY_ENV) { $env:LLM_NOTIFY_ENV } else { "$root/../../Keys/telegram.env" }
     if (-not (Test-Path $kf)) { return }
     $kv = @{}; Get-Content $kf | Where-Object { $_ -match '^[A-Z_]+=' } | ForEach-Object { $k, $v = $_ -split '=', 2; $kv[$k] = $v }
     if (-not ($kv.TELEGRAM_BOT_TOKEN -and $kv.TELEGRAM_USER_ID)) { return }
