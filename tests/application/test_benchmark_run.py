@@ -51,7 +51,6 @@ def test_at35_orchestrates_admitted_and_refused_cells():
     rebuild_double = _RebuildDouble()
     permutation = list(range(1, 1_001))
     Random(41).shuffle(permutation)
-    latency_batches = (permutation[:334], permutation[334:667], permutation[667:])
     resource_samples = ((10, 400, 5, 60), (80, 200, 9, 30), (20, 300, 2, 90))
 
     def admit(cell):
@@ -71,7 +70,7 @@ def test_at35_orchestrates_admitted_and_refused_cells():
         record(disposition, "measure", repeat, method)
         measured_queries.append(query_ids)
         if method == "exact/FTS":
-            return latency_batches[repeat - 1]
+            return tuple(permutation)
         if method == "exact dense":
             return (2,) * 333
         return (3,) * 334
@@ -117,7 +116,8 @@ def test_at35_orchestrates_admitted_and_refused_cells():
     assert report.refusal_reason is None
     assert report.planned_repeats == report.observed_repeats == 3
     assert report.resource_peaks == (80, 400, 9, 90)
-    expected_query_events = [("warmup", method) for method in METHODS]
+    # MIXED_CELL is cold: cold cells are not warmed, so no warm-up events occur.
+    expected_query_events = []
     for repeat in (1, 2, 3):
         repeat_events = [("measure", repeat, method) for method in METHODS]
         repeat_events.append(("resources", repeat))
@@ -132,10 +132,7 @@ def test_at35_orchestrates_admitted_and_refused_cells():
     queries = measured_queries[0]
     assert len(measured_queries) == 9
     assert all(query_ids is queries for query_ids in measured_queries)
-    assert [method for method, _ in warmup_queries] == list(METHODS)
-    assert len(warmup_queries) == 3
-    assert all(query_ids == queries for _, query_ids in warmup_queries)
-    assert all(len(query_ids) == 1_000 for _, query_ids in warmup_queries)
+    assert warmup_queries == []
     assert queries == plan_queries(expected_dispositions[MIXED_CELL], seed=17)
     assert len(queries) == 1_000
     assert sum(0 <= unit_id < 2_000 for unit_id in queries) == 800
@@ -145,16 +142,17 @@ def test_at35_orchestrates_admitted_and_refused_cells():
 
     assert set(report.latency_by_method) == set(METHODS)
     assert report.latency_by_method["exact/FTS"] == {
-        "count": 1_000,
+        "count": 3_000,
         "p50_ms": 500,
         "p95_ms": 950,
         "p99_ms": 990,
         "insufficient_samples": False,
+        "missing_samples": 0,
     }
     assert report.latency_by_method["exact dense"]["count"] == 999
     assert report.latency_by_method["exact dense"]["insufficient_samples"] is True
     assert report.latency_by_method["hybrid"]["count"] == 1_002
-    assert report.latency_by_method["hybrid"]["insufficient_samples"] is False
+    assert report.latency_by_method["hybrid"]["insufficient_samples"] is True
 
     assert rebuild_double.staged == [(MIXED_CELL, repeat) for repeat in (1, 2, 3)]
     assert rebuild_double.published == [(MIXED_CELL, repeat) for repeat in (1, 3)]
@@ -251,7 +249,7 @@ def test_mfx11_keeps_update_denominators():
     assert by_cell[other_mixed].update_counts == {
         "source_count": 0,
         "changed_count": 0,
-        "changed_fraction": 0.0,
+        "changed_fraction": None,
         "parse_calls": 0,
         "embedding_calls": 0,
         "unrelated_parse_calls": 0,
