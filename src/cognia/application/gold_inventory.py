@@ -8,6 +8,10 @@ def _has_text(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _has_revision(value: object) -> bool:
+    return _has_text(value) or (type(value) is int and value >= 0)
+
+
 def _has_text_fields(value: object, *fields: str) -> bool:
     return isinstance(value, Mapping) and all(_has_text(value.get(field)) for field in fields)
 
@@ -45,7 +49,11 @@ def validate_gold_manifest(manifest: Mapping[str, object]) -> list[dict[str, str
             continue
 
         provenance = case.get("provenance")
-        valid_provenance = _has_text_fields(provenance, "source_id", "revision")
+        valid_provenance = (
+            isinstance(provenance, Mapping)
+            and _has_text(provenance.get("source_id"))
+            and _has_revision(provenance.get("revision"))
+        )
         if not valid_provenance:
             errors.append({"code": "missing_provenance"})
 

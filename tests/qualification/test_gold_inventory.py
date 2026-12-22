@@ -34,6 +34,22 @@ def test_imp2_accepts_complete_synthetic_manifest(complete_manifest):
     assert gold_inventory.validate_gold_manifest(complete_manifest) == []
 
 
+def test_imp2_accepts_integer_revision(complete_manifest):
+    complete_manifest["cases"][0]["provenance"]["revision"] = 1
+    complete_manifest["cases"][1]["provenance"]["revision"] = 0
+
+    assert gold_inventory.validate_gold_manifest(complete_manifest) == []
+
+
+@pytest.mark.parametrize("revision", [True, -1, "", None])
+def test_imp2_rejects_bad_revision_types(complete_manifest, revision):
+    complete_manifest["cases"][0]["provenance"]["revision"] = revision
+
+    errors = gold_inventory.validate_gold_manifest(complete_manifest)
+
+    assert [error["code"] for error in errors] == ["missing_provenance"]
+
+
 def test_imp2_rejects_missing_case_provenance(complete_manifest):
     del complete_manifest["cases"][2]["provenance"]
 
