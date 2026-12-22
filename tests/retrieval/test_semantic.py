@@ -63,8 +63,8 @@ def test_fuse_channels_one_group_two_votes():
     assert [h.evidence_unit_key for h in hits] == ["A", "B"]
     assert hits[0].score == math.fsum([1 / 61, 1 / 61])
     assert hits[1].score == 1 / 62
-    assert hits[0].evidence_unit_key in {"A"}
-    assert hits[1].evidence_unit_key not in {"A"}
+    assert not hits[0].exact_identifier
+    assert semantic.fuse_channels((), (), set()) == ()
 
 
 def test_fuse_channels_exact_identifier_first_and_deterministic():
@@ -82,11 +82,12 @@ def test_fuse_channels_exact_identifier_first_and_deterministic():
 
 def test_merge_topk_chunk_limit():
     rows = [(f"u{i:05d}", i) for i in range(40_000)]
-    chunks = list(semantic.chunks(rows, 16384))
+    reader = (row for row in rows)
+    chunks = list(semantic.chunks(reader, 16384))
     assert [len(c) for c in chunks] == [16384, 16384, 7232]
     assert max(len(c) for c in chunks) <= 16384
     assert [row for c in chunks for row in c] == rows
-    assert list(semantic.chunks([], 3)) == []
+    assert list(semantic.chunks(iter([]), 3)) == []
     try:
         list(semantic.chunks(rows, 0))
     except ValueError:

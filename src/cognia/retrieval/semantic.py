@@ -4,6 +4,7 @@ No I/O, no model, no logging.
 """
 
 import hashlib
+import itertools
 import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -79,16 +80,17 @@ def merge_topk(
     return merged[:k]
 
 
-def chunks(rows: Sequence[_T], size: int) -> Iterator[list[_T]]:
-    """Yield lists of at most ``size`` items in input order."""
+def chunks(rows: Iterable[_T], size: int) -> Iterator[list[_T]]:
+    """Yield lists of at most ``size`` items in input order; ``rows`` is read once."""
     if size < 1:
         raise ValueError("INVALID_REQUEST")
     return _chunks(rows, size)
 
 
-def _chunks(rows: Sequence[_T], size: int) -> Iterator[list[_T]]:
-    for start in range(0, len(rows), size):
-        yield list(rows[start : start + size])
+def _chunks(rows: Iterable[_T], size: int) -> Iterator[list[_T]]:
+    reader = iter(rows)
+    while batch := list(itertools.islice(reader, size)):
+        yield batch
 
 
 def fuse_channels(
