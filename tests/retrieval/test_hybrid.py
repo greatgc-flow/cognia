@@ -478,6 +478,18 @@ def test_mfx16_final_recheck_drops_only_hits_revoked_after_ranking(
     assert [call.args[1].partition for call in fetch.call_args_list] == ["P1", "P2"]
 
 
+def test_hybrid_four_word_query_dense_hit_without_lexical(
+    retriever_factory: partial[HybridRetriever],
+) -> None:
+    query = "rules unit leaf absent"
+    lexical: LexicalIndex = retriever_factory.keywords["lexical"]
+
+    result = retriever_factory().search(query=query, policy=SearchPolicy())
+
+    assert lexical.lookup(GENERATION, query) == []
+    assert "primary" in {hit.unit_id for hit in result.hits}
+
+
 def test_hybrid_embed(retriever_factory: partial[HybridRetriever]) -> None:
     embed_query = Mock(side_effect=_embed_query)
     partition_fetch = Mock(wraps=read_dense_placement)

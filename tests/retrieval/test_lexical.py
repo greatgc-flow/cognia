@@ -294,3 +294,43 @@ def test_verify_preserves_missing_id_set_contract(
     after = index.verify(STAGED, staged_content.batch, staged_content.unit_ids)
 
     assert (type(before), before, type(after), after) == (set, {"target"}, set, set())
+
+
+@pytest.mark.parametrize("column", ["grams", "cgrams"])
+def test_verify_content_flags_grams(column: str) -> None:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        index = lexical.LexicalIndex(connection)
+        batch, raw, ids = span_fixture(("k1", "한국어 검색"))
+        index.stage(STAGED, batch, raw, ids)
+        assert index.verify_content(STAGED, batch, raw, ids, normalize=lexical.normalize_compact) == {}
+
+        connection.execute(f"UPDATE lexical_fts SET {column} = 'x'")
+
+        assert index.verify_content(STAGED, batch, raw, ids, normalize=lexical.normalize_compact) == {
+            "k1": frozenset({"grams"}),
+        }
+
+
+def test_new_schema_file_readable_by_legacy_statements(db: sqlite3.Connection) -> None:
+    index = lexical.LexicalIndex(db)
+    batch, raw, unit_ids = span_fixture(("korean", "한국어 검색"))
+    index.stage(STAGED, batch, raw, unit_ids)
+    assert index.legacy is False
+    assert [name for name, in db.execute("SELECT name FROM pragma_table_info('lexical_fts')")] == [
+        "body", "compact", "grams", "cgrams",
+    ]
+
+    # The pre-wave statements name their columns, so a revert keeps reading this file.
+    db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS lexical_fts USING fts5(body, compact)")
+    db.execute("INSERT INTO lexical_fts (rowid, body, compact) VALUES (?, ?, ?)", (9001, "beacon", "beacon"))
+    row_id, = db.execute("SELECT row_id FROM lexical_units WHERE unit_id = 'korean'").fetchone()
+    stored = db.execute("SELECT f.body, f.compact FROM lexical_fts AS f WHERE f.rowid = ?", (row_id,)).fetchone()
+    matched = [
+        rowid for rowid, in db.execute(
+            "SELECT rowid FROM lexical_fts WHERE lexical_fts MATCH ?",
+            ('body : "한국어 검색" OR compact : "한국어검색"',),
+        )
+    ]
+
+    assert stored == ("한국어 검색", "한국어검색")
+    assert matched == [row_id]
