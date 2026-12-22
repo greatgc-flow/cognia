@@ -233,8 +233,9 @@ def _mode_arg(call: ast.Call, pos: int):
 
 
 _OS_WRITE = {"open", "remove", "unlink", "rename", "replace", "mkdir", "makedirs", "rmdir", "removedirs",
-             "truncate", "write"}
-_ANY_WRITE = {"write_text", "write_bytes", "unlink", "rename", "mkdir", "rmdir", "touch"}
+             "truncate", "write", "chmod", "symlink", "link", "utime"}
+_ANY_WRITE = {"write_text", "write_bytes", "unlink", "rename", "mkdir", "rmdir", "touch",
+              "chmod", "symlink_to", "hardlink_to"}
 
 
 def _is_path_call(n) -> bool:
@@ -262,7 +263,7 @@ def write_hits(module: str, source: str, path: str) -> list:
                 bad = _writes_mode(_mode_arg(n, 0))
             elif isinstance(recv, ast.Name) and recv.id == "os":
                 bad = f.attr in _OS_WRITE
-            elif isinstance(recv, ast.Name) and recv.id == "shutil":
+            elif isinstance(recv, ast.Name) and recv.id in {"shutil", "tempfile"}:
                 bad = True
             elif f.attr in _ANY_WRITE:
                 bad = True
@@ -272,6 +273,13 @@ def write_hits(module: str, source: str, path: str) -> list:
             hits.append((n.lineno, n.col_offset,
                          f"{path}:{n.lineno} CS-1: {CANON_READER} writes via {_dotted(f)}"))
     return [h[2] for h in sorted(hits)]
+
+
+def reader_errors(found) -> list:
+    reader = found.get(CANON_READER) if isinstance(found, dict) else None
+    if reader is None:
+        return [f"CS-1: {CANON_READER} is missing, so its import and write checks cannot run"]
+    return write_hits(CANON_READER, reader.read_text(encoding="utf-8"), reader.relative_to(ROOT).as_posix())
 
 
 def _pkg(m: str) -> str:
@@ -386,9 +394,7 @@ def test_g1_imports():
     bad = violations(edges, EXCEPTIONS)
     bad += [f"{p.relative_to(ROOT).as_posix()}:1 IB-0: {m} is in no known package"
             for m, p in found.items() if m != "cognia" and _pkg(m) not in LAYERS]
-    reader = found.get(CANON_READER)
-    if reader is not None:
-        bad += write_hits(CANON_READER, reader.read_text(encoding="utf-8"), reader.relative_to(ROOT).as_posix())
+    bad += reader_errors(found)
     assert bad == [], "\n".join(bad)
 
 
@@ -492,6 +498,11 @@ NC = [
      lambda o: _has(o, "CS-1", "cognia.storage.backup")),
     ("nc22_canon_non_stdlib", lambda: _viol(CANON_READER, "import numpy"), lambda o: _has(o, "CS-1")),
     ("nc23_canon_clean", lambda: write_hits(CANON_READER, _W23, _R), lambda o: o == []),
+    ("nc24_reader_missing", lambda: reader_errors({"cognia.storage": Path(__file__)}),
+     lambda o: len(o) == 1 and "CS-1" in o[0]),
+    ("nc25_canon_more_writes",
+     lambda: write_hits(CANON_READER, "def f(p):\n    tempfile.mkstemp()\n    os.chmod(p, 1)\n    p.symlink_to(p)", _R),
+     lambda o: len(o) == 3 and all("CS-1" in x for x in o)),
 ]
 
 
