@@ -3,7 +3,6 @@ import logging
 from pathlib import Path
 
 from tests.application.test_wiring import startup_root as startup_root  # fixture
-from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
 def _damaged_directory(root) -> Path:

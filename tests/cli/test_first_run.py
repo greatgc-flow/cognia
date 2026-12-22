@@ -2,7 +2,6 @@ from unittest.mock import Mock
 
 from cognia.cli import main
 from cognia.contracts.ports import NotFound
-from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
 def test_imp7_cli_storage_failure_has_safe_action(monkeypatch, capsys):

@@ -9,7 +9,6 @@ from cognia.contracts.lab import PinnedRepo, PlannedFile
 from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.testing.fakes import FakeHostProbe, build_fake_service
 from tests.application.test_wiring import startup_root as startup_root  # fixture
-from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 COMMIT = "b" * 40
 REF = "acme/gemma-12b-it-GGUF"
