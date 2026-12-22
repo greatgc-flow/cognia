@@ -446,6 +446,8 @@ def test_d8_near_ties_use_scalar_order():
 
     assert _ids(result) == ("b", "a")
     assert result == _oracle(query, rows, 2)
+    # The limit cuts through the near-tie group; the group is still ranked as a whole.
+    assert _tuple_scan(query, rows, 1, 4) == _oracle(query, rows, 1)
 
 
 def test_d8_repeatable():
