@@ -8,7 +8,7 @@ from cognia.compiler.atoms import Atom, Condition
 
 Direction = Literal["forward", "reverse"]
 Relation = Literal["equivalent", "contradicts", "unrelated"]
-PendingReason = Literal["mandatory_overflow", "invalid_interval", "ambiguous_entity"]
+PendingReason = Literal["mandatory_overflow", "optional_overflow", "invalid_interval", "ambiguous_entity"]
 _Interval = tuple[datetime, datetime]
 _CANDIDATE_LIMIT = 32
 
@@ -146,18 +146,21 @@ class Comparator:
         return "unrelated"
 
     def compare_overlay(self, candidate: Candidate, overlay: Overlay) -> ComparisonResult:
-        """Compare bounded subsets with one independent origin per corroboration.
+        """Compare at most 32 mandatory and 32 optional rivals; any dropped rival is recorded and pends.
 
         An unusable interval records a reason for each blocked rival and for the
         candidate itself when its interval is unusable.
         """
-        mandatory: list[Candidate] = []
-        optional: list[Candidate] = []
-        for rival in sorted(overlay["candidates"], key=lambda rival: rival["id"]):
-            (mandatory if rival["mandatory"] else optional).append(rival)
 
-        selected = mandatory[:_CANDIDATE_LIMIT] + optional[:_CANDIDATE_LIMIT]
+        def by_id(rival: Candidate) -> str:
+            return rival["id"]
+
+        mandatory = sorted((r for r in overlay["candidates"] if r["mandatory"]), key=by_id)
+        optional = [r for r in overlay["candidates"] if not r["mandatory"]]  # caller (relevance) order
+
+        selected = mandatory[:_CANDIDATE_LIMIT] + sorted(optional[:_CANDIDATE_LIMIT], key=by_id)
         uncompared_reasons = {rival["id"]: "mandatory_overflow" for rival in mandatory[_CANDIDATE_LIMIT:]}
+        uncompared_reasons.update({rival["id"]: "optional_overflow" for rival in optional[_CANDIDATE_LIMIT:]})
         labels = {item["entity_label"] for item in (candidate, *selected) if "entity_label" in item}
         bindings = overlay["entity_ids_by_label"]
         resolved_options = {label: set(bindings.get(label, ())) for label in sorted(labels)}
@@ -186,9 +189,12 @@ class Comparator:
             equivalents.append(rival)
 
         pending_reason: PendingReason | None = None
+        invalid = any(reason == "invalid_interval" for reason in uncompared_reasons.values())
         if len(mandatory) > _CANDIDATE_LIMIT:
             pending_reason = "mandatory_overflow"
-        elif uncompared_reasons:
+        elif len(optional) > _CANDIDATE_LIMIT:
+            pending_reason = "optional_overflow"
+        elif invalid:
             pending_reason = "invalid_interval"
         elif pending_entity_ids:
             pending_reason = "ambiguous_entity"
