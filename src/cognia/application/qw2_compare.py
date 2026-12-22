@@ -562,6 +562,8 @@ class OfflineComparison:
                 self._run(parent, arms, pool)
         except (LabError, OSError) as exc:
             self._finish_failure(parent, exc)
+        except Exception as exc:
+            self._finish_failure(parent, exc)
 
     def start(self, spec):
         request = RunSpec.model_validate(spec)
@@ -717,8 +719,8 @@ class OfflineComparison:
         completed = sum(slot["completed"] for slot in slots)
         result = {
             **receipt.model_dump(mode="json"), "arm_ids": list(ARMS), "arms": slots,
-            "partial": completed != len(rows),
-            "coverage": {"completed": completed, "total": len(rows), "unavailable": sum(
+            "partial": completed != len(cases) * len(slots),
+            "coverage": {"completed": completed, "total": len(cases) * len(slots), "unavailable": sum(
                 row["status"] == "NOT_RUN" for row in rows
             ), "completed_arms": sum(slot["completed"] == len(cases) for slot in slots)},
         }

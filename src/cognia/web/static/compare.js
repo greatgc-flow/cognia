@@ -62,6 +62,11 @@
     return data;
   }
 
+  // Show the server's own message when it sent one; otherwise the generic text.
+  function serverFailure(failure, generic) {
+    return failure instanceof RequestError && failure.message ? failure : new Error(generic);
+  }
+
   function datasetRequest() {
     return {
       repo: { kind: "dataset", repo_id: byId("dataset").value.trim(), revision: byId("revision").value.trim() },
@@ -105,8 +110,8 @@
       } finally {
         URL.revokeObjectURL(link.href);
       }
-    } catch {
-      if (viewedRun === run) throw new Error("Could not download the comparison manifest.");
+    } catch (failure) {
+      if (viewedRun === run) throw serverFailure(failure, "Could not download the comparison manifest.");
     }
   }
 
@@ -118,8 +123,8 @@
       viewedRun = viewedCase = undefined;
       byId("results").hidden = true;
       showReceipt(next);
-    } catch {
-      throw new Error("Could not replay the selected manifest.");
+    } catch (failure) {
+      throw serverFailure(failure, "Could not replay the selected manifest.");
     }
   }
 
@@ -131,8 +136,8 @@
         cancellingArm = id;
         statusStopped = false;
         statusFailures = 0;
-      } catch {
-        throw new Error("Could not cancel the selected arm.");
+      } catch (failure) {
+        throw serverFailure(failure, "Could not cancel the selected arm.");
       }
     });
     // Invalidate any pre-cancel poll before requesting a fresh parent snapshot.
@@ -278,6 +283,15 @@
     }
   }
 
+  // Short text of one stored output; extraction outputs without finish_reason are tagged "unverified".
+  function previewOutput(output) {
+    if (output == null) return "";
+    const extraction = typeof output === "object" && typeof output.extraction === "string";
+    let text = extraction ? output.extraction : JSON.stringify(output);
+    if (text.length > 120) text = text.slice(0, 120) + "…";
+    return extraction && !("finish_reason" in output) ? text + " (unverified)" : text;
+  }
+
   function renderRankings(arms) {
     const panels = byId("rankings");
     for (const arm of arms) {
@@ -287,8 +301,9 @@
       const list = document.createElement("ol");
       for (const row of arm.rows) {
         const item = document.createElement("li");
-        const details = [row.label ?? row.case_id, row.score ?? row.reason];
-        item.textContent = details.filter((value) => value != null).join(" · ");
+        const metrics = Object.entries(row.metrics ?? {}).map(([key, value]) => key + "=" + value).join(" ");
+        const details = [row.case_id, row.status, row.reason, metrics, previewOutput(row.output)];
+        item.textContent = details.filter(Boolean).join(" · ");
         list.append(item);
       }
       panel.append(heading, list);
@@ -346,24 +361,9 @@
     byId("result-state").textContent = messages.join(" ");
   }
 
-  function renderEvidence({ text, byte_start: start, byte_end: end }) {
-    const source = byId("evidence");
-    source.textContent = text ?? "";
-    if (typeof text !== "string" || !Number.isInteger(start) || !Number.isInteger(end)) return;
-    const bytes = new TextEncoder().encode(text);
-    if (start < 0 || end <= start || end > bytes.length) return;
-    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    try {
-      const mark = document.createElement("mark");
-      mark.textContent = decoder.decode(bytes.subarray(start, end));
-      source.replaceChildren(
-        document.createTextNode(decoder.decode(bytes.subarray(0, start))),
-        mark,
-        document.createTextNode(decoder.decode(bytes.subarray(end))),
-      );
-    } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
-    }
+  function renderEvidence({ text, outputs }) {
+    const lines = Object.entries(outputs ?? {}).map(([arm, output]) => arm + ": " + previewOutput(output));
+    byId("evidence").textContent = [text ?? "", ...lines].join("\n");
   }
 
   async function loadEvidence(run, caseId) {
