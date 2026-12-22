@@ -294,7 +294,7 @@ class EvidenceWorkflow:
 
     leases: LeaseStore
     deadline: datetime
-    max_approval_ttl_seconds: int | None = None
+    max_approval_ttl_seconds: int | None = field(kw_only=True)
 
     def _claim(self, identity: ExecutionIdentity) -> Lease:
         task = bind_task(identity, identity.stage, required_batches=0)

@@ -611,7 +611,7 @@ def captured_event(root: Path) -> tuple[int, CaptureEvent]:
 
 
 def deliver(projection: Projection, event: CaptureEvent, views: dict[str, bytes]):
-    return ingest.EvidenceWorkflow(projection.leases, DEADLINE).publish_capture(
+    return ingest.EvidenceWorkflow(projection.leases, DEADLINE, max_approval_ttl_seconds=None).publish_capture(
         CTX, event, store=SQLiteCaptureStore(projection.root / "capture.sqlite"),
         publisher=projection.publisher, parser_fp=PARSER, unit_ids=UNIT_IDS, views=views,
         parse=Mock(side_effect=AssertionError("Caller parser must never run")),
@@ -704,7 +704,7 @@ class RegisteredPipeline:
 
     def callback(self, root: Path, leases: LeaseStore):
         receipts = root / "dispatch-receipts"
-        workflow = ingest.EvidenceWorkflow(leases, DEADLINE)
+        workflow = ingest.EvidenceWorkflow(leases, DEADLINE, max_approval_ttl_seconds=None)
         dispatcher = Dispatcher(leases, LabProbe(), receipts, {
             "evidence": (HandlerSpec("bytes", "bytes"), 1, self.worker_argv),
             "model": (HandlerSpec("bytes", "bytes"), 1, ()),
@@ -1088,7 +1088,10 @@ def test_mfx23_ingest(private_root: Path) -> None:  # X18
     assert_pinned_trace(private_root, event, published.generation, WF_VIEWS)
 
 
-def commit_projection(projection: Projection, *, invalid_source=False, workflow=None):
+def commit_projection(
+    projection: Projection, *, invalid_source=False, workflow=None,
+    issued_at=None, expires_at="2099-01-01T00:00:00Z",
+):
     (projection.root / "source.txt").write_bytes(RAW)
     source = capture(projection.root, "source.txt", "project").result["data"]["source_ref"]
     batch, views, hashes = projection_vectors(source)
@@ -1106,6 +1109,19 @@ def commit_projection(projection: Projection, *, invalid_source=False, workflow=
     }, "projection": {"source_id": "unknown" if invalid_source else source["id"], "hashes": hashes}}]
     body = dict(author_id=CTX.actor_ref, namespace=CTX.namespace, changes=changes, expected_revisions=expected)
     digest = sha256(b"cognia.review.v1\n" + canonical(body)).hexdigest()
+    approval = dict(
+        proposal_digest=digest, reviewer_id="reviewer", decision="APPROVE",
+        expires_at=expires_at, policy_epoch=CTX.policy_epoch,
+    )
+    tag = b"cognia.approval.v1\n"
+    if issued_at is not None:
+        approval["issued_at"] = issued_at
+        tag = b"cognia.approval.v2\n"
+    signed_digest = sha256(tag + canonical(approval)).digest()
+
+    def verify(signer, actual_digest, signature):
+        return signer == "reviewer" and actual_digest == signed_digest and signature == b"fixture"
+
     with closing(connect()) as db:
         migrate(db, MIGRATIONS)
         db.execute("INSERT INTO namespace_policy(namespace, policy_epoch) VALUES (?, ?)",
@@ -1118,15 +1134,15 @@ def commit_projection(projection: Projection, *, invalid_source=False, workflow=
               digest, CTX.actor_ref))
         db.execute("""
             INSERT INTO approval(namespace, approval_id, revision, proposal_id, proposal_digest,
-                                 reviewer, policy_epoch, decision, expires_at, signature)
-            VALUES (?, 'approval', 1, ?, ?, 'reviewer', ?, 'APPROVE', '2099-01-01T00:00:00Z', ?)
-        """, (CTX.namespace, target, digest, CTX.policy_epoch, b"fixture"))
+                                 reviewer, policy_epoch, decision, expires_at, signature, issued_at)
+            VALUES (?, 'approval', 1, ?, ?, 'reviewer', ?, 'APPROVE', ?, ?, ?)
+        """, (CTX.namespace, target, digest, CTX.policy_epoch, expires_at, b"fixture", issued_at))
 
     if workflow is None:
-        workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+        workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE, max_approval_ttl_seconds=None)
     receipt = workflow.commit(
         CTX, target, "approval", 1, "commit-key", connect=connect, canonicalize=canonical,
-        verify=lambda signer, _, signature: signer == "reviewer" and signature == b"fixture",
+        verify=verify,
         now=projection.clock.utc,
     )
     with closing(connect()) as db:
@@ -1142,8 +1158,21 @@ def commit_projection(projection: Projection, *, invalid_source=False, workflow=
     return workflow, event, evidence
 
 
-@pytest.mark.parametrize("configured", [False, True], ids=["default", "capped"])
-def test_evidence_commit_uses_configured_ttl(projection, tmp_path, monkeypatch, configured):
+def test_evidence_workflow_requires_explicit_ttl():
+    with pytest.raises(TypeError, match="max_approval_ttl_seconds"):
+        ingest.EvidenceWorkflow(Mock(), DEADLINE)
+
+
+@pytest.mark.parametrize(
+    "configured, issued_at, rejected",
+    [
+        pytest.param(False, None, False, id="uncapped-v1"),
+        pytest.param(True, None, True, id="capped-v1"),
+        pytest.param(True, "2026-11-19T00:00:00Z", True, id="capped-v2-30-days"),
+        pytest.param(True, "2026-12-12T00:00:00Z", False, id="capped-v2-7-days"),
+    ],
+)
+def test_evidence_commit_uses_configured_ttl(projection, tmp_path, monkeypatch, configured, issued_at, rejected):
     # The service root needs private storage, which tmp_path does not give on Windows.
     data_root = projection.root.with_name(projection.root.name + "-service")
     data_root.mkdir()
@@ -1189,12 +1218,15 @@ import_roots = {{ {ROOT_ID} = {json.dumps(projection.root.as_posix())} }}
     assert len(workflows) == 1, result
     workflow, = workflows
 
-    if configured:
+    options = dict(workflow=workflow, issued_at=issued_at, expires_at="2026-12-19T00:00:00Z")
+    if rejected:
         with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
-            commit_projection(projection, workflow=workflow)
+            commit_projection(projection, **options)
+        assert capture_rows(projection.root, "SELECT revision FROM canonical_revision") == []
         assert capture_rows(projection.root, "SELECT canonical_rev FROM canonical_outbox") == []
+        assert capture_rows(projection.root, "SELECT 1 FROM receipt WHERE operation='apply_commit'") == []
     else:
-        _, event, _ = commit_projection(projection, workflow=workflow)
+        _, event, _ = commit_projection(projection, **options)
         assert event.canonical_rev == 1
 
 
@@ -1301,7 +1333,7 @@ def test_imp3_rejects_altered_first_capture(projection: Projection, fault: str) 
     data = capture(projection.root, "source.txt", "first").result["data"]
     event = CaptureEvent(data["job_id"], data["source_ref"])
     _, views, _ = projection_vectors(event.source_ref)
-    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE, max_approval_ttl_seconds=None)
     genuine = dict(store=SQLiteCaptureStore(projection.root / "capture.sqlite"), publisher=projection.publisher,
                    parser_fp=PARSER, parse=lambda _: RANGES, unit_ids=UNIT_IDS, views=views)
     altered = {
@@ -1327,7 +1359,7 @@ def test_imp3_mfx02_publishes_durable_capture_without_review(projection: Project
     assert ("approval",) not in before and ("canonical_revision",) not in before
     store = SQLiteCaptureStore(projection.root / "capture.sqlite")
     parse = Mock(return_value=RANGES)
-    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE, max_approval_ttl_seconds=None)
     _, views, _ = projection_vectors(source)
     arguments = dict(store=store, publisher=projection.publisher, parser_fp=PARSER,
                      parse=parse, unit_ids=UNIT_IDS, views=views)

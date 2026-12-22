@@ -169,7 +169,7 @@ def evaluate_review(
     now: datetime,
     canonicalize: Callable[[object], bytes],
     verify: Callable[[str, bytes, bytes], bool],
-    max_approval_ttl_seconds: int | None = None,
+    max_approval_ttl_seconds: int | None,
 ) -> ReviewDecision:
     """Return the review disposition for the caller's guarded commit step."""
     if not approvals:

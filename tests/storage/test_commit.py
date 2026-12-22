@@ -189,12 +189,16 @@ class _Lane:
         with closing(self.connect()) as conn:
             conn.execute(f"INSERT INTO approval ({fields}) VALUES ({', '.join('?' for _ in values)})", values)
 
-    def apply(self, proposal, key, lease, guard, *, approval_rev=1, verify=_verify, now=_now, **options):
+    def apply(
+        self, proposal, key, lease, guard, *, approval_rev=1, verify=_verify, now=_now,
+        max_approval_ttl_seconds=None,
+    ):
         approval = f"approval-{proposal}"
         request_digest = _request_digest(proposal, approval_rev=approval_rev)
         return self.commit.apply_commit(
             self.ctx, proposal, approval, approval_rev, key, request_digest, lease,
-            guard=guard, connect=self.connect, verify=verify, canonicalize=_canonical, now=now, **options,
+            guard=guard, connect=self.connect, verify=verify, canonicalize=_canonical, now=now,
+            max_approval_ttl_seconds=max_approval_ttl_seconds,
         )
 
     def overlay(self, published_rev):
@@ -337,6 +341,13 @@ def test_apply_commit_enforces_ttl_cap(commit_path):
 
     with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
         lane.apply("left", "ttl-key", lease, scheduler, max_approval_ttl_seconds=cap)
+    assert lane.effects() == before
+
+    with pytest.raises(TypeError, match="max_approval_ttl_seconds"):
+        lane.commit.apply_commit(
+            lane.ctx, "left", "approval-left", 1, "ttl-key", _request_digest("left"), lease,
+            guard=scheduler, connect=lane.connect, verify=_verify, canonicalize=_canonical, now=_now,
+        )
     assert lane.effects() == before
 
     lane.approve("left", revision=2, issued_at="2029-12-26T00:00:00Z", expires_at=expires_at)

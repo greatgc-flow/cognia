@@ -191,6 +191,21 @@ def test_ttl_cap_keeps_signed_dissent(review_proposal, issued_at):
     assert not decision.committed
     assert decision.approved_changes == ()
     assert decision.dissent == (dissent,)
+    if issued_at is not None:
+        tampered = {**dissent, "issued_at": "2026-11-02T00:00:00Z"}
+        verifier = Mock(side_effect=verify_vote)
+        decision = evaluate_review(
+            changeset, (approval, tampered), PARENTS, **{**options, "verify": verifier},
+        )
+        assert decision.committed
+        assert decision.dissent == ()
+        assert [call.args[0] for call in verifier.call_args_list] == ["reviewer-one", "reviewer-two"]
+
+    with pytest.raises(TypeError, match="max_approval_ttl_seconds"):
+        evaluate_review(
+            changeset, (approval,), PARENTS,
+            now=options["now"], canonicalize=canonical_json, verify=verify_vote,
+        )
 
 
 def test_mfx10_edit(review_proposal):
@@ -212,6 +227,7 @@ def test_mfx10_edit(review_proposal):
     )
     decision = evaluate_review(
         changeset, (approval,), PARENTS, now=NOW, canonicalize=canonical_json, verify=verify_vote,
+        max_approval_ttl_seconds=None,
     )
     assert decision.proposal_digest == original_digest == approval["proposal_digest"]
     assert tuple(changeset["changes"]) == decision.approved_changes
@@ -227,6 +243,7 @@ def test_mfx10_edit(review_proposal):
         with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
             evaluate_review(
                 edited, (approval,), PARENTS, now=NOW, canonicalize=canonical_json, verify=verifier,
+                max_approval_ttl_seconds=None,
             )
     verifier.assert_not_called()
     assert packet.approved_changes == ()
@@ -241,6 +258,7 @@ def test_mfx10_edit(review_proposal):
             evaluate_review(
                 changeset, (approval, invalid_vote), PARENTS,
                 now=NOW, canonicalize=canonical_json, verify=verify_vote,
+                max_approval_ttl_seconds=None,
             )
 
 
@@ -270,6 +288,7 @@ def test_at12_dissent(review_proposal, rejection):
     verifier = Mock(side_effect=verify_vote)
     decision = evaluate_review(
         changeset, votes, PARENTS, now=NOW, canonicalize=canonical_json, verify=verifier,
+        max_approval_ttl_seconds=None,
     )
     assert decision.proposal_digest == changeset["proposal_digest"]
     assert decision.votes == votes
@@ -293,6 +312,7 @@ def test_at12_dissent(review_proposal, rejection):
     with pytest.raises(ValueError):
         evaluate_review(
             changeset, (), PARENTS, now=NOW, canonicalize=canonical_json, verify=verify_vote,
+            max_approval_ttl_seconds=None,
         )
 
 

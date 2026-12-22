@@ -426,7 +426,7 @@ def apply_commit(
     key: str, request_digest: str, lease: Lease, *, guard: LeaseGuardPort,
     connect: Callable[[], sqlite3.Connection], verify: ApprovalVerifier,
     canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
-    max_approval_ttl_seconds: int | None = None,
+    max_approval_ttl_seconds: int | None,
 ) -> StoredResult:
     """Apply the exact signed proposal under the scheduler guard and owner CAS."""
     _bind_owner_task(ctx, proposal_id, request_digest, lease)

@@ -229,7 +229,7 @@ class LocalEvidence:
                 leases.recover()
                 workflow = ingest.EvidenceWorkflow(
                     leases, deadline,
-                    max_approval_ttl_seconds=getattr(self._config, "max_approval_ttl_seconds", None),
+                    max_approval_ttl_seconds=self._config.max_approval_ttl_seconds,
                 )
                 dispatcher = BatchDispatcher(leases, _EvidenceHost(), receipts,
                                              {"evidence": (HandlerSpec("bytes", "bytes"), 1, ())},

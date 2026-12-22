@@ -188,12 +188,12 @@ class ChangeCoordinator:
         now: datetime,
         canonicalize: Callable[[object], bytes],
         verify: Callable[[str, bytes, bytes], bool],
+        max_approval_ttl_seconds: int | None,
         lineage_edges: Iterable[LineageEdge] = (),
         changed_refs: Iterable[RefV1] = (),
         dirty_budget: int = 64,
         run_stage: Callable[[RefV1], StageOutput] | None = None,
         changeset_override: Mapping[str, object] | None = None,
-        max_approval_ttl_seconds: int | None = None,
     ) -> CommitReceipt:
         changeset = build_changeset(
             packet,
