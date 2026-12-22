@@ -174,9 +174,21 @@ Source: owner reply ("권장안 적용 + 지침 반영 + peerhub 레슨런 이�
 - **D4**: dropped `G1` historical red-log audit (`test_g1_red`) and duplicate `B_*` browser passes (5 redundant passes dropped: `U1` 5→1 consolidated walkthrough, `G2a` `B_g2_journey` dropped).
 - **D5**: deferred `G2b`, `G3`, `G4a`, `G4b` to `DEFERRED(post-MVP)` (active MVP WPs `72 -> 67`: 66 engineering + `G2a`). Solo MVP quality check uses frozen 40-case `docs/labels/x-labels-starter-v1.md`; solo owner authorizes `main` merge directly after MVP-C + lean `G1`/`G2a`.
 - **D6**: decoupled `K5` technical completion from human `X-REVIEWER` (peer substitute / simulated distinct actor IDs).
-- **D7** (decided, not implemented as of 2026-12-22): replace the `src/cognia/compiler/atoms.py` English regex parser with structural + grounding checks (schema, span/byte-anchor bounds, enum consistency, numeric/exception cue presence).
-- **D8** (decided, not implemented as of 2026-12-22): vectorize `src/cognia/retrieval/exact_dense.py` with `numpy` matmul (`numpy` runtime dependency approved) and cache `src/cognia/retrieval/hybrid.py` authorized unit sets + digests per `policy_epoch`.
+- **D7** (stopped 2026-12-23, see "External canon"; value only for a second authority): replace the `src/cognia/compiler/atoms.py` English regex parser with structural + grounding checks (schema, span/byte-anchor bounds, enum consistency, numeric/exception cue presence).
+- **D8** (scan done 2026-12-23, `7aa49b6`: 3,000 rows in 34 ms; the authorized-set cache is deferred, it would save about 3 ms of a 125 ms query): vectorize `src/cognia/retrieval/exact_dense.py` with `numpy` matmul (`numpy` runtime dependency approved) and cache `src/cognia/retrieval/hybrid.py` authorized unit sets + digests per `policy_epoch`.
 
 ## ND1 rebuild inputs (LEAD DECISION, 2026-12-21)
 
 - `moves` are rebuild inputs: a shadow rebuild resumes only on identical inputs (digest), otherwise it starts fresh; the `STALE_CHECKPOINT` guard stays. Follow-up: vector reuse across revisions on moves.
+
+## External canon: Cognia reads and proposes (OWNER DECISION, 2026-12-23)
+
+- An external knowledge canon stays the only authority for the user's knowledge. Cognia reads a versioned snapshot of it and may propose changes; it never writes to the canon and holds no second authority.
+- Stopped under this decision (value only for the lab or for a second authority): K5, I2a, I2, V1, V2 and the D7 atom checks. U1a read handlers, U1 read surfaces and G1 keep their value without the I2 dependency.
+- The first integration is synthetic. The snapshot reader (wave 1231, not built yet) must refuse a snapshot that is not marked synthetic. Reading real canon files and any operational integration need a separate owner decision after the pilot result.
+- The canon owns document classes and the allowlist. Cognia enforces them and fails closed: no class means withheld.
+
+## Audit 1222: fixes and accepted gaps (LEAD DECISION, 2026-12-23)
+
+- Fixed so far (waves 1226 and 1227): a repeated capture that failed after the lease time, a comparison that hung on low memory, an installer that read a wrong scope field, a zero lease time, and slow dense search (D8).
+- Accepted gap: the A5 deny filter is not applied on the read path. No deny ledger is configured today, so nothing is exposed. It must be fixed before a deny ledger is configured.
