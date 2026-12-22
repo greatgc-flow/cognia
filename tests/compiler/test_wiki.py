@@ -235,3 +235,56 @@ def test_mfx30_cooldown_preserves_budget_and_validation():
         assert invalid_parents == original_parents
         assert invalid_token_counts == {"a": 3010}
         assert invalid_cooldown == {"a"}
+
+
+_EXC_PARENTS: dict[str, str | None] = {"p1": None, "p2": None}
+
+
+def test_exception_secondary_only_is_counted_not_named():
+    items = {"rule-a": "Review every change.", "xq-secondary": "Hotfix text."}
+    placements = (
+        Placement("rule-a", "primary", "p1"),
+        Placement("xq-secondary", "secondary", "p2"),
+    )
+
+    pages = wiki.render_wiki_pages(_EXC_PARENTS, items, {"xq-secondary": "rule-a"}, placements)
+
+    assert "Exceptions not placed: 1" in pages["p1"]
+    assert not any("xq-secondary" in markdown for markdown in pages.values())
+
+
+def test_exception_pending_or_unknown_is_counted_not_named():
+    items = {"rule-a": "Review every change.", "xq-pending": "Pending text."}
+    placements = (
+        Placement("rule-a", "primary", "p1"),
+        Placement("xq-pending", "pending", None),
+    )
+    links = {"xq-pending": "rule-a", "xq-unknown": "rule-a"}
+
+    pages = wiki.render_wiki_pages(_EXC_PARENTS, items, links, placements)
+
+    assert "Exceptions not placed: 2" in pages["p1"]
+    for markdown in pages.values():
+        assert "xq-pending" not in markdown
+        assert "xq-unknown" not in markdown
+
+
+def test_exception_marker_keeps_placed_link():
+    items = {
+        "rule-a": "Review every change.",
+        "xq-placed": "Placed text.",
+        "xq-secondary": "Hotfix text.",
+    }
+    placements = (
+        Placement("rule-a", "primary", "p1"),
+        Placement("xq-placed", "primary", "p2"),
+        Placement("xq-secondary", "secondary", "p2"),
+    )
+    links = {"xq-placed": "rule-a", "xq-secondary": "rule-a"}
+
+    pages = wiki.render_wiki_pages(_EXC_PARENTS, items, links, placements)
+
+    assert "Exception: [xq-placed](p2#xq-placed)" in pages["p1"]
+    assert pages["p1"].count("Exceptions not placed: 1") == 1
+    assert "Exceptions not placed: 2" not in pages["p1"]
+    assert not any("xq-secondary" in markdown for markdown in pages.values())
