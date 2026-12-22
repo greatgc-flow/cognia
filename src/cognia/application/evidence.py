@@ -24,7 +24,7 @@ from cognia.contracts import cks
 from cognia.contracts.lab import HostCapabilities
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, IdempotencyConflict, NotFound, RefV1
 from cognia.domain.anchors import trace_anchor
-from cognia.retrieval.lexical import LexicalHit
+from cognia.retrieval.lexical import LexicalHit, legacy_differs
 from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore
@@ -43,6 +43,10 @@ from cognia.storage.publish import (
 _ACCEPTED_UNSWAPPED = frozenset({"current", "published"})
 _EMPTY_SNAPSHOT = "evidence-empty"
 _PENDING = {"code": "PROJECTION_PENDING", "ref": None}
+_LEGACY_MESSAGE = (
+    "This source was indexed before Korean matching, so some Korean matches may be missing. "
+    "It is re-indexed the next time its content changes."
+)
 
 
 class LocalConfig(Protocol):
@@ -313,6 +317,14 @@ class LocalEvidence:
                     warnings.append({"code": "PARTITION_UNAVAILABLE", "ref": None})
                 else:
                     warnings.extend({"code": "PARTITION_UNAVAILABLE", "ref": source_id} for source_id in ids)
+            legacy_ids = sorted({ref["id"] for ref in found.legacy})
+            if legacy_ids and legacy_differs(query):
+                if len(warnings) + len(legacy_ids) > 100:
+                    warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None,
+                                     "safe_message": f"{len(legacy_ids)} sources: " + _LEGACY_MESSAGE})
+                else:
+                    warnings.extend({"code": "CHANNEL_UNAVAILABLE", "ref": source_id,
+                                     "safe_message": _LEGACY_MESSAGE} for source_id in legacy_ids)
         return _result(context["request_id"], {
             "hits": hits, "coverage": coverage, "next_cursor": None,
         }, status=status, snapshot=snapshot, warnings=warnings)
