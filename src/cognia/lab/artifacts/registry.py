@@ -116,6 +116,17 @@ class SQLiteArtifactRegistry:
             rows = conn.execute("SELECT payload FROM artifacts ORDER BY artifact_id")
             return [InstalledArtifact.model_validate_json(row[0]) for row in rows]
 
+    def unregister(self, artifact_id: str) -> None:
+        """Drop the registry rows only (install rollback). Files belong to the caller's staged install."""
+        with self._write() as conn:
+            artifact = self._find(conn, artifact_id)
+            if artifact is None:
+                return
+            if artifact.pinned:
+                raise error("PINNED", "registry", "Unpin the artifact before removing it.")
+            conn.execute("DELETE FROM artifact_blobs WHERE artifact_id = ?", (artifact_id,))
+            conn.execute("DELETE FROM artifacts WHERE artifact_id = ?", (artifact_id,))
+
     def set_pinned(self, artifact_id: str, pinned: bool) -> InstalledArtifact:
         with self._write() as conn:
             artifact = self._get(conn, artifact_id).model_copy(update={"pinned": pinned})

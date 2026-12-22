@@ -123,7 +123,7 @@
   function renderJobsBox(box) {
     if (!box) return;
     box.replaceChildren();
-    const rows = state.jobs.filter((j) => j.kind === "download").slice(-8).reverse();
+    const rows = state.jobs.filter((j) => j.kind === "download").slice(0, 8);
     if (!rows.length) { box.append(el("p", { class: "muted", text: t("home.nojobs") })); return; }
     for (const j of rows) {
       const row = el("div", { class: "row" }, progressView(j));
