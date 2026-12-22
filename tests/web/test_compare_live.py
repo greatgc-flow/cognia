@@ -14,7 +14,7 @@ from cognia.application.compare_live import CompareLive, LocalPreviewCache
 from cognia.application.lab_compare import LabCompare
 from cognia.application.lab_service import LabService
 from cognia.cli.main import main
-from cognia.contracts.lab import ErrorInfo, JobKind, LabError, ResourceRequest, RunSpec
+from cognia.contracts.lab import CaseResult, ErrorInfo, JobKind, LabError, ResourceRequest, RunSpec
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.artifacts.store import BlobStore
 from cognia.lab.experiments.runner import ExperimentRunner
@@ -124,13 +124,30 @@ class _SyntheticCompare:
     def rankings(self, job_id):
         self.fail("rankings")
         self.status(job_id)
-        return {"arms": [{"arm_id": arm, "rows": [{"case_id": "smoke-1", "score": 1}]} for arm in _ARM_IDS]}
+        return {"arms": [{"arm_id": arm, "rows": [ranking_row("smoke-1", arm)]} for arm in _ARM_IDS]}
 
     def evidence(self, job_id, case_id):
         self.fail("evidence")
         if not any(row["case_id"] == case_id for row in self.history(job_id)["cases"]):
             raise LookupError
-        return {"text": f"Source {_SECRET}", "byte_start": 7, "byte_end": 10}
+        return evidence_body()
+
+
+def ranking_row(case_id, arm):
+    """A row shaped like the real server: CaseResult plus the stored output."""
+    result = CaseResult(
+        case_id=case_id, profile_id=arm, status="PASS", output_ref=f"{arm}/{case_id}.json",
+        metrics={"recall": 1.0}, elapsed_ms=1.0,
+    )
+    return {**result.model_dump(mode="json"), "output": {"extraction": "ACME", "finish_reason": "stop"}}
+
+
+def evidence_body():
+    """Evidence shaped like the real server (Qw2Comparison.evidence): text plus outputs per arm."""
+    return {
+        "text": f"Source {_SECRET}",
+        "outputs": {arm: {"extraction": f"answer {_SECRET}"} for arm in _ARM_IDS},
+    }
 
 
 def _manifest_ids(path):
@@ -355,7 +372,12 @@ def test_ui13_evidence_redaction_clears_byte_bounds(client):
     response = client.get(f"{_API}/evidence/fake-run", params={"case_id": "smoke-1"}).raise_for_status()
     evidence = response.json()
 
-    assert (_SECRET in evidence["text"], evidence["byte_start"], evidence["byte_end"]) == (False, None, None)
+    leaked = [arm for arm, output in evidence["outputs"].items() if _SECRET in json.dumps(output)]
+    # The route clears the byte bounds when redaction changed the text.
+    bounds = (evidence.get("byte_start"), evidence.get("byte_end"))
+    assert (_SECRET in evidence["text"], leaked, sorted(evidence), sorted(evidence["outputs"]), bounds) == (
+        False, [], ["byte_end", "byte_start", "outputs", "text"], sorted(_ARM_IDS), (None, None),
+    )
 
 
 @pytest.mark.parametrize("path", ["/preview", "/preview.html"])

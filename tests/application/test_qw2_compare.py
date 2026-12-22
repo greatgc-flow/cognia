@@ -26,7 +26,7 @@ from cognia.application.lab_service import LabService
 from cognia.application.qw2_compare import OfflineComparison
 from cognia.cli import main as cli
 from cognia.contracts.lab import (
-    Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, InstalledArtifact, JobKind, JobState,
+    CaseResult, Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, InstalledArtifact, JobKind, JobState,
     LabError, LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, RunSpec, canonical_digest,
 )
 from cognia.lab.artifacts.install import install
@@ -1199,3 +1199,56 @@ def _assert_unusable_extraction(qw2_lab, capsys):
     assert failure["output_ref"] is None
     assert code != 0 and result["partial"] is True and result["coverage"]["completed"] == 79
     assert not destination.exists()
+
+
+def test_qw2_partial_counts_missing_rows_against_planned_total(make_qw2, monkeypatch):
+    """T-C4: a succeeded arm with fewer rows than cases keeps the run partial."""
+    lab = make_qw2(models=False)
+    cases = [f"case-{number}" for number in range(10)]
+    row_counts = {"lexical": 7, "e5-small": 10, "e5-large": 10}
+    with lab.jobs() as jobs:
+        runner = open_lab_compare(lab.root, jobs=jobs)._offline
+        parent = runner._submit({"row_ids": cases})
+        slots = []
+        evidence = {}
+        for arm, count in row_counts.items():
+            child = jobs.submit(JobKind.EXPERIMENT, f"child-{arm}", {"arm": arm}, ResourceRequest())
+            claim = jobs.claim(child.job_id)
+            jobs.transition(child.job_id, claim.fence, JobState.SUCCEEDED)
+            slots.append({"arm_id": arm, "job_id": child.job_id, "error": None})
+            evidence[child.job_id] = [
+                CaseResult(case_id=case, profile_id=arm, status="PASS", output_ref=f"{arm}/{case}.json")
+                for case in cases[:count]
+            ]
+        runner._write(parent.job_id, {"identity": None, "arms": slots})
+        monkeypatch.setattr(runner.runner, "read_evidence", lambda job_id: evidence[job_id])
+
+        result = runner.status(parent.job_id)
+
+    assert result["partial"] is True
+    assert result["coverage"]["total"] == 30
+    assert result["coverage"]["completed"] == 27
+
+
+def test_qw2_unexpected_worker_error_fails_parent_and_releases_slot(make_qw2, monkeypatch):
+    """T-C5: a non-LabError failure in the worker still ends the parent job."""
+    lab = make_qw2(models=False)
+    spec = _web_comparison_spec()
+
+    def explode(self, supplied, parent=None):
+        raise RuntimeError("Injected unexpected worker error.")
+
+    monkeypatch.setattr(OfflineComparison, "_prepare", explode)
+    with lab.jobs() as jobs, _hold_comparison_workers(monkeypatch) as workers:
+        runner = open_lab_compare(lab.root, jobs=jobs)._offline
+        first = runner.start(spec)
+        [worker] = workers
+        worker.run()
+
+        parent = jobs.get(first["job_id"])
+        assert parent.state == JobState.FAILED
+        assert parent.error is not None and parent.error.code == "INTERNAL"
+
+        retry = runner.start(spec)
+        assert retry["state"] in ("PLANNED", "QUEUED")
+        assert len(workers) == 2 and workers[1].pending

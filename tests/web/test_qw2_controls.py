@@ -143,9 +143,10 @@ const active = receipt("RUNNING", ["SUCCEEDED", "RUNNING", null, null]);
 const partial = receipt("SUCCEEDED", ["SUCCEEDED", "CANCELLED", "SUCCEEDED", "SUCCEEDED"]);
 const complete = receipt("SUCCEEDED", arms.map(() => "SUCCEEDED"));
 const json = (data, status = 200) => Response.json(data, {status});
-const failure = () => json({error:{message:hostile, code:"BAD_REQUEST"}}, 400);
+const failure = (message = "The service rejected the request.", status = 400) =>
+  json({error:{message, code:"BAD_REQUEST"}}, status);
 
-async function openPage(initial) {
+async function openPage(initial, extra = {}) {
   const root = new Element("document", {}, tree);
   const byId = id => root.nodes().find(x => x.id === id);
   const visible = () => root.nodes(true);
@@ -162,6 +163,7 @@ async function openPage(initial) {
   const location = {hash:"#run=parent", pathname:"/compare", search:""};
   const page = {byId, visible, name, buttons, button, calls, downloads, location, status:initial,
                 requests:route => calls.filter(c => c.route === route)};
+  Object.assign(page, extra);
   page.pendingPolls = () => timers.size;
   const document = {
     getElementById:byId, body:root.nodes().find(x => x.tag === "body"),
@@ -181,18 +183,19 @@ async function openPage(initial) {
     calls.push({route, ...options});
     if (route === "/api/session") return json({csrf:"session-token"});
     if (route === "history") return json({runs:[page.status]});
-    if (route === "history?job_id=parent") return json({cases:[], partial:initial.partial});
-    if (route === "rankings/parent") return json({arms:[]});
+    if (route === "history?job_id=parent") return json({cases:page.cases ?? [], partial:initial.partial});
+    if (route === "rankings/parent") return json(page.rankings ?? {arms:[]});
+    if (route.startsWith("evidence/parent?")) return json(page.evidence ?? {text:"", outputs:{}});
     if (route === "status/" + page.status.job_id) {
       if (page.hold) return new Promise(resolve => page.release = resolve);
       if (page.statusUnavailable) return json({}, 503);
       if (page.statusUnauthorized) return json({error:{message:"Missing or invalid session."}}, 401);
       return json(page.status);
     }
+    if (page.fail === route) return failure(page.failMessage, page.failStatus);
     if (route === "cancel") {
       return json({job_id:JSON.parse(options.body).job_id, state:"CANCEL_REQUESTED"});
     }
-    if (page.fail === route) return failure();
     if (route === "manifest/parent") return new Response(raw);
     if (route === "replay") {
       page.status = {...active, job_id:"new-parent"};
@@ -226,7 +229,7 @@ async function openPage(initial) {
     for (const call of calls) {
       assert.equal(call.credentials, "same-origin");
       assert.equal(call.mode, "same-origin");
-      assert.match(call.route, /^(\/api\/session|history(\?job_id=parent)?|rankings\/parent|status\/(new-)?parent|manifest\/parent|cancel|replay)$/);
+      assert.match(call.route, /^(\/api\/session|history(\?job_id=parent)?|rankings\/parent|evidence\/parent\?case_id=[\w.-]+|status\/(new-)?parent|manifest\/parent|cancel|replay)$/);
       if (["cancel", "replay"].includes(call.route)) {
         assert.equal(call.method, "POST");
         const headers = new Headers(call.headers);
