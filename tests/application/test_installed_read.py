@@ -1,10 +1,9 @@
 """The installed read surfaces (command line, MCP and web) give one answer and write nothing."""
 
+import hashlib
 import json
 import os
-import sqlite3
 import sys
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -49,6 +48,8 @@ def installed(publication_root, monkeypatch):
     monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(config))
     monkeypatch.setenv("PYTHONPATH", str(WORKTREE / "src"))
     monkeypatch.setattr(namespace, "_REGISTRY", registry)
+    # The client gives a new server 10 seconds to start, too short on a busy machine.
+    monkeypatch.setattr("mcp.client.session.DISCOVER_TIMEOUT_SECONDS", 60.0)
 
     def kb(operation, *command):
         code, result = _fresh_kb(registry, config, service, operation, *command)
@@ -58,7 +59,7 @@ def installed(publication_root, monkeypatch):
     for name, text in NOTES.items():
         (documents / name).write_bytes(text.encode("utf-8"))
         kb("capture", "ingest", "--root-id", "documents", "--relative-path", name, "--idempotency-key", name)
-    return service, registry, kb
+    return publication_root, service, registry, kb
 
 
 def _cli(kb):
@@ -123,21 +124,35 @@ def _web(service, ref):
         "context": ("context", {"q": "lantern", "max_tokens": 2000}),
         "capabilities": ("capabilities", {}),
     }
+    answers = {}
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         client.cookies.set(COOKIE, TOKEN)
-        return {name: client.get(f"/api/knowledge/{path}", params=params).json()
-                for name, (path, params) in routes.items()}
+        for name, (path, params) in routes.items():
+            response = client.get(f"/api/knowledge/{path}", params=params)
+            assert response.status_code == 200, (name, response.text)
+            answers[name] = response.json()
+    return answers
 
 
 def _answer(result):
     return {key: result[key] for key in ("status", "data", "warnings", "snapshot")}
 
 
-def test_mfx33_parity(installed):
-    service, registry, kb = installed
+def _stored(root: Path):
+    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in root.rglob("*") if path.is_file()}
+
+
+def test_mfx33_u1_reads_agree_and_write_nothing(installed):
+    root, service, registry, kb = installed
+    before = _stored(root)
     ref, cli = _cli(kb)
+    assert _stored(root) == before, "command line"
     mcp = _mcp(service, registry, ref)
+    assert _stored(root) == before, "MCP"
     web = _web(service, ref)
+    assert _stored(root) == before, "web"
+
     for name, result in cli.items():
         assert result["status"] == "OK", name
         assert _answer(mcp[name]) == _answer(result), name
@@ -148,24 +163,3 @@ def test_mfx33_parity(installed):
     assert HOSTILE in json.dumps([cli["search"]["data"], cli["context"]["data"]])
     for result in (*cli.values(), *mcp.values(), *web.values()):
         assert HOSTILE not in json.dumps(result["warnings"])
-
-
-def _stored(service: Path):
-    rows = {}
-    for path in sorted(service.rglob("*.sqlite*")):
-        if path.suffix != ".sqlite":
-            continue
-        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
-            tables = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-            for (table,) in tables:
-                rows[path.name, table] = db.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
-    return rows, {path.relative_to(service).as_posix(): path.stat().st_size
-                  for path in service.rglob("*") if path.is_file()}
-
-
-def test_u1_installed_reads_write_nothing(installed):
-    service, _, kb = installed
-    before = _stored(service)
-    assert before[0]
-    _cli(kb)
-    assert _stored(service) == before
