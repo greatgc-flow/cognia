@@ -161,10 +161,13 @@ class LocalEvidence:
         return replace(self._identity, effective_scope_ids=tuple(context["effective_scope_ids"]),
                        policy_epoch=context["policy_epoch"], snapshot=context["snapshot"])
 
-    def legacy_paths(self, scope_ids: Sequence[str]) -> tuple[tuple[str, str, str | None], ...]:
+    def legacy_paths(
+        self, scope_ids: Sequence[str], namespace: str | None = None,
+    ) -> tuple[tuple[str, str, str | None], ...]:
         """List legacy-indexed sources as (source id, root id, relative path or None) under the granted scopes."""
         granted = tuple(scope_ids)
-        if self._identity.role != "owner" or not set(granted).issubset(self._identity.effective_scope_ids):
+        if (self._identity.role != "owner" or not set(granted).issubset(self._identity.effective_scope_ids)
+                or namespace not in (None, self._identity.namespace)):
             raise PermissionError("DENIED")
         ctx = replace(self._identity, effective_scope_ids=granted,
                       policy_epoch=self._config.current_epoch(self._identity.namespace))
@@ -178,7 +181,11 @@ class LocalEvidence:
         reader = self._capture_reader()
         found = []
         for ref in refs:
-            origin = reader.resolve_source(ctx, ref).origin
+            try:
+                origin = reader.resolve_source(ctx, ref).origin
+            except NotFound:
+                found.append((ref["id"], self._config.root_id, None))
+                continue
             path = origin.kind == "path" and origin.root_id == self._config.root_id
             found.append((ref["id"], origin.root_id, origin.key if path else None))
         return tuple(found)

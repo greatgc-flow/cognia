@@ -113,7 +113,7 @@ class _UnconfiguredFacade:
             request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
         )
 
-    def legacy_paths(self, scope_ids) -> None:
+    def legacy_paths(self, scope_ids, namespace=None) -> None:
         return None
 
     def dispatch(self, operation: str, request: dict) -> dict:
@@ -133,9 +133,11 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     facade = open_evidence(Path(args.data_root))
     scopes = args.scope_ids or ["local"]
     try:
-        pending = facade.legacy_paths(scopes)
+        pending = facade.legacy_paths(scopes, args.namespace)
     except PermissionError:
         return _failure(request_id, "DENIED", "Only the owner can reindex sources in its granted scopes.")
+    except TimeoutError:
+        return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
     if pending is None:
         return _failure(
             request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
@@ -150,14 +152,31 @@ def _reindex(args: Namespace, request_id: str) -> dict:
         ns = Namespace(**{**vars(args), "operation": "capture", "root_id": root_id,
                           "relative_path": rel, "idempotency_key": f"reindex:{request_id}-{n}"})
         req = _request(ns, f"{request_id}-{n}")
-        cks.validate_request("capture", req)
+        try:
+            cks.validate_request("capture", req)
+        except cks.ContractViolation:
+            failed.append({"id": sid, "code": "INVALID_REQUEST"})
+            continue
         out = facade.dispatch("capture", req)
-        cks.validate_result("capture", out)
-        if out["status"] in ("ACCEPTED", "OK"):
+        try:
+            cks.validate_result("capture", out)
+            valid = True
+        except cks.ContractViolation:
+            valid = False
+        if valid and out["status"] in ("ACCEPTED", "OK"):
             reindexed.append(sid)
         else:
-            failed.append({"id": sid, "code": out["error"]["code"]})
-    remaining = sum(1 for _sid, _root, rel in facade.legacy_paths(scopes) if rel is not None)
+            failed.append({"id": sid, "code": (out.get("error") or {}).get("code") or out.get("status")
+                           or "INVALID_RESULT"})
+    try:
+        after = facade.legacy_paths(scopes, args.namespace)
+    except TimeoutError:
+        return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
+    if after is None:
+        return _failure(
+            request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
+        )
+    remaining = sum(1 for _sid, _root, rel in after if rel is not None)
     return _result(request_id, "OK", {
         "reindexed": reindexed, "failed": failed, "skipped": skipped, "remaining": remaining,
     }, None)

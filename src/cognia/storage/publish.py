@@ -6,7 +6,7 @@ import sqlite3
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import file_digest, sha256
 from pathlib import Path
@@ -805,6 +805,7 @@ class Publisher:
             if request.evidence_view:
                 # A source may publish again for one capture event, so rows count publications.
                 # _carry has already refused an older revision of the same source.
+                # For the evidence view this column is a publication order, not a capture event id.
                 number = conn.execute(
                     "SELECT COALESCE(MAX(event_id), 0) + 1 FROM evidence_generation WHERE namespace = ?",
                     (ctx.namespace,),
@@ -890,25 +891,33 @@ class Publisher:
             )
 
     def legacy_sources(self, ctx: AuthorityContext, token: str) -> tuple[RefV1, ...]:
-        """List visible sources of the pinned generation whose lexical index is legacy (read-only)."""
+        """List visible sources of the pinned generation whose lexical index is legacy (read-only).
+
+        `()` means nothing is legacy. A pin that is gone, changed or expired raises `TimeoutError`.
+        The pin is renewed after each artifact so a long scan can finish.
+        """
         pinned = self._pinned(ctx, token)
         if pinned is None:
-            return ()
+            raise TimeoutError("UNAVAILABLE")
         root, pin, artifacts = pinned
         legacy: list[RefV1] = []
         for key, artifact in artifacts.items():
             ref = artifact["source"]
-            if not self._allowed(ctx, (ref,)) or not _digest(key):
-                continue
-            staged = self._staged(root, key)
-            if not _verified_and_intact(staged, artifact):
-                continue
-            with _connect(staged.lexical_path, root=root, create=False) as db:
-                if LexicalIndex(db, initialize_schema=False).legacy:
-                    legacy.append(ref)
+            if self._allowed(ctx, (ref,)) and _digest(key):
+                staged = self._staged(root, key)
+                if _verified_and_intact(staged, artifact):
+                    with _connect(staged.lexical_path, root=root, create=False) as db:
+                        if LexicalIndex(db, initialize_schema=False).legacy:
+                            legacy.append(ref)
+            with self._visibility_guard():
+                now = self._now()
+                if self._pins.get(token) != pin or now >= pin.expires:
+                    raise TimeoutError("UNAVAILABLE")
+                pin = replace(pin, expires=now + _PIN_TTL)
+                self._pins[token] = pin
         with self._visibility_guard():
             if self._pins.get(token) != pin or self._now() >= pin.expires:
-                return ()
+                raise TimeoutError("UNAVAILABLE")
             return tuple(ref for ref in legacy if self._allowed(ctx, (ref,)))
 
     def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:

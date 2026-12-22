@@ -64,8 +64,10 @@ class StubFacade:
         self.incomplete_coverage = False
         self.legacy = []
 
-    def legacy_paths(self, scope_ids):
+    def legacy_paths(self, scope_ids, namespace=None):
         self.calls.append(("legacy_paths", tuple(scope_ids)))
+        if self.legacy and isinstance(self.legacy[0], Exception):
+            raise self.legacy.pop(0)
         return tuple(self.legacy.pop(0)) if self.legacy else ()
 
     def init(self, request_id):
@@ -343,6 +345,60 @@ def test_cli_reindex_uses_capture_dispatch_only(kb, contracts):
     assert request["idempotency_key"] == f"reindex:{request['request_id']}"
     assert (code, err, result["status"], result["error"]) == (0, "", "OK", None)
     assert result["data"] == {"reindexed": ["src-a"], "failed": [], "skipped": ["src-b"], "remaining": 0}
+
+
+@pytest.mark.parametrize("legacy", [
+    [TimeoutError("UNAVAILABLE")],
+    [[("src-a", "root-1", "a.txt")], TimeoutError("UNAVAILABLE")],
+], ids=["first-call", "second-call"])
+def test_cli_reindex_timeout_is_retryable_unavailable(kb, legacy):
+    invoke, facade, _ = kb
+    facade.legacy = list(legacy)
+    code, result, _ = invoke(("reindex",))
+    assert (code, result["status"], result["error"]["code"], result["error"]["retryable"]) == (
+        1, "FAILED", "UNAVAILABLE", True,
+    )
+    assert "again" in result["error"]["safe_message"]
+
+
+def test_cli_reindex_none_after_capture_is_unavailable(kb):
+    invoke, facade, _ = kb
+    facade.legacy = [[("src-a", "root-1", "a.txt")]]
+    facade.legacy_paths = lambda scope_ids, namespace=None: (
+        facade.calls.append(("legacy_paths", tuple(scope_ids))) or
+        (tuple(facade.legacy.pop(0)) if facade.legacy else None)
+    )
+    code, result, _ = invoke(("reindex",))
+    assert (code, result["status"], result["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
+
+
+def test_cli_reindex_bad_item_does_not_end_the_run(kb):
+    invoke, facade, _ = kb
+    facade.legacy = [[("bad", "root-1", "../outside.txt"), ("good", "root-1", "a.txt")], []]
+    code, result, _ = invoke(("reindex",))
+    assert (code, result["status"], result["data"]) == (1, "OK", {
+        "reindexed": ["good"], "failed": [{"id": "bad", "code": "INVALID_REQUEST"}],
+        "skipped": [], "remaining": 0,
+    })
+    assert [call[0] for call in facade.calls] == ["legacy_paths", "capture", "legacy_paths"]
+
+
+def test_cli_reindex_failed_result_without_error_does_not_end_the_run(kb):
+    invoke, facade, _ = kb
+    facade.legacy = [[("one", "root-1", "a.txt"), ("two", "root-1", "b.txt")], []]
+    real = facade.dispatch
+
+    def dispatch(operation, request):
+        out = real(operation, request)
+        if request["payload"]["relative_path"] == "a.txt":
+            out = {**out, "status": "FAILED", "error": None}
+        return out
+
+    facade.dispatch = dispatch
+    code, result, _ = invoke(("reindex",))
+    assert (code, result["status"], result["data"]) == (1, "OK", {
+        "reindexed": ["two"], "failed": [{"id": "one", "code": "FAILED"}], "skipped": [], "remaining": 0,
+    })
 
 
 def test_cli_reindex_unconfigured_is_unavailable(cli, tmp_path, capsys):

@@ -803,7 +803,7 @@ def legacy_capture(monkeypatch):
             super().__init__(db, initialize_schema=initialize_schema)
 
     with monkeypatch.context() as patch:
-        patch.setattr(publish, "_LEXICAL_INDEX_VERSION", 1, raising=False)
+        patch.setattr(publish, "_LEXICAL_INDEX_VERSION", 1)
         patch.setattr(publish, "LexicalIndex", LegacyIndex)
         yield
 
@@ -833,14 +833,16 @@ def legacy_source_ids(config):
 def test_fu17_recapture_unchanged_legacy_restages(config, kb, monkeypatch):
     with legacy_capture(monkeypatch):
         first = import_notes(kb, "review-notes.txt", "k-a-0")
-    import_notes(kb, "repair-notes.txt", "k-b-0")
+    second = import_notes(kb, "repair-notes.txt", "k-b-0")
     assert legacy_source_ids(config) == [first["source_ref"]["id"]]
     before = evidence_pointer(config)
     import_notes(kb, "review-notes.txt", "k-a-1")
     assert evidence_pointer(config) != before
     assert legacy_source_ids(config) == []
-    assert success(kb(FTS))["data"]["hits"]
-    assert success(kb(("search", "sealant", "--mode", "fts")))["data"]["hits"]
+    hits = success(kb(FTS))["data"]["hits"] + success(kb(("search", "sealant", "--mode", "fts")))["data"]["hits"]
+    assert {hit["anchors"][0]["source"]["id"] for hit in hits} == {
+        first["source_ref"]["id"], second["source_ref"]["id"],
+    }
 
 
 def test_fu17_reindex_interrupt_and_repeat(config, kb, monkeypatch):
@@ -875,6 +877,28 @@ def test_fu17_reindex_non_owner_denied(config, kb):
     import_notes(kb)
     config.identity = replace(config.identity, role="reader")
     denied(kb(("reindex",)))
+
+
+def test_fu17_reindex_other_namespace_denied_before_capture(config, kb, monkeypatch):
+    import_notes(kb)
+    capture = Mock()
+    monkeypatch.setattr(evidence.LocalEvidence, "_capture", capture)
+    denied(kb(("--namespace", "other", "reindex")))
+    assert capture.call_count == 0
+
+
+def test_fu17_reindex_unresolvable_source_is_skipped(config, kb, monkeypatch):
+    with legacy_capture(monkeypatch):
+        a = import_notes(kb)["source_ref"]["id"]
+
+    def unresolved(self, ctx, ref):
+        raise NotFound
+
+    monkeypatch.setattr(SQLiteCaptureStore, "resolve_source", unresolved)
+    code, run = kb(("reindex",))
+    assert (code, run["status"], run["data"]) == (
+        0, "OK", {"reindexed": [], "failed": [], "skipped": [a], "remaining": 0},
+    )
 
 
 def test_fu17_reindex_scope_outside_grant_denied(config, kb):

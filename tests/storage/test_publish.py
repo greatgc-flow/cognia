@@ -799,7 +799,7 @@ def legacy_capture(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             super().__init__(db, initialize_schema=initialize_schema)
 
     with monkeypatch.context() as patch:
-        patch.setattr(publish, "_LEXICAL_INDEX_VERSION", 1, raising=False)
+        patch.setattr(publish, "_LEXICAL_INDEX_VERSION", 1)
         patch.setattr(publish, "LexicalIndex", LegacyIndex)
         yield
 
@@ -850,6 +850,76 @@ def test_legacy_sources_lists_two_column_sources(lexical_lab: Lab, monkeypatch: 
     hidden = lexical_lab.open()
     with hidden.pin(CTX, generation, view="evidence") as token:
         assert hidden.legacy_sources(CTX, token) == ()
+
+
+def _two_legacy_sources(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, **open_args):
+    writer = lexical_lab.open()
+    with legacy_capture(monkeypatch):
+        first, ref_a = _capture_source(writer, lexical_lab, 1, "A", None)
+        second, ref_b = _capture_source(writer, lexical_lab, 2, "B", first)
+    return lexical_lab.open(**open_args), second, (ref_a, ref_b)
+
+
+def test_legacy_sources_scan_longer_than_a_pin_finishes(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [NOW]
+    reader, generation, refs = _two_legacy_sources(lexical_lab, monkeypatch, now=lambda: clock[0])
+    staged = reader._staged
+
+    def slow(root, key):
+        clock[0] += timedelta(seconds=40)
+        return staged(root, key)
+
+    monkeypatch.setattr(reader, "_staged", slow)
+    with reader.pin(CTX, generation, view="evidence") as token:
+        found = reader.legacy_sources(CTX, token)
+    assert clock[0] - NOW > publish._PIN_TTL
+    assert set(r["id"] for r in found) == {"A", "B"}
+
+
+def test_legacy_sources_pin_expiring_inside_an_artifact_is_unavailable(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [NOW]
+    reader, generation, _ = _two_legacy_sources(lexical_lab, monkeypatch, now=lambda: clock[0])
+    staged = reader._staged
+
+    def jump(root, key):
+        clock[0] += publish._PIN_TTL + timedelta(seconds=1)
+        return staged(root, key)
+
+    monkeypatch.setattr(reader, "_staged", jump)
+    with reader.pin(CTX, generation, view="evidence") as token:
+        with pytest.raises(TimeoutError, match="UNAVAILABLE"):
+            reader.legacy_sources(CTX, token)
+
+
+def test_legacy_sources_unknown_or_released_token_is_unavailable(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader, generation, _ = _two_legacy_sources(lexical_lab, monkeypatch)
+    with pytest.raises(TimeoutError, match="UNAVAILABLE"):
+        reader.legacy_sources(CTX, "unknown-token")
+    with reader.pin(CTX, generation, view="evidence") as token:
+        pass
+    with pytest.raises(TimeoutError, match="UNAVAILABLE"):
+        reader.legacy_sources(CTX, token)
+
+
+def test_evidence_publication_order_follows_the_highest_row(lexical_lab: Lab) -> None:
+    publisher = lexical_lab.open()
+    current = _capture_source(publisher, lexical_lab, 1, "A", None)[0]
+    with closing(sqlite3.connect(lexical_lab.root / publish._STATE)) as db, db:
+        db.execute("UPDATE evidence_generation SET event_id = 7 WHERE namespace = ?", (CTX.namespace,))
+        db.execute(
+            "INSERT INTO evidence_generation SELECT namespace, 'older-row', 1, policy_epoch, scheduler_epoch, "
+            "fence, manifest FROM evidence_generation WHERE event_id = 7"
+        )
+    result, _ = _publish_source(publisher, lexical_lab, 2, "B", current)
+    assert result.swapped and publisher.current(CTX, view="evidence") == result.generation
+    with closing(sqlite3.connect(lexical_lab.root / publish._STATE)) as db:
+        assert db.execute(
+            "SELECT event_id FROM evidence_generation WHERE generation = ?", (result.generation,),
+        ).fetchone() == (8,)
 
 
 def test_search_pinned_ranks_per_source(lexical_lab: Lab) -> None:
