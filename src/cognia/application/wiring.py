@@ -544,11 +544,10 @@ def _sweep_staging(blobs: BlobStore, jobs: _Jobs) -> None:
             if isinstance(digest, str):
                 keep.add(digest)
         removed = blobs.sweep_staging(now=time.time(), max_age=STAGING_TTL_SECONDS, keep=frozenset(keep))
+        if removed:
+            log.info("staging sweep removed %d idle download folders", len(removed))
     except Exception as exc:  # cleanup must never stop the service from starting
         log.warning("staging sweep skipped: %s", type(exc).__name__)
-        return
-    if removed:
-        log.info("staging sweep removed %d idle download folders", len(removed))
 
 
 def storage_error(exc: NotFound | OSError) -> LabError:
