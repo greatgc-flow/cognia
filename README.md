@@ -7,6 +7,28 @@ Local-first AI workbench and knowledge system. Cognia is the product name; CKS (
 
 Status: in development on `dev`; not released. See `docs/HANDOFF.md` for current state and `docs/DECISIONS.md` for approved scope.
 
+## What works today
+
+- Add UTF-8 text files up to 1 MiB (Korean and English), search them, and trace a hit back to its source.
+- Not yet: embeddings, PDF/Office files, UTF-16/CP949 text (lines that are not UTF-8 are not searchable).
+
+## Quickstart (Windows)
+
+1. Copy `src\cognia\application\service.example.toml` to `%LOCALAPPDATA%\cognia\service.toml`.
+2. Uncomment the `[[evidence]]` block and change only the two folders: `service_root` must equal
+   `--data-root` (default `%USERPROFILE%\.cognia`, or `COGNIA_HOME`); use `/` in paths.
+3. Create the marker file `.cognia-root` in the import folder, then run:
+
+```console
+echo cognia> D:\Cognia\documents\.cognia-root
+cognia kb ingest --root-id documents --relative-path "회의 자료/notes.txt" --idempotency-key first
+cognia kb search watermark --mode fts
+cognia kb job status <job_id>
+cognia kb trace <source_id> --kind source_version --revision <revision>
+```
+
+Use a new `--idempotency-key` for each new add.
+
 ## Documents
 
 | Document | Role |
