@@ -35,12 +35,14 @@ how kit changes are applied. An existing `llm-profiles.json` (the user's model l
 Add a model, for example:
 
 ```bat
-ai.cmd model add small --from qwen4 --hf OWNER/REPO/file.gguf context=32768 "efforts=[]" can_disable=false
+ai.cmd model add small --from qwen4 --hf OWNER/REPO/file.gguf context=65536 "efforts=[]" can_disable=false
 ai.cmd model pull small
 ai.cmd model use small
 ```
 
 `add` copies the server flags of the `--from` model; adjust them with `model set` or in `localai/llm-profiles.json`.
+From `qwen4`, drop the flags that fit only that model (`--n-cpu-moe`, `-ot per_layer_token_embd=CPU`) and set `min_free_mib`.
+Check a new model against "Choosing a model" in section 6 first.
 llama-server is on demand (owner decision). GPU jobs take GPU0 with `localai\llm-serve.ps1 -Yield` / `-Resume`
 (used by `_pkg/tools/live_nl1.ps1`; a Telegram notice is sent).
 
@@ -85,6 +87,22 @@ Tests: `python -m pytest ops/ai-agent/test_ai.py` (throwaway copy, no network, n
   (10-12k prompt tokens). About 13 GB of free RAM is needed; with less, generation drops below 1 tok/s.
 - Run `localai.cmd start` unpiped: llama-server inherits the pipe, so a piped start returns only when the server stops.
 - No cloud fallback (owner has no OpenRouter account).
+
+### Choosing a model: limits (2026-12-22)
+
+- Context: Hermes refuses a window below 64,000 tokens (`MINIMUM_CONTEXT_LENGTH` in `agent/model_metadata.py`). The model's
+  native context must reach that; raising the number in the config does not enlarge what the model can read. Kit value: 65536.
+- Tool calls must work through `--jinja` and arrive in `tool_calls`, not as text. Test the languages you use: model cards
+  rarely give per-language tool-calling results.
+- The architecture must be in the installed llama.cpp build. Names found in b13565: `qwen4exp`, `qwen35`, `qwen35moe`,
+  `gemma4`, `lfm2moe`, `granite`. A name in the build is not a load test.
+- Memory = weights + KV cache at the full context + compute buffers + host prompt cache. File size alone misleads: a dense
+  8B model can need over 5 GiB of KV at 64k, a hybrid or sliding-window model about 0.3-1.1 GiB.
+- Host prompt cache: `--cache-ram` defaults to 8192 MiB and the `qwen4` profile does not set it, so RAM can grow with use.
+  Setting it lower is untested here; the cost is re-reading long prompts.
+- Measured for `qwen4` on 2026-12-22: about 8.5 GiB of VRAM and 7.5 GiB of RAM came back on stop (process private memory
+  11.8 GiB). Starting it needs 10,000 MiB of free VRAM.
+- While the server is down, agents have no model: expect a connection error (read from the config, not tested).
 
 ## 7. History
 
