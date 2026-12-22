@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import enum
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from cognia.contracts.lab import ErrorInfo, HostCapabilities, JobReceipt, JobState, ResourceRequest
@@ -23,9 +24,8 @@ class AdmissionDecision:
 _RELEASE_STATES = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED})
 
 
-_RESTART = "Free memory, then restart the Cognia service so it measures free memory again; or choose a smaller model."
-_RESTART_GPU = ("Free GPU memory, then restart the Cognia service so it measures free VRAM again; "
-                "or lower context, choose a smaller model, or run on CPU.")
+_TRY_AGAIN = "Free memory, then try again; or choose a smaller model."
+_TRY_AGAIN_GPU = "Free GPU memory, then try again; or lower context, choose a smaller model, or run on CPU."
 
 
 def _info(code: str, what: str, retryable: bool, action: str | None) -> ErrorInfo:
@@ -33,13 +33,27 @@ def _info(code: str, what: str, retryable: bool, action: str | None) -> ErrorInf
 
 
 class ResourceAdmission:
-    def __init__(self, caps: HostCapabilities, *, disk_free_floor_bytes: int = 0):
+    def __init__(self, caps: HostCapabilities, *, disk_free_floor_bytes: int = 0,
+                 probe: Callable[[], HostCapabilities] | None = None):
         if type(disk_free_floor_bytes) is not int or disk_free_floor_bytes < 0:
             raise ValueError("INVALID_DISK_FLOOR")
         self._caps = caps
+        self._probe = probe
         self._disk_free_floor_bytes = disk_free_floor_bytes
         self._leases: dict[str, ResourceRequest] = {}
         self._lock = threading.Lock()
+
+    def refresh(self) -> None:
+        """Measure host resources again when no job holds any; otherwise keep the snapshot."""
+        if self._probe is None:
+            return
+        with self._lock:
+            if self._leases:
+                return
+        caps = self._probe()  # outside the lock: runs nvidia-smi
+        with self._lock:
+            if not self._leases:
+                self._caps = caps
 
     def leased(self, job_id: str) -> bool:
         with self._lock:
@@ -91,18 +105,18 @@ class ResourceAdmission:
             return _info("INSUFFICIENT_VRAM", "Requested VRAM exceeds the largest available GPU.", False,
                          "Choose a smaller model, lower context, or run on CPU.")
         if r.disk_bytes > max(0, c.disk_free_bytes - self._disk_free_floor_bytes):
-            return _info("INSUFFICIENT_DISK", "Requested disk space exceeds free space at the data root.", False,
-                         "Free disk space or pick a smaller artifact.")
+            return _info("INSUFFICIENT_DISK", "Requested disk space exceeds free space at the data root.", True,
+                         "Free disk space, then try again; or pick a smaller artifact.")
         return None
 
     def _unfit(self, r: ResourceRequest) -> ErrorInfo | None:
-        # The host snapshot is probed once; only a service restart can change it, so never queue.
+        # The snapshot is re-measured by refresh() when idle, so a retry can succeed; never queue.
         if r.ram_bytes > self._caps.ram_free_bytes:
             return _info("INSUFFICIENT_MEMORY",
-                         "Requested RAM exceeds memory that was free when the service started.", False, _RESTART)
+                         "Requested RAM exceeds memory that was free when last measured.", True, _TRY_AGAIN)
         if r.vram_bytes > self._gpu_free():
             return _info("INSUFFICIENT_VRAM",
-                         "Requested VRAM exceeds VRAM that was free when the service started.", False, _RESTART_GPU)
+                         "Requested VRAM exceeds VRAM that was free when last measured.", True, _TRY_AGAIN_GPU)
         return None
 
     def _contended(self, r: ResourceRequest) -> ErrorInfo | None:

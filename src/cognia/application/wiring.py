@@ -298,9 +298,10 @@ class _MetadataRead:
 
 class _Jobs(SQLiteJobStore):
     def __init__(self, path: Path, caps: HostCapabilities, *, gpu_generation: bool,
-                 disk_free_floor_bytes: int) -> None:
+                 disk_free_floor_bytes: int,
+                 probe: Callable[[], HostCapabilities] | None = None) -> None:
         super().__init__(path)
-        self._admission = ResourceAdmission(caps, disk_free_floor_bytes=disk_free_floor_bytes)
+        self._admission = ResourceAdmission(caps, disk_free_floor_bytes=disk_free_floor_bytes, probe=probe)
         self._gate = Condition()
         self._gpu_generation = gpu_generation
         self._ownership: ExitStack | None = None
@@ -318,6 +319,7 @@ class _Jobs(SQLiteJobStore):
         return super().submit(kind, idempotency_key, request, resources)
 
     def claim(self, job_id: str) -> JobReceipt:
+        self._admission.refresh()
         req = self.resources(job_id)
         with self._gate:
             while self.get(job_id).state in (JobState.PLANNED, JobState.QUEUED):
@@ -696,7 +698,7 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
     for name in ("jobs.sqlite3", "jobs.sqlite3-wal", "jobs.sqlite3-shm", "jobs.sqlite3-journal"):
         blobs.child(root, name)
     jobs = _Jobs(root / "jobs.sqlite3", caps, gpu_generation=release.variant != "cpu",
-                 disk_free_floor_bytes=disk_free_floor_bytes)
+                 disk_free_floor_bytes=disk_free_floor_bytes, probe=host.probe)
     with ExitStack() as startup:
         startup.callback(jobs.close)
         jobs.reconcile_startup()
