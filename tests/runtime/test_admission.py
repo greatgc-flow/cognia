@@ -83,6 +83,32 @@ def test_fu10_no_reprobe_while_held():
     assert count[0] == before + 1
 
 
+def test_fu10_reprobe_without_gpu_keeps_known_gpu():
+    a = ResourceAdmission(caps(), probe=lambda: caps(ram_free=4, gpus=False))
+    a.refresh()
+    assert a.admit("j", req(ram=8)).verdict == Verdict.REJECT
+    assert a.admit("j", req(vram=8, excl=True)).verdict == Verdict.ADMIT
+
+
+def test_fu10_failed_reprobe_keeps_snapshot():
+    def probe():
+        raise OSError("disk usage is unavailable")
+
+    a = ResourceAdmission(caps(), probe=probe)
+    a.refresh()
+    assert a.admit("j", req(ram=8, vram=8)).verdict == Verdict.ADMIT
+
+
+def test_fu10_lease_taken_during_probe_keeps_snapshot():
+    def probe():
+        assert a.admit("j1", req(ram=1)).verdict == Verdict.ADMIT
+        return caps(ram_free=1)
+
+    a = ResourceAdmission(caps(), probe=probe)
+    a.refresh()
+    assert a.admit("j2", req(ram=8)).verdict == Verdict.ADMIT
+
+
 def test_ui19_reject_retryable_when_request_exceeds_free_snapshot():
     for admission, request, code in (
         (ResourceAdmission(caps(ram_free=4)), req(ram=8), "INSUFFICIENT_MEMORY"),

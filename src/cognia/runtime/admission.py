@@ -44,16 +44,29 @@ class ResourceAdmission:
         self._lock = threading.Lock()
 
     def refresh(self) -> None:
-        """Measure host resources again when no job holds any; otherwise keep the snapshot."""
+        """Measure free resources again when no job holds any; otherwise keep the snapshot.
+
+        Totals and the GPU list stay as first measured: a slow nvidia-smi reports no GPU, and that
+        must not turn a GPU job into an impossible one. A failed probe keeps the last snapshot.
+        """
         if self._probe is None:
             return
         with self._lock:
             if self._leases:
                 return
-        caps = self._probe()  # outside the lock: runs nvidia-smi
+        try:
+            now = self._probe()  # outside the lock: runs nvidia-smi
+        except OSError:
+            return
+        free = {gpu.index: gpu.vram_free_bytes for gpu in now.gpus}
         with self._lock:
             if not self._leases:
-                self._caps = caps
+                self._caps = self._caps.model_copy(update={
+                    "ram_free_bytes": now.ram_free_bytes,
+                    "disk_free_bytes": now.disk_free_bytes,
+                    "gpus": tuple(gpu.model_copy(update={"vram_free_bytes": free.get(gpu.index, gpu.vram_free_bytes)})
+                                  for gpu in self._caps.gpus),
+                })
 
     def leased(self, job_id: str) -> bool:
         with self._lock:
