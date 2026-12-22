@@ -506,3 +506,14 @@ def test_hybrid_embed(retriever_factory: partial[HybridRetriever]) -> None:
     assert {call.args[1].partition for call in partition_fetch.call_args_list} == {"P1", "P2"}
     assert result.query_embed_calls == 1
     embed_query.assert_called_once_with("query: rules")
+
+
+def test_fu11_dense_partitions_share_one_ranking(retriever_factory: partial[HybridRetriever]) -> None:
+    result = retriever_factory(lexical=None, anchors_by_unit={}).search(
+        query=QUERY, policy=SearchPolicy(),
+    )
+
+    assert [hit.unit_id for hit in result.hits] == ["primary", "unit-restricted", "unit-open", "0012"]
+    assert [hit.score for hit in result.hits] == pytest.approx(
+        [1 / 61, 1 / 62, 1 / 63, 1 / 64], rel=0, abs=1e-12,
+    )
