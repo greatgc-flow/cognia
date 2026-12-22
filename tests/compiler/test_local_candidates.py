@@ -289,6 +289,32 @@ def test_dense_batches_stream_lazily(e5_ports, monkeypatch) -> None:
     ports["embed_engine"].unload.assert_called_once_with(loaded)
 
 
+def test_d8_local_candidates_real_scan_multi_batch_top_k(e5_ports) -> None:
+    ports, _, _, _ = e5_ports
+    v = _vector(1.0, 1.0)
+    w = _vector(1.0, 0.0)
+    yielded = 0
+
+    def batches():
+        nonlocal yielded
+        for batch in ({"a": v, "b": v}, {"z": v}, {"c": w}):
+            yielded += 1
+            yield batch
+
+    def embed(*_args):
+        assert yielded == 1
+        return [_vector(1.0, 1.0).tolist()]
+
+    ports["embed_engine"].embed.side_effect = embed
+    result = _compare(
+        _candidate("A", "approval required"), query_text="approval", overlay_candidates={},
+        authorized_ids={"a", "b", "c", "z"}, entity_ids_by_label={}, lexical_search=lambda _: [],
+        dense_batches=batches(), dense_top_k=2, **ports,
+    )
+
+    assert (result.retrieved_candidate_ids, yielded) == (("a", "b"), 3)
+
+
 @pytest.mark.parametrize("missing", ["registry", "embed_engine", "embed_loader", "host", "asset_root"])
 def test_missing_dense_dependencies_raise_lab_error(e5_ports, missing) -> None:
     ports, _, _, _ = e5_ports
