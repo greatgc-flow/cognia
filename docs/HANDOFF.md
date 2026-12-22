@@ -2,7 +2,7 @@
 
 ## Now
 
-Now (2026-12-22, session 1222e): read `_pkg/briefs/resume-1222e.txt` (line 1 = next action). ND3 fix3 (`79516b2`) has one approval; the second review seat is rerun and then merged by `lane_reseat.sh` (log `_pkg/briefs/nc-approval-ttl.reseat.log`, marker `RESEAT_DONE`). Next: merge `chore/deps-1222`, then `docs/handoff-1222`, host tools, cleanup.
+Now (2026-12-22, session 1222e): read `_pkg/briefs/resume-1222e.txt` (line 1 = next action). ND3 is not merged: the full suite found 12 stale tests outside the focused paths, so fix4 (test-only, brief `w8-nc-approval-ttl.fix4.md`) comes first, then two fresh reviews and the merge. Next: `chore/deps-1222`, then `docs/handoff-1222`, host tools, cleanup.
 
 ## Earlier Now entries
 
