@@ -9,6 +9,7 @@ from cognia.contracts.lab import (
     Compatibility, DownloadPlan, EngineId, HostCapabilities, HubCatalog, PinnedRepo, PlannedFile, RepoRef,
 )
 
+from cognia.lab.engines._common import gguf_need
 from ._safety import PICKLE_SUFFIXES, error, relative_path
 from .store import BlobStore
 
@@ -180,6 +181,13 @@ def embedding_variants(files: Sequence[PlannedFile], indexes: Mapping[str, objec
 def _fits(variant: Variant, host: HostCapabilities) -> bool:
     # Model files plus headroom for context, workspace, and runtime. Treat device
     # capacities separately and avoid assuming that multiple GPUs can be pooled.
+    if variant.compatibility.engine == "llama.cpp":
+        projector = sum(f.size for f in variant.files if PurePosixPath(f.path).name.lower().startswith("mmproj"))
+        weights = sum(f.size for f in variant.files) - projector
+        cpu_ram = gguf_need(weights, projector, 4096, None, False)[0]
+        gpu_ram, gpu_vram = gguf_need(weights, projector, 4096, None, True)
+        return host.ram_free_bytes >= cpu_ram or (host.ram_free_bytes >= gpu_ram and any(
+            gpu.vram_free_bytes is not None and gpu.vram_free_bytes >= gpu_vram for gpu in host.gpus))
     weight_bytes = sum(file.size for file in variant.files)
     working_bytes = (weight_bytes * 3 + 1) // 2 + (1 << 30)
     gpu_staging = (512 << 20) + (weight_bytes + 9) // 10
