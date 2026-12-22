@@ -420,7 +420,9 @@ def test_cli_invalid_request_is_rejected_before_opening_facade(kb, contracts):
         _result_errors(contracts, "capture", result),
     ) == (
         1, "FAILED",
-        {"code": "INVALID_REQUEST", "retryable": False, "safe_message": "Invalid evidence request."},
+        {"code": "INVALID_REQUEST", "retryable": False,
+         "safe_message": "This path is refused ('.' or '..' part). "
+                         "Use plain folder and file names under the import root."},
         [], [],
     )
 
