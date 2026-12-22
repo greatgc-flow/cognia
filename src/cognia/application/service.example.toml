@@ -14,10 +14,12 @@
 # import_roots = { documents = "D:/Cognia/documents" }
 
 [policy]
-approval_ttl_max_seconds = 604_800
+# Uncomment to cap the remaining lifetime of approvals.
+# approval_ttl_max_seconds = 604_800
 wiki_cooldown_seconds = 604_800
 
 [slo]
-query_fanout_cap = 8
-query_hard_deadline_ms = 5_000
-disk_free_floor_bytes = 21_474_836_480
+# Uncomment any limits to enable them.
+# query_fanout_cap = 8
+# query_hard_deadline_ms = 5_000
+# disk_free_floor_bytes = 21_474_836_480

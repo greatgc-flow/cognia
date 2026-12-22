@@ -580,10 +580,9 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
             ownership.enter_context(open_namespace(
                 name, authorities=[(name, root / "publication.sqlite")], import_roots={},
             ))
-            service = _build_owned_service(
-                BlobStore(root), install_llama, runtime_archives,
-                disk_free_floor_bytes=settings.slo.disk_free_floor_bytes,
-            )
+            disk_floor = settings.slo.disk_free_floor_bytes
+            disk_options = {"disk_free_floor_bytes": disk_floor} if disk_floor else {}
+            service = _build_owned_service(BlobStore(root), install_llama, runtime_archives, **disk_options)
             _bind_policy(service, settings.policy)
         except NamespaceBusy:
             raise
@@ -595,7 +594,7 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
 
 
 def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives: Path | None, *,
-                         disk_free_floor_bytes: int) -> _WiredLabService:
+                         disk_free_floor_bytes: int = 0) -> _WiredLabService:
     root = blobs.root
     system = SystemHostProbe(root)
     caps = system.probe()

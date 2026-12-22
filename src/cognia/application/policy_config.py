@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import cast
 
 from cognia.compiler.wiki import DEFAULT_WIKI_COOLDOWN_SECONDS
-from cognia.domain.review import DEFAULT_APPROVAL_TTL_MAX_SECONDS
 
 
 class PolicyConfigError(ValueError):
@@ -18,15 +17,15 @@ class PolicyConfigError(ValueError):
 
 @dataclass(frozen=True)
 class PolicyConfig:
-    approval_ttl_max_seconds: int = DEFAULT_APPROVAL_TTL_MAX_SECONDS
+    approval_ttl_max_seconds: int | None = None
     wiki_cooldown_seconds: int = DEFAULT_WIKI_COOLDOWN_SECONDS
 
 
 @dataclass(frozen=True)
 class SloConfig:
-    query_fanout_cap: int = 8
-    query_hard_deadline_ms: int = 5000
-    disk_free_floor_bytes: int = 20 * 1024**3
+    query_fanout_cap: int | None = None
+    query_hard_deadline_ms: int | None = None
+    disk_free_floor_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -35,17 +34,16 @@ class RuntimePolicySloConfig:
     slo: SloConfig = SloConfig()
 
 
-_DEFAULTS = RuntimePolicySloConfig()
 _MAX_SECONDS = timedelta.max.days * 86_400 + timedelta.max.seconds
 _SETTINGS = {
     "policy": {
-        "approval_ttl_max_seconds": (int, _DEFAULTS.policy.approval_ttl_max_seconds, 1, _MAX_SECONDS),
-        "wiki_cooldown_seconds": (int, _DEFAULTS.policy.wiki_cooldown_seconds, 0, _MAX_SECONDS),
+        "approval_ttl_max_seconds": (1, _MAX_SECONDS),
+        "wiki_cooldown_seconds": (0, _MAX_SECONDS),
     },
     "slo": {
-        "query_fanout_cap": (int, _DEFAULTS.slo.query_fanout_cap, 1, 128),
-        "query_hard_deadline_ms": (int, _DEFAULTS.slo.query_hard_deadline_ms, 1, _MAX_SECONDS * 1000),
-        "disk_free_floor_bytes": (int, _DEFAULTS.slo.disk_free_floor_bytes, 0, None),
+        "query_fanout_cap": (1, 128),
+        "query_hard_deadline_ms": (1, _MAX_SECONDS * 1000),
+        "disk_free_floor_bytes": (0, None),
     },
 }
 
@@ -58,8 +56,8 @@ def _reject_unknown(values: dict, allowed, prefix: str = "") -> None:
 
 def validate_setting(table: str, key: str, value: object) -> int:
     """Validate a configured value or a direct consumer override."""
-    kind, _, minimum, maximum = _SETTINGS[table][key]
-    if type(value) is not kind:
+    minimum, maximum = _SETTINGS[table][key]
+    if type(value) is not int:
         raise PolicyConfigError("INVALID_CONFIG_TYPE", f"{table}.{key}")
     number = cast(int, value)
     if number < minimum or (maximum is not None and number > maximum):
@@ -73,10 +71,7 @@ def _read_table(document: dict, table: str) -> dict[str, int]:
         raise PolicyConfigError("INVALID_CONFIG_TYPE", table)
     settings = _SETTINGS[table]
     _reject_unknown(values, settings.keys(), table + ".")
-    return {
-        key: validate_setting(table, key, values.get(key, default))
-        for key, (_, default, _, _) in settings.items()
-    }
+    return {key: validate_setting(table, key, value) for key, value in values.items()}
 
 
 def service_config_path() -> Path | None:

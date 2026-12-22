@@ -6,8 +6,6 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 
 
-DEFAULT_APPROVAL_TTL_MAX_SECONDS = 604_800
-
 _UTC_TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d{1,6})?Z",
     re.ASCII,
@@ -62,7 +60,7 @@ def _review_digest(canonical_bytes: bytes) -> bytes:
     return sha256(b"cognia.review.v1\n" + canonical_bytes).digest()
 
 
-def _check_expiry(expires_at: object, now: datetime, max_seconds: int) -> None:
+def _check_expiry(expires_at: object, now: datetime, max_seconds: int | None) -> None:
     if (
         now.utcoffset() is None
         or type(expires_at) is not str
@@ -75,7 +73,7 @@ def _check_expiry(expires_at: object, now: datetime, max_seconds: int) -> None:
         raise ValueError("NONCANONICAL") from None
     if now >= expiry:
         raise ValueError("EXPIRED")
-    if expiry - now > timedelta(seconds=max_seconds):
+    if max_seconds is not None and expiry - now > timedelta(seconds=max_seconds):
         raise ValueError("APPROVAL_TTL_EXCEEDED")
 
 
@@ -87,7 +85,7 @@ def validate_review(
     now: datetime,
     canonicalize: Callable[[object], bytes],
     verify: Callable[[str, bytes, bytes], bool],
-    max_approval_ttl_seconds: int = DEFAULT_APPROVAL_TTL_MAX_SECONDS,
+    max_approval_ttl_seconds: int | None = None,
 ) -> str:
     """Return the hex proposal digest after review validation.
 
@@ -97,7 +95,9 @@ def validate_review(
     current policy epoch. The verifier must resolve signer IDs by exact string
     match. Exceptions from `verify()` propagate uncoded.
     """
-    if type(max_approval_ttl_seconds) is not int or max_approval_ttl_seconds < 1:
+    if max_approval_ttl_seconds is not None and (
+        type(max_approval_ttl_seconds) is not int or max_approval_ttl_seconds < 1
+    ):
         raise ValueError("NONCANONICAL")
     _check_acyclic(parents)
     try:

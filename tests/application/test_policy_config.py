@@ -31,9 +31,9 @@ from cognia.runtime.admission import ResourceAdmission, Verdict
 
 NOW = datetime(2026, 12, 21, tzinfo=UTC)
 GIB = 1024**3
-APPROVED = RuntimePolicySloConfig(
-    policy=PolicyConfig(approval_ttl_max_seconds=604_800, wiki_cooldown_seconds=604_800),
-    slo=SloConfig(query_fanout_cap=8, query_hard_deadline_ms=5000, disk_free_floor_bytes=20 * GIB),
+DEFAULTS = RuntimePolicySloConfig(
+    policy=PolicyConfig(approval_ttl_max_seconds=None, wiki_cooldown_seconds=604_800),
+    slo=SloConfig(query_fanout_cap=None, query_hard_deadline_ms=None, disk_free_floor_bytes=0),
 )
 
 
@@ -61,13 +61,13 @@ def test_nc1_defaults_on_missing_file_and_missing_tables(tmp_path, monkeypatch):
     import_root.mkdir()
     monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(service))
     provisioning = _evidence_toml(data_root, import_root)
-    assert load_policy_slo_config() == APPROVED
+    assert load_policy_slo_config() == DEFAULTS
     for content in ("", provisioning):
         service.write_text(content, encoding="utf-8")
-        assert load_policy_slo_config() == APPROVED
+        assert load_policy_slo_config() == DEFAULTS
 
     service.write_text(provisioning + "\n[policy]\n[slo]\n", encoding="utf-8")
-    assert load_policy_slo_config() == APPROVED
+    assert load_policy_slo_config() == DEFAULTS
     config = evidence_config.load(data_root)
     assert config is not None
     assert config.service_root == data_root.resolve()
@@ -86,7 +86,7 @@ def test_nc1_overrides_from_single_toml(tmp_path, monkeypatch):
     )
     assert load_policy_slo_config() == RuntimePolicySloConfig(
         policy=PolicyConfig(approval_ttl_max_seconds=3600, wiki_cooldown_seconds=604_800),
-        slo=SloConfig(query_fanout_cap=128, query_hard_deadline_ms=5000, disk_free_floor_bytes=GIB),
+        slo=SloConfig(query_fanout_cap=128, query_hard_deadline_ms=None, disk_free_floor_bytes=GIB),
     )
 
 
@@ -114,8 +114,8 @@ def test_nc1_strict_validation_rejects_unknown_immutable_and_out_of_range(tmp_pa
     assert error.value.code == code
 
 
-@pytest.mark.parametrize(("limit", "last_valid"), [(None, 604_800), (3600, 3600)])
-def test_nc1_review_enforces_approval_ttl_max(limit, last_valid):
+@pytest.mark.parametrize("limit", [None, 3600])
+def test_nc1_review_enforces_only_configured_approval_ttl_max(limit):
     change = {"author_id": "author", "namespace": "notes", "changes": [], "expected_revisions": {}}
 
     def canonicalize(value):
@@ -135,9 +135,12 @@ def test_nc1_review_enforces_approval_ttl_max(limit, last_valid):
             canonicalize=canonicalize, verify=Mock(return_value=True), **options,
         )
 
-    assert review(last_valid) == digest
-    with pytest.raises(ValueError, match="^APPROVAL_TTL_EXCEEDED$"):
-        review(last_valid + 1)
+    if limit is None:
+        assert review(604_801) == digest
+    else:
+        assert review(limit) == digest
+        with pytest.raises(ValueError, match="^APPROVAL_TTL_EXCEEDED$"):
+            review(limit + 1)
 
 
 @pytest.mark.parametrize("limit", [-1, 0, True])
@@ -317,10 +320,10 @@ def test_nc1_admission_rejects_invalid_direct_disk_free_floor(floor):
         ResourceAdmission(caps, disk_free_floor_bytes=floor)
 
 
-def test_nc1_example_toml_parses_to_approved_defaults():
+def test_nc1_example_toml_parses_to_compatibility_defaults():
     example = Path(__file__).resolve().parents[2] / "src/cognia/application/service.example.toml"
     assert example.is_file()
-    assert load_policy_slo_config(example) == RuntimePolicySloConfig() == APPROVED
+    assert load_policy_slo_config(example) == RuntimePolicySloConfig() == DEFAULTS
 
 
 @pytest.fixture
@@ -383,8 +386,8 @@ def test_nc1_facade_rejects_query_over_configured_slo(service_file, setting, lim
     request = {
         "version": "1.0", "request_id": "req1", "trace_id": "trace1",
         "namespace": "notes", "scope_ids": ["local"], "snapshot": "pin1",
-        "deadline_at": "2026-12-21T00:00:02Z",
-        "budget": {"max_bytes": 1024, "max_items": 10, "max_tokens": 100, "max_fanout": 2},
+        "deadline_at": "2026-12-21T00:00:06Z",
+        "budget": {"max_bytes": 1024, "max_items": 10, "max_tokens": 100, "max_fanout": 9},
         "payload": {"ref": {"namespace": "notes", "kind": "span", "id": "doc:1", "revision": 1}},
     }
     _, baseline = _facade(dispatcher).execute("read", request, identity=identity, client="test")
@@ -417,7 +420,7 @@ def lab_startup(monkeypatch):
 
 
 def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file, lab_startup):
-    resources = ResourceRequest(ram_bytes=0, vram_bytes=0, disk_bytes=2 * GIB, gpu_exclusive=False)
+    resources = ResourceRequest(ram_bytes=0, vram_bytes=0, disk_bytes=6 * GIB, gpu_exclusive=False)
 
     baseline_root = service_file.parent / "baseline"
     baseline_root.mkdir()
@@ -439,6 +442,22 @@ def test_nc1_build_service_rejects_job_below_configured_disk_floor(service_file,
         assert error.value.info.code == "INSUFFICIENT_DISK"
     finally:
         configured.store.close()
+
+
+def test_nc1_owned_builder_accepts_legacy_arguments(tmp_path, lab_startup):
+    service = wiring._build_owned_service(wiring.BlobStore(tmp_path), False, None)
+    service.store.close()
+
+
+def test_nc1_build_service_uses_legacy_builder_call_without_disk_floor(service_file, lab_startup, monkeypatch):
+    build = wiring._build_owned_service
+
+    def legacy_builder(blobs, install_llama, runtime_archives):
+        return build(blobs, install_llama, runtime_archives)
+
+    monkeypatch.setattr(wiring, "_build_owned_service", legacy_builder)
+    service = wiring.build_service(service_file.parent)
+    service.store.close()
 
 
 @pytest.fixture(params=["evidence", "lab"])
@@ -482,7 +501,7 @@ def test_nc1_startup_rejects_approval_over_configured_ttl(policy_startup):
     digest = sha256(b"cognia.review.v1\n" + canonicalize(change)).hexdigest()
     approval = {
         "proposal_digest": digest, "reviewer_id": "reviewer", "decision": "APPROVE",
-        "policy_epoch": 7, "signature": b"fixture-signature", "expires_at": "2026-12-21T01:00:01Z",
+        "policy_epoch": 7, "signature": b"fixture-signature", "expires_at": "2026-12-29T00:00:00Z",
     }
 
     def review(service):
