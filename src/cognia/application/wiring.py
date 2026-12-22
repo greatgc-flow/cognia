@@ -338,7 +338,8 @@ class _Installer:
         self.registry, self.fetcher = registry, fetcher
 
     def install(self, plan: DownloadPlan, progress: ProgressFn, cancel: CancelToken) -> InstalledArtifact:
-        return self.run(plan, progress, cancel, job_id=plan.plan_digest, registry=self.registry)
+        raise LabError(ErrorInfo(code="INTERNAL", stage="install", retryable=False,
+                                 message="Use run(); the wired service installs through _Publication."))
 
     def run(self, plan: DownloadPlan, progress: ProgressFn, cancel: CancelToken, *, job_id: str,
             registry: SQLiteArtifactRegistry) -> InstalledArtifact:

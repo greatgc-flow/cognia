@@ -4,7 +4,6 @@ import json
 import re
 from copy import deepcopy
 from dataclasses import asdict
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
@@ -12,6 +11,7 @@ from fastapi.testclient import TestClient
 from cognia.application import sdk
 from cognia.cli import product
 from cognia.contracts import cks
+from cognia.contracts.ports import AuthorityContext
 from cognia.web.app import CSP, create_app
 from tests.cli.test_product import _kb_args, _result, cli  # noqa: F401
 from tests.web.conftest import ORIGIN, PORT, TOKEN
@@ -31,8 +31,9 @@ def _url(view):
 
 class Script:
     def __init__(self):
-        self.identity = SimpleNamespace(actor_ref="reader", namespace="fixture", scope_ids=("local",),
-                                        policy_epoch=7, snapshot="latest")
+        self.identity = AuthorityContext(actor_ref="reader", namespace="fixture",
+                                         effective_scope_ids=("local",), snapshot="latest",
+                                         role="reader", policy_epoch=7)
         self.epoch = 7
         self.calls = []
         self.extra = {}

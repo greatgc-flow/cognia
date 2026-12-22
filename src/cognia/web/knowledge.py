@@ -30,7 +30,7 @@ def _envelope(identity: AuthorityContext, operation: str, kind: str, item: str, 
     deadline = datetime.now(timezone.utc) + timedelta(seconds=5)
     return {
         "version": "1.0", "request_id": uuid4().hex, "trace_id": uuid4().hex,
-        "namespace": identity.namespace, "scope_ids": list(identity.scope_ids),
+        "namespace": identity.namespace, "scope_ids": list(identity.effective_scope_ids),
         "snapshot": identity.snapshot, "deadline_at": deadline.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "budget": {"max_items": 100, "max_bytes": 1048576, "max_tokens": 2000, "max_fanout": 8},
         "payload": payload,
