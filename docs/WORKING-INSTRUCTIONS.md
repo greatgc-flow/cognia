@@ -72,3 +72,11 @@ Can the next operator continue from the canonical record without reconstructing 
 - Very small corrections are applied directly and are not scored again.
 - If the owner does not answer, take the recommended option, report it and continue with other ready work. Collect decisions that need the owner in one list, each with a short explanation and a recommendation.
 - Tell other active sessions about shared limits (quota, CPU, RAM, GPU) before heavy work.
+
+## Temporary rules (owner, 2026-12-22; they end 2026-12-25 16:59 KST)
+
+- Run all peer work on cc, in parallel. A cross-check or a score may come from another cc session with a different profile; no second model family is needed.
+- Do the demanding work first: analysis, design, planning, then implementation, tests, documentation and cleanup.
+- The owner is away. Take the recommended option, continue, and collect owner decisions in one list. The limits on `main`, releases, real data and external transfers stay.
+- When the context is about 60% full, write the complete end-of-session handoff first, then let it compact and continue from the handoff.
+- After the end date the normal routing applies again; delete this section.
