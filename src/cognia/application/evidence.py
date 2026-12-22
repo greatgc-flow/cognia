@@ -279,24 +279,43 @@ class LocalEvidence:
         ctx = self._context(context)
         snapshot = context["snapshot"]
         hits = []
+        warnings: list[dict] = [{"code": "LEXICAL_ONLY", "ref": None}]
+        coverage = {"required": ["evidence"], "completed": ["evidence"], "missing": []}
+        status = "OK"
         if snapshot != _EMPTY_SNAPSHOT:
             publisher = self._publisher("search")
             query = payload["query"]
             with publisher.pin(ctx, snapshot, view="evidence") as token:
-                matches = publisher.lookup_pinned(ctx, token, query)
+                found = publisher.search_pinned(ctx, token, query)
+            if found.stale or (found.missing and not found.searched):
+                raise ValueError("UNAVAILABLE")
+            if found.missing and payload["strict"]:
+                raise ValueError("INCOMPLETE_COVERAGE")
+            matches = list(found.hits)
             if payload["mode"] == "exact":
                 matches = [match for match in matches if match[1].unit_id == query]
-            else:
-                matches.sort(key=lambda item: item[1].unit_id != query)
+            matches.sort(key=lambda item: (item[1].unit_id != query, item[2], item[0], item[1].unit_id))
             limit = min(payload["top_k"], context["budget"]["max_items"])
-            for _, hit in matches[:limit]:
+            for _, hit, _ in matches[:limit]:
                 hits.append({"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
                              "channel": "exact" if hit.unit_id == query else "lexical",
                              "rank": len(hits) + 1, "anchors": [hit.anchor]})
+            if len(matches) > limit:
+                warnings.append({"code": "RESULT_TRUNCATED", "ref": None})
+            ids = sorted({ref["id"] for ref in found.missing})
+            if ids:
+                items = ["evidence:source:" + source_id for source_id in ids]
+                if len(items) > 127:
+                    items = ["evidence:sources-unavailable"]
+                coverage = {"required": ["evidence", *items], "completed": ["evidence"], "missing": items}
+                status = "PARTIAL"
+                if len(warnings) + len(ids) > 100:
+                    warnings.append({"code": "PARTITION_UNAVAILABLE", "ref": None})
+                else:
+                    warnings.extend({"code": "PARTITION_UNAVAILABLE", "ref": source_id} for source_id in ids)
         return _result(context["request_id"], {
-            "hits": hits, "coverage": {"required": ["evidence"], "completed": ["evidence"], "missing": []},
-            "next_cursor": None,
-        }, snapshot=snapshot, warnings=({"code": "LEXICAL_ONLY", "ref": None},))
+            "hits": hits, "coverage": coverage, "next_cursor": None,
+        }, status=status, snapshot=snapshot, warnings=warnings)
 
     def _trace(self, context: dict, payload: dict) -> dict:
         ctx = self._context(context)

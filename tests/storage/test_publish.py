@@ -784,6 +784,34 @@ def test_pinned_lookup_executes_no_schema_statements(lexical_lab: Lab, monkeypat
     assert [sql for sql in statements if sql.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))] == []
 
 
+def test_search_pinned_ranks_per_source(lexical_lab: Lab) -> None:
+    parts = {
+        1: tuple((unit, b"watermark\n") for unit in ("a1", "a2", "a3")),
+        2: (("b1", b"watermark\n"),),
+    }
+    writer = lexical_lab.open(sources={1: "S1", 2: "S2"}, parts=parts)
+    generations = []
+    for revision, expected in ((1, None), (2, None)):
+        event, evidence = inputs(revision, source_id=f"S{revision}", parts=parts[revision])
+        generations.append(writer.stage(CTX, event, evidence).generation)
+        lease = _claim_publish(lexical_lab.leases, event)
+        expected = generations[-2] if revision == 2 else None
+        assert writer.publish(CTX, event, evidence, expected=expected, lease=lease).swapped
+    first, second = generations
+
+    reader = lexical_lab.open(trusted=False)
+    with reader.pin(CTX, second) as token:
+        found = reader.search_pinned(CTX, token, "watermark")
+        legacy = reader.lookup_pinned(CTX, token, "watermark")
+
+    assert (found.stale, found.missing, found.legacy) == (False, (), ())
+    by_key: dict[str, list[tuple[str, int]]] = {}
+    for key, hit, rank in found.hits:
+        by_key.setdefault(key, []).append((hit.unit_id, rank))
+    assert by_key == {first: [("a1", 1), ("a2", 2), ("a3", 3)], second: [("b1", 1)]}
+    assert legacy == [(key, hit) for key, hit, _ in found.hits]
+
+
 @pytest.fixture(params=range(250))
 def revocation_schedule(request, lab: Lab, tmp_path: Path):
     """Each ordering gets 250 independent authority, lease and publication stores."""

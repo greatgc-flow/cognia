@@ -40,6 +40,7 @@ def register(parser: ArgumentParser) -> None:
     search.add_argument("query")
     search.add_argument("--mode", choices=("exact", "fts"), default="fts")
     search.add_argument("--strict", action="store_true")
+    search.add_argument("--top-k", type=int, choices=range(1, 101), metavar="N", default=20)
 
     trace = commands.add_parser("trace")
     trace.set_defaults(operation="trace")
@@ -58,7 +59,7 @@ def _payload(args: Namespace) -> dict:
     if args.operation == "search":
         return {
             "query": args.query, "mode": "lexical" if args.mode == "fts" else "exact",
-            "strict": args.strict, "views": ["evidence"], "top_k": 20,
+            "strict": args.strict, "views": ["evidence"], "top_k": args.top_k,
         }
     if args.operation == "trace":
         return {
