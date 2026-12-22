@@ -1,7 +1,6 @@
 """Registered-file ingest and WF01 evidence composition."""
 
 import json
-import os
 import sqlite3
 import stat
 from collections import OrderedDict
@@ -16,6 +15,7 @@ from sys import getsizeof
 from threading import RLock
 from uuid import uuid4
 
+from cognia.application.refusal import Refused, spell
 from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts.lab import ResourceRequest
 from cognia.contracts.ports import (
@@ -67,14 +67,6 @@ def _check_source(root: Path, relative_path: str) -> None:
             continue
 
     parts = relative_path.split("/")
-    for part in parts:
-        if not part or part in {".", ".."} or any(ch in '\\:*?"<>|' or ord(ch) < 32 for ch in part):
-            raise NotFound("Source not found.")
-        if os.name == "nt":
-            reserved = (os.path.isreserved(part) if hasattr(os.path, "isreserved")
-                        else part.endswith((".", " ")) or Path(part).is_reserved())
-            if reserved:
-                raise NotFound("Source not found.")
     if parts[0].casefold() in _STATE_NAMES:
         raise NotFound("Source not found.")
     path = root
@@ -82,7 +74,12 @@ def _check_source(root: Path, relative_path: str) -> None:
         path /= part
         _check_component(path, directory=True)
     path /= parts[-1]
-    _check_component(path)
+    try:
+        _check_component(path)
+    except FileNotFoundError:
+        raise
+    except NotFound:
+        raise Refused("FILE_NOT_PLAIN") from None
     # Resolve only after checking for redirects, including Windows short names.
     resolved = path.resolve(strict=True)
     if resolved.parent == root and resolved.name.casefold() in _STATE_NAMES:
@@ -100,11 +97,14 @@ def qualify_import_root(
         for directory in (*reversed(configured.parents), configured):
             _check_component(directory, directory=True)
         root = configured.resolve(strict=True)
-        _check_component(root / _ROOT_MARKER, managed=True)
         reader = RegisteredRoots({(ctx.namespace, root_id): root})
-        marker = reader.read(ctx, root_id, _ROOT_MARKER, 4097)
+        try:
+            _check_component(root / _ROOT_MARKER, managed=True)
+            marker = reader.read(ctx, root_id, _ROOT_MARKER, 4097)
+        except FileNotFoundError:
+            raise Refused("ROOT_UNMARKED", root_id=root_id) from None
         if not 0 < len(marker) <= 4096:
-            raise NotFound("Source not found.")
+            raise Refused("ROOT_UNMARKED", root_id=root_id)
     except (OSError, RuntimeError, ValueError):
         raise NotFound("Source not found.") from None
     return root, reader
@@ -126,15 +126,22 @@ def capture_registered_file(
     if not idempotency_key:
         raise ValueError("INVALID_REQUEST")
 
+    relative_path = spell(relative_path)
     root, reader = qualify_import_root(ctx, root_id, configured)
     try:
         _check_source(root, relative_path)
+    except FileNotFoundError:
+        raise Refused("FILE_MISSING", root_id=root_id) from None
     except (OSError, RuntimeError, ValueError):
         raise NotFound("Source not found.") from None
 
     raw = reader.read(ctx, root_id, relative_path, _MAX_CAPTURE_BYTES + 1)
     if len(raw) > _MAX_CAPTURE_BYTES:
-        raise ValueError("BUDGET_EXHAUSTED")
+        try:
+            size = (root / relative_path).stat().st_size
+        except OSError:
+            size = len(raw)
+        raise Refused("TOO_LARGE", size=size, limit=_MAX_CAPTURE_BYTES)
     raw_hash = sha256(raw).hexdigest()
     origin = SourceOrigin("path", root_id, relative_path)
     payload = {"root_id": root_id, "relative_path": relative_path, "raw_sha256": raw_hash}

@@ -19,6 +19,7 @@ from cognia.application.dispatch import Dispatcher
 from cognia.application.evidence_config import _LocalEvidencePolicy
 from cognia.application.policy_config import SloConfig
 from cognia.application.redact import redact, redact_json
+from cognia.application.refusal import REASONS, Refused, explain
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
 
@@ -83,7 +84,7 @@ def _request_id(request: dict) -> str:
     return secrets.token_hex(16)
 
 
-def _failure(request: dict, code: str) -> tuple[int, dict]:
+def _failure(request: dict, code: str, text: str | None = None) -> tuple[int, dict]:
     http, retryable = guard.error_mapping(code)
     return http, {
         "version": cks.RESULT_VERSION,
@@ -96,7 +97,7 @@ def _failure(request: dict, code: str) -> tuple[int, dict]:
         "error": {
             "code": code,
             "retryable": retryable,
-            "safe_message": code.replace("_", " ").capitalize() + ".",
+            "safe_message": text if text is not None else code.replace("_", " ").capitalize() + ".",
         },
     }
 
@@ -142,12 +143,14 @@ class Facade:
                 operation, request, identity, base_revision=base_revision, audit=audit,
                 lease=lease, provider=provider,
             )
+        except Refused as exc:
+            return _failure(request, *explain(exc))
         except NotFound:
             return _failure(request, "NOT_FOUND")
         except PermissionError:
             return _failure(request, "DENIED")
         except IdempotencyConflict:
-            return _failure(request, "CONFLICT")
+            return _failure(request, "CONFLICT", REASONS["KEY_REUSED"][1])
         except TimeoutError as exc:
             code = str(exc)
             return _failure(request, code if code in self._codes else "TIMEOUT")

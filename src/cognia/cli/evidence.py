@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from cognia.application import refusal
 from cognia.contracts import cks
 
 if TYPE_CHECKING:
@@ -226,6 +227,12 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
         cks.validate("envelope.result", result)
         return result
 
+    if operation == "capture":
+        # The contract takes one spelling only; a typed path is respelled, or refused with its reason.
+        try:
+            args.relative_path = refusal.spell(args.relative_path)
+        except refusal.Refused as exc:
+            return _failure(request_id, *refusal.explain(exc))
     request = _request(args, request_id, _payload(args))
     try:
         cks.validate_request(operation, request)
