@@ -1,6 +1,7 @@
 """IMP-8 namespace coverage through the storage publisher and its reader pins."""
 
 import json
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -11,6 +12,7 @@ import pytest
 from cognia.contracts.ports import CaptureEvent
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage import publish
+from cognia.storage.generation import snapshot
 
 from .test_publish import CTX, DEADLINE, PARSER, Interrupted, Lab, _claim_publish, _stub_capture_store, inputs, interrupt
 from .test_publish import lab as lab
@@ -235,15 +237,28 @@ def test_imp8_mfx38_competing_successors_leave_one_complete_winner(lab: Lab) -> 
     _check_current(rival, {**parent, "C": (3, c.generation)})
 
 
-def test_imp8_mfx23_missing_carried_placement_blocks_successor(lab: Lab) -> None:
+def test_imp8_mfx23_damaged_carried_placement_reported_missing(lab: Lab) -> None:
+    # D1: carry reads metadata only; a damaged carried placement is caught by search, not by publish.
     sources = {1: "A", 2: "B", 3: "C"}
     writer = lab.open(sources=sources)
     a = _commit(lab, writer, 1, "A")
     b = _commit(lab, writer, 2, "B")
     event, evidence = inputs(3, source_id="C")
-    writer.stage(CTX, event, evidence)
+    c = writer.stage(CTX, event, evidence)
     with closing(sqlite3.connect(a.lexical_path)) as db, db:
         db.execute("DELETE FROM lexical_fts WHERE rowid IN (SELECT row_id FROM lexical_units WHERE unit_id='first')")
         assert db.execute("SELECT count(*) FROM lexical_fts").fetchone() == (1,)
     result = writer.publish(CTX, event, evidence, expected=b.generation, lease=_claim_publish(lab.leases, event))
-    assert not result.swapped and lab.open(sources=sources).current(CTX) == b.generation
+    assert result.swapped
+    reader = lab.open(sources=sources)
+    assert reader.current(CTX) == c.generation
+    with closing(sqlite3.connect(lab.root / "publication.sqlite")) as db:
+        carried = snapshot(db, CTX.namespace, c.generation, evidence_view=False)[a.generation]
+    info = os.stat(a.lexical_path)
+    # F17 guard: the damage must be visible to a stat check, or this test proves nothing about it.
+    assert [info.st_size, info.st_mtime_ns] != carried["lexical_stat"]
+    with reader.pin(CTX, c.generation) as token:
+        found = reader.search_pinned(CTX, token, "revision")
+    assert not found.stale
+    assert [ref["id"] for ref in found.missing] == ["A"]
+    assert {hit.anchor["source"]["id"] for _, hit, _ in found.hits} == {"B", "C"}
