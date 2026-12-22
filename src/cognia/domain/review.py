@@ -60,21 +60,13 @@ def _review_digest(canonical_bytes: bytes) -> bytes:
     return sha256(b"cognia.review.v1\n" + canonical_bytes).digest()
 
 
-def _check_expiry(expires_at: object, now: datetime, max_seconds: int | None) -> None:
-    if (
-        now.utcoffset() is None
-        or type(expires_at) is not str
-        or _UTC_TIMESTAMP.fullmatch(expires_at) is None
-    ):
+def _parse_timestamp(value: object) -> datetime:
+    if type(value) is not str or _UTC_TIMESTAMP.fullmatch(value) is None:
         raise ValueError("NONCANONICAL")
     try:
-        expiry = datetime.fromisoformat(expires_at)
+        return datetime.fromisoformat(value)
     except ValueError:
         raise ValueError("NONCANONICAL") from None
-    if now >= expiry:
-        raise ValueError("EXPIRED")
-    if max_seconds is not None and expiry - now > timedelta(seconds=max_seconds):
-        raise ValueError("APPROVAL_TTL_EXCEEDED")
 
 
 def validate_review(
@@ -144,7 +136,11 @@ def validate_review(
     if approval.get("revoked_at") is not None:
         raise ValueError("REVOKED")
     expires_at = approval.get("expires_at")
-    _check_expiry(expires_at, now, max_approval_ttl_seconds)
+    if now.utcoffset() is None:
+        raise ValueError("NONCANONICAL")
+    expiry = _parse_timestamp(expires_at)
+    if now >= expiry:
+        raise ValueError("EXPIRED")
     if "policy_epoch" not in approval:
         raise ValueError("NONCANONICAL")
 
@@ -155,13 +151,30 @@ def validate_review(
         "expires_at": expires_at,
         "policy_epoch": approval["policy_epoch"],
     }
-    approval_digest = sha256(
-        b"cognia.approval.v1\n" + _canonical_bytes(approval_payload, canonicalize)
-    ).digest()
+    issued_at = approval.get("issued_at")
+    domain = b"cognia.approval.v1\n"
+    if issued_at is not None:
+        approval_payload["issued_at"] = issued_at
+        domain = b"cognia.approval.v2\n"
+    approval_digest = sha256(domain + _canonical_bytes(approval_payload, canonicalize)).digest()
     signature = approval.get("signature")
     if (
         not isinstance(signature, bytes)
         or verify(signer, approval_digest, signature) is not True
     ):
         raise ValueError("INVALID_SIGNATURE")
+
+    # Authenticate issuance before interpreting it or requiring it under the cap.
+    if issued_at is None:
+        if max_approval_ttl_seconds is not None:
+            raise ValueError("APPROVAL_ISSUANCE_REQUIRED")
+    else:
+        issuance = _parse_timestamp(issued_at)
+        if issuance > now or issuance >= expiry:
+            raise ValueError("NONCANONICAL")
+        if max_approval_ttl_seconds is not None:
+            # A cap beyond timedelta's range exceeds every possible timestamp span.
+            limit = min(max_approval_ttl_seconds, timedelta.max.days * 86400)
+            if expiry - issuance > timedelta(seconds=limit):
+                raise ValueError("APPROVAL_TTL_EXCEEDED")
     return digest_hex

@@ -5,7 +5,9 @@ import sqlite3
 from collections.abc import Sequence
 from hashlib import sha256
 
-from cognia.storage.authority import authority_migration, authority_proposal_guards_migration
+from cognia.storage.authority import (
+    approval_issuance_migration, authority_migration, authority_proposal_guards_migration,
+)
 from cognia.storage.commit import commit_migration
 from cognia.storage.deny import deny_migration
 from cognia.storage.publication_intent import publication_intent_migration
@@ -52,6 +54,7 @@ MIGRATIONS: tuple[_Step, ...] = (
     deny_migration(4),
     _PUBLICATION_STEP,
     publication_intent_migration(6),
+    approval_issuance_migration(7),
 )
 
 

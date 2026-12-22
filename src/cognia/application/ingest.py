@@ -294,6 +294,7 @@ class EvidenceWorkflow:
 
     leases: LeaseStore
     deadline: datetime
+    max_approval_ttl_seconds: int | None = field(kw_only=True)
 
     def _claim(self, identity: ExecutionIdentity) -> Lease:
         task = bind_task(identity, identity.stage, required_batches=0)
@@ -314,13 +315,22 @@ class EvidenceWorkflow:
         self, ctx: AuthorityContext, proposal_id: str, approval_id: str, approval_rev: int, key: str,
         *, connect: Callable[[], sqlite3.Connection], verify: ApprovalVerifier,
         canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
+        max_approval_ttl_seconds: int | None = None,
     ) -> StoredResult:
+        configured_cap = self.max_approval_ttl_seconds
+        if max_approval_ttl_seconds is None:
+            max_approval_ttl_seconds = configured_cap
+        elif type(max_approval_ttl_seconds) is not int:
+            raise ValueError("APPROVAL_MISMATCH")
+        elif configured_cap is not None:
+            max_approval_ttl_seconds = min(configured_cap, max_approval_ttl_seconds)
         request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
         digest = sha256(canonicalize(request)).hexdigest()
         lease = self._claim(ExecutionIdentity(ctx.namespace, "commit", proposal_id, input_digest=digest))
         return apply_commit(
             ctx, proposal_id, approval_id, approval_rev, key, digest, lease, guard=self.leases,
             connect=connect, verify=verify, canonicalize=canonicalize, now=now,
+            max_approval_ttl_seconds=max_approval_ttl_seconds,
         )
 
     def prepare_capture(

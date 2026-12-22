@@ -42,7 +42,7 @@ S3_EXTRACTION_PROMPT: bytes = (
     b"Primary spans:\n{source_text}"
 )
 S3_PROMPT_SHA256: str = sha256(S3_EXTRACTION_PROMPT).hexdigest()
-PROFILE_PROMPTS = {"llm-extract": _EXTRACTION_PROMPT, "llm-compile": S3_EXTRACTION_PROMPT}
+PROFILE_PROMPTS = MappingProxyType({"llm-extract": _EXTRACTION_PROMPT, "llm-compile": S3_EXTRACTION_PROMPT})
 _LLM_PROFILE_IDS = frozenset({"llm-extract", "llm-compile"})
 _QW2_GGUF_SHA256 = "e89c47d190d480623dbc4b74d191051fc50026ecba57e5b67752e9946455fc2f"
 _QW2_PROMPT_SHA256 = "05be82601871c67f67abcaccd51ad841982d7f5ab01e266cd1544f011d50c9f2"

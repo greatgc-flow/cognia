@@ -188,6 +188,7 @@ class ChangeCoordinator:
         now: datetime,
         canonicalize: Callable[[object], bytes],
         verify: Callable[[str, bytes, bytes], bool],
+        max_approval_ttl_seconds: int | None,
         lineage_edges: Iterable[LineageEdge] = (),
         changed_refs: Iterable[RefV1] = (),
         dirty_budget: int = 64,
@@ -213,6 +214,7 @@ class ChangeCoordinator:
             now=now,
             canonicalize=canonicalize,
             verify=verify,
+            max_approval_ttl_seconds=max_approval_ttl_seconds,
         )
         if not decision.committed:
             raise ValueError("DISSENT")

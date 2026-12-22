@@ -53,6 +53,19 @@ import_roots = {{ documents = {json.dumps(import_root.as_posix())} }}
 """
 
 
+def test_evidence_config_requires_explicit_ttl():
+    identity = AuthorityContext("owner", "notes", ("local",), None, "owner", 7)
+    policy = evidence_config._LocalEvidencePolicy(identity, DEFAULTS.slo)
+    with pytest.raises(TypeError, match="max_approval_ttl_seconds"):
+        evidence_config._LocalEvidenceConfig(Path("service"), identity, policy, "documents", {})
+
+
+def test_evidence_provision_requires_explicit_ttl():
+    location = Path("service.toml")
+    with pytest.raises(TypeError, match="max_approval_ttl_seconds"):
+        evidence_config.provision(Path("service"), (location, location), [], DEFAULTS.slo)
+
+
 def test_nc1_defaults_on_missing_file_and_missing_tables(tmp_path, monkeypatch):
     service = tmp_path / "service.toml"
     data_root = tmp_path / "data"
@@ -130,8 +143,11 @@ def test_nc1_review_enforces_only_configured_approval_ttl_max(limit):
 
     def review(ttl):
         expires_at = (NOW + timedelta(seconds=ttl)).isoformat().replace("+00:00", "Z")
+        timestamps = {"expires_at": expires_at}
+        if limit is not None:
+            timestamps["issued_at"] = NOW.isoformat().replace("+00:00", "Z")
         return validate_review(
-            change, approval | {"expires_at": expires_at}, {}, now=NOW,
+            change, approval | timestamps, {}, now=NOW,
             canonicalize=canonicalize, verify=Mock(return_value=True), **options,
         )
 
@@ -456,7 +472,9 @@ def test_nc1_build_service_uses_legacy_builder_call_without_disk_floor(service_f
         return build(blobs, install_llama, runtime_archives)
 
     monkeypatch.setattr(wiring, "_build_owned_service", legacy_builder)
-    service = wiring.build_service(service_file.parent)
+    root = service_file.parent / "lab-data"
+    root.mkdir()
+    service = wiring.build_service(root)
     service.store.close()
 
 
@@ -502,6 +520,7 @@ def test_nc1_startup_rejects_approval_over_configured_ttl(policy_startup):
     approval = {
         "proposal_digest": digest, "reviewer_id": "reviewer", "decision": "APPROVE",
         "policy_epoch": 7, "signature": b"fixture-signature", "expires_at": "2026-12-29T00:00:00Z",
+        "issued_at": "2026-12-21T00:00:00Z",
     }
 
     def review(service):
@@ -535,3 +554,52 @@ def test_nc1_service_start_rejects_invalid_service_file(service_file):
     with pytest.raises(PolicyConfigError) as error:
         wiring.build_service(service_file.parent / "data")
     assert error.value.code == "OUT_OF_RANGE"
+
+
+@pytest.mark.parametrize("resolved_only", [False, True], ids=["given-path", "resolved-path"])
+def test_build_service_rejects_config_in_data_root(tmp_path, monkeypatch, resolved_only):
+    root = tmp_path / "data"
+    root.mkdir()
+    service_file = root / "service.toml"
+    service_file.write_text("[policy]\n", encoding="utf-8")
+    given = service_file
+    if resolved_only:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        given = outside / ".." / root.name / service_file.name
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(given))
+    prepare = Mock(side_effect=AssertionError("data-root preparation preceded config-location validation"))
+    monkeypatch.setattr(wiring, "prepare_data_root", prepare)
+
+    with pytest.raises(PolicyConfigError) as error:
+        wiring.build_service(root)
+    assert error.value.code == "CONFIG_LOCATION"
+    prepare.assert_not_called()
+    assert list(root.iterdir()) == [service_file]
+    assert wiring.load_evidence_config(root) is None
+
+
+def test_build_service_normalizes_parent_segments_before_config_location_check(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    root.mkdir()
+    given = root / ".." / "config" / "service.toml"
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(given))
+    marker = RuntimeError("reached data root preparation")
+    prepare = Mock(side_effect=marker)
+    monkeypatch.setattr(wiring, "prepare_data_root", prepare)
+
+    with pytest.raises(RuntimeError, match="reached data root preparation"):
+        wiring.build_service(root)
+    prepare.assert_called_once()
+    assert ".." not in str(prepare.call_args.args[0])
+
+
+def test_evidence_malformed_toml_raises(service_file):
+    data_root = service_file.parent / "data"
+    assert wiring.load_evidence_config(data_root) is None
+    service_file.write_text("[policy\n", encoding="utf-8")
+
+    with pytest.raises(PolicyConfigError) as error:
+        wiring.load_evidence_config(data_root)
+    assert error.value.code == "INVALID_CONFIG_SYNTAX"
+    assert not data_root.exists()

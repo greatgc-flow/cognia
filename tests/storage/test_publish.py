@@ -970,7 +970,7 @@ def test_imp3_capture_authority_and_replay(monkeypatch, fault):
     monkeypatch.setattr(EvidenceWorkflow, "_claim", claim)
     monkeypatch.setattr(publisher, "_publish", lambda root, ctx, req, *a: publish.PublishResult(req.generation, True))
     parse = Mock(side_effect=AssertionError("caller parser invoked"))
-    workflow = EvidenceWorkflow(Mock(), DEADLINE)
+    workflow = EvidenceWorkflow(Mock(), DEADLINE, max_approval_ttl_seconds=None)
 
     def deliver():
         return workflow.publish_capture(CTX, event, store=store, publisher=publisher, parser_fp=PARSER,
@@ -1260,7 +1260,7 @@ def test_publish_migration_preserves_v4_state(lab: Lab) -> None:
         violations = conn.execute("PRAGMA foreign_key_check").fetchall()
 
     assert (after[:4], [version for version, _ in after[4:]], policy, violations) == (
-        before, [5, 6], [(CTX.namespace, CTX.policy_epoch)], [],
+        before, [version for version, _, _ in MIGRATIONS[4:]], [(CTX.namespace, CTX.policy_epoch)], [],
     )
 
 

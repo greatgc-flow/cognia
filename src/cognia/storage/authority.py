@@ -259,6 +259,22 @@ def authority_proposal_guards_migration(version: int) -> tuple[int, str, tuple[s
     return _migration(version, _PROPOSAL_GUARD_STATEMENTS)
 
 
+def approval_issuance_migration(version: int) -> tuple[int, str, tuple[str, ...]]:
+    """Add the optional signed timestamp without changing existing approval rows."""
+    return _migration(version, (
+        "ALTER TABLE approval ADD COLUMN issued_at TEXT",
+        "DROP TRIGGER approval_binding_immutable",
+        """
+        CREATE TRIGGER approval_binding_immutable
+        BEFORE UPDATE OF namespace, approval_id, revision, proposal_id, proposal_digest, reviewer,
+            policy_epoch, decision, expires_at, issued_at ON approval
+        BEGIN
+            SELECT RAISE(ABORT, 'approval binding is immutable');
+        END
+        """,
+    ))
+
+
 def lookup_receipt(
     conn: sqlite3.Connection,
     ctx: CaptureContext,

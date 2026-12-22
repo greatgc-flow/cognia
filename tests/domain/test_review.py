@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import cast
 
@@ -66,7 +66,11 @@ def _verifier(approval: Mapping[str, object]) -> Callable[[str, bytes, bytes], b
         "expires_at": approval["expires_at"],
         "policy_epoch": approval["policy_epoch"],
     }
-    digest = sha256(b"cognia.approval.v1\n" + _canonicalize(signed)).digest()
+    tag = b"cognia.approval.v1\n"
+    if "issued_at" in approval:
+        signed["issued_at"] = approval["issued_at"]
+        tag = b"cognia.approval.v2\n"
+    digest = sha256(tag + _canonicalize(signed)).digest()
     expected = (approval["reviewer_id"], digest, approval["signature"])
 
     def verify(signer_id: str, digest_bytes: bytes, signature: bytes) -> bool:
@@ -82,6 +86,7 @@ def _validate(
     parents: Mapping[str, str | None] = PARENTS,
     now: datetime = NOW,
     verify: Callable[[str, bytes, bytes], bool] | None = None,
+    max_approval_ttl_seconds: int | None = None,
 ) -> str:
     from cognia.domain.review import validate_review
 
@@ -92,7 +97,59 @@ def _validate(
         now=now,
         canonicalize=_canonicalize,
         verify=_verifier(approval) if verify is None else verify,
+        max_approval_ttl_seconds=max_approval_ttl_seconds,
     )
+
+
+def test_ttl_measured_from_issuance():
+    expires_at = "2026-12-19T03:00:00Z"
+    approval = {**_approval(expires_at=expires_at), "issued_at": "2026-11-19T03:00:00Z"}
+    options = {"max_approval_ttl_seconds": 7 * 86400}
+    with pytest.raises(ValueError, match="^APPROVAL_TTL_EXCEEDED$"):
+        _validate(_change(), approval, **options)
+
+    exact = {**approval, "issued_at": "2026-12-12T03:00:00Z"}
+    expiry = NOW + timedelta(days=6)
+    for now in (NOW - timedelta(days=1), NOW, expiry - timedelta(microseconds=1)):
+        assert _validate(_change(), exact, now=now, **options) == exact["proposal_digest"]
+    with pytest.raises(ValueError, match="^EXPIRED$"):
+        _validate(_change(), exact, now=expiry, **options)
+
+
+def test_ttl_cap_requires_signed_issuance():
+    legacy = _approval()
+    issued = {**legacy, "issued_at": "2026-12-13T02:59:00Z"}
+    assert _validate(_change(), legacy) == legacy["proposal_digest"]
+    with pytest.raises(ValueError, match="^APPROVAL_ISSUANCE_REQUIRED$"):
+        _validate(_change(), legacy, max_approval_ttl_seconds=120)
+
+    for original, tampered in (
+        (issued, {**issued, "issued_at": "2026-12-13T02:59:30Z"}),
+        (issued, legacy),
+        (legacy, issued),
+    ):
+        with pytest.raises(ValueError, match="^INVALID_SIGNATURE$"):
+            _validate(_change(), tampered, verify=_verifier(original), max_approval_ttl_seconds=120)
+
+    for invalid in ("2026-12-13T03:00:30Z", legacy["expires_at"]):
+        for limit in (None, 120):
+            with pytest.raises(ValueError, match="^NONCANONICAL$"):
+                _validate(_change(), {**issued, "issued_at": invalid}, max_approval_ttl_seconds=limit)
+
+
+def test_approval_v1_digest_unchanged():
+    proposal_digest = _proposal_digest(BASE_VECTOR)
+    literal = (
+        b'cognia.approval.v1\n{"decision":"APPROVE","expires_at":"2026-12-13T03:01:00Z",'
+        b'"policy_epoch":1,"proposal_digest":"' + proposal_digest.encode("ascii") + b'","reviewer_id":"reviewer"}'
+    )
+    signature = sha256(b"fixture signer\n" + sha256(literal).digest()).digest()
+    approval = {**_approval(), "signature": signature}
+
+    def verify(signer, digest, signed):
+        return signer == REVIEWER and signed == sha256(b"fixture signer\n" + digest).digest()
+
+    assert _validate(_change(), approval, verify=verify) == proposal_digest
 
 
 class FakeRepository:
