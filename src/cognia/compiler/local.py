@@ -213,13 +213,18 @@ def extract_local_proposal(
             text = _generate_text(engine, loaded, messages, params, cancel)
             try:
                 records = _parse_atoms(text, batch)
-            except (ValueError, RecursionError):
+            except (ValueError, RecursionError) as error:
                 if repair_attempts or (spec.max_repairs or 0) <= 0:
                     raise _error("BAD_REQUEST", "The engine did not return a valid extraction array.") from None
                 repair_attempts += 1
-                messages = [*messages, ChatMessage(
-                    role="user", content="The previous response was invalid. Return only the requested JSON array.",
-                )]
+                messages = [
+                    *messages,
+                    ChatMessage(role="assistant", content=text),
+                    ChatMessage(
+                        role="user",
+                        content=f"The previous response was invalid. {error} Return only the requested JSON array.",
+                    ),
+                ]
             else:
                 break
         proposal = compile_proposal(raw, batch, generate=lambda _raw, _spans: records)

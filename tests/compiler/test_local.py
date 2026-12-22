@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from cognia.compiler.atoms import Condition, ConditionGroup, Proposal
-from cognia.compiler.local import _default_artifact, extract_local_proposal
+from cognia.compiler.local import _default_artifact, _parse_atoms, extract_local_proposal
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.lab import (
     CancelToken,
@@ -43,6 +43,19 @@ _MERGE_OUTPUT = json.dumps([{
     "polarity": "negative",
     "modality": "prohibition",
     "conditions": [{"term": "approval", "relation": "necessary"}],
+}])
+_NESTED_QUALIFIERS_REPLY = json.dumps([{
+    "span_index": 0,
+    "action": "merge",
+    "scope": "main",
+    "polarity": "negative",
+    "modality": "prohibition",
+    "qualifiers": {
+        "conditions": [{"term": "approval", "relation": "necessary"}],
+        "groups": [],
+        "quantities": [],
+        "exceptions": [],
+    },
 }])
 _COMPILE_PROFILE = DEFAULT_PROFILES["llm-compile"]
 _GIB = 1024**3
@@ -221,6 +234,34 @@ def test_mfx02_pending_invalid_utf8_ignored(local_assets: LocalFixture) -> None:
     assert len(result.proposal.atoms) == 1
 
 
+def test_s3_rejects_nested_qualifiers_object() -> None:
+    _, batch = _input(_MERGE)
+
+    with pytest.raises(ValueError, match=r"^Invalid atom fields\.$"):
+        _parse_atoms(_NESTED_QUALIFIERS_REPLY, batch)
+
+
+def test_s3_repair_includes_prior_reply_and_reason(local_assets: LocalFixture) -> None:
+    raw, batch = _input(_MERGE)
+    engine = FakeEngine(_NESTED_QUALIFIERS_REPLY, _MERGE_OUTPUT)
+
+    result = extract_local_proposal(
+        raw, batch, registry=local_assets.registry(), engine=engine, host=local_assets.host,
+        asset_root=local_assets.asset_root, runtime_root=None, cancel=FakeCancel(),
+    )
+
+    assert result.repair_attempts == 1
+    atom, = result.proposal.atoms
+    assert atom.evidence == batch.primary[0].anchor
+    first, retry = (messages for _, messages, _, _ in engine.generations)
+    assert retry[:-2] == first
+    invalid_reply, repair = retry[-2:]
+    assert invalid_reply.role == "assistant"
+    assert invalid_reply.content == _NESTED_QUALIFIERS_REPLY
+    assert repair.role == "user"
+    assert "Invalid atom fields." in repair.content
+
+
 @pytest.mark.parametrize(
     "invalid_fields",
     [
@@ -249,7 +290,8 @@ def test_local_invalid_atom_repairs_once_then_raises(
 
     assert (exc.value.info.code, exc.value.info.stage) == ("BAD_REQUEST", "extract")
     first, retry = (messages for _, messages, _, _ in engine.generations)
-    assert retry[:-1] == first
+    assert retry[:-2] == first
+    assert retry[-2] == ChatMessage(role="assistant", content=output)
     assert "previous response was invalid" in retry[-1].content
     assert engine.unloads == [engine.loaded]
 

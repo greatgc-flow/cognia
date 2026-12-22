@@ -34,13 +34,15 @@ S3_EXTRACTION_PROMPT: bytes = (
     b"Each atom has span_index (its zero-based integer span index), action and scope (strings), "
     b"modality (requirement, permission, or prohibition), and polarity "
     b"(negative for prohibition, positive otherwise).\n"
-    b"Include applicable qualifiers as arrays: conditions (objects with term and relation), "
+    b"Put these qualifier arrays directly on each atom object (never inside a nested qualifiers object), "
+    b"using [] when none apply: conditions (objects with term and relation), "
     b"groups (objects with operator AND or OR, terms as an array of strings, and relation), "
     b"quantities (objects with numeric value and string unit), and exceptions (strings). "
     b"Condition and group relations are necessary or sufficient.\n"
     b"Primary spans:\n{source_text}"
 )
 S3_PROMPT_SHA256: str = sha256(S3_EXTRACTION_PROMPT).hexdigest()
+PROFILE_PROMPTS = {"llm-extract": _EXTRACTION_PROMPT, "llm-compile": S3_EXTRACTION_PROMPT}
 _LLM_PROFILE_IDS = frozenset({"llm-extract", "llm-compile"})
 _QW2_GGUF_SHA256 = "e89c47d190d480623dbc4b74d191051fc50026ecba57e5b67752e9946455fc2f"
 _QW2_PROMPT_SHA256 = "05be82601871c67f67abcaccd51ad841982d7f5ab01e266cd1544f011d50c9f2"
@@ -286,7 +288,7 @@ def _verified_paths(spec: ProfileSpec, asset_root: Path) -> dict[str, Path]:
 
 def _verify_profile_pins(spec: ProfileSpec, runtime_root: Path | None) -> None:
     if _is_llm_profile(spec):
-        prompt = {"llm-extract": _EXTRACTION_PROMPT, "llm-compile": S3_EXTRACTION_PROMPT}[spec.profile_id]
+        prompt = PROFILE_PROMPTS[spec.profile_id]
         if spec.prompt_sha256 != sha256(prompt).hexdigest():
             raise ValueError("Extraction prompt digest mismatch")
         if runtime_root is None or spec.runtime_variant != "cuda13":
