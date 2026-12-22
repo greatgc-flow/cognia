@@ -1090,7 +1090,7 @@ def test_mfx23_ingest(private_root: Path) -> None:  # X18
 
 def commit_projection(
     projection: Projection, *, invalid_source=False, workflow=None,
-    issued_at=None, expires_at="2099-01-01T00:00:00Z",
+    issued_at=None, expires_at="2099-01-01T00:00:00Z", max_approval_ttl_seconds=None,
 ):
     (projection.root / "source.txt").write_bytes(RAW)
     source = capture(projection.root, "source.txt", "project").result["data"]["source_ref"]
@@ -1140,10 +1140,12 @@ def commit_projection(
 
     if workflow is None:
         workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE, max_approval_ttl_seconds=None)
+    override = {} if max_approval_ttl_seconds is None else {"max_approval_ttl_seconds": max_approval_ttl_seconds}
     receipt = workflow.commit(
         CTX, target, "approval", 1, "commit-key", connect=connect, canonicalize=canonical,
         verify=verify,
         now=projection.clock.utc,
+        **override,
     )
     with closing(connect()) as db:
         [row] = db.execute("SELECT namespace, canonical_rev, event_type, target, digest FROM canonical_outbox")
@@ -1179,6 +1181,51 @@ def test_evidence_commit_rejects_non_integer_ttl_override(monkeypatch, override)
         )
     claim.assert_not_called()
     apply_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("configured, override", [
+    pytest.param(86400, 0, id="override-0"),
+    pytest.param(86400, -1, id="override-minus-1"),
+    pytest.param(86400, -10**30, id="override-huge-negative"),
+    pytest.param(-5, None, id="configured-negative"),
+])
+def test_evidence_commit_rejects_nonpositive_ttl_before_lease(monkeypatch, configured, override):
+    claim = Mock()
+    apply_commit = Mock()
+    monkeypatch.setattr(ingest.EvidenceWorkflow, "_claim", claim)
+    monkeypatch.setattr(ingest, "apply_commit", apply_commit)
+    workflow = ingest.EvidenceWorkflow(Mock(), DEADLINE, max_approval_ttl_seconds=configured)
+    extra = {} if override is None else {"max_approval_ttl_seconds": override}
+
+    with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
+        workflow.commit(
+            CTX, "proposal", "approval", 1, "key", connect=Mock(), verify=Mock(),
+            canonicalize=Mock(return_value=b"request"), now=lambda: NOW, **extra,
+        )
+    claim.assert_not_called()
+    apply_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("override, issued_at, rejected", [
+    pytest.param(86400, "2026-12-12T00:00:00Z", True, id="tighter-override"),
+    pytest.param(2592000, "2026-12-12T00:00:00Z", False, id="looser-override-within-configured"),
+    pytest.param(2592000, "2026-12-04T00:00:00Z", True, id="looser-override-over-configured"),
+])
+def test_evidence_commit_override_precedence(projection, override, issued_at, rejected):
+    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE, max_approval_ttl_seconds=604800)
+    options = dict(
+        workflow=workflow, issued_at=issued_at, expires_at="2026-12-14T00:00:00Z",
+        max_approval_ttl_seconds=override,
+    )
+    if rejected:
+        with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
+            commit_projection(projection, **options)
+        assert capture_rows(projection.root, "SELECT revision FROM canonical_revision") == []
+        assert capture_rows(projection.root, "SELECT canonical_rev FROM canonical_outbox") == []
+        assert capture_rows(projection.root, "SELECT 1 FROM receipt WHERE operation='apply_commit'") == []
+    else:
+        _, event, _ = commit_projection(projection, **options)
+        assert event.canonical_rev == 1
 
 
 @pytest.mark.parametrize(

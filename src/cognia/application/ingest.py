@@ -324,6 +324,10 @@ class EvidenceWorkflow:
             raise ValueError("APPROVAL_MISMATCH")
         elif configured_cap is not None:
             max_approval_ttl_seconds = min(configured_cap, max_approval_ttl_seconds)
+        if max_approval_ttl_seconds is not None and (
+            type(max_approval_ttl_seconds) is not int or max_approval_ttl_seconds < 1
+        ):
+            raise ValueError("APPROVAL_MISMATCH")
         request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
         digest = sha256(canonicalize(request)).hexdigest()
         lease = self._claim(ExecutionIdentity(ctx.namespace, "commit", proposal_id, input_digest=digest))

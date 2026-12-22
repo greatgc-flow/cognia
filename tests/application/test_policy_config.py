@@ -534,6 +534,49 @@ def test_nc1_startup_rejects_approval_over_configured_ttl(policy_startup):
         review(configured)
 
 
+_OMIT = object()
+_TTL_CAP = "[policy]\napproval_ttl_max_seconds = {}\n"
+
+
+@pytest.mark.parametrize("toml, override, expected", [
+    pytest.param(_TTL_CAP.format(3600), _OMIT, "APPROVAL_TTL_EXCEEDED", id="omitted"),
+    pytest.param(_TTL_CAP.format(3600), None, "APPROVAL_TTL_EXCEEDED", id="explicit-none"),
+    pytest.param(_TTL_CAP.format(3600), 10**9, "APPROVAL_TTL_EXCEEDED", id="larger-override"),
+    pytest.param(_TTL_CAP.format(691200), 3600, "APPROVAL_TTL_EXCEEDED", id="smaller-override"),
+    *[
+        pytest.param(_TTL_CAP.format(3600), bad, "NONCANONICAL", id=f"invalid-{name}")
+        for name, bad in [("zero", 0), ("negative", -1), ("bool", True), ("float", 1.5), ("str", "3600")]
+    ],
+    pytest.param("", _OMIT, None, id="uncapped-omitted"),
+    pytest.param("", 3600, "APPROVAL_TTL_EXCEEDED", id="uncapped-override"),
+])
+def test_nd3_bound_review_cap_only_tightens(policy_startup, toml, override, expected):
+    change = {"author_id": "author", "namespace": "notes", "changes": [], "expected_revisions": {}}
+
+    def canonicalize(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    digest = sha256(b"cognia.review.v1\n" + canonicalize(change)).hexdigest()
+    approval = {
+        "proposal_digest": digest, "reviewer_id": "reviewer", "decision": "APPROVE",
+        "policy_epoch": 7, "signature": b"fixture-signature", "expires_at": "2026-12-29T00:00:00Z",
+        "issued_at": "2026-12-21T00:00:00Z",
+    }
+    extra = {} if override is _OMIT else {"max_approval_ttl_seconds": override}
+    service = policy_startup(toml)
+
+    def review():
+        return getattr(service, "validate_review", validate_review)(
+            change, approval, {}, now=NOW, canonicalize=canonicalize, verify=Mock(return_value=True), **extra,
+        )
+
+    if expected is None:
+        assert review() == digest
+    else:
+        with pytest.raises(ValueError, match=f"^{expected}$"):
+            review()
+
+
 def test_nc1_startup_blocks_wiki_move_under_configured_cooldown(policy_startup):
     def plan(service):
         return getattr(service, "plan_wiki_maintenance", plan_wiki_maintenance)(
