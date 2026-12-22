@@ -358,7 +358,8 @@ def test_qw2_pin_publication(wired, monkeypatch, case):
     prior = None
     if case == "cached":
         # Seed the registry through the B1 installer, as with a pre-QW2 installation.
-        cached = service.installer.install(plan, lambda *args: None, NeverCancelled())
+        cached = service.installer.run(
+            plan, lambda *args: None, NeverCancelled(), job_id=plan.plan_digest, registry=service.installer.registry)
         assert not cached.pinned and not pin.exists()
         transport.transfers.clear()
     elif case == "cancel":
@@ -429,7 +430,8 @@ def test_qw2_arm_engine(wired, monkeypatch, model):
     )
     plan = DownloadPlan(repo=repo, engine=engine_id, files=role_files, license=catalog.card(repo)["license"],
                         gated=False, adapter_version="fixture")
-    fixture = service.installer.install(plan, lambda *args: None, NeverCancelled())
+    fixture = service.installer.run(
+        plan, lambda *args: None, NeverCancelled(), job_id=plan.plan_digest, registry=service.installer.registry)
     artifact = service.registry.set_pinned(fixture.artifact_id, True)
     profile = ModelProfile(profile_id=profile_id, artifact_id=artifact.artifact_id, task=task, engine=engine_id,
                            entry_file=GGUF if task == "chat" else None,
