@@ -6,7 +6,8 @@ import sqlite3
 import subprocess
 from argparse import ArgumentParser
 from contextlib import closing, nullcontext
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -21,6 +22,7 @@ from cognia.contracts.ports import AuthorityContext, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor, trace_anchor
 from cognia.retrieval.lexical import LexicalIndex
 from cognia.storage import namespace as namespace_storage
+from cognia.storage import publish
 from cognia.storage.capture import SQLiteCaptureStore, _SCHEMA
 from cognia.storage.publish import Publisher
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
@@ -754,7 +756,7 @@ def test_search_missing_hidden_source_not_named(config, kb):
 
 LEGACY_MESSAGE = (
     "This source was indexed before Korean matching, so some Korean matches may be missing. "
-    "It is re-indexed the next time its content changes."
+    "Run `kb reindex` to update it."
 )
 
 
@@ -787,3 +789,119 @@ def test_search_legacy_source_latin_query_warns(config, kb, monkeypatch):
         result = success(kb(FTS))
     assert [w["ref"] for w in legacy_warnings(result)] == [first["id"]]
     assert legacy_warnings(success(kb(FTS))) == []
+
+
+@contextmanager
+def legacy_capture(monkeypatch):
+    """Captures made inside this block get the pre-Korean two-column lexical table."""
+    real = publish.LexicalIndex
+
+    class LegacyIndex(real):
+        def __init__(self, db, *, initialize_schema=True):
+            if initialize_schema:
+                db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS lexical_fts USING fts5(body, compact)")
+            super().__init__(db, initialize_schema=initialize_schema)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish, "_LEXICAL_INDEX_VERSION", 1)
+        patch.setattr(publish, "LexicalIndex", LegacyIndex)
+        yield
+
+
+def evidence_pointer(config):
+    return config.rows("SELECT generation FROM evidence_pointer", database="publication.sqlite")
+
+
+def legacy_source_ids(config):
+    """Source ids in the current evidence generation whose lexical file has no `grams` column."""
+    [(current,)] = evidence_pointer(config)
+    manifest = next(
+        json.loads(row[-1]) for row in config.rows("SELECT * FROM evidence_generation", database="publication.sqlite")
+        if row[1] == current
+    )
+    artifacts = {**manifest.pop("carried", {}), current: manifest}
+    found = []
+    for key, artifact in artifacts.items():
+        uri = (config.import_root / "projections" / key / "lexical.sqlite").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            columns = {name for (name,) in db.execute("SELECT name FROM pragma_table_info('lexical_fts')")}
+        if "grams" not in columns:
+            found.append(artifact["source"]["id"])
+    return found
+
+
+def test_fu17_recapture_unchanged_legacy_restages(config, kb, monkeypatch):
+    with legacy_capture(monkeypatch):
+        first = import_notes(kb, "review-notes.txt", "k-a-0")
+    second = import_notes(kb, "repair-notes.txt", "k-b-0")
+    assert legacy_source_ids(config) == [first["source_ref"]["id"]]
+    before = evidence_pointer(config)
+    import_notes(kb, "review-notes.txt", "k-a-1")
+    assert evidence_pointer(config) != before
+    assert legacy_source_ids(config) == []
+    hits = success(kb(FTS))["data"]["hits"] + success(kb(("search", "sealant", "--mode", "fts")))["data"]["hits"]
+    assert {hit["anchors"][0]["source"]["id"] for hit in hits} == {
+        first["source_ref"]["id"], second["source_ref"]["id"],
+    }
+
+
+def test_fu17_reindex_interrupt_and_repeat(config, kb, monkeypatch):
+    with legacy_capture(monkeypatch):
+        a = import_notes(kb, "review-notes.txt", "k-a-0")["source_ref"]["id"]
+        b = import_notes(kb, "repair-notes.txt", "k-b-0")["source_ref"]["id"]
+    assert sorted(legacy_source_ids(config)) == sorted([a, b])
+    (config.import_root / "repair-notes.txt").unlink()
+    code, run = kb(("reindex",))
+    assert (code, run["status"], run["error"]) == (1, "OK", None)
+    assert run["data"] == {"reindexed": [a], "failed": [{"id": b, "code": "NOT_FOUND"}], "skipped": [], "remaining": 1}
+    (config.import_root / "repair-notes.txt").write_bytes(REPAIR_RAW)
+    code, run = kb(("reindex",))
+    assert (code, run["status"], run["data"]) == (
+        0, "OK", {"reindexed": [b], "failed": [], "skipped": [], "remaining": 0},
+    )
+    assert legacy_source_ids(config) == []
+    code, run = kb(("reindex",))
+    assert (code, run["status"], run["data"]) == (
+        0, "OK", {"reindexed": [], "failed": [], "skipped": [], "remaining": 0},
+    )
+
+
+def denied(response):
+    code, result = response
+    assert (code, result["status"], result["error"]["code"], result["error"]["retryable"]) == (
+        1, "FAILED", "DENIED", False,
+    )
+
+
+def test_fu17_reindex_non_owner_denied(config, kb):
+    import_notes(kb)
+    config.identity = replace(config.identity, role="reader")
+    denied(kb(("reindex",)))
+
+
+def test_fu17_reindex_other_namespace_denied_before_capture(config, kb, monkeypatch):
+    import_notes(kb)
+    capture = Mock()
+    monkeypatch.setattr(evidence.LocalEvidence, "_capture", capture)
+    denied(kb(("--namespace", "other", "reindex")))
+    assert capture.call_count == 0
+
+
+def test_fu17_reindex_unresolvable_source_is_skipped(config, kb, monkeypatch):
+    with legacy_capture(monkeypatch):
+        a = import_notes(kb)["source_ref"]["id"]
+
+    def unresolved(self, ctx, ref):
+        raise NotFound
+
+    monkeypatch.setattr(SQLiteCaptureStore, "resolve_source", unresolved)
+    code, run = kb(("reindex",))
+    assert (code, run["status"], run["data"]) == (
+        0, "OK", {"reindexed": [], "failed": [], "skipped": [a], "remaining": 0},
+    )
+
+
+def test_fu17_reindex_scope_outside_grant_denied(config, kb):
+    import_notes(kb)
+    assert "outside-grant" not in config.identity.effective_scope_ids
+    denied(kb(("reindex",), scope="outside-grant"))

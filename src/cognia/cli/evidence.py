@@ -23,6 +23,8 @@ def register(parser: ArgumentParser) -> None:
     init = commands.add_parser("init", help="return a local stub initialization receipt")
     init.set_defaults(operation="init")
     commands.add_parser("doctor").set_defaults(operation="doctor")
+    commands.add_parser("reindex", help="re-capture sources indexed before Korean matching").set_defaults(
+        operation="reindex")
 
     ingest = commands.add_parser("ingest")
     ingest.set_defaults(operation="capture")
@@ -111,6 +113,9 @@ class _UnconfiguredFacade:
             request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
         )
 
+    def legacy_paths(self, scope_ids, namespace=None) -> None:
+        return None
+
     def dispatch(self, operation: str, request: dict) -> dict:
         return _failure(
             request["request_id"], "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
@@ -124,9 +129,66 @@ def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
     return evidence.open_evidence(root) or _UnconfiguredFacade()
 
 
+def _reindex(args: Namespace, request_id: str) -> dict:
+    facade = open_evidence(Path(args.data_root))
+    scopes = args.scope_ids or ["local"]
+    try:
+        pending = facade.legacy_paths(scopes, args.namespace)
+    except PermissionError:
+        return _failure(request_id, "DENIED", "Only the owner can reindex sources in its granted scopes.")
+    except TimeoutError:
+        return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
+    if pending is None:
+        return _failure(
+            request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
+        )
+    reindexed: list[str] = []
+    failed: list[dict] = []
+    skipped: list[str] = []
+    for n, (sid, root_id, rel) in enumerate(pending, 1):
+        if rel is None:
+            skipped.append(sid)
+            continue
+        ns = Namespace(**{**vars(args), "operation": "capture", "root_id": root_id,
+                          "relative_path": rel, "idempotency_key": f"reindex:{request_id}-{n}"})
+        req = _request(ns, f"{request_id}-{n}")
+        try:
+            cks.validate_request("capture", req)
+        except cks.ContractViolation:
+            failed.append({"id": sid, "code": "INVALID_REQUEST"})
+            continue
+        out = facade.dispatch("capture", req)
+        try:
+            cks.validate_result("capture", out)
+            valid = True
+        except cks.ContractViolation:
+            valid = False
+        if valid and out["status"] in ("ACCEPTED", "OK"):
+            reindexed.append(sid)
+        else:
+            failed.append({"id": sid, "code": (out.get("error") or {}).get("code") or out.get("status")
+                           or "INVALID_RESULT"})
+    try:
+        after = facade.legacy_paths(scopes, args.namespace)
+    except TimeoutError:
+        return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
+    if after is None:
+        return _failure(
+            request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
+        )
+    remaining = sum(1 for _sid, _root, rel in after if rel is not None)
+    return _result(request_id, "OK", {
+        "reindexed": reindexed, "failed": failed, "skipped": skipped, "remaining": remaining,
+    }, None)
+
+
 def _dispatch(args: Namespace, request_id: str) -> dict:
     operation = args.operation
     root = Path(args.data_root)
+    if operation == "reindex":
+        result = _reindex(args, request_id)
+        cks.validate("envelope.result", result)
+        return result
     if operation == "init":
         result = open_evidence(root).init(request_id)
         cks.validate("envelope.result", result)
@@ -154,4 +216,7 @@ def run(args: Namespace) -> int:
         line = json.dumps(result)
 
     print(line)
+    if args.operation == "reindex" and result["status"] == "OK" and (
+            result["data"]["failed"] or result["data"]["remaining"]):
+        return 1
     return 1 if result["status"] in ("FAILED", "CANCELLED") else 0

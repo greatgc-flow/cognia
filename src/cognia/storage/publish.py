@@ -6,7 +6,7 @@ import sqlite3
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import file_digest, sha256
 from pathlib import Path
@@ -34,6 +34,8 @@ _PROJECTIONS = "projections"
 _LEXICAL = "lexical.sqlite"
 _VIEWS = frozenset({"wiki.md", "dense.bin"})
 _PIN_TTL = timedelta(minutes=1)
+# Part of the capture identity: bump when the lexical index format changes so each source republishes once.
+_LEXICAL_INDEX_VERSION = 2
 _LEASE_REJECTIONS = frozenset({"STALE_FENCE", "COMMITTED", "DEADLINE"})
 
 
@@ -641,7 +643,7 @@ class Publisher:
                 or (batch is not None and evidence.batch != batch)):
             raise _InvalidEvidence("Capture mismatch")
         identity = ("SOURCE_CAPTURED", event_id, event.job_id, source, raw_hash, parser_fp,
-                    _lexical_receipt(evidence), evidence.hashes)
+                    _lexical_receipt(evidence), evidence.hashes, _LEXICAL_INDEX_VERSION)
         digest = sha256(_json(identity).encode()).hexdigest()
         request = _Publication(digest, event_id, event.job_id, digest, evidence_view=True)
         expected = self.current(ctx, view="evidence")
@@ -760,6 +762,8 @@ class Publisher:
                 return PublishResult(request.generation, reason="carry")
             for key, artifact in parent.items():
                 ref = artifact["source"]
+                if request.evidence_view and ref["id"] == source["id"] and ref["revision"] > source["revision"]:
+                    return PublishResult(request.generation, reason="superseded")
                 if ref["id"] == source["id"] or suppressed(conn, ctx.namespace, ref):
                     continue
                 if not _digest(key) or ref["namespace"] != ctx.namespace:
@@ -795,14 +799,24 @@ class Publisher:
                 return False
             active = _active(conn, ctx.namespace, request.evidence_view)
             pointer, revision = active if active is not None else (None, 0)
-            if (pointer != expected or request.revision == revision or not self._allowed(ctx, refs)
-                    or request.evidence_view and request.revision < revision):
+            if pointer != expected or not self._allowed(ctx, refs):
+                return False
+            number = request.revision
+            if request.evidence_view:
+                # A source may publish again for one capture event, so rows count publications.
+                # _carry has already refused an older revision of the same source.
+                # For the evidence view this column is a publication order, not a capture event id.
+                number = conn.execute(
+                    "SELECT COALESCE(MAX(event_id), 0) + 1 FROM evidence_generation WHERE namespace = ?",
+                    (ctx.namespace,),
+                ).fetchone()[0]
+            elif number == revision:
                 return False
             prefix = "evidence" if request.evidence_view else "publication"
             conn.execute(f"INSERT INTO {prefix}_generation VALUES (?, ?, ?, ?, ?, ?, ?)", (
-                ctx.namespace, request.generation, request.revision, ctx.policy_epoch, lease.epoch, lease.fence, manifest,
+                ctx.namespace, request.generation, number, ctx.policy_epoch, lease.epoch, lease.fence, manifest,
             ))
-            if request.revision < revision:
+            if number < revision:
                 # Verified late canonical coverage closes a gap without rolling back the pointer.
                 return False
             conn.execute(f"""
@@ -875,6 +889,36 @@ class Publisher:
                 tuple(ref for ref in missing if self._allowed(ctx, (ref,))),
                 False, tuple(ref for ref in legacy if self._allowed(ctx, (ref,))), searched,
             )
+
+    def legacy_sources(self, ctx: AuthorityContext, token: str) -> tuple[RefV1, ...]:
+        """List visible sources of the pinned generation whose lexical index is legacy (read-only).
+
+        `()` means nothing is legacy. A pin that is gone, changed or expired raises `TimeoutError`.
+        The pin is renewed after each artifact so a long scan can finish.
+        """
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, artifacts = pinned
+        legacy: list[RefV1] = []
+        for key, artifact in artifacts.items():
+            ref = artifact["source"]
+            if self._allowed(ctx, (ref,)) and _digest(key):
+                staged = self._staged(root, key)
+                if _verified_and_intact(staged, artifact):
+                    with _connect(staged.lexical_path, root=root, create=False) as db:
+                        if LexicalIndex(db, initialize_schema=False).legacy:
+                            legacy.append(ref)
+            with self._visibility_guard():
+                now = self._now()
+                if self._pins.get(token) != pin or now >= pin.expires:
+                    raise TimeoutError("UNAVAILABLE")
+                pin = replace(pin, expires=now + _PIN_TTL)
+                self._pins[token] = pin
+        with self._visibility_guard():
+            if self._pins.get(token) != pin or self._now() >= pin.expires:
+                raise TimeoutError("UNAVAILABLE")
+            return tuple(ref for ref in legacy if self._allowed(ctx, (ref,)))
 
     def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
         found = self.search_pinned(ctx, token, query)
