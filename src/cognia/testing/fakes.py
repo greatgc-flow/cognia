@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,6 +17,8 @@ from cognia.contracts.lab import (
     InstalledArtifact, JobKind, JobReceipt, JobState, LabError, LoadedModel, ModelProfile, PinnedRepo,
     PlannedFile, RepoRef, ResourceRequest, SamplingParams, StaleFenceError, transition_allowed,
 )
+from cognia.lab.engines.llamacpp import LlamaCppEngine
+from cognia.lab.engines.llamacpp_dist import Variant
 
 GIB = 1 << 30
 
@@ -95,26 +98,23 @@ class FakeEngine:
     """Streams `echo: <last user words>` one word per delta, honouring cancel."""
     engine_id = "llama.cpp"
 
-    def __init__(self, version: str | None = "fake-1.0", token_delay: float = 0.002) -> None:
+    def __init__(self, version: str | None = "fake-1.0", token_delay: float = 0.002, *,
+                 variant: Variant = "cpu") -> None:
         self._version, self.token_delay = version, token_delay
         self.loaded: list[str] = []
         self.unloaded: list[str] = []
+        # Answers estimate/compatibility like the real engine. Only stores fields; no process starts.
+        tmp = Path(tempfile.gettempdir())
+        self._real = LlamaCppEngine(tmp, tmp, "fake", variant=variant, host=lambda: FakeHostProbe().probe())
 
     def version(self) -> str | None:
         return self._version
 
     def compatibility(self, files: list[PlannedFile], card: dict) -> Compatibility:
-        ggufs = [f.path for f in files if f.path.lower().endswith(".gguf")]
-        if not ggufs:
-            return Compatibility(status="UNSUPPORTED", reasons=("No GGUF weights; this engine loads GGUF only.",))
-        shards = [re.search(r"-(\d{5})-of-(\d{5})\.gguf$", p) for p in ggufs]
-        for m in filter(None, shards):
-            if len([s for s in shards if s and s.group(2) == m.group(2)]) != int(m.group(2)):
-                return Compatibility(status="UNSUPPORTED", reasons=("Missing GGUF shard.",))
-        return Compatibility(status="SUPPORTED", engine="llama.cpp")
+        return self._real.compatibility(files, card)
 
     def estimate(self, files, profile, host) -> ResourceRequest:
-        return ResourceRequest(ram_bytes=sum(f.size for f in files))
+        return self._real.estimate(files, profile, host)
 
     def load(self, profile: ModelProfile, artifact: InstalledArtifact) -> LoadedModel:
         self.loaded.append(profile.profile_id)
