@@ -8,6 +8,9 @@ from uuid import uuid4
 import pytest
 from _pytest.pathlib import make_numbered_dir
 
+# Every test may use these fixtures without importing them.
+from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
+
 
 # On Windows, 0o700 can install an ACL that excludes the sandboxed process.
 _TEMP_MODE = 0o777 if os.name == "nt" else 0o700

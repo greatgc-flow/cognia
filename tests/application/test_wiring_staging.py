@@ -13,7 +13,7 @@ from cognia.contracts.lab import JobState, PinnedRepo, PlannedFile
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.runtime.jobs import SQLiteJobStore
 from tests.application.test_wiring import (  # noqa: F401 - fixtures
-    _publication_run, capabilities, publication_root, startup_root,
+    capabilities, startup_root,
 )
 
 DATA = bytes(range(256)) * 4

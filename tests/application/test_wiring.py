@@ -16,7 +16,6 @@ from cognia.contracts.lab import (
 from cognia.contracts.ports import NotFound
 from cognia.lab.engines.llamacpp_dist import RuntimeRelease
 from cognia.runtime.jobs import SQLiteJobStore
-from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
 def archive(**members):

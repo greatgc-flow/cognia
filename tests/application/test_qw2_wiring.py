@@ -18,7 +18,6 @@ from cognia.lab.engines.runtime_bundle import read_bundles
 from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.storage import namespace
 from tests.lab.artifacts.test_qw2_planner import E5_LARGE, E5, GGUF, INDEX, QW1, Catalog, hf_files, hf_siblings
-from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
 MODELS = [
