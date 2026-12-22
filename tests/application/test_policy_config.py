@@ -579,6 +579,21 @@ def test_build_service_rejects_config_in_data_root(tmp_path, monkeypatch, resolv
     assert wiring.load_evidence_config(root) is None
 
 
+def test_build_service_normalizes_parent_segments_before_config_location_check(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    root.mkdir()
+    given = root / ".." / "config" / "service.toml"
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(given))
+    marker = RuntimeError("reached data root preparation")
+    prepare = Mock(side_effect=marker)
+    monkeypatch.setattr(wiring, "prepare_data_root", prepare)
+
+    with pytest.raises(RuntimeError, match="reached data root preparation"):
+        wiring.build_service(root)
+    prepare.assert_called_once()
+    assert ".." not in str(prepare.call_args.args[0])
+
+
 def test_evidence_malformed_toml_raises(service_file):
     data_root = service_file.parent / "data"
     assert wiring.load_evidence_config(data_root) is None

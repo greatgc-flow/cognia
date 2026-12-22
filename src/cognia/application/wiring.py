@@ -547,8 +547,8 @@ def _bind_policy(service: evidence_config._LocalEvidenceConfig | _WiredLabServic
 
 
 def _service_config_locations(location: Path, data_root: Path) -> tuple[Path, Path]:
-    given, resolved = location.absolute(), location.resolve()
-    roots = (data_root.absolute(), data_root.resolve())
+    given, resolved = Path(os.path.abspath(location)), location.resolve()
+    roots = (Path(os.path.abspath(data_root)), data_root.resolve())
     if any(path.is_relative_to(root) for path in (given, resolved) for root in roots):
         raise PolicyConfigError("CONFIG_LOCATION", "Service TOML must be outside the data root")
     return given, resolved
