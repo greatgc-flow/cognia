@@ -840,6 +840,61 @@
         "quote_hash": "0000000000000000000000000000000000000000000000000000000000000000",
         "parser_fp": "1111111111111111111111111111111111111111111111111111111111111111"
       }
+    },
+    {
+      "id": "correct.request.origin_copied_back",
+      "schema": "correct.request",
+      "expect": "VALID",
+      "oracle": "an anchor copied from a search hit is accepted",
+      "instance": {
+        "version": "1.0",
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "namespace": "fixture",
+        "scope_ids": [
+          "engineering"
+        ],
+        "snapshot": "latest",
+        "deadline_at": "2026-12-12T12:00:00Z",
+        "budget": {
+          "max_items": 100,
+          "max_bytes": 1048576,
+          "max_tokens": 2000,
+          "max_fanout": 8
+        },
+        "payload": {
+          "target_ref": {
+            "namespace": "fixture",
+            "kind": "knowledge",
+            "id": "S1",
+            "revision": 1
+          },
+          "reason": "clarification",
+          "supporting_anchors": [
+            {
+              "source": {
+                "namespace": "fixture",
+                "kind": "source_version",
+                "id": "S1",
+                "revision": 1
+              },
+              "start_byte": 0,
+              "end_byte": 3,
+              "quote_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+              "parser_fp": "1111111111111111111111111111111111111111111111111111111111111111",
+              "origin": {
+                "root_id": "documents",
+                "relative_path": "회의 자료/notes.txt",
+                "line_start": 2,
+                "line_end": 2
+              }
+            }
+          ],
+          "refuting_anchors": []
+        },
+        "idempotency_key": "idem-1"
+      },
+      "dto": []
     }
   ]
 }

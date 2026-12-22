@@ -150,7 +150,7 @@
         "anchors": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Anchor"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/AnchorV1_2"
           },
           "minItems": 0,
           "maxItems": 100

@@ -70,6 +70,12 @@ DTO-06 resolution details:
 - **DTO-01.** Search OK/PARTIAL and trace OK return a concrete manifest ID in `snapshot` on every page. A non-null `next_cursor` is valid only on these successful results.
 - **DTO-02.** `search.result#CoverageV1_1` includes optional opaque `routing`, preserving the Rev.5 §7.4.1 `"bounded"` example. The typed search vectors validate that example and reject string warnings at result version `1.1`.
 - **DTO-04 and DTO-08.** The two correction anchor lists use `correct.request#AnchorV1_1`. It requires an opaque `source_version` reference and rejects drive-qualified IDs. MCP `kb_propose` uses the same correction payload.
+- **CONTRACT-1237, origin.** `common#OriginV1` is `{root_id, relative_path, line_start, line_end}`: the registered folder, the path inside it and the first and last line (from 1, `line_end >= line_start`, checked by the service). It is optional and information only: no operation resolves or authorizes anything from it. It appears in
+  - `anchors[].origin` of search hits (`search.result#SearchHitV1_2`) and read passages (`common#AnchorV1_2`);
+  - `data.origin` of a trace, for the traced span;
+  - `correct.request#AnchorV1_1.origin`, so that an anchor copied from a hit is accepted back.
+
+  The frozen Rev.5 `Anchor` and `SearchHit` in `rev5_base` are unchanged.
 - **DTO-06.** Restore and relocate OK receipts require `verified: true`. `JobStatus` requires a typed `proposal_ref` when its state is `PENDING_REVIEW`. It supports optional `source_counts` (total, succeeded, failed, pending, cancelled), `coverage_pending` (target IDs), `view_lag` (revision lag by evidence, atom, knowledge and wiki view) and `resource_stats` (wall and CPU milliseconds, peak memory bytes).
 
 All 20 operations share the request envelope (§3) and their own result schema.
@@ -169,6 +175,8 @@ Warning codes (closed):
 - PROJECTION_PENDING
 - IDEMPOTENT_REPLAY
 - RESULT_TRUNCATED
+- LINES_NOT_SEARCHABLE (added by CONTRACT-1237: a file was stored, but some of its lines cannot be found by search)
+- SOURCE_FILE_MISSING (added by CONTRACT-1237: a hit's original file is no longer in the source folder)
 
 ## 5. Runtime ports (Rev.5 §7.4.3; language-neutral, FROZEN_CANDIDATE)
 
