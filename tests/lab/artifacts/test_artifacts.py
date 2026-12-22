@@ -44,10 +44,21 @@ def test_planner_and_engine_agree(tmp_path):
     binary = tmp_path / "llama-server.exe"
     binary.touch()
     profile = ModelProfile(profile_id="p", artifact_id="a", engine="llama.cpp", entry_file=files[0][0])
+    from cognia.lab.artifacts.planner import _fits
+
+    variant_files = _gguf_variant(*files)
     for variant, gpu in (("cpu", False), ("cuda13", True)):
         engine = LlamaCppEngine(tmp_path, binary, "b1", variant=variant, host=lambda: host)
         request = engine.estimate(planned, profile, host)
         assert (request.ram_bytes, request.vram_bytes) == gguf_need(5_030_000_000, 1_395_864_371, 4096, None, gpu)
+        ram, vram = request.ram_bytes, request.vram_bytes
+        if gpu:
+            assert _fits(variant_files, _fit_host(vram, ram))
+            assert not _fits(variant_files, _fit_host(vram - 1, ram))
+            assert not _fits(variant_files, _fit_host(vram, ram - 1))
+        else:
+            assert _fits(variant_files, _fit_host(0, ram))
+            assert not _fits(variant_files, _fit_host(0, ram - 1))
 
 
 DATA = b"weights"

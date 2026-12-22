@@ -77,6 +77,17 @@ def test_header_per_layer_array(tmp_path):
     assert kv_shape(_write(tmp_path, data)) == (5120, 4)
 
 
+def test_header_without_lengths_or_kv_heads_after_unwanted_strings(tmp_path):
+    strings = _s("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 3) + _s("a") + _s("bb") + _s("ccc")
+    template = _s("tokenizer.chat_template") + struct.pack("<I", 8) + _s("x" * (100 << 10))
+    pairs = [strings, template,
+             _s("general.architecture") + struct.pack("<I", 8) + _s("llama"),
+             _u32("llama.block_count", 4), _u32("llama.attention.head_count", 32),
+             _u32("llama.embedding_length", 4096)]
+    data = b"GGUF" + struct.pack("<IQQ", 3, 0, len(pairs)) + b"".join(pairs)
+    assert kv_shape(_write(tmp_path, data)) == (32 * 4 * 256 * 2, 4)
+
+
 def test_header_truncated(tmp_path):
     assert kv_shape(_write(tmp_path, gguf_header()[:60])) is None
 
@@ -159,6 +170,26 @@ def test_minus_one_is_full_offload(tmp_path):
     assert every.ram_bytes / GIB == pytest.approx(0.5, abs=0.002)
 
 
+def test_projector_is_never_split():
+    overhead, buffer, projector = 512 << 20, 512 << 20, PROJECTOR.size
+    body = GEMMA_Q4.size + 4096 * 393216
+    ram, vram = gguf_need(GEMMA_Q4.size, projector, 4096, 12, True, (393216, 48))
+    assert vram == int(body * 0.25) + overhead + projector + buffer
+    assert ram == int(body * 0.75) + overhead
+    ram, vram = gguf_need(GEMMA_Q4.size, projector, 4096, 48, True, (393216, 48))
+    assert (ram, vram) == (overhead, body + overhead + projector + buffer)
+    ram, vram = gguf_need(GEMMA_Q4.size, projector, 4096, 0, False, (393216, 48))
+    assert (ram, vram) == (body + overhead + projector + buffer, 0)
+
+
+def test_projector_is_never_split_through_estimate(tmp_path):
+    host = _host(vram_free=24 * GIB)
+    request = _engine(tmp_path, host).estimate([GEMMA_Q4, PROJECTOR], _profile(GEMMA_Q4.path, gpu_layers=12), host)
+    body = GEMMA_Q4.size + 4096 * (256 << 10)
+    assert request.vram_bytes == body // 2 + (512 << 20) + PROJECTOR.size + (512 << 20)
+    assert request.ram_bytes == body // 2 + (512 << 20)
+
+
 def test_projector_counted_once(tmp_path):
     host = _host(vram_free=9 * GIB)
     engine = _engine(tmp_path, host)
@@ -214,6 +245,12 @@ def test_load_reads_header(tmp_path):
     assert code not in ("INSUFFICIENT_VRAM", "INSUFFICIENT_MEMORY")
     assert launches
     launches, code = _load(tmp_path / "b", b"\0" * 8, 9_000_000_000, 15 * GIB, context_tokens=32768)
+    assert code == "INSUFFICIENT_VRAM"
+    assert launches == []
+
+
+def test_model_larger_than_free_vram_refused_before_launch(tmp_path):
+    launches, code = _load(tmp_path / "a", gguf_header(), 30_000_000_000, 15 * GIB, context_tokens=4096)
     assert code == "INSUFFICIENT_VRAM"
     assert launches == []
 

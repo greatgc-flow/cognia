@@ -31,13 +31,13 @@ def gguf_need(weights: int, projector: int, context_tokens: int, gpu_layers: int
     """(ram_bytes, vram_bytes) for one llama.cpp server. shape = kv_shape(...) or None."""
     kv, layers = shape if shape else (KV_BYTES_PER_TOKEN, None)
     fraction = gpu_fraction(gpu_layers, gpu, layers)
-    body = weights + projector + context_tokens * kv
-    extra = PROJECTOR_BUFFER if projector else 0
-    vram = int(body * fraction) + OVERHEAD_BYTES + extra if fraction > 0 else 0
+    body = weights + context_tokens * kv
+    fixed = projector + (PROJECTOR_BUFFER if projector else 0)  # a projector is never split
+    vram = int(body * fraction) + OVERHEAD_BYTES + fixed if fraction > 0 else 0
     on_cpu = int(body * (1 - fraction))
     if layers is None and gpu and gpu_layers is not None and gpu_layers >= ASSUMED_LAYERS:
         on_cpu = max(on_cpu, weights // 2)
-    return on_cpu + OVERHEAD_BYTES + (extra if fraction == 0 else 0), vram
+    return on_cpu + OVERHEAD_BYTES + (fixed if fraction == 0 else 0), vram
 
 
 _FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
@@ -76,7 +76,7 @@ def _read_shape(file) -> tuple[int, int] | None:
             file.seek(_FIXED[kind], 1)
         elif kind == 8:
             size = unpack("<Q")
-            if size > _MAX_STRING:
+            if size > _MAX_READ:
                 raise ValueError("long string")
             file.seek(size, 1)
         else:
@@ -138,8 +138,8 @@ def _read_shape(file) -> tuple[int, int] | None:
     if not isinstance(arch, str):
         return None
     blocks = found.get(f"{arch}.block_count")
-    heads_kv = found.get(f"{arch}.attention.head_count_kv")
     heads = found.get(f"{arch}.attention.head_count")
+    heads_kv = found.get(f"{arch}.attention.head_count_kv", heads)
     width = found.get(f"{arch}.embedding_length")
     if not (isinstance(blocks, int) and isinstance(heads, int) and isinstance(width, int)) or heads <= 0:
         return None
