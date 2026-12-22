@@ -11,7 +11,8 @@ import re
 import threading
 import time
 import uuid
-from pathlib import Path
+from collections import Counter
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterator
 
 from cognia.application.models import (
@@ -26,15 +27,17 @@ from cognia.contracts.lab import (
     ModelProfile, PlannedFile, RepoRef, ResourceRequest, SamplingParams, StaleFenceError,
     canonical_digest, check_relative_path,
 )
+from cognia.lab.artifacts.planner import discover_variants
+from cognia.lab.engines._common import requires_projector
 
 log = logging.getLogger("cognia.lab")
 
 MIN_FREE_DISK = 1 << 30
 DISK_RESERVE = 256 << 20
 _CARD_KEYS = ("license", "gated", "tags", "pipeline_tag", "description")
-_SHARD = re.compile(r"-\d{5}-of-\d{5}(?=\.gguf$)", re.I)
-_QUANT = re.compile(r"(?i)(?<![A-Za-z0-9])((?:IQ|Q)\d[A-Za-z0-9_]*|BF16|F16|F32)(?![A-Za-z0-9])")
 _QUANT_PREF = ("Q4_K_M", "Q4_K_S", "Q5_K_M", "Q5_K_S", "Q6_K", "Q8_0")
+_REPAIR_HINT = ("The runtime may be missing or damaged: run the install command (--install-runtime), "
+                "which repairs it.")
 _MAX_LOGS = 20
 _UNCLAIMED = (JobState.PLANNED, JobState.QUEUED)
 
@@ -117,7 +120,8 @@ class LabService:
             DoctorCheck(id="engine", ok=bool(engines),
                         message=("Inference engine available: " + ", ".join(sorted(engines))) if engines
                         else "No inference engine is installed.",
-                        action=None if engines else "Install an engine (for example llama.cpp) and run doctor again."),
+                        action=None if engines else "Install an engine (for example llama.cpp) and run doctor again. "
+                        + _REPAIR_HINT),
             DoctorCheck(id="disk", ok=h.disk_free_bytes >= MIN_FREE_DISK,
                         message=f"{h.disk_free_bytes} bytes free at the data root.",
                         action=None if h.disk_free_bytes >= MIN_FREE_DISK
@@ -136,14 +140,26 @@ class LabService:
     # ---- inspect / plan ------------------------------------------------------------
     def _variants(self, files: list[PlannedFile], card: dict) -> tuple[VariantInfo, ...]:
         groups: dict[str, list[PlannedFile]] = {}
-        gguf = [f for f in files if f.path.lower().endswith(".gguf")]
-        if gguf:
-            aux = [f for f in files if not f.path.lower().endswith(".gguf")]
-            for f in gguf:
-                stem = _SHARD.sub("", f.path.rsplit("/", 1)[-1])[:-5]
-                m = _QUANT.search(stem)
-                groups.setdefault((m.group(1) if m else stem).upper(), []).append(f)
-            groups = {k: sorted(v + aux, key=lambda f: f.path) for k, v in groups.items()}
+        if any(f.path.lower().endswith(".gguf") for f in files):
+            # The planner's grouping is the only one: inspect and plan see the same file set (H2-1).
+            found = [v for v in discover_variants(files, requires_mmproj=requires_projector(card))
+                     if v.key.startswith("gguf:")]
+
+            def stem(v) -> str:
+                return PurePosixPath(v.key[5:].split(":")[0]).name.upper()
+
+            quants = Counter(v.quantization for v in found if v.quantization)
+            stems = Counter(stem(v) for v in found)
+
+            def variant_id(v) -> str:
+                if v.quantization and quants[v.quantization] == 1:
+                    return v.quantization
+                if not v.quantization and stems[stem(v)] == 1:
+                    return stem(v)  # the old id of an unlabeled file
+                return v.key
+
+            for v in found:
+                groups[variant_id(v)] = sorted(v.files, key=lambda f: f.path)
         elif files:
             groups["default"] = sorted(files, key=lambda f: f.path)
         out = []
@@ -251,7 +267,7 @@ class LabService:
             engine = self.engines.get(plan.engine)
             if engine is None or engine.version() is None:
                 raise _err("ENGINE_MISSING", "install", f"Engine {plan.engine} is not installed.",
-                           f"Install {plan.engine}, then run doctor.")
+                           f"Install {plan.engine}, then run doctor. {_REPAIR_HINT}")
             receipt = self.store.submit_download(
                 idempotency_key, {"plan_digest": plan.plan_digest, "plan": plan.model_dump(mode="json")},
                 disk_bytes=plan.new_bytes, disk_budget=self.disk_free_bytes() - DISK_RESERVE,
@@ -398,7 +414,7 @@ class LabService:
             engine = self.engines.get(profile.engine)
             if engine is None or engine.version() is None:
                 raise _err("ENGINE_MISSING", "load", f"Engine {profile.engine} is not installed.",
-                           f"Install {profile.engine}, then run doctor.")
+                           f"Install {profile.engine}, then run doctor. {_REPAIR_HINT}")
             if self._loaded:
                 if self._loaded[0] == profile and not self._unload_failed:
                     return self._loaded[1]

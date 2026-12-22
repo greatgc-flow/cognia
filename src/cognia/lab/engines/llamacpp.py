@@ -225,7 +225,7 @@ class LlamaCppEngine:
             reasons.append("The artifact must contain a single selected mmproj GGUF auxiliary file.")
         if reasons:
             return Compatibility(engine=self.engine_id, status="UNSUPPORTED", reasons=tuple(reasons))
-        notes = ("An mmproj GGUF auxiliary file is present.",) if projectors else ()
+        notes = (f"The mmproj GGUF auxiliary file {next(iter(projectors))} is present.",) if projectors else ()
         return Compatibility(engine=self.engine_id, status="SUPPORTED", reasons=notes)
 
     def _gpu_requested(self, profile: ModelProfile) -> bool:

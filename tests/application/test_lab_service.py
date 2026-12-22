@@ -90,7 +90,7 @@ def test_ui02_malicious_ref_rejected_before_egress(tmp_path, bad):
 def test_ui03_plan_preview_is_exact_and_cancel_downloads_nothing(tmp_path):
     svc = build_fake_service(tmp_path)
     plan = _plan(svc)
-    assert [f.path for f in plan.files] == ["README.md", "tiny-Q4_K_M.gguf"]
+    assert [f.path for f in plan.files] == ["tiny-Q4_K_M.gguf"]
     assert plan.total_bytes == sum(f.size for f in plan.files) and plan.new_bytes == plan.total_bytes
     assert plan.license == "apache-2.0" and plan.engine == "llama.cpp"
     assert svc.installer.calls == [] and svc.jobs() == []  # previewing/cancelling the dialog = no job, no bytes

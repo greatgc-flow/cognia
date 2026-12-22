@@ -40,8 +40,8 @@ def test_inspect_endpoint_returns_variants(api):
 def test_ui03_plan_preview_has_bytes_disk_license_and_starts_nothing(api):
     d = api.post("/api/plan", {"ref": "acme/tiny-gguf", "variant": "Q4_K_M"}).json()
     plan = d["plan"]
-    assert plan["license"] == "apache-2.0" and plan["new_bytes"] == plan["total_bytes"] == 4_001_000
-    assert [f["path"] for f in plan["files"]] == ["README.md", "tiny-Q4_K_M.gguf"]
+    assert plan["license"] == "apache-2.0" and plan["new_bytes"] == plan["total_bytes"] == 4_000_000
+    assert [f["path"] for f in plan["files"]] == ["tiny-Q4_K_M.gguf"]
     assert d["disk_free_bytes"] > plan["new_bytes"] and d["fits"] is True
     assert api.get("/api/jobs").json()["jobs"] == [] and api.svc.installer.calls == []
 

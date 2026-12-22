@@ -9,7 +9,7 @@ from cognia.contracts.lab import (
     Compatibility, DownloadPlan, EngineId, HostCapabilities, HubCatalog, PinnedRepo, PlannedFile, RepoRef,
 )
 
-from cognia.lab.engines._common import gguf_need
+from cognia.lab.engines._common import gguf_need, requires_projector
 from ._safety import PICKLE_SUFFIXES, error, relative_path
 from .store import BlobStore
 
@@ -58,6 +58,15 @@ def _quantization(name: str) -> str | None:
     return match[1].upper() if match else None
 
 
+_PROJECTOR_PREFERENCE = ("F16", "BF16", "F32")
+
+
+def _projector_rank(file: PlannedFile) -> tuple[int, str]:
+    quant = _quantization(PurePosixPath(file.path).stem)
+    rank = _PROJECTOR_PREFERENCE.index(quant) if quant in _PROJECTOR_PREFERENCE else len(_PROJECTOR_PREFERENCE)
+    return rank, file.path
+
+
 def _gguf(files: dict[str, PlannedFile], requires_mmproj: bool) -> list[Variant]:
     groups: dict[tuple[PurePosixPath, str, int], dict[int, PlannedFile]] = {}
     projectors: dict[PurePosixPath, list[PlannedFile]] = {}
@@ -81,11 +90,13 @@ def _gguf(files: dict[str, PlannedFile], requires_mmproj: bool) -> list[Variant]
     for (folder, stem, total), shards in groups.items():
         quant = _quantization(stem)
         same_folder = projectors.get(folder, ())
+        # Exactly one projector per group: same quant, else unlabeled, else any in the folder (DESIGN 4.3).
         auxiliary = [file for file in same_folder if _quantization(PurePosixPath(file.path).stem) == quant]
         if not auxiliary:
             auxiliary = [file for file in same_folder if _quantization(PurePosixPath(file.path).stem) is None]
-        if not auxiliary and len(same_folder) == 1:
+        if not auxiliary:
             auxiliary = list(same_folder)
+        auxiliary = [min(auxiliary, key=_projector_rank)] if auxiliary else []
         count = 1 if total == -1 else total
         missing = count < 1 or len(shards) != count or min(shards) != 1 or max(shards) != count
         key = f"gguf:{folder / stem}" + (f":{total}" if total != -1 else "")
@@ -225,7 +236,7 @@ def build_plan(catalog: HubCatalog, ref: RepoRef | PinnedRepo, store: BlobStore,
     else:
         task = card.get("pipeline_tag")
         variants = discover_variants(files, indexes=indexes,
-                                     requires_mmproj=task in ("image-text-to-text", "visual-question-answering"),
+                                     requires_mmproj=requires_projector(card),
                                      requires_tokenizer=task not in ("image-classification", "object-detection"))
     fitting = [variant for variant in variants if variant.compatibility.status == "SUPPORTED"
                and (repo.kind == "dataset" or _fits(variant, host))
