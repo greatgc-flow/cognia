@@ -127,7 +127,8 @@ def test_ui16_read(api):
         assert web.get("/api/doctor").status_code == 200
         paths = web.app.openapi()["paths"]
         assert {p: set(methods) for p, methods in paths.items() if p.startswith("/api/knowledge")} == {
-            f"/api/knowledge/{view}": {"get"} for view in VIEWS
+            f"/api/knowledge/{view}": {"get"}
+            for view in (*VIEWS, "passage", "search", "context", "capabilities")
         }
         for view, (operation, kind, item) in VIEWS.items():
             response = web.get(_url(view))

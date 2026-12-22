@@ -28,7 +28,7 @@ def pick_port(port: int) -> int:
 
 def serve(
     service: LabService, *, port: int = 8765, open_browser: bool = True, host: str = LOOPBACK,
-    compare: CompareLive | None = None,
+    compare: CompareLive | None = None, knowledge=None, identity=None,
 ) -> None:
     import uvicorn
 
@@ -36,7 +36,8 @@ def serve(
 
     validate_bind_host(host)
     port = pick_port(port)
-    app = create_app(service, session_token=secrets.token_urlsafe(32), port=port, compare=compare)
+    app = create_app(service, session_token=secrets.token_urlsafe(32), port=port, compare=compare,
+                      knowledge=knowledge, identity=identity)
     url = f"http://{LOOPBACK}:{port}/"
     print(f"Cognia WebUI: {url}", flush=True)
     timer = None
