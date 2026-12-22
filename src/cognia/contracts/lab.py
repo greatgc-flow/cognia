@@ -310,6 +310,7 @@ class GenerateEvent(Frozen):
     text: str = ""
     usage: dict[str, float] | None = None  # prompt_tokens, completion_tokens, tok_per_s, peak_vram_bytes...
     error: ErrorInfo | None = None
+    finish_reason: Literal["stop", "length"] | None = None  # set on "done" by engines that report it
 
 
 # --- datasets and experiments -----------------------------------------------------------

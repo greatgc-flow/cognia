@@ -279,7 +279,7 @@ def expected_pin(model, artifact, license_id):
         "prefix": '{"passage":"passage: ","query":"query: "}' if hf else "",
         "normalize": "true" if hf else "none",
         "dimensions": {"e5-small": "384", "e5-large": "1024"}.get(profile_id, "none"),
-        "device": device, "runtime": "transformers" if hf else "llama.cpp/b13171",
+        "device": device, "runtime": wiring.runtime_label(hf),
     }
 
 
