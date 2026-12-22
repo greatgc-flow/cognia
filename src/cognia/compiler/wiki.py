@@ -120,9 +120,14 @@ def render_wiki_pages(
             references[page_id].add(item_id)
 
     exceptions: dict[str, list[str]] = defaultdict(list)
+    unplaced: dict[str, int] = defaultdict(int)
     for exception_id, rule_id in sorted(exception_links.items()):
-        if exception_id in owners and rule_id in owners:
+        if rule_id not in owners:
+            continue
+        if exception_id in owners:
             exceptions[rule_id].append(exception_id)
+        else:
+            unplaced[rule_id] += 1
 
     sections: dict[str, list[str]] = {page_id: [] for page_id in sorted(parents)}
     for item_id, page_id in sorted(owners.items()):
@@ -131,6 +136,8 @@ def render_wiki_pages(
             f"Exception: {_item_link(owners[exception_id], exception_id)}"
             for exception_id in exceptions.get(item_id, ())
         )
+        if unplaced.get(item_id):
+            section.append(f"Exceptions not placed: {unplaced[item_id]}")
         sections[page_id].append("\n\n".join(section))
 
     for page_id, item_ids in references.items():
