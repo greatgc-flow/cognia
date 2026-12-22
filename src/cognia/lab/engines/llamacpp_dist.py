@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, Literal, Protocol
+from uuid import uuid4
 
-from cognia.contracts.lab import HostCapabilities
+from cognia.contracts.lab import HostCapabilities, LabError
 
 from ._common import error, relative_path, under_root
 
@@ -87,7 +88,40 @@ def _installed(destination: Path, release: RuntimeRelease) -> Path | None:
             raise ValueError("invalid receipt")
         return executable
     except (KeyError, OSError, RuntimeError, TypeError, ValueError):
-        raise error("INTEGRITY_FAILED", "runtime_install", "The existing runtime has an invalid installation receipt.") from None
+        raise error("INTEGRITY_FAILED", "runtime_install", "The existing runtime has an invalid installation receipt. "
+                    "Run the install command (--install-runtime) to repair it.") from None
+
+
+def _publish(staging: Path, destination: Path) -> None:
+    """Move staging into place; a damaged destination is set aside and restored if the move fails."""
+    aside = None
+    if destination.exists():
+        aside = destination.with_name(f".damaged-{uuid4().hex}")
+        os.rename(destination, aside)  # fails if files are in use
+    try:
+        os.rename(staging, destination)
+    except OSError:
+        if aside is not None:
+            os.rename(aside, destination)
+        raise
+    if aside is not None:
+        shutil.rmtree(aside, ignore_errors=True)
+
+
+_RUNTIME_DIR = re.compile(r"b\d+-[a-z0-9]+")
+
+
+def prune_runtimes(parent: Path, keep: set[str]) -> None:
+    """Remove stale runtime directories and `.damaged-*` leftovers; skip any that cannot be deleted."""
+    for child in parent.iterdir():
+        name = child.name
+        stale = (_RUNTIME_DIR.fullmatch(name) and name not in keep) or name.startswith(".damaged-")
+        if not stale or not child.is_dir() or child.is_symlink():
+            continue
+        try:
+            shutil.rmtree(child)
+        except OSError:
+            continue
 
 
 def _download(release: RuntimeRelease, size: int, http: RuntimeHTTP, archive: Path) -> None:
@@ -163,7 +197,13 @@ def install_runtime(data_root: Path, release: RuntimeRelease, http: RuntimeHTTP,
         destination = under_root(root, parent / f"{release.tag}-{release.variant}")
     except (OSError, RuntimeError, ValueError):
         raise error("UNSAFE_PATH", "runtime_install", "The runtime destination is outside the registered root or linked.") from None
-    if existing := _installed(destination, release):
+    try:
+        existing = _installed(destination, release)
+    except LabError as exc:
+        if exc.info.code != "INTEGRITY_FAILED":
+            raise
+        existing = None  # damaged: reinstall into staging and replace it
+    if existing:
         return existing
     if size > min(host.disk_free_bytes, shutil.disk_usage(root).free):
         raise error("INSUFFICIENT_DISK", "runtime_install", "There is insufficient disk space for the runtime ZIP.", retryable=True)
@@ -183,13 +223,20 @@ def install_runtime(data_root: Path, release: RuntimeRelease, http: RuntimeHTTP,
                 encoding="utf-8",
             )
             try:
-                os.rename(staging, destination)
-            except OSError:
+                _publish(staging, destination)
+            except OSError as failure:
                 # A concurrent installer may have published the same verified release.
                 under_root(root, destination)
-                if existing := _installed(destination, release):
+                try:
+                    existing = _installed(destination, release)
+                except LabError as exc:
+                    if exc.info.code != "INTEGRITY_FAILED":
+                        raise
+                    existing = None  # still damaged
+                if existing:
                     return existing
-                raise
+                raise failure
             return destination / name
     except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, NotImplementedError):
-        raise error("INTEGRITY_FAILED", "runtime_install", "The runtime ZIP could not be safely installed.") from None
+        raise error("INTEGRITY_FAILED", "runtime_install", "The runtime ZIP could not be safely installed. "
+                    "Close any running model and run the install command again.") from None
