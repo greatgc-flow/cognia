@@ -64,3 +64,11 @@ Which candidate and inputs were checked?
 What did the checks actually prove?
 What remains unverified or unresolved?
 Can the next operator continue from the canonical record without reconstructing this conversation?
+
+## Cognia delivery gate (owner, 2026-12-22)
+
+- Before TDD, write down the requirements, analysis, design and work plan. The plan names the order of the tasks, their dependencies and what can run in parallel.
+- An independent scorer rates that package. Work starts at 91 points or more. The scorer reviews everything in one pass and gives a reason and a concrete fix for each deduction.
+- Very small corrections are applied directly and are not scored again.
+- If the owner does not answer, take the recommended option, report it and continue with other ready work. Collect decisions that need the owner in one list, each with a short explanation and a recommendation.
+- Tell other active sessions about shared limits (quota, CPU, RAM, GPU) before heavy work.
