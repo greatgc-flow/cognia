@@ -591,7 +591,10 @@ def _sweep_staging(blobs: BlobStore, jobs: _Jobs) -> None:
 def storage_error(exc: NotFound | OSError) -> LabError:
     if isinstance(exc, NamespaceBusy):
         return LabError(ErrorInfo(
-            code="INTERNAL", stage="request", retryable=False, message="Unexpected internal error.",
+            code="BUSY", stage="request", retryable=True,
+            message=("Cognia is already running on this data root "
+                     "(another cognia command or cognia web). Close it, then retry."),
+            action="Close the other cognia window, or use a different --data-root.",
         ))
     return LabError(ErrorInfo(
         code="STORAGE_UNAVAILABLE", stage="startup", retryable=False,
