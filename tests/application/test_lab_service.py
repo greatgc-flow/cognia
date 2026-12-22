@@ -70,9 +70,12 @@ def test_inspect_unsupported_format_is_first_class(tmp_path):
 
 
 def test_inspect_card_text_is_passed_as_data_and_bounded(tmp_path):
+    from cognia.application.lab_service import _safe_card
     r = build_fake_service(tmp_path).inspect("acme/evil-card")
-    assert "<script>" in r.card["description"]  # kept verbatim; rendering is the client's inert job
-    assert set(r.card) <= {"license", "gated", "tags", "pipeline_tag", "description"}
+    assert "onerror" in r.card["license"]  # kept verbatim; rendering is the client's inert job
+    assert set(r.card) <= {"license", "gated", "tags", "pipeline_tag"}
+    hostile = "<script>alert(1)</script>"
+    assert _safe_card({"description": hostile})["description"] == hostile  # free text still passes as data
 
 
 @pytest.mark.parametrize("bad", [
@@ -545,3 +548,39 @@ def test_finding_13_claim_records_queued_before_running():
     planned = store.submit(c.JobKind.DOWNLOAD, "key", {}, c.ResourceRequest())
     running = store.claim(planned.job_id)
     assert running.state is c.JobState.RUNNING and running.seq == planned.seq + 2
+
+
+class _StubApi:  # every field HfHubCatalog.card reads
+    def repo_info(self, repo_id, repo_type=None, revision=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(sha="a" * 40, card_data={"license": "mit", "pipeline_tag": "text-generation",
+                               "library_name": "gguf"}, gated=False, pipeline_tag="text-generation",
+                               tags=["gguf"], library_name="gguf")
+
+
+def _ui_keys(card):
+    from cognia.application import lab_service
+    return set(lab_service._safe_card(card))
+
+
+def _extra_fake_keys(fake, real):
+    out = {}
+    for rid in fake.repos:
+        p = c.PinnedRepo(kind="model", repo_id=rid, commit="a" * 40)
+        extra = _ui_keys(fake.card(p)) - _ui_keys(real.card(p))
+        if extra:
+            out[rid] = sorted(extra)
+    return out
+
+
+def test_g1_card_keys_match_real(monkeypatch):
+    from cognia.lab.artifacts import hub
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    real = hub.HfHubCatalog(_StubApi())
+
+    class _Planted(FakeCatalog):  # NC-14: the control must fire
+        def card(self, repo):
+            return {**super().card(repo), "description": "x"}
+
+    assert _extra_fake_keys(_Planted(), real)
+    assert _extra_fake_keys(FakeCatalog(), real) == {}, "fake card shows keys the real adapter never supplies"

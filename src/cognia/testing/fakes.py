@@ -43,12 +43,12 @@ class FakeCatalog:
             "acme/tiny-gguf": dict(files=[_pf("tiny-Q4_K_M.gguf", 4_000_000), _pf("tiny-Q8_0.gguf", 8_000_000),
                                           _pf("README.md", 1000, "other")],
                                    card={"license": "apache-2.0", "gated": False, "tags": ["gguf", "text-generation"],
-                                         "pipeline_tag": "text-generation", "description": "Tiny test model."}),
+                                         "pipeline_tag": "text-generation"}),
             "acme/safetensors-model": dict(files=[_pf("model.safetensors", 5_000_000), _pf("config.json", 500, "config")],
                                            card={"license": "mit", "gated": False}),
             "acme/evil-card": dict(files=[_pf("evil-Q4_K_M.gguf", 1_000_000)],
                                    card={"license": "<img src=x onerror=alert(1)>", "gated": False,
-                                         "description": "<script>alert(1)</script>", "secret_field": "ignored"}),
+                                         "secret_field": "ignored"}),
             "acme/gated-model": dict(files=[], card={"license": "other", "gated": True}),
         }
 
