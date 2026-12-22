@@ -109,8 +109,8 @@ def _deadline(milliseconds: int = 30_000) -> str:
     return deadline.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _request(args: Namespace, request_id: str) -> dict:
-    """Build the frozen request envelope with the caller's namespace selector verbatim."""
+def _request(args: Namespace, request_id: str, payload: dict) -> dict:
+    """Build the frozen request envelope around `payload`; the namespace selector stays verbatim."""
     max_tokens = args.max_tokens if args.operation == "context" else 2000
     request = {
         "version": cks.REQUEST_VERSION, "request_id": request_id, "trace_id": uuid4().hex,
@@ -118,7 +118,7 @@ def _request(args: Namespace, request_id: str) -> dict:
         "snapshot": "latest",
         "deadline_at": _deadline(),
         "budget": {"max_items": 200, "max_bytes": 1048576, "max_tokens": max_tokens, "max_fanout": 8},
-        "payload": _payload(args),
+        "payload": payload,
     }
     if args.operation == "capture":
         request["idempotency_key"] = args.idempotency_key
@@ -183,7 +183,7 @@ def _reindex(args: Namespace, request_id: str) -> dict:
             continue
         ns = Namespace(**{**vars(args), "operation": "capture", "root_id": root_id,
                           "relative_path": rel, "idempotency_key": f"reindex:{request_id}-{n}"})
-        req = _request(ns, f"{request_id}-{n}")
+        req = _request(ns, f"{request_id}-{n}", _payload(ns))
         try:
             cks.validate_request("capture", req)
         except cks.ContractViolation:
@@ -226,7 +226,7 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
         cks.validate("envelope.result", result)
         return result
 
-    request = _request(args, request_id)
+    request = _request(args, request_id, _payload(args))
     try:
         cks.validate_request(operation, request)
     except cks.ContractViolation:

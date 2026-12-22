@@ -174,7 +174,7 @@ def test_e2_configured_cli_request_matches_cks(command):
     parser = ArgumentParser()
     cli_evidence.register(parser)
     args = parser.parse_args(service.argv(command)[3:])
-    request = cli_evidence._request(args, "e2-contract-check")
+    request = cli_evidence._request(args, "e2-contract-check", cli_evidence._payload(args))
     cks.validate_request(args.operation, request)
     assert request["namespace"] == service.identity.namespace
 
