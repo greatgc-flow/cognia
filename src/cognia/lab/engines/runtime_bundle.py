@@ -1,7 +1,6 @@
 """Install a verified llama.cpp release and its optional CUDA DLL archive."""
 
 import json
-import os
 import re
 import shutil
 import stat
@@ -14,11 +13,12 @@ from typing import BinaryIO, cast
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
-from cognia.contracts.lab import HostCapabilities
+from cognia.contracts.lab import HostCapabilities, LabError
 
 from ._common import error, relative_path, under_root
 from .llamacpp_dist import (
-    RuntimeHTTP, RuntimeRelease, Variant, _download, _installed, install_runtime, read_manifest, select_release,
+    RuntimeHTTP, RuntimeRelease, Variant, _download, _installed, _publish, install_runtime, prune_runtimes,
+    read_manifest, select_release,
 )
 
 _DLL_RECEIPT = ".cognia-cuda.json"
@@ -66,7 +66,8 @@ class RuntimeBundle:
                         raise ValueError("missing CUDA DLL")
             return executable
         except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-            raise error("INTEGRITY_FAILED", "runtime_install", "The runtime installation is invalid.") from None
+            raise error("INTEGRITY_FAILED", "runtime_install", "The runtime installation is invalid. "
+                        "Run the install command (--install-runtime) to repair it.") from None
 
     def _install_dlls(self, source: RuntimeHTTP, archive: Path, target: Path, free: int) -> list[str]:
         assert self.dll_asset is not None
@@ -93,8 +94,29 @@ class RuntimeBundle:
                 names.append(name)
             return names
 
+    def _installed_or_none(self, root: Path) -> Path | None:
+        try:
+            return self.installed(root)
+        except LabError as exc:
+            if exc.info.code != "INTEGRITY_FAILED":
+                raise
+            return None  # damaged: treat as absent and repair
+
+    def _prune(self, root: Path) -> None:
+        keep = {f"{b.release.tag}-{b.release.variant}" for b in read_bundles().values()}
+        keep.add(self._destination(root).name)
+        try:
+            prune_runtimes(self._destination(root).parent, keep)
+        except (OSError, RuntimeError, ValueError):
+            pass
+
     def install(self, root: Path, source: RuntimeHTTP, host: HostCapabilities) -> Path:
-        if existing := self.installed(root):
+        result = self._install(root, source, host)
+        self._prune(root)
+        return result
+
+    def _install(self, root: Path, source: RuntimeHTTP, host: HostCapabilities) -> Path:
+        if existing := self._installed_or_none(root):
             return existing
         if self.dll_asset is None:
             return install_runtime(root, self.release, source, host)
@@ -112,14 +134,15 @@ class RuntimeBundle:
                 (staging / _DLL_RECEIPT).write_text(json.dumps({"sha256": self.dll_sha256, "files": files}),
                                                    encoding="utf-8")
                 try:
-                    os.rename(staging, destination)
-                except OSError:
-                    if existing := self.installed(root):
+                    _publish(staging, destination)
+                except OSError as failure:
+                    if existing := self._installed_or_none(root):
                         return existing
-                    raise
+                    raise failure
                 return destination / executable.relative_to(staging)
         except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, NotImplementedError):
-            raise error("INTEGRITY_FAILED", "runtime_install", "The CUDA runtime could not be safely installed.") from None
+            raise error("INTEGRITY_FAILED", "runtime_install", "The CUDA runtime could not be safely installed. "
+                        "Close any running model and run the install command again.") from None
 
 
 class _AssetRedirect(HTTPRedirectHandler):
