@@ -3,3 +3,4 @@
 *.md -text
 *.py -text
 SHA256SUMS -text
+*.cmd text eol=crlf

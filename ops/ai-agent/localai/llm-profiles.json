@@ -1,0 +1,13 @@
+{
+  "_doc": "Profiles for llm-serve.ps1 (2026-12-21). On-demand llama-server for Hermes; GPU0 shared with Cognia live tests. min_free_mib = free GPU0 VRAM required before starting.",
+  "qwen4": {
+    "server": "runtime/llamacpp/b13565/llama-server.exe",
+    "model": "runtime/models/qwen4-35b-a3b/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+    "alias": "qwen4-35b-a3b",
+    "port": 9931,
+    "min_free_mib": 10000,
+    "args": ["--jinja", "-ngl", "99", "--n-cpu-moe", "28", "-ot", "per_layer_token_embd=CPU", "--load-mode", "mmap", "--lazy-mode", "on",
+             "-fa", "on", "-c", "65536", "-ctk", "q8_0", "-ctv", "q8_0", "-t", "8", "-b", "2048", "-ub", "1024",
+             "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0"]
+  }
+}
