@@ -18,54 +18,50 @@ function add(parent, tag, text) {
   return node;
 }
 
-// Source of an item: the path and line numbers when present, else the byte range.
-function where(anchor, item) {
-  const parts = [];
-  const path = (item && (item.path || item.source_path)) || (anchor && anchor.path);
-  if (path) parts.push(path);
-  const first = (item && (item.line_start ?? item.start_line)) ?? (anchor && anchor.line_start);
-  const last = (item && (item.line_end ?? item.end_line)) ?? (anchor && anchor.line_end);
-  if (first !== undefined && first !== null) {
-    parts.push(last !== undefined && last !== null ? `lines ${first}-${last}` : `line ${first}`);
-  } else if (anchor && anchor.start_byte !== undefined) {
-    parts.push(`bytes ${anchor.start_byte}-${anchor.end_byte}`);
-  }
-  return parts.join(" · ");
+// Where a text comes from: the file and lines when the service names them, else the byte range.
+function where(anchor) {
+  const origin = anchor && anchor.origin;
+  if (origin) return `${origin.relative_path} · lines ${origin.line_start}-${origin.line_end}`;
+  return anchor ? `bytes ${anchor.start_byte}-${anchor.end_byte}` : "";
 }
 
-function entry(list, text, anchor, item) {
+function entry(list, text, anchor) {
   const li = add(list, "li", "");
-  if (text) add(li, "pre", text);
-  const source = where(anchor, item);
-  if (source) add(li, "small", source);
+  add(li, "pre", text);
+  add(li, "small", where(anchor));
+}
+
+// A search hit names its passage but carries no text, so the text is read on request.
+function hitEntry(list, hit) {
+  const li = add(list, "li", "");
+  add(li, "small", where(hit.anchors[0]));
+  const button = add(li, "button", "Show text");
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    const read = await load("/api/knowledge/passage?" + new URLSearchParams(
+      {id: hit.target.id, revision: hit.target.revision}));
+    button.disabled = false;
+    if (!read) return;
+    button.remove();
+    add(li, "pre", read.data.text);
+  });
 }
 
 function render(view, data, warnings) {
-  result.textContent = "";
-  if (view === "capabilities" || !data) {
-    result.textContent = JSON.stringify(data, null, 2);
-    return;
-  }
-  const list = document.createElement("ul");
-  if (view === "passage") {
-    entry(list, data.text, (data.anchors || [])[0], data);
-  } else if (view === "search") {
-    for (const hit of data.hits || []) {
-      const anchor = hit.anchor || (hit.anchors || [])[0];
-      entry(list, hit.snippet || hit.text || (hit.target && hit.target.id) || "", anchor, hit);
-    }
-  } else if (view === "context") {
-    for (const group of data.groups || []) {
-      entry(list, group.text, (group.evidence || [])[0], group);
-    }
+  const entries = {
+    search: (list) => data.hits.forEach((hit) => hitEntry(list, hit)),
+    context: (list) => data.groups.forEach((group) => entry(list, group.text, group.evidence[0])),
+    passage: (list) => entry(list, data.text, data.anchors[0]),
+  }[view];
+  if (!data || !entries) {
+    add(result, "pre", "").textContent = JSON.stringify(data, null, 2);
   } else {
-    result.textContent = JSON.stringify(data, null, 2);
-    return;
+    const list = add(result, "ul", "");
+    entries(list);
+    if (!list.childElementCount) add(result, "p", "Nothing found.");
   }
-  result.appendChild(list);
-  for (const warning of warnings || []) {
-    add(result, "p", typeof warning === "string" ? warning : (warning.code || JSON.stringify(warning)));
-  }
+  for (const warning of warnings || []) add(result, "p", warning.code);
 }
 
 function requestUrl(view) {
@@ -86,23 +82,27 @@ function requestUrl(view) {
 
 form.addEventListener("input", clearResult);
 window.addEventListener("pagehide", clearResult);
+// One read: the outcome, or null when it failed or the form changed meanwhile.
+async function load(url) {
+  const current = generation;
+  message.textContent = "Loading…";
+  try {
+    const response = await fetch(url, {cache: "no-store"});
+    const outcome = await response.json();
+    if (current !== generation) return null;
+    const failed = !response.ok || outcome.error;
+    message.textContent = failed ? "This item is unavailable." : outcome.status;
+    return failed ? null : outcome;
+  } catch {
+    if (current === generation) message.textContent = "Unable to load this item.";
+    return null;
+  }
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   clearResult();
-  const current = generation;
   const view = document.querySelector("#view").value;
-  message.textContent = "Loading…";
-  try {
-    const response = await fetch(requestUrl(view), {cache: "no-store"});
-    const outcome = await response.json();
-    if (current !== generation) return;
-    if (!response.ok || outcome.error) {
-      message.textContent = "This item is unavailable.";
-      return;
-    }
-    message.textContent = outcome.status;
-    render(view, outcome.data, outcome.warnings);
-  } catch {
-    if (current === generation) message.textContent = "Unable to load this item.";
-  }
+  const outcome = await load(requestUrl(view));
+  if (outcome) render(view, outcome.data, outcome.warnings);
 });

@@ -1,17 +1,22 @@
 """The web knowledge page over the installed local evidence service."""
 
+import json
 import re
-from datetime import datetime
+import shutil
+import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from cognia.application import evidence
 from cognia.cli import main as cli_main
 from cognia.contracts import cks
 from cognia.web.app import create_app
+from cognia.web.knowledge import _envelope
 from tests.application.test_evidence_config import entry, provision as provision  # noqa: F401
 from tests.application.test_evidence_read import HOSTILE, lab as lab  # noqa: F401
 from tests.storage.conftest import (  # noqa: F401
@@ -21,6 +26,7 @@ from tests.storage.conftest import (  # noqa: F401
 from tests.web.conftest import ORIGIN, PORT, TOKEN
 
 STATIC = Path(cli_main.__file__).parents[1] / "web" / "static"
+NODE = shutil.which("node")
 
 
 def _mounted(lab, monkeypatch):
@@ -115,15 +121,75 @@ def test_web_passage_renders_as_text(lab, monkeypatch):
         assert HOSTILE not in js
 
 
-def test_web_results_render_as_list():
-    js = (STATIC / "knowledge.js").read_text(encoding="utf-8")
+def test_web_views_offered():
     html = (STATIC / "knowledge.html").read_text(encoding="utf-8")
-    for option in ("passage", "search", "context", "capabilities"):
-        assert option in html and option in js
-    assert re.search(r"<input\b", html)
-    assert "createElement" in js and "textContent" in js
-    assert re.search(r"path", js) and re.search(r"line", js, re.I)
-    assert "innerHTML" not in js
+    assert {"passage", "search", "context", "capabilities"} <= set(re.findall(r'<option value="(\w+)"', html))
+
+
+# Just enough of a page for knowledge.js: it answers fetch from the recorded service results.
+PAGE = """
+const {answers, view, clicks} = JSON.parse(require("fs").readFileSync(0, "utf8"));
+class Node {
+  constructor(tag) { this.tag = tag; this.children = []; this.on = {}; this.own = ""; }
+  set textContent(text) { this.children = []; this.own = text; }
+  get textContent() { return this.own; }
+  get childElementCount() { return this.children.length; }
+  appendChild(node) { this.children.push(node); node.parent = this; }
+  remove() { this.parent.children = this.parent.children.filter((node) => node !== this); }
+  addEventListener(name, run) { this.on[name] = run; }
+}
+const all = (node) => [node, ...node.children.flatMap(all)];
+const known = {};
+globalThis.document = {createElement: (tag) => new Node(tag),
+                       querySelector: (name) => known[name] ??= new Node(name)};
+globalThis.window = new Node("window");
+globalThis.fetch = async (url) => ({ok: true, json: async () => answers[url.split("?")[0].split("/").pop()]});
+document.querySelector("#view").value = view;
+for (const name of ["#query", "#item", "#revision"]) document.querySelector(name).value = "1";
+require(process.argv[1]);
+(async () => {
+  await document.querySelector("form").on.submit({preventDefault() {}});
+  const result = document.querySelector("#result");
+  for (const node of clicks ? all(result).filter((node) => node.tag === "button") : []) await node.on.click();
+  console.log(JSON.stringify(all(result).slice(1).map((node) => [node.tag, node.own])));
+})();
+"""
+
+
+def _shown(answers, view, clicks=False):
+    ran = subprocess.run([NODE, "-e", PAGE, str(STATIC / "knowledge.js")], timeout=30, check=True,
+                         input=json.dumps(dict(answers=answers, view=view, clicks=clicks)),
+                         capture_output=True, encoding="utf-8")
+    return [tuple(item) for item in json.loads(ran.stdout)]
+
+
+@pytest.mark.skipif(NODE is None, reason="Node.js runs the page script")
+def test_web_results_render_as_list(lab, monkeypatch):
+    """The page script shows the text and its source from the real service results."""
+    with _client(_mounted(lab, monkeypatch)) as web:
+        web.get("/")
+        search = web.get("/api/knowledge/search?q=lantern").json()
+        target = search["data"]["hits"][0]["target"]
+        answers = {
+            "search": search,
+            "passage": web.get(f"/api/knowledge/passage?id={target['id']}&revision={target['revision']}").json(),
+            "context": web.get("/api/knowledge/context?q=lantern&max_tokens=2000").json(),
+        }
+    text = answers["passage"]["data"]["text"]
+    source = ("small", f"bytes 0-{len(text.encode())}")
+    for view, clicks in (("passage", False), ("context", False), ("search", True)):
+        shown = _shown(answers, view, clicks)
+        assert ("pre", text) in shown and source in shown, view
+
+    shown = _shown(answers, "search")
+    assert [tag for tag, _ in shown].count("button") == len(search["data"]["hits"])
+    assert ("p", "LEXICAL_ONLY") in shown
+
+    search["data"]["hits"][0]["anchors"][0]["origin"] = {
+        "root_id": "documents", "relative_path": "a/b.txt", "line_start": 3, "line_end": 4}
+    assert ("small", "a/b.txt · lines 3-4") in _shown(answers, "search")
+    search["data"]["hits"] = []
+    assert ("p", "Nothing found.") in _shown(answers, "search")
 
 
 def test_d4_web_deadline_clamped(lab, monkeypatch):
@@ -144,8 +210,29 @@ def test_d4_web_deadline_clamped(lab, monkeypatch):
 
     with _client({}, knowledge=Spy(), identity=capped.identity) as web:
         web.get("/")
+        before = datetime.now(timezone.utc)
         response = web.get("/api/knowledge/search?q=lantern")
-    assert response.status_code == 200
-    assert response.json()["status"] == "OK"
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", seen[0])
-    assert datetime.fromisoformat(seen[0].replace("Z", "+00:00"))
+        after = datetime.now(timezone.utc)
+    assert response.status_code == 200 and response.json()["status"] == "OK"
+    _assert_deadline(seen[0], before, after, 2000)
+
+
+def _assert_deadline(sent, before, after, millis):
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", sent)
+    window = timedelta(milliseconds=millis)
+    assert before + window - timedelta(milliseconds=1) <= datetime.fromisoformat(sent) <= after + window
+
+
+@pytest.mark.parametrize("cap, millis", [(None, 5000), (9000, 5000)])
+def test_d4_web_deadline_only_shortens(cap, millis):
+    identity = SimpleNamespace(namespace="notes", effective_scope_ids=("local",), snapshot="latest")
+    before = datetime.now(timezone.utc)
+    sent = _envelope(identity, {}, cap)["deadline_at"]
+    _assert_deadline(sent, before, datetime.now(timezone.utc), millis)
+
+
+@pytest.mark.parametrize("granted, sent", [({"local", "team"}, ["local"]), ({"team"}, ["team"])])
+def test_web_scope_selection(granted, sent):
+    """The page reads the store that `kb ingest` fills by default; each scope set is its own store."""
+    identity = SimpleNamespace(namespace="notes", effective_scope_ids=frozenset(granted), snapshot="latest")
+    assert _envelope(identity, {})["scope_ids"] == sent
