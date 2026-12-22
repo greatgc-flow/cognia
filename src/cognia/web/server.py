@@ -39,6 +39,13 @@ def serve(
     app = create_app(service, session_token=secrets.token_urlsafe(32), port=port, compare=compare)
     url = f"http://{LOOPBACK}:{port}/"
     print(f"Cognia WebUI: {url}", flush=True)
+    timer = None
     if open_browser:
-        threading.Timer(0.8, webbrowser.open, args=(url,)).start()
-    uvicorn.run(app, host=LOOPBACK, port=port, log_level="warning", access_log=False, server_header=False)
+        timer = threading.Timer(0.8, webbrowser.open, args=(url,))
+        timer.start()
+    try:
+        uvicorn.run(app, host=LOOPBACK, port=port, log_level="warning", access_log=False, server_header=False)
+    finally:
+        # if uvicorn exits early (e.g. port taken) this process never served the URL: do not open it
+        if timer is not None:
+            timer.cancel()

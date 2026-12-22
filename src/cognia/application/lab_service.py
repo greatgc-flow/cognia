@@ -106,6 +106,7 @@ class LabService:
         self._threads: dict[str, threading.Thread] = {}
         self._logs: dict[str, _ChatLog] = {}
         self._loaded: tuple[ModelProfile, LoadedModel] | None = None
+        self._unload_failed = False  # True after one failed engine unload of _loaded
         self._active_chat: str | None = None
 
     # ---- doctor --------------------------------------------------------------------
@@ -399,7 +400,7 @@ class LabService:
                 raise _err("ENGINE_MISSING", "load", f"Engine {profile.engine} is not installed.",
                            f"Install {profile.engine}, then run doctor.")
             if self._loaded:
-                if self._loaded[0] == profile:
+                if self._loaded[0] == profile and not self._unload_failed:
                     return self._loaded[1]
                 self._unload_locked()
             model = engine.load(profile, artifact)
@@ -428,9 +429,20 @@ class LabService:
         if self._loaded:
             profile, model = self._loaded
             eng = self.engines.get(profile.engine)
-            self._loaded = None
             if eng:
-                eng.unload(model)
+                try:
+                    eng.unload(model)
+                except Exception:
+                    if self._unload_failed:
+                        # second failure in a row: stop tracking the model so the next load is not blocked
+                        self._loaded = None
+                        self._unload_failed = False
+                    else:
+                        # first failure: keep reporting the model as loaded; a retry reaches the engine again
+                        self._unload_failed = True
+                    raise
+            self._loaded = None
+            self._unload_failed = False
 
     @_guard
     def unload(self) -> None:
