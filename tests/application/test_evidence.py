@@ -656,7 +656,7 @@ def test_m4_crash_before_swap_needs_no_startup_repair(config, kb, monkeypatch, c
     uri = (config.service_root / "lease.sqlite3").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         rows = db.execute("SELECT state, attempts FROM tasks").fetchall()
-    assert max(attempts for _, attempts in rows) == 2
+    assert max(attempts for _, attempts in rows) == 1
     assert not {"deadline", "exhausted"} & {state for state, _ in rows}
 
 

@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
@@ -152,6 +153,156 @@ def test_lease_receipt(tmp_path):
     restarted = _open_store(db, clock, receipts.__contains__)
 
     assert restarted.recover() == ()
+
+
+def _attempts(db: Path) -> list[int]:
+    with sqlite3.connect(db) as conn:
+        return [a for (a,) in conn.execute("SELECT attempts FROM tasks")]
+
+
+def _exhaust(store, clock: Clock, task: str, deadline: datetime) -> None:
+    lease = store.claim(task, deadline)
+    for _ in range(2):
+        clock.advance(store.retry(lease))
+        lease = store.claim(task, deadline)
+    with pytest.raises(ValueError) as exc:
+        store.retry(lease)
+    assert exc.value.args[0] == "RETRY_EXHAUSTED"
+
+
+@pytest.mark.parametrize("state", ("leased", "deadline"))
+def test_fu1_late_retry_after_deadline_gets_fresh_round(tmp_path, state):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    store1 = _open_store(db, clock)
+    store1.claim(TASK, START + timedelta(seconds=30))
+    clock.advance(31)
+    if state == "deadline":
+        store1.recover()
+    store2 = _open_store(db, clock)
+
+    assert store2.recover() == ()
+    wanted = clock.utc() + timedelta(seconds=30)
+    lease = store2.claim(TASK, wanted)
+
+    assert lease.deadline_utc == wanted
+    assert _attempts(db) == [1]
+
+
+def test_fu1_fourth_attempt_after_exhausted_gets_fresh_round(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    store1 = _open_store(db, clock)
+    _exhaust(store1, clock, TASK, DEADLINE)
+    store2 = _open_store(db, clock)
+
+    assert store2.recover() == ()
+    lease = store2.claim(TASK, DEADLINE)
+    assert _attempts(db) == [1]
+    for _ in range(2):
+        clock.advance(store2.retry(lease))
+        lease = store2.claim(TASK, DEADLINE)
+    with pytest.raises(ValueError) as exc:
+        store2.retry(lease)
+
+    assert exc.value.args[0] == "RETRY_EXHAUSTED"
+
+
+def test_fu1_fresh_round_keeps_two_writer_fence(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    store1 = _open_store(db, clock)
+    old = store1.claim(TASK, START + timedelta(seconds=30))
+    clock.advance(31)
+    store2 = _open_store(db, clock)
+    store2.recover()
+    new = store2.claim(TASK, clock.utc() + timedelta(seconds=30))
+
+    assert new.fence > old.fence
+    for store, lease in ((store1, old), (store2, replace(new, fence=old.fence))):
+        with pytest.raises(ValueError) as exc:
+            with store.guard(lease):
+                pass
+        assert exc.value.args[0] == "STALE_FENCE"
+    with store2.guard(new):
+        pass
+
+
+def test_fu1_adopted_row_survives_second_recover(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    store1 = _open_store(db, clock)
+    store1.claim(TASK, START + timedelta(seconds=30))
+    clock.advance(10)
+    store2 = _open_store(db, clock)
+
+    assert store2.recover() == (TASK,)
+    clock.advance(25)
+    assert store2.recover() == ()
+    wanted = clock.utc() + timedelta(seconds=30)
+    lease = store2.claim(TASK, wanted)
+
+    assert lease.deadline_utc == wanted
+    assert _attempts(db) == [1]
+
+
+def test_fu1_recover_leaves_history_and_claim_rewrites_one_row(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    store1 = _open_store(db, clock)
+    for i in range(100):
+        store1.claim(f"d-{i:03d}", START + timedelta(seconds=30))
+    clock.advance(31)
+    store1.recover()
+    far = clock.utc() + timedelta(days=1)
+    for i in range(100):
+        _exhaust(store1, clock, f"x-{i:03d}", far)
+    store2 = _open_store(db, clock)
+
+    def snap() -> list:
+        with sqlite3.connect(db) as conn:
+            return conn.execute("SELECT * FROM tasks ORDER BY task").fetchall()
+
+    before = snap()
+    assert store2.recover() == ()
+    assert snap() == before
+
+    store2.claim("d-000", clock.utc() + timedelta(seconds=30))
+    after = snap()
+    changed = [b for b, a in zip(before, after) if a != b]
+
+    assert len(after) == len(before)
+    assert [row[0] for row in changed] == ["d-000"]
+
+
+def test_fu1_same_owner_deadline_and_exhaustion_unchanged(tmp_path):
+    clock = Clock()
+    store = _open_store(tmp_path / "tasks.db", clock)
+    store.claim("a", START + timedelta(seconds=30))
+    clock.advance(31)
+    store.recover()
+    with pytest.raises(ValueError) as late:
+        store.claim("a", DEADLINE)
+    _exhaust(store, clock, "b", START + timedelta(days=1))
+    with pytest.raises(ValueError) as fourth:
+        store.claim("b", START + timedelta(days=1))
+
+    assert (late.value.args[0], fourth.value.args[0]) == ("DEADLINE", "RETRY_EXHAUSTED")
+
+
+def test_fu1_cancelled_task_not_adopted(tmp_path):
+    db = tmp_path / "tasks.db"
+    clock = Clock()
+    store1 = _open_store(db, clock)
+    store1.claim(TASK, DEADLINE)
+    store1.cancel(TASK)
+    store2 = _open_store(db, clock)
+
+    assert store2.recover() == ()
+    with pytest.raises(ValueError) as exc:
+        store2.claim(TASK, DEADLINE)
+
+    assert exc.value.args[0] == "STALE_FENCE"
 
 
 _WORKER = r"""

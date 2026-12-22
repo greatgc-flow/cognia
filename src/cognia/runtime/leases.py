@@ -17,6 +17,11 @@ _MAX_ATTEMPTS = 3
 _BACKOFF_CAP = 4.0
 
 
+def _adopted(row: sqlite3.Row, epoch: int) -> bool:
+    """True for a row that recover() adopted in this epoch and nobody has claimed yet."""
+    return row["epoch"] == epoch and row["state"] == "ready" and row["attempts"] == 0
+
+
 class LeaseStore:
     def __init__(
         self,
@@ -147,12 +152,21 @@ class LeaseStore:
             row = self._row(conn, task)
             if self._committed(task):
                 raise ValueError("COMMITTED")
-            if row is not None:
+            # An earlier request's finished round restarts; a row adopted by
+            # recover() in this request starts its round at this claim.
+            restart = (
+                row is not None
+                and row["epoch"] != self._epoch
+                and row["state"] in ("deadline", "exhausted")
+            )
+            adopted = row is not None and _adopted(row, self._epoch)
+            if row is not None and not restart:
                 self._check_available(row, utc, mono)
+            if row is not None and not (restart or adopted):
                 deadline_utc = min(deadline_utc, row["deadline_utc"])
 
             deadline_mono = mono + (deadline_utc - utc)
-            if row is not None and row["epoch"] == self._epoch:
+            if row is not None and row["epoch"] == self._epoch and not (restart or adopted):
                 deadline_mono = min(deadline_mono, row["deadline_mono"])
             if mono >= deadline_mono:
                 raise ValueError("DEADLINE")
@@ -162,13 +176,21 @@ class LeaseStore:
             fence = conn.execute(
                 """INSERT INTO tasks (task, epoch, state, fence, attempts, deadline_utc,
                                       deadline_mono, until_utc, until_mono)
-                   VALUES (?, ?, 'leased', 1, 1, ?, ?, ?, ?)
+                   VALUES (?, ?, 'leased', 1, ?, ?, ?, ?, ?)
                    ON CONFLICT(task) DO UPDATE SET epoch = excluded.epoch, state = 'leased',
-                       fence = tasks.fence + 1, attempts = tasks.attempts + 1,
+                       fence = tasks.fence + 1, attempts = excluded.attempts,
                        deadline_utc = excluded.deadline_utc, deadline_mono = excluded.deadline_mono,
                        until_utc = excluded.until_utc, until_mono = excluded.until_mono
                    RETURNING fence""",
-                (task, self._epoch, deadline_utc, deadline_mono, until_utc, until_mono),
+                (
+                    task,
+                    self._epoch,
+                    1 if row is None or restart or adopted else row["attempts"] + 1,
+                    deadline_utc,
+                    deadline_mono,
+                    until_utc,
+                    until_mono,
+                ),
             ).fetchall()[0][0]
             return self._lease(task, fence, until_utc, deadline_utc)
 
@@ -254,28 +276,35 @@ class LeaseStore:
                 if self._committed(task):
                     self._revoke(conn, task, "committed")
                     continue
+                if _adopted(row, self._epoch):
+                    continue  # adopted earlier in this request; the claim takes it
                 if self._passed(row, "deadline", utc, mono):
                     self._revoke(conn, task, "deadline")
                     continue
-                old_epoch = row["epoch"] != self._epoch
+                if row["epoch"] != self._epoch:
+                    # Adopt a row of an earlier request: a fresh round with a
+                    # monotonic deadline recomputed for this epoch.
+                    conn.execute(
+                        """UPDATE tasks SET state = 'ready', epoch = ?, fence = fence + 1,
+                               attempts = 0, deadline_mono = ? WHERE task = ?""",
+                        (self._epoch, mono + (row["deadline_utc"] - utc), task),
+                    )
+                    ready.append(task)
+                    continue
                 if row["state"] == "retry":
                     available = self._retry_due(row, utc, mono)
                 else:
-                    available = old_epoch or (
-                        row["state"] == "leased" and self._passed(row, "until", utc, mono)
+                    available = row["state"] == "leased" and self._passed(
+                        row, "until", utc, mono
                     )
                 if not available:
                     continue
                 if row["attempts"] >= _MAX_ATTEMPTS:
                     self._revoke(conn, task, "exhausted")
                     continue
-                deadline_mono = row["deadline_mono"]
-                if old_epoch:
-                    deadline_mono = mono + (row["deadline_utc"] - utc)
                 conn.execute(
-                    """UPDATE tasks SET state = 'ready', epoch = ?, fence = fence + 1,
-                           deadline_mono = ? WHERE task = ?""",
-                    (self._epoch, deadline_mono, task),
+                    "UPDATE tasks SET state = 'ready', fence = fence + 1 WHERE task = ?",
+                    (task,),
                 )
                 ready.append(task)
             return tuple(ready)
