@@ -29,7 +29,7 @@ Open follow-ups: enforce the approval TTL cap on the production approval path (`
 | `foreground_reserved_slots` | tunable | — | 1 | approved default, not yet configurable (no consumer) |
 | `concurrent_queries` | tunable | — | 1 and 4 clients | approved default, not yet configurable (no consumer) |
 | `bulk_queue_cap` | tunable | — | 256 | approved default, not yet configurable (no consumer) |
-| `benchmark_repeats_and_samples` | tunable | — | At least 3 repeats and 1,000 samples per tail estimate where practical | approved default, not yet configurable (no consumer) |
+| `benchmark_repeats_and_samples` | tunable | — | At least 3 repeats and 1,000 samples per tail estimate where practical (one sample = one planned query in one repeat, counted per method; a missing sample makes the cell insufficient) | approved default, not yet configurable (no consumer) |
 | `vram_cap` | tunable | — | 8 GiB | approved default, not yet configurable (no consumer) |
 | `ram_cap` | tunable | — | 12 GiB | approved default, not yet configurable (no consumer) |
 | `dense_scan_batch_cap` | tunable | — | 64 MiB | approved default, not yet configurable (no consumer) |

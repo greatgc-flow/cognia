@@ -192,3 +192,12 @@ Source: owner reply ("권장안 적용 + 지침 반영 + peerhub 레슨런 이�
 
 - Fixed so far (waves 1226 and 1227): a repeated capture that failed after the lease time, a comparison that hung on low memory, an installer that read a wrong scope field, a zero lease time, and slow dense search (D8).
 - Accepted gap: the A5 deny filter is not applied on the read path. No deny ledger is configured today, so nothing is exposed. It must be fixed before a deny ledger is configured.
+
+## Korean search and damaged sources (LEAD DECISION, 2026-12-23)
+
+The owner's standing order to take the recommended option covers the two questions below.
+
+- Korean words match by two-syllable pairs inside each word, so a noun is found with a particle attached (`검색` finds `검색은`). Query parts of three or more syllables also match across spaces (`한국어검색` finds `한국어 검색`). Latin words and numbers match exactly. A query with several words needs all of them, in any order. Whole-word hits rank first.
+- Sources published before this change keep their old index and stay searchable. A search that uses one returns status OK with a `CHANNEL_UNAVAILABLE` warning, because its word matching differs. The alternative, treating them as missing, would have made every existing store PARTIAL.
+- Search has no page cursor across calls: `next_cursor` stays null, `RESULT_TRUNCATED` says there is more, and `--top-k` goes up to 100. D8 is unchanged.
+- A damaged source no longer hides behind an empty result: evidence search reports PARTIAL and names it as `evidence:source:<id>`. A source the caller may not see is never named.
