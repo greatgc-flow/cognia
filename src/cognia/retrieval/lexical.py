@@ -62,8 +62,7 @@ def compact_gram_text(body: str) -> str:
 
 def legacy_differs(query: str) -> bool:
     """True when a legacy file may match `query` differently from the new schema."""
-    found = words(query)
-    return len(found) >= 2 or any(_HANGUL.search(word) for word in found)
+    return bool(words(query))  # even one Latin word misses glued tokens such as `API서버`
 
 
 def _quote(text: str) -> str:

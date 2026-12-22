@@ -334,3 +334,26 @@ def test_new_schema_file_readable_by_legacy_statements(db: sqlite3.Connection) -
 
     assert stored == ("한국어 검색", "한국어검색")
     assert matched == [row_id]
+
+
+@pytest.mark.parametrize(("query", "differs"), [
+    ("api", True), ("2024", True), ("user_id", True), ("검색", True), ("rules unit leaf", True),
+    ("", False), ("   ", False), ("!!!", False),
+])
+def test_legacy_differs_for_any_word(query: str, differs: bool) -> None:
+    assert lexical.legacy_differs(query) is differs
+
+
+@pytest.mark.parametrize("query", ["api", "2024"])
+def test_single_word_finds_glued_token_only_in_new_schema(query: str) -> None:
+    batch, raw, unit_ids = span_fixture(("glued", "API서버 2024년 재시작"))
+    found: dict[bool, list[str]] = {}
+    for legacy in (False, True):
+        with closing(sqlite3.connect(":memory:")) as db:
+            if legacy:
+                db.execute("CREATE VIRTUAL TABLE lexical_fts USING fts5(body, compact)")
+            index = lexical.LexicalIndex(db)
+            index.stage(STAGED, batch, raw, unit_ids)
+            found[legacy] = [hit.unit_id for hit in index.lookup(STAGED, query)]
+
+    assert found == {False: ["glued"], True: []}
