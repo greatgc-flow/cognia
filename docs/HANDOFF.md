@@ -2,10 +2,11 @@
 
 ## Now
 
-Now (2026-12-22, session 1222f): read `_pkg/briefs/resume-1222f.txt` (line 1 = next action). ND3 is merged and pushed (06bb377, full suite 3662 passed). Next: `chore/deps-1222`, host tools, cleanup, then the next wave through the delivery gate in `docs/WORKING-INSTRUCTIONS.md`. Use the cc pool up between 2026-12-22 22:00 and 2026-12-24 midnight KST.
+Now (2026-12-22, session 1222g): read `_pkg/briefs/resume-1222g.txt` (line 1 = next action). `chore/deps-1222` is merged and pushed (d577f93); cleanup and uv 0.14.0 are done. Next: the wave 1223 package (D7, D8, ND3 follow-ups, TEMP leak in tests) goes through the delivery gate from 22:05; lanes start only after a score of 91 or more.
 
 ## Earlier Now entries
 
+- Now (2026-12-22, session 1222f): read `_pkg/briefs/resume-1222f.txt` (line 1 = next action). ND3 is merged and pushed (06bb377, full suite 3662 passed). Next: `chore/deps-1222`, host tools, cleanup, then the next wave through the delivery gate in `docs/WORKING-INSTRUCTIONS.md`. Use the cc pool up between 2026-12-22 22:00 and 2026-12-24 midnight KST.
 - Now (2026-12-22, session 1222e): read `_pkg/briefs/resume-1222e.txt` (line 1 = next action). ND3 is not merged: the full suite found 12 stale tests outside the focused paths, so fix4 (test-only, brief `w8-nc-approval-ttl.fix4.md`) comes first, then two fresh reviews and the merge. Next: `chore/deps-1222`, then `docs/handoff-1222`, host tools, cleanup.
 - Now (2026-12-22, session 1222d): read `_pkg/briefs/resume-1222d.txt` (line 1 = next action). Lane ND3 nc-approval-ttl is implemented (24bd83b, 345 focused tests passed) but both reviewers asked for changes; fix1 brief is ready, not started. AI_Agent test bed verified with real replies (`docs/AI-AGENT-ENV.md`); the old folder `D:\AI_Agent` still exists (removal refused by a guard, owner action). Kit commits 26b0858 and 7083ecc are reviewed and unpushed until the ND3 merge.
 - Now (2026-12-21 21:10): read `_pkg/briefs/resume-1221e.txt` (line 1 = next action). ND1 461efbd and NL1 f37fde1 merged+pushed. NC1 nc-policy-config (tip bb4c09b, owner approved merge with follow-ups) FAILED the dev full suite (103 failed: approval TTL defaults, disk floor, _build_owned_service signature); local dev reset, nothing pushed; next = fix5 per `_pkg/briefs/w8-nc-policy-config.fix5.md`, lead runs the full suite on host before review. NL1 live: at10 fixed by provisioning extract.txt; S3 needs lane NL2 (profiles.py:37 flat-qualifier prompt, `_pkg/briefs/live-nl1.diag.md`). Live roots: `_sys/data/cognia-live/{llm,runtime}` (env in `_pkg/tools/live_nl1.ps1`). lane.conf CX_PACE_CAP=18 (owner +18 until NC1 merges, then 15).
@@ -77,7 +78,7 @@ Now (2026-12-22, session 1222f): read `_pkg/briefs/resume-1222f.txt` (line 1 = n
 
 ## State (max 5 lines)
 
-- Source of truth: `git status` and merge receipts. Last full non-live on dev code: 3639 passed, 7 skipped, 27 deselected (repeated 2026-12-22 on the upgraded lock `4ad1cdf`).
+- Source of truth: `git status` and merge receipts. Last full non-live on dev code: 3662 passed, 7 skipped, 27 deselected (2026-12-22, d577f93).
 - Owner owes: OpenClaw Telegram and Slack tokens, the browser walkthrough time, the cc free reset (use just before it expires 2026-12-24). X-REVIEWER: peers substitute provisionally (DECISIONS.md 2026-12-21).
 - Decided but not implemented: D7 (`atoms.py` structural checks), D8 (numpy `exact_dense`, hybrid cache). ND3 follow-ups are in `docs/policy/X-POLICY.md`.
 - Flow: `_pkg/tools/lane.conf`, `lane_go.sh`, `fix_round.sh`, `lane_reseat.sh`; tests run through `pt_shards.py` (parallel shards). Do not run a full suite while a reviewer starts: a CPU at 100% fails its start check. R=1 standard, R=2 core.
