@@ -16,7 +16,8 @@ from uuid import uuid4
 from cognia.compiler.spans import SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
-from cognia.retrieval.lexical import LexicalHit, LexicalIndex, normalize_compact
+from cognia.retrieval.lexical import LexicalHit, LexicalIndex, normalize_compact, plan_query
+from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, weights
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
@@ -89,6 +90,22 @@ class PinnedLookup:
     stale: bool  # pin invalid at start or end; all other fields empty
     legacy: tuple[RefV1, ...] = ()  # allowed sources served from a legacy lexical file
     searched: int = 0  # allowed generations actually searched (lets callers tell "all missing" from "no hits")
+    partial: int = 0  # the last `partial` hits match only part of the query (ranked path only)
+
+
+@dataclass(frozen=True)
+class Ranking:
+    """Ask `search_pinned` for one global order across sources, with a partial tier."""
+
+    fill: int  # visible slots; 0 disables the partial tier
+    source_order: Callable[[RefV1], tuple[str, ...]] = lambda ref: ()  # never the source id
+
+
+_PARTIAL_MAX_PARTS = 64
+
+
+class _StaleRank(Exception):
+    pass
 
 
 class _InvalidEvidence(ValueError):
@@ -853,7 +870,144 @@ class Publisher:
         artifacts[generation] = current
         return root, pin, artifacts
 
-    def search_pinned(self, ctx: AuthorityContext, token: str, query: str) -> PinnedLookup:
+    @contextmanager
+    def _reopened(self, root: Path, key: str, artifact: Artifact) -> Iterator[LexicalIndex]:
+        staged = self._staged(root, key)
+        if not _verified_and_intact(staged, artifact):
+            raise _StaleRank
+        with _connect(staged.lexical_path, root=root, create=False) as db:
+            yield LexicalIndex(db, initialize_schema=False)
+
+    def _partial_tier(
+        self, root: Path, artifacts: dict[str, Artifact], eligible: list[str], plan, query: str,
+        rank: Ranking, free: int, excluded: dict[str, set[str]],
+    ) -> list[tuple[str, float, object]]:
+        """Return the best `free + 1` partial candidates as (key, coverage, facts)."""
+        parts = plan.parts[:_PARTIAL_MAX_PARTS]
+        counts: dict[str, tuple[int, ...]] = {}
+        n, dfs = 0, [0] * len(parts)
+        for key in eligible:
+            with self._reopened(root, key, artifacts[key]) as index:
+                total, per_part = index.part_counts(key, parts)
+            counts[key] = per_part
+            n += total
+            dfs = [a + b for a, b in zip(dfs, per_part)]
+        ws = weights(n, dfs)
+        lowest = floor(ws, n=n, dfs=dfs)
+        if lowest is None:
+            return []
+        candidates: list[tuple[str, float, object]] = []
+        for key in eligible:
+            informative = [i for i, w in enumerate(ws) if w > 0 and counts[key][i] > 0]
+            if not informative:
+                continue
+            ref = artifacts[key]["source"]
+            masks: dict[int, int] = {}
+            kept: list[tuple[float, object]] = []
+            with self._reopened(root, key, artifacts[key]) as index:
+                for i in informative:
+                    for rowid in index.part_rowids(key, parts[i], query):
+                        masks[rowid] = masks.get(rowid, 0) | 1 << i
+                groups: dict[float, list[int]] = {}
+                for rowid, mask in masks.items():
+                    c = coverage(mask, ws)
+                    if c >= lowest:
+                        groups.setdefault(c, []).append(rowid)
+                for c in sorted(groups, reverse=True):
+                    kept.extend((c, f) for f in index.facts_for(sorted(groups[c]), parts)
+                                if f.anchor["source"] == ref and f.unit_id not in excluded[key])
+                    if len(kept) >= free + 1:
+                        break
+            order = rank.source_order(ref)
+            kept.sort(key=lambda item: partial_key(item[1], item[0], order))
+            candidates.extend((key, c, f) for c, f in kept[:free + 1])
+        candidates.sort(key=lambda item: partial_key(item[2], item[1], rank.source_order(artifacts[item[0]]["source"])))
+        return candidates[:free + 1]
+
+    def _search_ranked(self, ctx: AuthorityContext, token: str, query: str, rank: Ranking) -> PinnedLookup:
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            return PinnedLookup((), (), True)
+        root, pin, artifacts = pinned
+        plan = plan_query(query)
+        literal: list[tuple[str, LexicalHit]] = []
+        full: list[tuple[str, object]] = []
+        missing: list[RefV1] = []
+        legacy: list[RefV1] = []
+        eligible: list[str] = []
+        searched = 0
+        for key, artifact in artifacts.items():
+            ref = artifact["source"]
+            if not self._allowed(ctx, (ref,)):
+                continue
+            if not _digest(key):
+                missing.append(ref)
+                continue
+            staged = self._staged(root, key)
+            if not _verified_and_intact(staged, artifact):
+                missing.append(ref)
+                continue
+            with _connect(staged.lexical_path, root=root, create=False) as db:
+                index = LexicalIndex(db, initialize_schema=False)
+                if index.legacy:
+                    legacy.append(ref)
+                else:
+                    eligible.append(key)
+                hit = index.literal_hit(key, query)
+                if hit is not None and hit.anchor["source"] == ref:
+                    literal.append((key, hit))
+                full.extend((key, f) for f in index.full_facts(key, query, plan) if f.anchor["source"] == ref)
+            searched += 1
+
+        def source(key: str) -> tuple[str, ...]:
+            return rank.source_order(artifacts[key]["source"])
+
+        literal.sort(key=lambda item: (source(item[0]), item[1].anchor["start_byte"], item[1].unit_id))
+        full.sort(key=lambda item: full_key(item[1], source(item[0])))
+        free = rank.fill - len(literal) - len(full)
+        partial: list[tuple[str, float, object]] = []
+        counted = False
+        if free > 0 and plan is not None and len(plan.parts) >= 2 and eligible:
+            excluded: dict[str, set[str]] = {key: set() for key in eligible}
+            for key, hit in literal:
+                excluded.setdefault(key, set()).add(hit.unit_id)
+            for key, f in full:
+                excluded.setdefault(key, set()).add(f.unit_id)
+            try:
+                partial = self._partial_tier(root, artifacts, eligible, plan, query, rank, free, excluded)
+            except _StaleRank:
+                return PinnedLookup((), (), True)
+            counted = True
+        ordered = ([(key, hit, False) for key, hit in literal]
+                   + [(key, LexicalHit(f.unit_id, f.anchor), False) for key, f in full]
+                   + [(key, LexicalHit(f.unit_id, f.anchor), True) for key, _, f in partial])
+        with self._visibility_guard():
+            if self._pins.get(token) != pin or self._now() >= pin.expires:
+                return PinnedLookup((), (), True)
+            allowed: dict[str, bool] = {}
+
+            def permitted(key: str) -> bool:
+                if key not in allowed:
+                    allowed[key] = self._allowed(ctx, (artifacts[key]["source"],))
+                return allowed[key]
+
+            if counted and not all(permitted(key) for key in eligible):
+                return PinnedLookup((), (), True)
+            hits: list[tuple[str, LexicalHit, int]] = []
+            partial_count = 0
+            for key, hit, is_partial in ordered:
+                if permitted(key):
+                    hits.append((key, hit, len(hits) + 1))
+                    partial_count += is_partial
+            return PinnedLookup(
+                tuple(hits), tuple(ref for ref in missing if self._allowed(ctx, (ref,))), False,
+                tuple(ref for ref in legacy if self._allowed(ctx, (ref,))), searched, partial_count,
+            )
+
+    def search_pinned(self, ctx: AuthorityContext, token: str, query: str, *,
+                      rank: Ranking | None = None) -> PinnedLookup:
+        if rank is not None:
+            return self._search_ranked(ctx, token, query, rank)
         pinned = self._pinned(ctx, token)
         if pinned is None:
             return PinnedLookup((), (), True)

@@ -31,6 +31,7 @@ from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.namespace import open_namespace
 from cognia.storage.publish import (
     Publisher,
+    Ranking,
     _connect,
     _directory,
     _managed,
@@ -48,6 +49,7 @@ _LEGACY_MESSAGE = (
     "This source was indexed before Korean matching, so some Korean matches may be missing. "
     "Run `kb reindex` to update it."
 )
+_UNDERFILL_MESSAGE = "Hits from rank {} on match only part of the query."
 
 
 class LocalConfig(Protocol):
@@ -220,7 +222,7 @@ class LocalEvidence:
                 and self._config.current_epoch(ctx.namespace) == ctx.policy_epoch
                 and self._config.policy.authorize(ctx.actor_ref, action, ref, ctx.policy_epoch) is True)
 
-    def _publisher(self, action: str, *, leases=None, pipeline=None) -> Publisher:
+    def _publisher(self, action: str, *, leases=None, pipeline=None, origins: dict | None = None) -> Publisher:
         def visible(ctx: AuthorityContext, refs: tuple[RefV1, ...]) -> tuple[RefV1, ...]:
             accepted = []
             for ref in refs:
@@ -228,9 +230,11 @@ class LocalEvidence:
                     continue
                 if action in {"search", "trace", "read", "context"}:
                     try:
-                        self._capture_reader().resolve_source(ctx, ref)
+                        origin = self._capture_reader().resolve_source(ctx, ref).origin
                     except NotFound:
                         continue
+                    if origins is not None:
+                        origins[ref["id"]] = (origin.root_id, origin.kind, origin.key)
                 accepted.append(ref)
             return tuple(accepted)
 
@@ -347,19 +351,26 @@ class LocalEvidence:
         coverage = {"required": ["evidence"], "completed": ["evidence"], "missing": []}
         status = "OK"
         if snapshot != _EMPTY_SNAPSHOT:
-            publisher = self._publisher(action)
+            origins: dict = {}
+            publisher = self._publisher(action, origins=origins)
             query = payload["query"]
+            exact = payload["mode"] == "exact"
+            rank = None if exact else Ranking(limit, lambda ref: origins.get(ref["id"], ()))
             with publisher.pin(ctx, snapshot, view="evidence") as token:
-                found = publisher.search_pinned(ctx, token, query)
+                found = publisher.search_pinned(ctx, token, query, rank=rank)
             if found.stale or (found.missing and not found.searched):
                 raise ValueError("UNAVAILABLE")
             if found.missing and payload["strict"]:
                 raise ValueError("INCOMPLETE_COVERAGE")
             matches = list(found.hits)
-            if payload["mode"] == "exact":
+            if exact:
                 matches = [match for match in matches if match[1].unit_id == query]
-            matches.sort(key=lambda item: (item[1].unit_id != query, item[2], item[0], item[1].unit_id))
+                matches.sort(key=lambda item: (item[1].unit_id != query, item[2], item[0], item[1].unit_id))
             hits = [hit for _, hit, _ in matches[:limit]]
+            first_partial = len(matches) - found.partial + 1
+            if found.partial and first_partial <= limit:
+                warnings.append({"code": "CANDIDATE_UNDERFILL", "ref": None,
+                                 "safe_message": _UNDERFILL_MESSAGE.format(first_partial)})
             if len(matches) > limit:
                 warnings.append({"code": "RESULT_TRUNCATED", "ref": None})
             ids = sorted({ref["id"] for ref in found.missing})
