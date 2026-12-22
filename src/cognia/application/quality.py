@@ -32,6 +32,9 @@ def _unscored_report(errors: list[dict[str, str]]) -> dict[str, object]:
         "critical_misses": 0,
         "critical_miss_ids": [],
         "critical_gate": "NOT_RUN",
+        "critical_total": 0,
+        "critical_gate_reason": "not_scored",
+        "answer_accuracy": {"numerator": 0, "denominator": 0, "observed": 0, "value": "NOT_RUN"},
         "abstention_precision": _ratio(0, 0),
         "abstention_recall": _ratio(0, 0),
     }
@@ -105,6 +108,7 @@ def evaluate_quality(
     critical_miss_ids = []
     expected_abstentions = 0
     matched_abstentions = 0
+    critical_total = expected_answers = observed_answers = matched_answers = 0
     missing = {"status": "pending", "reason": "missing_observation"}
     for case_id, case in holdout.items():
         expected = case["expected"]
@@ -121,6 +125,11 @@ def evaluate_quality(
         else:
             answered_ids.append(case_id)
             matched = expected["status"] == "answered" and observation["label"] == expected["label"]
+        critical_total += case["critical"]
+        if expected["status"] == "answered":
+            expected_answers += 1
+            observed_answers += observation["status"] != "pending"
+            matched_answers += matched
         if case["critical"] and not matched:
             critical_miss_ids.append(case_id)
 
@@ -140,6 +149,25 @@ def evaluate_quality(
         abstention_precision=_ratio(matched_abstentions, len(abstained_ids)),
         abstention_recall=_ratio(matched_abstentions, expected_abstentions),
     )
-    if holdout:
-        report["critical_gate"] = "FAIL" if critical_miss_ids else "PASS"
+    if critical_total == 0:
+        gate, reason = "NOT_RUN", ("no_critical_cases" if holdout else "no_holdout")
+    elif critical_miss_ids:
+        gate, reason = "FAIL", "critical_miss"
+    else:
+        gate, reason = "PASS", "all_critical_matched"
+    report.update(
+        critical_total=critical_total,
+        critical_gate=gate,
+        critical_gate_reason=reason,
+        answer_accuracy={
+            "numerator": matched_answers,
+            "denominator": expected_answers,
+            "observed": observed_answers,
+            "value": (
+                matched_answers / expected_answers
+                if expected_answers and observed_answers
+                else "NOT_RUN"
+            ),
+        },
+    )
     return report
