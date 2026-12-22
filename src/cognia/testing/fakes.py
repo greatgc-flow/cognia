@@ -168,7 +168,12 @@ class FakeArtifactRegistry:
         return artifact
 
     def unregister(self, artifact_id: str) -> None:
-        self._a.pop(artifact_id, None)
+        artifact = self._a.get(artifact_id)
+        if artifact is None:
+            return
+        if artifact.pinned:
+            raise _err("PINNED", "registry", "Unpin the artifact before removing it.")
+        del self._a[artifact_id]
 
     def get(self, artifact_id: str) -> InstalledArtifact:
         if artifact_id not in self._a:
@@ -257,7 +262,8 @@ class InMemoryJobStore:
         with self._lock:
             if idempotency_key in self._keys:
                 jid = self._keys[idempotency_key]
-                if self._jobs[jid].kind != kind or self._req[jid] != request:
+                if (self._jobs[jid].kind != kind or self._req[jid] != request
+                        or self._resources[jid] != resources):
                     raise _err("CONFLICT", "submit", "Idempotency key reused with a different request.",
                                "Use a new idempotency key.")
                 return self._jobs[jid]
@@ -294,7 +300,9 @@ class InMemoryJobStore:
     def list(self, *, active_only: bool = False, limit: int = 100) -> list[JobReceipt]:
         with self._lock:
             rs = [r for r in self._jobs.values() if not (active_only and r.state.terminal)]
-            return sorted(rs, key=lambda r: r.created_at)[:limit]
+            # Newest first; ties on created_at fall back to reverse insertion, as SQLiteJobStore does.
+            ordered = sorted(rs, key=lambda r: r.created_at)[::-1]
+            return ordered[:max(0, limit)]
 
     def request(self, job_id: str) -> dict:
         with self._lock:
@@ -330,23 +338,28 @@ class InMemoryJobStore:
             self._check_fence(r, fence)
             if not transition_allowed(r.state, dst):
                 raise _err("INVALID_TRANSITION", "transition", f"{r.state.value} -> {dst.value} is not allowed.")
-            return self._put(r, state=dst, error=error, result_ref=result_ref)
+            return self._put(r, state=dst, error=error if error is not None else r.error,
+                             result_ref=result_ref if result_ref is not None else r.result_ref)
 
     def request_cancel(self, job_id: str) -> JobReceipt:
         with self._lock:
             r = self._get(job_id)
+            if r.state is JobState.CANCELLED or r.state is JobState.CANCEL_REQUESTED:
+                return r
             if r.state in (JobState.PLANNED, JobState.QUEUED):
                 return self._put(r, state=JobState.CANCELLED, fence=r.fence + 1)
             if r.state is JobState.RUNNING:
                 return self._put(r, state=JobState.CANCEL_REQUESTED)
-            return r
+            raise _err("INVALID_TRANSITION", "cancel", f"Cannot cancel a {r.state.value} job.")
 
     def reconcile_startup(self) -> list[JobReceipt]:
+        info = ErrorInfo(code="INTERRUPTED", stage="startup", retryable=True,
+                         message="The worker stopped before the job finished; retry to run it again.")
         with self._lock:
             out = []
             for r in list(self._jobs.values()):
                 if r.state in (JobState.RUNNING, JobState.CANCEL_REQUESTED):
-                    out.append(self._put(r, state=JobState.INTERRUPTED, fence=r.fence + 1))
+                    out.append(self._put(r, state=JobState.INTERRUPTED, fence=r.fence + 1, error=info))
             return out
 
     def retry(self, job_id: str, idempotency_key: str) -> JobReceipt:
