@@ -8,9 +8,9 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 
 - Follow the phase in the brief. Before implementation, the assigned runner observes the specified red cause. Stop on unexpected causes or setup errors. Implement minimally, run green, refactor and rerun. Explain test corrections and show red again for new behavior.
 - Preserve requirement/test IDs (R, AT, X, I, G, C, O, MFX, UI, DTO, M-O). Name tests after their oracle, e.g. `test_ui02_rejects_malicious_url`.
-- Edit only the paths your brief assigns. `docs/design/package/`, `docs/DECISIONS.md` and `src/cognia/contracts/` belong to the lead: propose contract changes in your reply.
+- Edit only the paths your brief assigns. Lanes may own only `src/`, `tests/`, `static/` and `pyproject.toml`. `docs/design/package/`, `docs/DECISIONS.md`, `docs/HANDOFF.md`, `docs/WORKING-INSTRUCTIONS.md`, `AGENTS.md` and `src/cognia/contracts/` belong to the lead (propose contract changes in your reply); docs land as lead docs-only commits only after active lanes finish.
 - Leave Git writes to the lead. No installs or downloads without authorization. Keep PROVISIONAL work within stated gates and flag unresolved decisions.
-- Use realistic paths in the approved threat model. Record exotic races, crash windows and hostile-local-writer cases as follow-ups.
+- Review briefs block only on realistic paths in the approved threat model. Record exotic races, crash windows and hostile-local-admin/writer cases as follow-ups, not blockers.
 - No network in tests; deterministic fakes. Real-model or network tests carry `@pytest.mark.live` (skipped by default).
 - Security: bind 127.0.0.1 only; no `trust_remote_code`, pickle loading or `shell=True`; validate user paths against registered roots; never log or return secrets.
 - Dependencies: standard library first; runtime deps are in `pyproject.toml`; ask before adding one.
@@ -32,6 +32,7 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 - Interpreter: `D:/Engram2/workspace/cognia/.venv/Scripts/python.exe` by absolute path; no leading `cd`, no `cmd /c`.
 - Tests in a worktree: set `PYTHONPATH=<worktree>/src`, then `python -m pytest -q <worktree>/tests/<path> --rootdir <worktree>`. Default marker filter `-m "not live"`.
 - Use a writable implementation ask for tests. Run focused tests by default. Run full or live checks only as assigned and authorized.
+- Lead orchestration uses generic scripts driven by `_pkg/tools/lane.conf` (`fix_round.sh` for fix rounds, `ask_doc.sh` for design asks); never create per-wave or per-task scripts.
 
 ## Reply (at most 20 lines)
 
