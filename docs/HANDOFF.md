@@ -2,10 +2,11 @@
 
 ## Now
 
-Now (2026-12-22, session 1222g): read `_pkg/briefs/resume-1222g.txt` (line 1 = next action). `chore/deps-1222` is merged and pushed (d577f93); cleanup and uv 0.14.0 are done. Next: the wave 1223 package (D7, D8, ND3 follow-ups, TEMP leak in tests) goes through the delivery gate from 22:05; lanes start only after a score of 91 or more.
+Now (2026-12-22, session 1222h): read `_pkg/briefs/resume-1222h.txt` (line 1 = next action). Three background jobs are waiting: the KB fit score, the wave 1223 gate (D7, D8a, ND3 follow-ups; D8b deferred by the owner), both from 22:05, and a comparison of two local Gemma 4 12B files. The local LLM is off by owner request. Lanes start only after a score of 91 or more.
 
 ## Earlier Now entries
 
+- Now (2026-12-22, session 1222g): read `_pkg/briefs/resume-1222g.txt` (line 1 = next action). `chore/deps-1222` is merged and pushed (d577f93); cleanup and uv 0.14.0 are done. Next: the wave 1223 package (D7, D8, ND3 follow-ups, TEMP leak in tests) goes through the delivery gate from 22:05; lanes start only after a score of 91 or more.
 - Now (2026-12-22, session 1222f): read `_pkg/briefs/resume-1222f.txt` (line 1 = next action). ND3 is merged and pushed (06bb377, full suite 3662 passed). Next: `chore/deps-1222`, host tools, cleanup, then the next wave through the delivery gate in `docs/WORKING-INSTRUCTIONS.md`. Use the cc pool up between 2026-12-22 22:00 and 2026-12-24 midnight KST.
 - Now (2026-12-22, session 1222e): read `_pkg/briefs/resume-1222e.txt` (line 1 = next action). ND3 is not merged: the full suite found 12 stale tests outside the focused paths, so fix4 (test-only, brief `w8-nc-approval-ttl.fix4.md`) comes first, then two fresh reviews and the merge. Next: `chore/deps-1222`, then `docs/handoff-1222`, host tools, cleanup.
 - Now (2026-12-22, session 1222d): read `_pkg/briefs/resume-1222d.txt` (line 1 = next action). Lane ND3 nc-approval-ttl is implemented (24bd83b, 345 focused tests passed) but both reviewers asked for changes; fix1 brief is ready, not started. AI_Agent test bed verified with real replies (`docs/AI-AGENT-ENV.md`); the old folder `D:\AI_Agent` still exists (removal refused by a guard, owner action). Kit commits 26b0858 and 7083ecc are reviewed and unpushed until the ND3 merge.
