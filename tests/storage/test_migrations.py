@@ -60,19 +60,20 @@ def _read_only_inspection(db):
 def test_g4_migration_read_only(db):
     from cognia.storage.migrations import MIGRATIONS, inspect_migrations, migrate
 
+    versions = tuple(version for version, _, _ in MIGRATIONS)
     with _read_only_inspection(db):
         applied, pending = inspect_migrations(db, MIGRATIONS)
-    assert (applied, tuple(pending)) == (0, (1, 2, 3, 4, 5, 6))
+    assert (applied, tuple(pending)) == (0, versions)
 
     assert migrate(db, MIGRATIONS[:5]) == 5
     with _read_only_inspection(db):
         applied, pending = inspect_migrations(db, MIGRATIONS)
-    assert (applied, tuple(pending)) == (5, (6,))
+    assert (applied, tuple(pending)) == (5, versions[5:])
 
-    assert migrate(db, MIGRATIONS) == 6
+    assert migrate(db, MIGRATIONS) == versions[-1]
     with _read_only_inspection(db):
         applied, pending = inspect_migrations(db, MIGRATIONS)
-    assert (applied, tuple(pending)) == (6, ())
+    assert (applied, tuple(pending)) == (versions[-1], ())
 
 
 def test_g4_migration_inspection_ignores_attached_ledger(db):
@@ -88,7 +89,36 @@ def test_g4_migration_inspection_ignores_attached_ledger(db):
 
     with _read_only_inspection(db):
         applied, pending = inspect_migrations(db, MIGRATIONS)
-    assert (applied, tuple(pending)) == (0, (1, 2, 3, 4, 5, 6))
+    assert (applied, tuple(pending)) == (0, tuple(version for version, _, _ in MIGRATIONS))
+
+
+def test_approval_issuance_migration(db):
+    from cognia.storage.migrations import MIGRATIONS, migrate
+
+    previous = MIGRATIONS[:6]  # ND3 upgrades the schema shipped at version 6.
+    db.execute("PRAGMA foreign_keys = ON")
+    assert migrate(db, previous) == previous[-1][0]
+    db.execute("""
+        INSERT INTO proposal VALUES ('notes', 'p1', 0, 1, '{}', '[]', 'digest', 'PENDING_REVIEW', 'author', 'local')
+    """)
+    db.execute("""
+        INSERT INTO approval (namespace, approval_id, proposal_id, proposal_digest, reviewer,
+            policy_epoch, decision, expires_at, signature)
+        VALUES ('notes', 'a1', 'p1', 'digest', 'reviewer', 1, 'APPROVE', '2030-01-01T00:00:00Z', X'1234')
+    """)
+    db.commit()
+    approvals = db.execute("SELECT * FROM approval").fetchall()
+    proposals = db.execute("SELECT * FROM proposal").fetchall()
+    ledger = db.execute("SELECT version, digest FROM schema_migration ORDER BY version").fetchall()
+
+    assert migrate(db, MIGRATIONS) == previous[-1][0] + 1
+    assert db.execute("SELECT * FROM approval").fetchall() == [(*row, None) for row in approvals]
+    assert db.execute("SELECT * FROM proposal").fetchall() == proposals
+    assert db.execute("SELECT version, digest FROM schema_migration ORDER BY version").fetchall()[:-1] == ledger
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    with pytest.raises(sqlite3.IntegrityError, match="approval binding is immutable"):
+        db.execute("UPDATE approval SET issued_at = '2029-12-31T00:00:00Z' WHERE approval_id = 'a1'")
+    assert db.execute("SELECT issued_at FROM approval").fetchall() == [(None,)]
 
 
 @pytest.mark.parametrize(

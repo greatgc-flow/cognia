@@ -169,6 +169,7 @@ def evaluate_review(
     now: datetime,
     canonicalize: Callable[[object], bytes],
     verify: Callable[[str, bytes, bytes], bool],
+    max_approval_ttl_seconds: int | None = None,
 ) -> ReviewDecision:
     """Return the review disposition for the caller's guarded commit step."""
     if not approvals:
@@ -182,6 +183,7 @@ def evaluate_review(
         if vote.get("decision") == "APPROVE":
             digest = validate_review(
                 change, vote, parents, now=now, canonicalize=canonicalize, verify=verify,
+                max_approval_ttl_seconds=max_approval_ttl_seconds,
             )
         else:
             dissent_digest = _validate_dissent(

@@ -58,6 +58,7 @@ class _LocalEvidenceConfig:
     model_profiles: Sequence[object] = ()
     validate_review: Callable[..., str] = validate_review
     plan_wiki_maintenance: Callable[..., WikiMaintenancePlan] = plan_wiki_maintenance
+    max_approval_ttl_seconds: int | None = None
 
     def current_epoch(self, namespace: str) -> int:
         return self.identity.policy_epoch if namespace == self.identity.namespace else 0

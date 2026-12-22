@@ -109,6 +109,37 @@ def test_mfx09_commit() -> None:
     run_stage.assert_not_called()
 
 
+def test_commit_proposal_enforces_ttl_cap() -> None:
+    coordinator = ChangeCoordinator(revisions={NAMESPACE: 1})
+    packet = _packet()
+    changeset = _changeset(packet, "proposer-a", 1)
+    options = dict(
+        author_id="proposer-a", namespace=NAMESPACE, expected_revisions={NAMESPACE: 1},
+        parents={}, now=NOW, canonicalize=_canonicalize, max_approval_ttl_seconds=86400,
+    )
+
+    def commit(issued_at: str) -> None:
+        payload = {**_approval(changeset), "issued_at": issued_at}
+        del payload["signature"]
+        signed_digest = sha256(b"cognia.approval.v2\n" + _canonicalize(payload)).digest()
+
+        def verify(signer: str, digest: bytes, signature: bytes) -> bool:
+            return signer == REVIEWER and digest == signed_digest and signature == TEST_SIGNATURE
+
+        coordinator.commit_proposal(
+            packet, approvals=({**payload, "signature": TEST_SIGNATURE},), verify=verify, **options,
+        )
+
+    before = coordinator.read_canonical(NAMESPACE)
+    with pytest.raises(ValueError, match="^APPROVAL_TTL_EXCEEDED$"):
+        commit("2026-04-14T00:00:00Z")
+    assert coordinator.read_canonical(NAMESPACE) == before
+
+    commit("2026-04-15T00:00:00Z")
+    revision, changes = coordinator.read_canonical(NAMESPACE)
+    assert (revision, changes) == (2, tuple(changeset["changes"]))
+
+
 def test_mfx10_binding() -> None:
     coordinator = ChangeCoordinator()
     packet = _packet()

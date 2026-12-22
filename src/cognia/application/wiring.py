@@ -546,33 +546,46 @@ def _bind_policy(service: evidence_config._LocalEvidenceConfig | _WiredLabServic
     service.plan_wiki_maintenance = partial(plan_wiki_maintenance, cooldown_seconds=policy.wiki_cooldown_seconds)
 
 
+def _service_config_locations(location: Path, data_root: Path) -> tuple[Path, Path]:
+    given, resolved = location.absolute(), location.resolve()
+    roots = (data_root.absolute(), data_root.resolve())
+    if any(path.is_relative_to(root) for path in (given, resolved) for root in roots):
+        raise PolicyConfigError("CONFIG_LOCATION", "Service TOML must be outside the data root")
+    return given, resolved
+
+
 def load_evidence_config(data_root: Path) -> evidence_config._LocalEvidenceConfig | None:
     location = service_config_path()
     if location is None:
         return None
     try:
         requested = data_root.resolve()
-        source = location.resolve(strict=True)
-        locations = (location.absolute(), source)
-        if any(path.is_relative_to(requested) for path in locations):
-            return None
-        document = read_service_document(source)
+        locations = _service_config_locations(location, data_root)
     except (OSError, RuntimeError, ValueError):
+        return None
+    try:
+        document = read_service_document(locations[1])
+    except OSError:
         return None
     settings = parse_policy_slo_config(document)
     config = evidence_config.provision(requested, locations, document.get("evidence", []), settings.slo)
     if config is not None:
         _bind_policy(config, settings.policy)
+        config.max_approval_ttl_seconds = settings.policy.approval_ttl_max_seconds
     return config
 
 
 def build_service(data_root: Path | str, *, install_llama: bool = False,
                   runtime_archives: Path | None = None) -> _WiredLabService:
     """Build the local service. Runtime acquisition requires an explicit install request."""
-    settings = parse_policy_slo_config(read_service_document(service_config_path()))
+    requested = Path(data_root)
+    location = service_config_path()
+    if location is not None:
+        _, location = _service_config_locations(location, requested)
+    settings = parse_policy_slo_config(read_service_document(location))
     with ExitStack() as ownership:
         try:
-            root = prepare_data_root(Path(data_root).absolute())
+            root = prepare_data_root(requested.absolute())
         except (NotFound, OSError) as exc:
             raise storage_error(exc) from None
         name = "lab:" + os.path.normcase(str(root))

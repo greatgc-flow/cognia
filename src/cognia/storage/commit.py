@@ -203,9 +203,11 @@ def _review_payload(ctx, read_set_json, ops_json):
 
 
 def _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, proposal_digest,
-                           proposal_epoch, payload, verify, canonicalize, now):
+                           proposal_epoch, payload, verify, canonicalize, now, *,
+                           max_approval_ttl_seconds: int | None):
     row = conn.execute(
-        "SELECT a.reviewer, a.policy_epoch, a.decision, a.expires_at, a.revoked_at, a.signature FROM approval AS a "
+        "SELECT a.reviewer, a.policy_epoch, a.decision, a.expires_at, a.revoked_at, a.signature, a.issued_at "
+        "FROM approval AS a "
         "WHERE a.namespace = ? AND a.approval_id = ? AND a.revision = ? AND a.proposal_id = ? AND a.proposal_digest = ? "
         "AND NOT EXISTS (SELECT 1 FROM approval AS newer WHERE newer.namespace = a.namespace "
         "AND newer.revision > a.revision AND (newer.approval_id = a.approval_id OR "
@@ -214,7 +216,9 @@ def _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, pr
     ).fetchone()
     if row is None or proposal_epoch != ctx.policy_epoch or row[1] != ctx.policy_epoch:
         raise ValueError("APPROVAL_MISMATCH")
-    approval = dict(zip(("reviewer_id", "policy_epoch", "decision", "expires_at", "revoked_at", "signature"), row))
+    approval = dict(zip(
+        ("reviewer_id", "policy_epoch", "decision", "expires_at", "revoked_at", "signature", "issued_at"), row,
+    ))
     approval["proposal_digest"] = proposal_digest
 
     def verify_signer(reviewer: str, digest: bytes, signature: bytes) -> bool:
@@ -227,7 +231,8 @@ def _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, pr
         # New lineage endpoints are checked against the pre-existing head in
         # _checked_effects. Edges from the new revision can only point backward.
         validate_review(payload, approval, {}, now=now(),
-                        canonicalize=canonicalize, verify=verify_signer)
+                        canonicalize=canonicalize, verify=verify_signer,
+                        max_approval_ttl_seconds=max_approval_ttl_seconds)
     except ValueError:
         raise ValueError("APPROVAL_MISMATCH") from None
 
@@ -421,6 +426,7 @@ def apply_commit(
     key: str, request_digest: str, lease: Lease, *, guard: LeaseGuardPort,
     connect: Callable[[], sqlite3.Connection], verify: ApprovalVerifier,
     canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
+    max_approval_ttl_seconds: int | None = None,
 ) -> StoredResult:
     """Apply the exact signed proposal under the scheduler guard and owner CAS."""
     _bind_owner_task(ctx, proposal_id, request_digest, lease)
@@ -455,7 +461,8 @@ def apply_commit(
                 raise ValueError("REBASE_REQUIRED")
             payload = _review_payload(ctx, proposal.read_set_json, proposal.ops_json)
             _check_signed_approval(conn, ctx, proposal_id, approval_id, approval_rev, proposal.digest,
-                                   proposal.policy_epoch, payload, verify, canonicalize, now)
+                                   proposal.policy_epoch, payload, verify, canonicalize, now,
+                                   max_approval_ttl_seconds=max_approval_ttl_seconds)
             effects = _checked_effects(conn, ctx, payload, proposal.base_rev)
             publication = _publication_binding(payload, proposal_id, proposal.digest)
             return _record_commit(conn, ctx, proposal_id, proposal.digest, approval_id, approval_rev, key,

@@ -227,7 +227,10 @@ class LocalEvidence:
             with _directory(receipts), _qualified_path(lease_path):
                 leases = LeaseStore(lease_path, _now, monotonic, lambda _: False, lambda: 0.0)
                 leases.recover()
-                workflow = ingest.EvidenceWorkflow(leases, deadline)
+                workflow = ingest.EvidenceWorkflow(
+                    leases, deadline,
+                    max_approval_ttl_seconds=getattr(self._config, "max_approval_ttl_seconds", None),
+                )
                 dispatcher = BatchDispatcher(leases, _EvidenceHost(), receipts,
                                              {"evidence": (HandlerSpec("bytes", "bytes"), 1, ())},
                                              run_batch=config.run_batch)

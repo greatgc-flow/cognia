@@ -168,28 +168,33 @@ class _Lane:
             self.approve(proposal)
 
     def approve(self, proposal, *, approval_id=None, revision=1, reviewer=_REVIEWER, decision="APPROVE",
-                epoch=_EPOCH, legacy=False, signature=None):
+                epoch=_EPOCH, legacy=False, signature=None, issued_at=None, expires_at=_EXPIRES):
         [(proposal_digest,)] = self.rows("SELECT digest FROM proposal WHERE namespace = ? AND proposal_id = ?",
                                          (_NS, proposal))
         body = {"proposal_digest": proposal_digest, "reviewer_id": reviewer, "decision": decision,
-                "expires_at": _EXPIRES, "policy_epoch": epoch}
-        approval_digest = sha256(b"cognia.approval.v1\n" + _canonical(body)).digest()
+                "expires_at": expires_at, "policy_epoch": epoch}
+        tag = b"cognia.approval.v1\n"
         fields = "namespace, approval_id, revision, proposal_id, proposal_digest, reviewer, policy_epoch, decision, expires_at"
         values = (_NS, approval_id or f"approval-{proposal}", revision, proposal, proposal_digest,
-                  reviewer, epoch, decision, _EXPIRES)
+                  reviewer, epoch, decision, expires_at)
+        if issued_at is not None:
+            body["issued_at"] = issued_at
+            tag = b"cognia.approval.v2\n"
+            fields += ", issued_at"
+            values += (issued_at,)
+        approval_digest = sha256(tag + _canonical(body)).digest()
         if not legacy:
             fields += ", signature"
             values += (signature if signature is not None else digest(_SIGNER_KEY, approval_digest, "sha256"),)
         with closing(self.connect()) as conn:
             conn.execute(f"INSERT INTO approval ({fields}) VALUES ({', '.join('?' for _ in values)})", values)
 
-    def apply(self, proposal, key, lease, guard, *, verify=_verify, now=_now):
+    def apply(self, proposal, key, lease, guard, *, approval_rev=1, verify=_verify, now=_now, **options):
         approval = f"approval-{proposal}"
-        request = {"proposal_id": proposal, "approval_id": approval, "approval_rev": 1}
-        request_digest = sha256(_canonical(request)).hexdigest()
+        request_digest = _request_digest(proposal, approval_rev=approval_rev)
         return self.commit.apply_commit(
-            self.ctx, proposal, approval, 1, key, request_digest, lease,
-            guard=guard, connect=self.connect, verify=verify, canonicalize=_canonical, now=now,
+            self.ctx, proposal, approval, approval_rev, key, request_digest, lease,
+            guard=guard, connect=self.connect, verify=verify, canonicalize=_canonical, now=now, **options,
         )
 
     def overlay(self, published_rev):
@@ -241,13 +246,13 @@ def _stage_pair(root, *, left_approval=True, legacy=False, v5=False):
     return lane, left, right
 
 
-def _request_digest(proposal):
-    request = {"proposal_id": proposal, "approval_id": f"approval-{proposal}", "approval_rev": 1}
+def _request_digest(proposal, *, approval_rev=1):
+    request = {"proposal_id": proposal, "approval_id": f"approval-{proposal}", "approval_rev": approval_rev}
     return sha256(_canonical(request)).hexdigest()
 
 
-def _claim(scheduler, proposal):
-    task_id = execution_task_id(_NS, "commit", proposal, input_digest=_request_digest(proposal))
+def _claim(scheduler, proposal, *, approval_rev=1):
+    task_id = execution_task_id(_NS, "commit", proposal, input_digest=_request_digest(proposal, approval_rev=approval_rev))
     return scheduler.claim(task_id, _CLOCK + timedelta(minutes=5))
 
 
@@ -319,6 +324,29 @@ def test_mfx14_effect(commit_path):
     lane.apply("left", "same-key", lease, scheduler)
     lane.apply("left", "same-key", lease, scheduler)
     assert lane.rows("SELECT canonical_rev FROM canonical_outbox WHERE namespace = ?", (_NS,)) == [(2,)]
+
+
+def test_apply_commit_enforces_ttl_cap(commit_path):
+    lane, _, _ = _stage_pair(commit_path, left_approval=False)
+    expires_at = "2030-01-02T00:00:00Z"
+    lane.approve("left", issued_at="2029-12-03T00:00:00Z", expires_at=expires_at)
+    scheduler = lane.scheduler()
+    lease = _claim(scheduler, "left")
+    before = lane.effects()
+    cap = 7 * 86400
+
+    with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
+        lane.apply("left", "ttl-key", lease, scheduler, max_approval_ttl_seconds=cap)
+    assert lane.effects() == before
+
+    lane.approve("left", revision=2, issued_at="2029-12-26T00:00:00Z", expires_at=expires_at)
+    receipt = lane.apply(
+        "left", "ttl-key", _claim(scheduler, "left", approval_rev=2), scheduler,
+        approval_rev=2, max_approval_ttl_seconds=cap,
+    )
+    assert receipt.result["status"] == "OK"
+    assert lane.owners() == [("left",)]
+    assert lane.rows("SELECT canonical_rev FROM canonical_outbox") == [(2,)]
 
 
 def test_mfx14_replays_receipt_inserted_during_guard_entry(commit_path):

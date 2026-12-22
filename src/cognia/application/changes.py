@@ -193,6 +193,7 @@ class ChangeCoordinator:
         dirty_budget: int = 64,
         run_stage: Callable[[RefV1], StageOutput] | None = None,
         changeset_override: Mapping[str, object] | None = None,
+        max_approval_ttl_seconds: int | None = None,
     ) -> CommitReceipt:
         changeset = build_changeset(
             packet,
@@ -213,6 +214,7 @@ class ChangeCoordinator:
             now=now,
             canonicalize=canonicalize,
             verify=verify,
+            max_approval_ttl_seconds=max_approval_ttl_seconds,
         )
         if not decision.committed:
             raise ValueError("DISSENT")

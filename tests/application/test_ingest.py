@@ -3,7 +3,7 @@ import os
 import sqlite3
 import subprocess
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -13,7 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from cognia.application import ingest
+from cognia.application import evidence, ingest
 from cognia.compiler.spans import PrimarySpan, SpanBatch
 from cognia.contracts.lab import HostCapabilities, ResourceRequest
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, Lease, NotFound, RefV1, StoredResult, TaskSpec
@@ -1088,7 +1088,7 @@ def test_mfx23_ingest(private_root: Path) -> None:  # X18
     assert_pinned_trace(private_root, event, published.generation, WF_VIEWS)
 
 
-def commit_projection(projection: Projection, *, invalid_source=False):
+def commit_projection(projection: Projection, *, invalid_source=False, workflow=None):
     (projection.root / "source.txt").write_bytes(RAW)
     source = capture(projection.root, "source.txt", "project").result["data"]["source_ref"]
     batch, views, hashes = projection_vectors(source)
@@ -1122,7 +1122,8 @@ def commit_projection(projection: Projection, *, invalid_source=False):
             VALUES (?, 'approval', 1, ?, ?, 'reviewer', ?, 'APPROVE', '2099-01-01T00:00:00Z', ?)
         """, (CTX.namespace, target, digest, CTX.policy_epoch, b"fixture"))
 
-    workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
+    if workflow is None:
+        workflow = ingest.EvidenceWorkflow(projection.leases, DEADLINE)
     receipt = workflow.commit(
         CTX, target, "approval", 1, "commit-key", connect=connect, canonicalize=canonical,
         verify=lambda signer, _, signature: signer == "reviewer" and signature == b"fixture",
@@ -1139,6 +1140,62 @@ def commit_projection(projection: Projection, *, invalid_source=False):
     event = OutboxEvent(*row, reloaded)
     evidence = EvidenceReceipt(batch, RAW, UNIT_IDS, views, {k: sha256(v).hexdigest() for k, v in views.items()})
     return workflow, event, evidence
+
+
+@pytest.mark.parametrize("configured", [False, True], ids=["default", "capped"])
+def test_evidence_commit_uses_configured_ttl(projection, tmp_path, monkeypatch, configured):
+    # The service root needs private storage, which tmp_path does not give on Windows.
+    data_root = projection.root.with_name(projection.root.name + "-service")
+    data_root.mkdir()
+    service_file = tmp_path / "service.toml"
+    policy = "[policy]\napproval_ttl_max_seconds = 604800\n" if configured else ""
+    service_file.write_text(policy + f"""
+[[evidence]]
+service_root = {json.dumps(data_root.as_posix())}
+namespace = "{CTX.namespace}"
+actor = "{CTX.actor_ref}"
+scopes = ["lab"]
+role = "owner"
+policy_epoch = {CTX.policy_epoch}
+policy = "local-evidence"
+root_id = "{ROOT_ID}"
+profile = "builtin-local"
+import_roots = {{ {ROOT_ID} = {json.dumps(projection.root.as_posix())} }}
+""", encoding="utf-8")
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(service_file))
+    monkeypatch.setattr(evidence, "_now", projection.clock.utc)
+    monkeypatch.setattr(evidence, "monotonic", projection.clock.monotonic)
+    monkeypatch.setattr(evidence, "open_namespace", lambda *args, **kwargs: nullcontext())
+    workflows = []
+
+    def stop_at_preparation(workflow, *args, **kwargs):
+        workflows.append(workflow)
+        raise ValueError("UNSUPPORTED_CAPABILITY")
+
+    # Capture is the public route that constructs the workflow. Stop before
+    # rendering and use that same instance for the real authority commit.
+    monkeypatch.setattr(ingest.EvidenceWorkflow, "prepare_capture", stop_at_preparation)
+    service = evidence.open_evidence(data_root)
+    assert service is not None
+    (projection.root / "source.txt").write_bytes(RAW)
+    request = {
+        "version": "1.0", "request_id": "capture1", "trace_id": "trace1",
+        "namespace": CTX.namespace, "scope_ids": ["lab"], "snapshot": "latest",
+        "deadline_at": "2026-12-13T00:00:02Z", "idempotency_key": "project",
+        "budget": {"max_bytes": 1024, "max_items": 10, "max_tokens": 100, "max_fanout": 2},
+        "payload": {"root_id": ROOT_ID, "relative_path": "source.txt"},
+    }
+    result = service.dispatch("capture", request)
+    assert len(workflows) == 1, result
+    workflow, = workflows
+
+    if configured:
+        with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
+            commit_projection(projection, workflow=workflow)
+        assert capture_rows(projection.root, "SELECT canonical_rev FROM canonical_outbox") == []
+    else:
+        _, event, _ = commit_projection(projection, workflow=workflow)
+        assert event.canonical_rev == 1
 
 
 def reopen_canonical_publication(projection: Projection, revision: int) -> tuple[Publisher, OutboxEvent]:
