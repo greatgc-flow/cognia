@@ -16,7 +16,7 @@ from uuid import uuid4
 from cognia.compiler.spans import SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
-from cognia.retrieval.lexical import LexicalHit, LexicalIndex, _KOREAN_SPACING
+from cognia.retrieval.lexical import LexicalHit, LexicalIndex, normalize_compact
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
@@ -85,7 +85,7 @@ class PinnedLookup:
     hits: tuple[tuple[str, LexicalHit, int], ...]  # (generation key, hit, 1-based rank in that generation)
     missing: tuple[RefV1, ...]  # allowed sources whose generation could not be searched
     stale: bool  # pin invalid at start or end; all other fields empty
-    legacy: tuple[RefV1, ...] = ()  # reserved for L2b
+    legacy: tuple[RefV1, ...] = ()  # allowed sources served from a legacy lexical file
     searched: int = 0  # allowed generations actually searched (lets callers tell "all missing" from "no hits")
 
 
@@ -398,7 +398,7 @@ def _inventory(
         return PublishResult(generation, missing=frozenset(unit_ids.values()), lexical_schema_valid=False)
     issues = LexicalIndex(db).verify_content(
         generation, batch, raw, unit_ids,
-        normalize=lambda body: _KOREAN_SPACING.sub("", body),
+        normalize=normalize_compact,
     )
     missing: set[str] = set()
     orphans: set[str] = set()
@@ -411,7 +411,7 @@ def _inventory(
             orphans.add(key)
         if "missing" in faults or "anchor" in faults:
             missing.add(key)
-        if faults.intersection({"body", "compact", "duplicate"}):
+        if faults.intersection({"body", "compact", "grams", "duplicate"}):
             corrupt.add(key)
     return PublishResult(generation, missing=frozenset(missing), orphans=frozenset(orphans),
                          corrupt=frozenset(corrupt))
@@ -846,6 +846,7 @@ class Publisher:
         root, pin, artifacts = pinned
         hits: list[tuple[str, LexicalHit, int]] = []
         missing: list[RefV1] = []
+        legacy: list[RefV1] = []
         searched = 0
         for key, artifact in artifacts.items():
             ref = artifact["source"]
@@ -860,6 +861,8 @@ class Publisher:
                 continue
             with _connect(staged.lexical_path, root=root, create=False) as db:
                 index = LexicalIndex(db, initialize_schema=False)
+                if index.legacy:
+                    legacy.append(ref)
                 found = [hit for hit in index.lookup(key, query) if hit.anchor["source"] == ref]
             searched += 1
             hits.extend((key, hit, rank) for rank, hit in enumerate(found, 1))
@@ -870,7 +873,7 @@ class Publisher:
                 tuple((key, hit, rank) for key, hit, rank in hits
                       if self._allowed(ctx, (artifacts[key]["source"],))),
                 tuple(ref for ref in missing if self._allowed(ctx, (ref,))),
-                False, (), searched,
+                False, tuple(ref for ref in legacy if self._allowed(ctx, (ref,))), searched,
             )
 
     def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:

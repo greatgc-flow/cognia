@@ -19,6 +19,7 @@ from cognia.cli.main import main
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor, trace_anchor
+from cognia.retrieval.lexical import LexicalIndex
 from cognia.storage import namespace as namespace_storage
 from cognia.storage.capture import SQLiteCaptureStore, _SCHEMA
 from cognia.storage.publish import Publisher
@@ -749,3 +750,40 @@ def test_search_missing_hidden_source_not_named(config, kb):
     assert [hit["anchors"][0]["source"] for hit in result["data"]["hits"]] == [second]
     assert result["data"]["coverage"]["missing"] == []
     assert first["id"] not in json.dumps(result)
+
+
+LEGACY_MESSAGE = (
+    "This source was indexed before Korean matching, so some Korean matches may be missing. "
+    "It is re-indexed the next time its content changes."
+)
+
+
+def make_first_source_legacy(config, patch):
+    old = config.rows(GENERATIONS, database="publication.sqlite")[0][0]
+
+    def legacy(self):
+        return any(old in (path or "") for _, _, path in self._db.execute("PRAGMA database_list"))
+
+    patch.setattr(LexicalIndex, "legacy", property(legacy))
+
+
+def legacy_warnings(result):
+    return [w for w in result["warnings"] if w["code"] == "CHANNEL_UNAVAILABLE"]
+
+
+def test_search_legacy_source_warns(config, kb, monkeypatch):
+    first, second = two_sources(kb)
+    make_first_source_legacy(config, monkeypatch)
+    result = success(kb(("search", "검토", "--mode", "fts")))
+    [warning] = legacy_warnings(result)
+    assert (warning["ref"], warning["safe_message"]) == (first["id"], LEGACY_MESSAGE)
+    assert second["id"] not in json.dumps(legacy_warnings(result))
+
+
+def test_search_legacy_source_latin_query_warns(config, kb, monkeypatch):
+    first, second = two_sources(kb)
+    with monkeypatch.context() as patch:
+        make_first_source_legacy(config, patch)
+        result = success(kb(FTS))
+    assert [w["ref"] for w in legacy_warnings(result)] == [first["id"]]
+    assert legacy_warnings(success(kb(FTS))) == []

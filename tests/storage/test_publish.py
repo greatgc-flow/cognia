@@ -1358,6 +1358,19 @@ def test_publish_empty_inventory_requires_lexical_schema(lab: Lab) -> None:
     assert (result.swapped, publisher.current(CTX)) == (False, None)
 
 
+def test_inventory_grams_corruption_blocks_swap(lab: Lab) -> None:
+    publisher = lab.open()
+    prior = seed_prior(publisher, lab)
+    event, evidence = inputs(2)
+    staged = publisher.stage(CTX, event, evidence)
+    with closing(sqlite3.connect(staged.lexical_path)) as db, db:
+        db.execute("UPDATE lexical_fts SET grams = 'altered grams'")
+
+    result = publisher.publish(CTX, event, evidence, expected=prior, lease=_claim_publish(lab.leases, event))
+
+    assert (result.swapped, lab.open().current(CTX)) == (False, prior)
+
+
 def test_publish_write_refuses_replaced_directory(lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     publisher = lab.open()
     event, evidence = inputs(1)
