@@ -30,6 +30,8 @@ from tests.retrieval.canon_fixtures import (
     ALPHA_TEXT,
     COMMIT1,
     COMMIT2,
+    MIXED_TEXT,
+    STEPS_TEXT,
     TEST_RULES,
     entry,
     fake_canon_tree,
@@ -407,7 +409,7 @@ LINE_CASES = [
     ("demo-alpha:2 · 3", [P("demo-alpha:2", 2, 2, 16, 27), P("demo-alpha:3", 3, 3, 28, 34)]),
     ("demo-alpha:4", [U("line_out_of_range")]),
     ("demo-alpha:0", [U("line_out_of_range")]),
-    ("demo-alpha:3-2", [U("line_out_of_range")]),
+    ("demo-alpha:3-2", [U("range_reversed")]),
     ("demo-alpha:x-9", [U("unresolved_locator")]),
     ("demo-hidden:1", [U("withheld")]),
     ("demo-none", [U("absent")]),
@@ -473,17 +475,293 @@ def test_s8_rules_loaded(tmp_path: Path) -> None:
     assert rules.sha256 == sha(path.read_bytes())
 
 
-@pytest.mark.parametrize("case", ["unknown_field", "no_group", "bad_regex"])
+RULE_FAULTS = [
+    "unknown_field",
+    "missing_source_id",
+    "bad_source_id",
+    "group_in_source_id",
+    "empty_source_id",
+    "no_group",
+    "bad_regex",
+    "empty_prefix",
+    "digit_in_prefix",
+    "same_prefix_twice",
+]
+
+
+@pytest.mark.parametrize("case", RULE_FAULTS)
 def test_s8_rules_invalid(tmp_path: Path, case: str) -> None:
     data = json.loads(json.dumps(TEST_RULES))
     if case == "unknown_field":
         data["rules"][0]["include_marker"] = False
+    elif case == "missing_source_id":
+        del data["source_id"]
+    elif case == "bad_source_id":
+        data["source_id"] = "(demo"
+    elif case == "group_in_source_id":
+        data["source_id"] = "(demo)-[a-z]+"
+    elif case == "empty_source_id":
+        data["source_id"] = "x*"
     elif case == "no_group":
-        data["rules"][0]["item"] = "section-\\d+"
-    else:
+        data["rules"][0]["marker"] = "<<section-\\d+>>$"
+    elif case == "bad_regex":
         data["rules"][0]["marker"] = "(<<"
+    elif case == "empty_prefix":
+        data["rules"][0]["prefix"] = ""
+    elif case == "digit_in_prefix":
+        data["rules"][0]["prefix"] = "s1-"
+    else:
+        data["rules"][1]["prefix"] = data["rules"][0]["prefix"]
     path = write_rules(tmp_path, data)
     assert refused(lambda: load_locator_rules(path)).code == "LOCATOR_RULES_INVALID"
+
+
+# ---- Wave 1236: shared citation reader (Q1-Q10) ---------------------------
+
+
+def _wave_snapshot(tmp_path: Path) -> tuple[cs.Snapshot, cs.LocatorRules]:
+    ents = standard_entries() + [
+        entry("demo-steps", STEPS_TEXT, path="notes/steps.md"),
+        entry("demo-mixed", MIXED_TEXT, path="notes/mixed.md"),
+    ]
+    snap = load(tmp_path, ents, ["demo-hidden"])
+    return snap, load_locator_rules(write_rules(tmp_path / "rules"))
+
+
+def _norm(results: Sequence[Any], with_id: bool = False) -> list[Any]:
+    out: list[Any] = []
+    for r in results:
+        if isinstance(r, Passage):
+            out.append((r.ref.split(":")[0], r.first_line, r.last_line) if with_id
+                       else (r.first_line, r.last_line))
+        else:
+            out.append((r.code, r.ref))
+    return out
+
+
+def _same(got: Sequence[Any], want: Sequence[Any]) -> None:
+    """A wanted str is an Unresolved code only; (code, ref) also pins the ref."""
+    assert len(got) == len(want), got
+    for g, w in zip(got, want, strict=True):
+        if isinstance(w, str):
+            assert isinstance(g, tuple) and g[0] == w, got
+        else:
+            assert g == w, got
+
+
+def _beta(ref: str, want: list[Any], tmp_path: Path) -> None:
+    snap, rules = _wave_snapshot(tmp_path)
+    _same(_norm(resolve(snap, ref, rules)), want)
+
+
+TR = "trailing_text"
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "demo-beta:section-1–2",
+        "demo-beta:section-1-2",
+        "demo-beta:section-1–section-2",
+        "demo-beta:section-1-section-2",
+    ],
+)
+def test_q1_marker_range(tmp_path: Path, ref: str) -> None:
+    _beta(ref, [(2, 8)], tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ref,want",
+    [
+        ("demo-beta:section-1, 2", [(2, 3), (4, 8)]),
+        ("demo-beta:section-1,section-2", [(2, 3), (4, 8)]),
+        ("demo-beta:section-1·2", [(2, 3), (4, 8)]),
+        ("demo-beta:1, 3", [(1, 1), (3, 3)]),
+        ("demo-beta:1, section-2", [(1, 1), (4, 8)]),
+        ("demo-steps:section-1, 2–4", [(1, 2), (3, 6)]),
+    ],
+)
+def test_q2_kind_is_inherited(tmp_path: Path, ref: str, want: list[Any]) -> None:
+    _beta(ref, want, tmp_path)
+
+
+def test_q2_refs_written_out(tmp_path: Path) -> None:
+    snap, rules = _wave_snapshot(tmp_path)
+    got = resolve(snap, "demo-beta:section-1, 2", rules)
+    assert [r.ref for r in got] == ["demo-beta:section-1", "demo-beta:section-2"]
+
+
+@pytest.mark.parametrize(
+    "ref,want",
+    [
+        ("demo-beta:1–2, 4–5", [(1, 2), (4, 5)]),
+        ("demo-beta:1,2-3", [(1, 1), (TR, "demo-beta:2-3")]),
+        (
+            "demo-beta:section-1, section-2-3",
+            [(2, 3), (4, 8), (TR, "demo-beta:-3")],
+        ),
+    ],
+)
+def test_q3_hyphen_only_first(tmp_path: Path, ref: str, want: list[Any]) -> None:
+    _beta(ref, want, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ref,want",
+    [
+        ("demo-beta:1, 3회", [(1, 1), (TR, "demo-beta:3회")]),
+        ("demo-beta:1, 3x", [(1, 1), (TR, "demo-beta:3x")]),
+        ("demo-beta:1, 3%", [(1, 1), (TR, "demo-beta:3%")]),
+        ("demo-beta:1, 3.5", [(1, 1), (TR, "demo-beta:3.5")]),
+        ("demo-beta:1, 3/4", [(1, 1), (TR, "demo-beta:3/4")]),
+        ("demo-beta:1, 3:4", [(1, 1), (TR, "demo-beta:3:4")]),
+        ("demo-beta:1, 12회", [(1, 1), (TR, "demo-beta:12회")]),
+        ("demo-beta:1, 3–4회", [(1, 1), (TR, "demo-beta:3–4회")]),
+        ("demo-beta:1, 3회, 5", [(1, 1), (TR, "demo-beta:3회, 5")]),
+        ("demo-beta:1, 3.", [(1, 1), (3, 3), (TR, "demo-beta:.")]),
+    ],
+)
+def test_q4_reading_stops(tmp_path: Path, ref: str, want: list[Any]) -> None:
+    _beta(ref, want, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ref,want",
+    [
+        ("demo-beta:2 lines", [(2, 2), (TR, "demo-beta:lines")]),
+        ("demo-beta:1,", [(1, 1)]),
+    ],
+)
+def test_q5_rest_of_a_ref(tmp_path: Path, ref: str, want: list[Any]) -> None:
+    _beta(ref, want, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ref,want",
+    [
+        ("demo-alpha:2–9", ["line_out_of_range"]),
+        ("demo-alpha:3–1", ["range_reversed"]),
+        ("demo-alpha:9–8", ["range_reversed"]),
+        ("demo-beta:section-2–1", ["range_reversed"]),
+    ],
+)
+def test_q6_bad_ranges(tmp_path: Path, ref: str, want: list[Any]) -> None:
+    _beta(ref, want, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "demo-mixed:section-1–2",
+        "demo-gamma:section-3–4",
+        "demo-beta:section-1–9",
+        "demo-beta:section-1–x-7",
+    ],
+)
+def test_q7_marker_range_refused(tmp_path: Path, ref: str) -> None:
+    _beta(ref, ["unresolved_locator"], tmp_path)
+
+
+def test_q7_gap_inside_range(tmp_path: Path) -> None:
+    snap, rules = _wave_snapshot(tmp_path)
+    (p,) = resolve(snap, "demo-steps:section-2–4", rules)
+    assert isinstance(p, Passage) and (p.first_line, p.last_line) == (3, 6)
+    assert p.text == "<<section-2>>\nb\n<<section-4>>\nc"
+
+
+@pytest.mark.parametrize(
+    "ref,want",
+    [
+        ("demo-beta:section-01–02", [(2, 8)]),
+        ("demo-beta:section-01, 02", [(2, 3), (4, 8)]),
+    ],
+)
+def test_q1_zeros_in_marker_numbers(tmp_path: Path, ref: str, want: list[Any]) -> None:
+    _beta(ref, want, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ref",
+    ["demo-alpha:" + "7" * 5000, "demo-beta:section-" + "7" * 5000, "demo-alpha:01"],
+    ids=["long_line", "long_marker", "leading_zero"],
+)
+def test_q9_odd_numbers_do_not_raise(tmp_path: Path, ref: str) -> None:
+    _beta(ref, ["unresolved_locator"], tmp_path)
+
+
+def test_q9_optional_group_marker(tmp_path: Path) -> None:
+    data = json.loads(json.dumps(TEST_RULES))
+    data["rules"][0]["marker"] = "<<section-(\\d+)?>>$"
+    ents = [entry("demo-odd", "<<section->>\n<<section-1>>\n", path="notes/odd.md")]
+    snap = load(tmp_path, ents)
+    rules = load_locator_rules(write_rules(tmp_path / "rules", data))
+    _same(_norm(resolve(snap, "demo-odd:section-1", rules)), [(2, 2)])
+
+
+Q8_CASES = [
+    ("[note 결정 2026-01-07; demo-alpha:1–2; demo-beta:1]",
+     [("demo-alpha", 1, 2), ("demo-beta", 1, 1)]),
+    ("(demo-alpha:1, demo-beta:2)", [("demo-alpha", 1, 1), ("demo-beta", 2, 2)]),
+    ("표는 demo-alpha:1–2와 demo-beta:section-2 참고",
+     [("demo-alpha", 1, 2), ("demo-beta", 4, 8)]),
+    ("[demo-alpha:1; 2]", [("demo-alpha", 1, 1)]),
+    ("demo-alpha:1은 맞다", [("demo-alpha", 1, 1)]),
+    ("demo-alpha:1, 3회 실행", [("demo-alpha", 1, 1), (TR, "demo-alpha:3회")]),
+    ("(demo-alpha:1,2-3)", [("demo-alpha", 1, 1), (TR, "demo-alpha:2-3")]),
+    ("| demo-alpha:1 | demo-beta:section-1, 2 |",
+     [("demo-alpha", 1, 1), ("demo-beta", 2, 3), ("demo-beta", 4, 8)]),
+    ("demo-beta:section-1, section-2-3 shows",
+     [("demo-beta", 2, 3), ("demo-beta", 4, 8), (TR, "demo-beta:-3")]),
+    ("demo-alpha:1.5", [("demo-alpha", 1, 1), (TR, "demo-alpha:.5")]),
+    ("demo-alpha:1:4", [("demo-alpha", 1, 1), (TR, "demo-alpha::4")]),
+    ("demo-alpha:1-2-3", [("demo-alpha", 1, 2), (TR, "demo-alpha:-3")]),
+    ("See demo-alpha:1. Then", [("demo-alpha", 1, 1)]),
+    ("demo-alpha:1 - 3 items", [("demo-alpha", 1, 1)]),
+    ("demo-alpha:1%", [("demo-alpha", 1, 1)]),
+    ("demo-hidden:1, 2 and demo-none:4",
+     [("withheld", "demo-hidden:1, 2"), ("absent", "demo-none:4")]),
+    ("xdemo-alpha:1", []),
+    ("demo-alpha: 1", []),
+    ("demo-alpha", []),
+    ("", []),
+    ("demo-alpha:1,\n3", [("demo-alpha", 1, 1)]),
+]
+
+
+@pytest.mark.parametrize("text,want", Q8_CASES)
+def test_q8_resolve_text(tmp_path: Path, text: str, want: list[Any]) -> None:
+    snap, rules = _wave_snapshot(tmp_path)
+    got = cs.resolve_text(snap, text, rules)
+    assert isinstance(got, tuple)
+    assert _norm(got, with_id=True) == want
+
+
+def test_q8_needs_source_id(tmp_path: Path) -> None:
+    snap, _ = _wave_snapshot(tmp_path)
+    assert refused(lambda: cs.resolve_text(snap, "demo-alpha:1", NO_RULES)).code == (
+        "LOCATOR_RULES_INVALID"
+    )
+
+
+@pytest.mark.parametrize(
+    "ref,want",
+    [
+        ("demo-alpha:1é", [(1, 1), (TR, "demo-alpha:é")]),
+        ("demo-alpha:1 and", [(1, 1), (TR, "demo-alpha:and")]),
+    ],
+)
+def test_q5_rest_in_prose_vs_ref(tmp_path: Path, ref: str, want: list[Any]) -> None:
+    """`resolve` reports any unread text; `resolve_text` calls the same prose."""
+    snap, rules = _wave_snapshot(tmp_path)
+    _same(_norm(resolve(snap, ref, rules)), want)
+    got = cs.resolve_text(snap, ref, rules)
+    assert _norm(got, with_id=True) == [("demo-alpha", 1, 1)]
+
+
+@pytest.mark.parametrize("text", ["demo-alpha:1은", "demo-alpha:1%", "demo-alpha:1. x"])
+def test_q5_rest_in_prose(tmp_path: Path, text: str) -> None:
+    snap, rules = _wave_snapshot(tmp_path)
+    assert _norm(cs.resolve_text(snap, text, rules), with_id=True) == [("demo-alpha", 1, 1)]
 
 
 # ---- S9 -------------------------------------------------------------------

@@ -16,11 +16,16 @@ COMMIT2 = "b" * 40
 
 TEST_RULES: dict[str, Any] = {
     "rules_version": "test-1",
+    "source_id": "(?<![A-Za-z0-9:>])demo-[a-z]+",
     "rules": [
-        {"item": "section-(\\d+)", "marker": "<<section-(\\d+)>>$"},
-        {"item": "x-(\\d+)", "marker": "-- box (\\d+) --$"},
+        {"prefix": "section-", "marker": "<<section-(\\d+)>>$"},
+        {"prefix": "x-", "marker": "-- box (\\d+) --$"},
     ],
 }
+
+# Wave 1236 entries; tests add them in their own snapshot, not in standard_entries().
+STEPS_TEXT = "<<section-1>>\na\n<<section-2>>\nb\n<<section-4>>\nc\n"
+MIXED_TEXT = "<<section-1>>\n<<section-3>>\n<<section-2>>\n"
 
 ALPHA_TEXT = "첫 줄 예시\r\nsecond line\n셋째"
 BETA_TEXT = (
