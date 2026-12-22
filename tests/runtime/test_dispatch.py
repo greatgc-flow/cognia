@@ -274,6 +274,26 @@ def test_dispatch_signals_deadline(tmp_path):
     )
 
 
+@pytest.mark.parametrize("phase", ("inside", "past"))
+def test_fu1_dispatcher_claims_adopted_task(tmp_path, phase):
+    clock = Clock()
+    store1 = LeaseStore(
+        tmp_path / "leases.sqlite", clock.utc, clock.monotonic, lambda _: False, lambda: 0.0
+    )
+    store1.claim("late", START + timedelta(seconds=30))
+    clock.elapsed = 10 if phase == "inside" else 31
+    dispatcher = _dispatcher(tmp_path, lambda _h, p: p, clock=clock)
+
+    assert dispatcher._leases.recover() == (("late",) if phase == "inside" else ())
+
+    _enqueue(dispatcher, "late", deadline=clock.utc() + timedelta(seconds=30))
+    if phase == "inside":
+        clock.elapsed = 35
+
+    assert dispatcher.dispatch_next() == "late"
+    assert _receipts(tmp_path) == ([b"late"], 1)
+
+
 def test_dispatch_signals_retry_exhausted(tmp_path):
     def run_batch(_handler: str, _payload: bytes) -> bytes:
         raise TypeError("private argument")
