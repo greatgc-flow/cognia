@@ -181,6 +181,7 @@ class HybridRetriever:
         if any(authorized.intersection(placement.unit_ids) for placement in placements):
             vector = self._embed_query(f"{self._profile.query_prefix or ''}{query}")
             calls = 1
+            best: dict[str, float] = {}
             for placement in placements:
                 placement_ids = authorized.intersection(placement.unit_ids)
                 if not placement_ids:
@@ -198,11 +199,14 @@ class HybridRetriever:
                     read_batches=lambda *_: (batch,),
                 )
                 del batch
-                rows = tuple(row(unit_id, rank) for rank, (unit_id, _) in enumerate(ranked, 1))
-                for replica in self._replicas.get(placement.partition, (placement.placement_id,)):
-                    shards.append(RankedShard(
-                        ("dense", self._profile.profile_id), placement.partition, replica, rows,
-                    ))
+                for unit_id, score in ranked:
+                    best[unit_id] = max(score, best.get(unit_id, float("-inf")))
+            if best:
+                ordered = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+                rows = tuple(row(unit_id, rank) for rank, (unit_id, _) in enumerate(ordered, 1))
+                shards.append(RankedShard(
+                    ("dense", self._profile.profile_id), "dense", self._profile.profile_id, rows,
+                ))
 
         hits = []
         for fused in fuse_ranked(shards, limit=limit):
