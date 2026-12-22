@@ -48,9 +48,28 @@ def test_ui19_queue_disk_and_ram():
     assert a.admit("j3", req(disk=30)).error.code == "INSUFFICIENT_DISK"
 
 
-def test_ui19_queue_when_currently_free_below_request_but_total_ok():
-    a = ResourceAdmission(caps(ram_free=4))
-    assert a.admit("j", req(ram=8)).verdict == Verdict.QUEUE
+def test_ui19_reject_until_restart_when_request_exceeds_free_snapshot():
+    for admission, request, code in (
+        (ResourceAdmission(caps(ram_free=4)), req(ram=8), "INSUFFICIENT_MEMORY"),
+        (ResourceAdmission(caps(vram_free=4)), req(vram=8), "INSUFFICIENT_VRAM"),
+    ):
+        first = admission.admit("j", request)
+        assert first.verdict == Verdict.REJECT
+        assert first.error is not None and first.error.code == code
+        assert first.error.retryable is False
+        assert first.error.action is not None and "restart" in first.error.action.lower()
+        again = admission.admit("j", request)
+        assert again.verdict == Verdict.REJECT and again.error == first.error
+        assert not admission.leased("j")
+
+
+def test_ui19_queue_when_request_fits_snapshot_but_not_free_minus_held():
+    a = ResourceAdmission(caps(ram_free=10, vram_free=10))
+    assert a.admit("j1", req(ram=8, vram=8)).verdict == Verdict.ADMIT
+    d = a.admit("j2", req(ram=8))
+    assert d.verdict == Verdict.QUEUE and d.error is not None and d.error.retryable
+    d = a.admit("j3", req(vram=8))
+    assert d.verdict == Verdict.QUEUE and d.error is not None and d.error.code == "INSUFFICIENT_VRAM"
 
 
 def test_ui19_gpu_exclusive_serializes():
