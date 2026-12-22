@@ -22,6 +22,7 @@ def test_at35_seed():
     assert len(queries) == 1_000
     assert all(type(unit_id) is int and 0 <= unit_id < 10_000 for unit_id in queries)
     assert sum(unit_id < 2_000 for unit_id in queries) == 800
+    assert disposition.retrieval_methods == ("exact/FTS", "exact dense", "hybrid")
     assert plan_queries(disposition, seed=17) == queries
     assert plan_queries(disposition, seed=18) != queries
 
