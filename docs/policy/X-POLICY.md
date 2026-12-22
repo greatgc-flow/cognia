@@ -12,7 +12,7 @@ Shipped behaviour (NC1 fix5): with no file, every limit keeps pre-NC1 behaviour;
 - `slo.query_hard_deadline_ms`: off unless set (example: 5,000)
 - `slo.disk_free_floor_bytes`: off unless set (example: 20 GiB)
 
-Open follow-ups: enforce the approval TTL cap on the production approval path (`compiler/proposal.py`, `storage/commit.py`) and measure TTL from trusted issuance time; bind Wiki cooldown when a production Wiki maintenance operation exists; apply the config-location check to lab startup (`wiring.py`); align malformed-TOML diagnostics between evidence and lab startup; make the remaining tunables configurable when their consumers land.
+Open follow-ups: add the production approval producer and commit command and pass the configured cap through them (ND3 made the cap a required argument on every commit entry point and measures it from the signed issuance time), with tests that a capped v1 and an overlong v2 approval change no canonical revision, outbox or receipt state; reject an out-of-range negative cap with the normal validation error; show the config error code in the CLI when a malformed service TOML makes evidence `UNAVAILABLE`; bind Wiki cooldown when a production Wiki maintenance operation exists; make the remaining tunables configurable when their consumers land.
 
 ## Values (28)
 

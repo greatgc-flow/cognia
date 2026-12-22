@@ -96,3 +96,4 @@ Tests: `python -m pytest ops/ai-agent/test_ai.py` (throwaway copy, no network, n
 - 2026-12-22: moved to `<Engram>\workspace\AI_Agent`, started through `engram open`; `_env.cmd`, `engram_env.py` and
   `ai_agent.env.json` replaced by `ai.py` + `agents.json`; OpenClaw, Slack, desktop apps, model management and effort added.
   Hermes sessions, memories and Telegram pairing were migrated (every file hash-checked).
+- 2026-12-22 (evening): old folder deleted (`D:\AI_Agent`, by the owner, after the lead confirmed that no process used it).

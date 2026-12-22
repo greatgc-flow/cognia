@@ -155,3 +155,28 @@ Source: owner reply "전부 권장안." on 2026-12-21 ~15:35 KST to the lead's n
 - X-GOLD: starts after X-REVIEWER is named. X-OPTIONAL: G3 stays deferred.
 - Ratified: lead merge decisions past the review-round limit under the 2026-12-13 dev grant (the `_pkg/briefs/w8-*.merge-decision.md` files, audit High 1); A4/A5 PROVISIONAL safety decisions as implemented; CANCELLED->409 mapping and the D6 init stub as implemented; M2 storage identity design A with the Windows/NTFS-only threat model.
 - Unchanged: X-RELEASE-REVIEW, X-RELEASE and X-MAIN stay owner gates at G4.
+
+## Policy/SLO defaults, NC1 scope cut, cx cap, X-REVIEWER provisional, browser walkthrough (OWNER DECISION, 2026-12-21)
+
+Source: owner replies ("권장안") in lead session 1221c (`_pkg/briefs/handoff-pending-1221c.md`, `_pkg/briefs/policy-slo-draft/OWNER-DECISION.md`).
+- X-POLICY / X-SLO: all 11 owner questions accepted at draft defaults; tunable values live in one config (`service.toml` `[policy]`/`[slo]`); safety invariants remain fixed.
+- NC1 scope cut (`nc-policy-config`): only the 5 actively consumed policy keys (`approval_ttl_max`, `wiki_cooldown`, `max_fanout`, `max_query_deadline_ms`, `disk_free_floor`) are wired as configurable in `service.toml` now; the other 31 keys remain documented as approved defaults, not yet configurable until a consumer reads them.
+- `cx` pace cap: Cognia `cx` X-7D pace cap raised from `+15` to `+18` during NewWorld (`D:/Engram` T-0405) contention until waves ND/NL/NC finish, then auto-reset to `+15` (`_pkg/tools/lane.conf`, `cap_reset_1221.sh`).
+- X-REVIEWER (PROVISIONAL): peers may substitute for the named human reviewer for `K5` walkthrough and `X-GOLD`, subject to: (a) two independent cross-family labelers (`ag.deepthink`, `cx.deepthink`) with no authorship of the evaluated code, (b) a fresh-session adjudicator with no labeling context, (c) owner 5% spot-check (~23/460 cases) before `X-GOLD` freeze, (d) results marked `peer-adjudicated`. Human re-check stays in `X-RELEASE-REVIEW` at post-MVP G4.
+- Browser walkthrough: one consolidated 30-min owner manual browser walkthrough scheduled after the `NL1` live suite passes on host GPU0 (profile final).
+
+## Plan & flow audit D1–D8 (OWNER DECISION, 2026-12-21)
+
+Source: owner reply ("권장안 적용 + 지침 반영 + peerhub 레슨런 이슈") adopting `_pkg/briefs/audit-1221/PLAN-AUDIT.md` (LOW-ROI table) and `FLOW-AUDIT.md`. Plan updated in `_pkg/plan/PLAN_DETAILED.md` (backup `PLAN_DETAILED.pre1221.md`).
+- **D1** (done): dropped parked lanes `imp12-path-citation`, `nx-duration`, `nx-or` (+ `NX5`/`NX5b`/`S1` regex patches); archived in `_pkg/archive/dropped-lanes-1221.bundle`. Low-ROI `ND2` (`nd-portable-followup`) stopped.
+- **D2**: folded `I3` (`storage/equivalence`) into `I2` (`storage/reindex`) as 2 differential tests (`test_mfx39_sets`, `test_mfx39_query`); engineering WP denominator `67 -> 66`.
+- **D3**: reduced `V2` benchmark matrix from 384 Cartesian cells to 16 targeted corner cells (≥3 repeats × ~200 queries).
+- **D4**: dropped `G1` historical red-log audit (`test_g1_red`) and duplicate `B_*` browser passes (5 redundant passes dropped: `U1` 5→1 consolidated walkthrough, `G2a` `B_g2_journey` dropped).
+- **D5**: deferred `G2b`, `G3`, `G4a`, `G4b` to `DEFERRED(post-MVP)` (active MVP WPs `72 -> 67`: 66 engineering + `G2a`). Solo MVP quality check uses frozen 40-case `docs/labels/x-labels-starter-v1.md`; solo owner authorizes `main` merge directly after MVP-C + lean `G1`/`G2a`.
+- **D6**: decoupled `K5` technical completion from human `X-REVIEWER` (peer substitute / simulated distinct actor IDs).
+- **D7** (decided, not implemented as of 2026-12-22): replace the `src/cognia/compiler/atoms.py` English regex parser with structural + grounding checks (schema, span/byte-anchor bounds, enum consistency, numeric/exception cue presence).
+- **D8** (decided, not implemented as of 2026-12-22): vectorize `src/cognia/retrieval/exact_dense.py` with `numpy` matmul (`numpy` runtime dependency approved) and cache `src/cognia/retrieval/hybrid.py` authorized unit sets + digests per `policy_epoch`.
+
+## ND1 rebuild inputs (LEAD DECISION, 2026-12-21)
+
+- `moves` are rebuild inputs: a shadow rebuild resumes only on identical inputs (digest), otherwise it starts fresh; the `STALE_CHECKPOINT` guard stays. Follow-up: vector reuse across revisions on moves.
