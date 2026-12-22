@@ -662,7 +662,7 @@ class OfflineComparison:
                     raise _error("NOT_FOUND", "The comparison arm was not found.")
                 return self._cancel_child(job_id).model_dump(mode="json")
             job = self.jobs.get(job_id)
-            if job.state.terminal and job.result_ref is None:
+            if job.state.terminal or job.state is JobState.INTERRUPTED:
                 return job.model_dump(mode="json")
             ledger = self._read(job_id)
             if job.state in (JobState.PLANNED, JobState.QUEUED):
@@ -731,9 +731,19 @@ class OfflineComparison:
 
     def history(self, job_id):
         if job_id is None:
-            return {"runs": [
-                self.status(job.job_id) for job in self.jobs.list() if self._path(job.job_id).is_file()
-            ]}
+            runs, skipped = [], 0
+            for job in self.jobs.list():
+                if not self._path(job.job_id).is_file():
+                    continue
+                try:
+                    runs.append(self.status(job.job_id))
+                except LabError as exc:
+                    if exc.info.code != "INTEGRITY_FAILED":
+                        raise
+                    skipped += 1
+                except (KeyError, TypeError):
+                    skipped += 1
+            return {"runs": runs, "skipped": skipped}
         result, rows = self._snapshot(job_id)
         return {"cases": rows, "partial": result["partial"]}
 

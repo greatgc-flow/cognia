@@ -23,6 +23,11 @@ class AdmissionDecision:
 _RELEASE_STATES = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED})
 
 
+_RESTART = "Free memory, then restart the Cognia service so it measures free memory again; or choose a smaller model."
+_RESTART_GPU = ("Free GPU memory, then restart the Cognia service so it measures free VRAM again; "
+                "or lower context, choose a smaller model, or run on CPU.")
+
+
 def _info(code: str, what: str, retryable: bool, action: str | None) -> ErrorInfo:
     return ErrorInfo(code=code, stage="admission", retryable=retryable, message=what, action=action)
 
@@ -60,6 +65,9 @@ class ResourceAdmission:
             bad = self._impossible(req)
             if bad:
                 return AdmissionDecision(Verdict.REJECT, bad)
+            unfit = self._unfit(req)
+            if unfit:
+                return AdmissionDecision(Verdict.REJECT, unfit)
             wait = self._contended(req)
             if wait:
                 return AdmissionDecision(Verdict.QUEUE, wait)
@@ -85,6 +93,16 @@ class ResourceAdmission:
         if r.disk_bytes > max(0, c.disk_free_bytes - self._disk_free_floor_bytes):
             return _info("INSUFFICIENT_DISK", "Requested disk space exceeds free space at the data root.", False,
                          "Free disk space or pick a smaller artifact.")
+        return None
+
+    def _unfit(self, r: ResourceRequest) -> ErrorInfo | None:
+        # The host snapshot is probed once; only a service restart can change it, so never queue.
+        if r.ram_bytes > self._caps.ram_free_bytes:
+            return _info("INSUFFICIENT_MEMORY",
+                         "Requested RAM exceeds memory that was free when the service started.", False, _RESTART)
+        if r.vram_bytes > self._gpu_free():
+            return _info("INSUFFICIENT_VRAM",
+                         "Requested VRAM exceeds VRAM that was free when the service started.", False, _RESTART_GPU)
         return None
 
     def _contended(self, r: ResourceRequest) -> ErrorInfo | None:

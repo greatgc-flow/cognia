@@ -26,8 +26,8 @@ from cognia.application.lab_service import LabService
 from cognia.application.qw2_compare import OfflineComparison
 from cognia.cli import main as cli
 from cognia.contracts.lab import (
-    Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, InstalledArtifact, JobState, LabError,
-    LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, RunSpec, canonical_digest,
+    Compatibility, DownloadPlan, ErrorInfo, GenerateEvent, InstalledArtifact, JobKind, JobState,
+    LabError, LoadedModel, PinnedRepo, PlannedFile, ResourceRequest, RunSpec, canonical_digest,
 )
 from cognia.lab.artifacts.install import install
 from cognia.lab.artifacts.planner import ADAPTER_VERSION
@@ -1116,6 +1116,58 @@ def test_qw2_initial_ledger_write_error_fails_receipt(qw2_lab, capsys, monkeypat
         assert lab.cancel(parent.job_id) == parent
         assert jobs.get(parent.job_id) == parent
     assert not qw2_lab.q4_calls and not qw2_lab.lifecycle
+
+
+@pytest.mark.parametrize("state", ["SUCCEEDED", "INTERRUPTED"])
+def test_qw2_cancel_finished_parent_returns_receipt(make_qw2, capsys, monkeypatch, state):
+    def no_runner_cancel(*args, **kwargs):
+        pytest.fail("runner.cancel")
+
+    def check(lab, jobs, parent_id):
+        offline = open_lab_compare(lab.root, jobs=jobs)._offline
+        ledger_path = offline._path(parent_id)
+        before_row = jobs.get(parent_id)
+        before_ledger = ledger_path.read_bytes()
+        monkeypatch.setattr(ExperimentRunner, "cancel", no_runner_cancel)
+        receipt = open_lab_compare(lab.root, jobs=jobs).cancel(parent_id)
+        assert receipt == before_row
+        assert jobs.get(parent_id) == before_row
+        assert ledger_path.read_bytes() == before_ledger
+
+    if state == "SUCCEEDED":
+        lab = make_qw2()
+        parent_id = completed_comparison(lab, capsys)["job_id"]
+        with lab.jobs() as jobs:
+            assert jobs.get(parent_id).state == JobState.SUCCEEDED
+            check(lab, jobs, parent_id)
+        return
+
+    lab = make_qw2(models=False)
+    spec = _web_comparison_spec()
+    monkeypatch.setattr(OfflineComparison, "_prepare", lambda self, supplied, parent: (None, (), {}))
+    with lab.jobs() as jobs, _hold_comparison_workers(monkeypatch) as workers:
+        runner = open_lab_compare(lab.root, jobs=jobs)._offline
+        parent_id = runner.start(spec)["job_id"]
+        jobs.claim(parent_id)
+        jobs.reconcile_startup()
+        workers[0].pending = False
+        assert jobs.get(parent_id).state == JobState.INTERRUPTED
+        check(lab, jobs, parent_id)
+
+
+def test_qw2_history_skips_corrupt_ledger(make_qw2, capsys):
+    lab = make_qw2()
+    valid_id = completed_comparison(lab, capsys)["job_id"]
+    with lab.jobs() as jobs:
+        offline = open_lab_compare(lab.root, jobs=jobs)._offline
+        for index, damage in enumerate((b"{", b"{}")):
+            bad = jobs.submit(
+                JobKind.EXPERIMENT, f"bad-{index}", {"qw2": {"row_ids": []}}, ResourceRequest(),
+            )
+            offline._path(bad.job_id).write_bytes(damage)
+        history = offline.history(None)
+        assert history["skipped"] == 2
+        assert [run["job_id"] for run in history["runs"]] == [valid_id]
 
 
 @pytest.mark.parametrize("reasoning, trailing", [

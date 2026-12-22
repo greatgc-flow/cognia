@@ -226,7 +226,7 @@ class ExperimentRunner:
             }
             if any(request.get(key) != value for key, value in frozen.items()):
                 raise LabError(_error("BAD_REQUEST", "The queued request differs from the frozen run."))
-            claimed = self._jobs.claim(job_id)
+        claimed = self._jobs.claim(job_id)
 
         cancel = _JobCancel(self._jobs, claimed)
         cases: list[_Case] = []

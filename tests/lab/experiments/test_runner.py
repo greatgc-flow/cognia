@@ -283,6 +283,55 @@ def test_ui10_serial(tmp_path: Path, jobs: SQLiteJobStore) -> None:
     )
 
 
+def test_cancel_returns_while_claim_waits(tmp_path: Path) -> None:
+    from threading import Event, Thread
+
+    from cognia.lab.experiments.runner import ExperimentRunner
+
+    entered, release = Event(), Event()
+
+    class BlockingJobStore(SQLiteJobStore):
+        def claim(self, job_id: str) -> JobReceipt:
+            entered.set()
+            release.wait(timeout=10)
+            return super().claim(job_id)
+
+    store = BlockingJobStore(tmp_path / "jobs.sqlite3")
+    outcome: list[BaseException | None] = []
+    cancelled: list[JobReceipt] = []
+    try:
+        runner = ExperimentRunner(store, tmp_path / "evidence")
+        spec, profiles = _inputs(tmp_path, ScriptedEngine())
+        job = _queue(store, spec)
+
+        def run() -> None:
+            try:
+                runner.run(job.job_id, spec, PINS, profiles, evaluate=_evaluate)
+                outcome.append(None)
+            except BaseException as exc:  # noqa: BLE001 - recorded for the assertions below
+                outcome.append(exc)
+
+        runner_thread = Thread(target=run, daemon=True)
+        runner_thread.start()
+        assert entered.wait(timeout=5)
+        canceller = Thread(target=lambda: cancelled.append(runner.cancel(job.job_id)), daemon=True)
+        canceller.start()
+        canceller.join(timeout=1)
+        blocked = canceller.is_alive()
+        release.set()
+        runner_thread.join(timeout=5)
+        canceller.join(timeout=5)
+        assert not blocked, "cancel is blocked behind a claim that is waiting"
+        assert not runner_thread.is_alive()
+        assert [receipt.state for receipt in cancelled] == [JobState.CANCELLED]
+        assert store.get(job.job_id).state == JobState.CANCELLED
+        [error] = outcome
+        assert isinstance(error, LabError) and error.info.code == "INVALID_TRANSITION"
+    finally:
+        release.set()
+        store.close()
+
+
 def test_ui20_evidence(
     tmp_path: Path, jobs: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
