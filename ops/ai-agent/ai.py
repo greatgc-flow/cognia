@@ -190,6 +190,14 @@ def detach(argv: list[str], env: dict, log: str, cwd: Path = ROOT) -> int:
     return p.pid
 
 
+def runs(pid: str, program: str) -> bool:
+    """True when the process command line names program: Windows reuses PIDs, so a PID file alone proves nothing."""
+    r = subprocess.run(["pwsh", "-NoProfile", "-Command", f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
+                       capture_output=True, encoding="utf-8", errors="replace")
+    norm = lambda s: s.replace("\\", "/").lower()
+    return norm(program) in norm(r.stdout or "")
+
+
 def port_open(port: int) -> bool:
     with socket.socket() as s:
         s.settimeout(1)
@@ -223,7 +231,12 @@ def gateway(name: str, act: str) -> int:
         else:
             pid_file = Path(g["pid_file"])
             if gateway_up(name) and pid_file.exists():
-                subprocess.run(["taskkill", "/PID", pid_file.read_text().strip(), "/T", "/F"])
+                pid = pid_file.read_text().strip()
+                if not runs(pid, a["cli"][-1]):
+                    die(f"{name} gateway is up, but pid {pid} is not it; stop it where it was started")
+                if subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], stdout=subprocess.DEVNULL).returncode:
+                    die(f"could not stop {name} gateway pid {pid}")
+                print(f"STOPPED {name} gateway pid={pid}")
             pid_file.unlink(missing_ok=True)
         if act == "stop":
             return 0
@@ -565,7 +578,8 @@ def cmd_install(argv: list[str]) -> int:
             die("npm install failed")
     elif not installed(a):
         script = Path(os.environ["TEMP"]) / f"{name}-install.ps1"
-        urllib.request.urlretrieve(ins["url"], script)
+        script.unlink(missing_ok=True)  # fetch keeps an existing file unchecked
+        fetch(ins["url"], script, ins["sha256"])
         if subprocess.call(["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), *ins["args"]], env=agent_env(a)):
             die(f"{name} install failed")
     if ins.get("drop_user_path"):

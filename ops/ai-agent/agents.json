@@ -23,7 +23,8 @@
       "home": "{root}/hermes",
       "install": {
         "kind": "installer_ps1",
-        "url": "https://hermes-agent.nousresearch.com/install.ps1",
+        "url": "https://raw.githubusercontent.com/NousResearch/hermes-agent/a6a705983d77be85fa50121eb5f7768f4f6c321d/scripts/install.ps1",
+        "sha256": "7fb084a41f4cae4cbe215204815178b5ebac12482643c7105d1bc43c1439bcec",
         "args": ["-Commit", "a6a705983d77be85fa50121eb5f7768f4f6c321d", "-HermesHome", "{root}/hermes", "-InstallDir", "{root}/hermes/hermes-agent", "-NonInteractive", "-NoGatewayService"],
         "drop_user_path": "{root}/hermes/bin"
       },

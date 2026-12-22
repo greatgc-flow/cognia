@@ -131,3 +131,41 @@ def test_wrapper_arguments_keep_quotes_and_help(kit):
                        env={**os.environ, "AI_ARGS": line, "ENGRAM_CALLER_CWD": str(kit.tmp)})
     assert r.returncode == 0, r.stderr
     assert kit.profiles()["small"]["efforts"] == [] and kit.profiles()["small"]["note"] == "a & b"
+
+
+def test_gateway_stop_spares_a_reused_pid(kit):
+    import socket
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    ours = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(kit.root / "fake.py")])
+    try:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            reg = json.loads((kit.root / "agents.json").read_text("utf-8"))
+            reg["agents"]["openclaw"]["gateway"]["port"] = s.getsockname()[1]
+            (kit.root / "agents.json").write_text(json.dumps(reg), "utf-8")
+            pid_file = kit.root / "openclaw/state/ai-gateway.pid"
+            pid_file.parent.mkdir(parents=True, exist_ok=True)
+            pid_file.write_text(str(other.pid))
+            assert "is not it" in kit("gateway", "openclaw", "stop", rc=1)
+            assert other.poll() is None
+            pid_file.write_text(str(ours.pid))
+            kit("gateway", "openclaw", "stop")
+            ours.wait(10)
+    finally:
+        other.kill()
+        ours.kill()
+
+
+def test_every_download_is_pinned():
+    def walk(x):
+        if isinstance(x, dict):
+            if "url" in x:
+                assert len(x.get("sha256", "")) == 64, x["url"]
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    for f in ("agents.json", "localai/assets.json", "localai/llm-profiles.json"):
+        walk(json.loads((KIT / f).read_text("utf-8")))

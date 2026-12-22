@@ -80,6 +80,10 @@ Tests: `python -m pytest ops/ai-agent/test_ai.py` (throwaway copy, no network, n
 - Model Qwen4-35B-A3B (MoE, 3B active) UD-IQ4_XS from `unsloth/Qwen4-35B-A3B-GGUF`; alias `qwen4-35b-a3b`; 64k context.
 - Server args (profile `qwen4`): `--jinja -ngl 99 --n-cpu-moe 28 -ot per_layer_token_embd=CPU --load-mode mmap --lazy-mode on -fa on -c 65536 -ctk q8_0 -ctv q8_0 -t 8 -b 2048 -ub 1024 --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0`. Lower `--n-cpu-moe` until VRAM is about 9.5 GiB.
 - RTX 3060 12 GB: ~10 GiB VRAM after load, ~41 s cold start; warm 83 tok/s prompt, 14 tok/s generation.
+- 2026-12-22 (from `workspace\AI_Agent`): `none`, `low`, `high` and `xhigh` each returned a correct short reply; one
+  600-token run gave 8 tok/s in the first 10 s, then 16-18. One-line question end to end: Hermes 111 s, OpenClaw 139 s
+  (10-12k prompt tokens). About 13 GB of free RAM is needed; with less, generation drops below 1 tok/s.
+- Run `localai.cmd start` unpiped: llama-server inherits the pipe, so a piped start returns only when the server stops.
 - No cloud fallback (owner has no OpenRouter account).
 
 ## 7. History
