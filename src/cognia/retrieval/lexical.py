@@ -5,7 +5,7 @@ import re
 import sqlite3
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -88,27 +88,62 @@ def _query_parts(query: str) -> list[str]:
     return parts
 
 
+def _clause(part: str) -> tuple[str, str]:
+    """Return the match clause and the body-only alternative of one query part."""
+    quoted = _quote(part)
+    if not _HANGUL.fullmatch(part):
+        return f"(body : {quoted} OR grams : {_quote('x' + part)})", f"body : {quoted}"
+    body = f"body : {quoted}*"
+    if len(part) == 1:
+        return f"(body : {quoted}* OR grams : {quoted})", body
+    if len(part) == 2:
+        return f"(grams : {quoted} OR body : {quoted}*)", body
+    phrase = _quote(" ".join(_bigrams(part)))
+    return f"(grams : {phrase} OR cgrams : {phrase} OR body : {quoted}*)", body
+
+
 def _compile(query: str) -> tuple[str, str] | None:
     """Return the AND of match clauses and the AND of their body alternatives."""
-    clauses: list[str] = []
-    bodies: list[str] = []
-    for part in _query_parts(query.replace("\x00", " ")):
-        quoted = _quote(part)
-        if not _HANGUL.fullmatch(part):
-            clauses.append(f"(body : {quoted} OR grams : {_quote('x' + part)})")
-            bodies.append(f"body : {quoted}")
-            continue
-        bodies.append(f"body : {quoted}*")
-        if len(part) == 1:
-            clauses.append(f"(body : {quoted}* OR grams : {quoted})")
-        elif len(part) == 2:
-            clauses.append(f"(grams : {quoted} OR body : {quoted}*)")
-        else:
-            phrase = _quote(" ".join(_bigrams(part)))
-            clauses.append(f"(grams : {phrase} OR cgrams : {phrase} OR body : {quoted}*)")
-    if not clauses:
+    pairs = [_clause(part) for part in _query_parts(query.replace("\x00", " "))]
+    if not pairs:
         return None
-    return " AND ".join(clauses), " AND ".join(bodies)
+    return " AND ".join(c for c, _ in pairs), " AND ".join(b for _, b in pairs)
+
+
+@dataclass(frozen=True)
+class QueryPlan:
+    parts: tuple[str, ...]  # distinct query parts, first occurrence order
+    clauses: tuple[str, ...]  # match clause per part
+    full: str  # == _compile(query)[0]
+
+
+def plan_query(query: str) -> QueryPlan | None:
+    """Return the per-part plan, or None when `_compile` returns None."""
+    compiled = _compile(query)
+    if compiled is None:
+        return None
+    parts = tuple(dict.fromkeys(_query_parts(query.replace("\x00", " "))))
+    return QueryPlan(parts, tuple(_clause(part)[0] for part in parts), compiled[0])
+
+
+def unit_facts(body: str, parts: Sequence[str]) -> tuple[int, int]:
+    """Return (E, L): parts matched as a body word, and the body's word count."""
+    tokens = words(body)
+    exact = 0
+    for part in dict.fromkeys(parts):
+        if _HANGUL.fullmatch(part):
+            exact += any(w.startswith(part) for w in tokens)
+        else:
+            exact += part in tokens
+    return exact, len(tokens)
+
+
+@dataclass(frozen=True)
+class UnitFacts:
+    unit_id: str
+    anchor: Anchor
+    exact: int  # E
+    length: int  # L
 
 
 @dataclass(frozen=True)
@@ -254,6 +289,69 @@ class LexicalIndex:
             ranked.sort(key=lambda row: row[0] not in word_hits)
             rows.extend((unit_id, anchor) for _, unit_id, anchor in ranked)
         return [LexicalHit(unit_id, cast(Anchor, json.loads(anchor))) for unit_id, anchor in rows]
+
+    def literal_hit(self, generation: str, query: str) -> LexicalHit | None:
+        """Return the unit whose ID equals `query`, if any."""
+        row = self._db.execute("""
+            SELECT unit_id, anchor FROM lexical_units WHERE generation = ? AND unit_id = ?
+        """, (generation, query)).fetchone()
+        return None if row is None else LexicalHit(row[0], cast(Anchor, json.loads(row[1])))
+
+    def full_facts(self, generation: str, query: str, plan: QueryPlan | None) -> list[UnitFacts]:
+        """Return the facts of every full hit (no literal hit), in no particular order."""
+        if self.legacy:
+            expression = _legacy_match_expression(query)
+        else:
+            expression = None if plan is None else plan.full
+        if expression is None:
+            return []
+        parts = () if plan is None else plan.parts
+        rows = self._db.execute("""
+            SELECT u.unit_id, u.anchor, lexical_fts.body
+            FROM lexical_fts JOIN lexical_units AS u ON u.row_id = lexical_fts.rowid
+            WHERE lexical_fts MATCH ? AND u.generation = ? AND u.unit_id <> ?
+        """, (expression, generation, query)).fetchall()
+        return [self._facts(unit_id, anchor, body, parts) for unit_id, anchor, body in rows]
+
+    def part_counts(self, generation: str, parts: Sequence[str]) -> tuple[int, tuple[int, ...]]:
+        """Return (unit count, per-part match counts) of one generation.
+
+        Callable on its own: the full-hit path does not need it, so a caller may
+        run it only when the full tier leaves slots free. Not legacy-aware.
+        """
+        total, = self._db.execute(
+            "SELECT count(*) FROM lexical_units WHERE generation = ?", (generation,)
+        ).fetchone()
+        counts = tuple(self._db.execute("""
+            SELECT count(*) FROM lexical_fts JOIN lexical_units AS u ON u.row_id = lexical_fts.rowid
+            WHERE lexical_fts MATCH ? AND u.generation = ?
+        """, (_clause(part)[0], generation)).fetchone()[0] for part in parts)
+        return total, counts
+
+    def part_rowids(self, generation: str, part: str, query: str) -> list[int]:
+        """Return the FTS rowids of the units matching one part (no literal hit)."""
+        return [rowid for rowid, in self._db.execute("""
+            SELECT lexical_fts.rowid FROM lexical_fts JOIN lexical_units AS u ON u.row_id = lexical_fts.rowid
+            WHERE lexical_fts MATCH ? AND u.generation = ? AND u.unit_id <> ?
+        """, (_clause(part)[0], generation, query))]
+
+    def facts_for(self, rowids: Sequence[int], parts: Sequence[str]) -> list[UnitFacts]:
+        """Return the facts of the given FTS rowids, in the order given."""
+        out: list[UnitFacts] = []
+        for rowid in rowids:
+            row = self._db.execute("""
+                SELECT u.unit_id, u.anchor, lexical_fts.body
+                FROM lexical_fts JOIN lexical_units AS u ON u.row_id = lexical_fts.rowid
+                WHERE lexical_fts.rowid = ?
+            """, (rowid,)).fetchone()
+            if row is not None:
+                out.append(self._facts(row[0], row[1], row[2], parts))
+        return out
+
+    @staticmethod
+    def _facts(unit_id: str, anchor: str, body: str, parts: Sequence[str]) -> UnitFacts:
+        exact, length = unit_facts(body, parts)
+        return UnitFacts(unit_id, cast(Anchor, json.loads(anchor)), exact, length)
 
     def verify(self, generation: str, batch: SpanBatch, unit_ids: Mapping[int, str]) -> set[str]:
         """Return IDs that lack an FTS row with the expected C2 lineage."""
