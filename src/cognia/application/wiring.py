@@ -8,6 +8,7 @@ import re
 import subprocess
 import time
 import tomllib
+from importlib import metadata
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from functools import partial
@@ -117,9 +118,25 @@ def _inventory_digest(files: Sequence[PlannedFile]) -> str:
                              for f in sorted(files, key=lambda f: f.path)])
 
 
+def runtime_label(hf: bool) -> str:
+    if not hf:
+        return "llama.cpp/b13171"
+
+    def installed(name: str) -> str:
+        try:
+            return metadata.version(name) or "unknown"
+        except metadata.PackageNotFoundError:
+            return "unknown"
+
+    return f"transformers/{installed('transformers')}+torch/{installed('torch')}"
+
+
 def _pin_record(profile: ModelProfile, artifact: InstalledArtifact, license_id: str) -> dict[str, str]:
     asset = _inventory_digest(artifact.files)
     hf = profile.task == "embedding"
+    runtime = runtime_label(hf)
+    if "unknown" in runtime:
+        raise _err("INTEGRITY_FAILED", "pins", "The transformers or torch version cannot be determined.")
     _, pooling, dimensions, prefix = _EMBEDDINGS.get(profile.profile_id, ("", "none", "none", ""))
     return {
         "profile_id": profile.profile_id, "artifact_id": artifact.artifact_id, "repo_id": artifact.repo.repo_id,
@@ -128,7 +145,7 @@ def _pin_record(profile: ModelProfile, artifact: InstalledArtifact, license_id: 
         "quantization": profile.quantization or "", "pooling": pooling, "prefix": prefix,
         "tokenizer": _inventory_digest([f for f in artifact.files if f.role == "tokenizer"]) if hf else asset,
         "normalize": "true" if hf else "none", "dimensions": str(dimensions),
-        "device": "cpu" if hf else _EXTRACT_DEVICE, "runtime": "transformers" if hf else "llama.cpp/b13171",
+        "device": "cpu" if hf else _EXTRACT_DEVICE, "runtime": runtime,
     }
 
 
@@ -185,6 +202,8 @@ def read_arm_pins(data_root: Path, profile_id: str) -> dict[str, str]:
     if not artifact.pinned:
         raise _err("UNPINNED", "pins", "The comparison artifact is no longer pinned.")
     profile = _arm_profile(artifact.artifact_id, artifact.repo, artifact.files)
+    if profile is not None and profile.profile_id == profile_id and record["runtime"] == "transformers":
+        raise _err("INTEGRITY_FAILED", "pins", "The comparison pin predates version pinning; re-run install to refresh the pin.")
     if profile is None or profile.profile_id != profile_id or record != _pin_record(profile, artifact, record["license"]):
         raise _err("INTEGRITY_FAILED", "pins", "The comparison pin differs from the registered artifact.")
     # B1 retains the planned ordering and marks hashes computed during acquisition as local.

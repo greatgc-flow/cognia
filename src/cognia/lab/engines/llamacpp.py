@@ -397,6 +397,7 @@ class LlamaCppEngine:
 
         watcher = Thread(target=watch_cancellation, daemon=True)
         terminal = None
+        finish_reason: str | None = None
         observed: dict[str, float] = {}
         try:
             watcher.start()
@@ -432,7 +433,10 @@ class LlamaCppEngine:
                     if type(value) in (int, float) and 0 <= value and math.isfinite(value):
                         observed[metric] = float(value)
                 for choice in payload.get("choices") or ():
-                    text = (choice.get("delta") or {}).get("content")
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        finish_reason = reason if reason in ("stop", "length") else None
+                    text =(choice.get("delta") or {}).get("content")
                     if isinstance(text, str) and text and not cancelled():
                         yield GenerateEvent(seq=seq, type="delta", text=text)
                         seq += 1
@@ -456,7 +460,7 @@ class LlamaCppEngine:
             yield GenerateEvent(seq=seq, type="usage", usage=observed)
             seq += 1
         if not cancelled():
-            yield GenerateEvent(seq=seq, type="done")
+            yield GenerateEvent(seq=seq, type="done", finish_reason=finish_reason)
 
     def embed(self, model: LoadedModel, texts: list[str]) -> list[list[float]]:
         server = self._server(model, "embedding")

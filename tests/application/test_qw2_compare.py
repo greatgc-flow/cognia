@@ -142,7 +142,7 @@ def _register(store, arm, *, changed=False, weight_repetitions=1, install_view=F
         "pooling": pooling, "prefix": '{"passage":"passage: ","query":"query: "}' if not gguf else "",
         "normalize": "none" if gguf else "true", "dimensions": dimensions,
         "device": "cuda:0+cpu" if gguf else "cpu",
-        "runtime": "llama.cpp/b13171" if gguf else "transformers",
+        "runtime": wiring.runtime_label(not gguf),
     }
     return artifact, pins
 

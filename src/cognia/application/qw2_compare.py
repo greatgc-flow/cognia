@@ -175,6 +175,12 @@ def _evaluate(arm, pool):
             ):
                 raise _error("BAD_REQUEST", "The extraction generation was incomplete or unusable.")
             result = {"extraction": output}
+            reason = events[-1].finish_reason
+            if reason is not None:
+                result["finish_reason"] = reason
+            if reason == "length":
+                return (CaseResult(case_id=case_id, status="FAIL",
+                                   reason="TRUNCATED: output stopped at the token limit"), _bytes(result))
         else:
             query = re.search(r"[^\W_]+", text).group()
             if profile == "lexical":
@@ -314,7 +320,7 @@ class OfflineComparison:
         expected = {
             "profile_id": arm, "repo_id": repo, "engine": engine, "pooling": pooling, "dimensions": dimensions,
             "device": device, "task": "chat" if extract else "embedding", "prefix": prefix,
-            "runtime": "llama.cpp/b13171" if extract else "transformers",
+            "runtime": wiring.runtime_label(not extract),
             "normalize": "none" if extract else "true", "quantization": "Q4_K_M" if extract else "",
         }
         keys = expected.keys() | {"artifact_id", "entry_file", "license", "revision", "asset_sha256", "tokenizer"}
