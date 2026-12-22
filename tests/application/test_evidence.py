@@ -66,6 +66,7 @@ class ServiceConfiguration:
     parser_fp = PARSER_FP
     parse = staticmethod(parse_lines)
     model_profiles = ()
+    max_approval_ttl_seconds = None
 
     def __init__(self, layout: Path):
         self.service_root = layout / "service"
