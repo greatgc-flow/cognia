@@ -41,35 +41,17 @@ def _windows_private(path: Path, *, ancestor: bool) -> bool:
     import ctypes as c
     from ctypes import wintypes as w
 
-    adv = c.WinDLL("advapi32", use_last_error=True)
-    kernel = c.WinDLL("kernel32", use_last_error=True)
+    from cognia.storage import _win32
+
+    # Libraries, argtypes and the process SID are built once; the ACL is read every call.
+    adv = _win32.advapi32()
+    kernel = _win32.kernel32()
+    sid_string = _win32.sid_string
     ptr = c.c_void_p
-    out = c.POINTER(ptr)
-    kernel.LocalFree.argtypes = [ptr]
-    kernel.LocalFree.restype = ptr
-    adv.ConvertSidToStringSidW.argtypes = [ptr, c.POINTER(w.LPWSTR)]
-    adv.GetTokenInformation.argtypes = [w.HANDLE, c.c_int, ptr, w.DWORD, c.POINTER(w.DWORD)]
-    adv.GetNamedSecurityInfoW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, out, out, out, out, out]
-    adv.GetAce.argtypes = [ptr, w.DWORD, out]
-    adv.IsValidAcl.argtypes = [ptr]
-
-    def sid_string(address: int | None) -> str:
-        value = w.LPWSTR()
-        if not address or not adv.ConvertSidToStringSidW(address, c.byref(value)):
-            raise OSError("Unknown SID")
-        try:
-            if not value.value:
-                raise OSError("Empty SID")
-            return value.value
-        finally:
-            kernel.LocalFree(value)
-
-    # GetCurrentProcessToken pseudo-handle, TokenUser. Maximum SID size is 68 bytes.
-    token = c.create_string_buffer(128)
-    size = w.DWORD()
-    if not adv.GetTokenInformation(w.HANDLE(-4), 1, token, len(token), c.byref(size)):
+    try:
+        service = _win32.process_sid()
+    except _win32.TokenUnavailable:
         return False
-    service = sid_string(ptr.from_buffer(token).value)
     trusted = {
         service,
         "S-1-5-18",  # Local System
