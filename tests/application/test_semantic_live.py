@@ -1,4 +1,7 @@
-"""Live test: the real multilingual-e5-small from a local pin (manual, CPU, offline)."""
+"""Live test: the real multilingual-e5-small from a local pin (manual, CPU, offline).
+
+Set COGNIA_LIVE_DATA_ROOT to the data root that holds the pin; without it the test skips.
+"""
 
 import json
 import math
@@ -49,10 +52,12 @@ def test_real_e5_small():
     start = time.perf_counter()
     embedder, first = build()
     elapsed = time.perf_counter() - start
-    _, second = build()
+    other, second = build()
+    other.close()
 
     assert embedder.dimension == 384
     vec = embedder.embed_query("sample")
+    embedder.close()
     assert len(vec) == 384
     assert abs(math.sqrt(sum(x * x for x in vec)) - 1) < 1e-3
 

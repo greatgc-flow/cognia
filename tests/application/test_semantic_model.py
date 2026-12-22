@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -191,6 +192,105 @@ def test_open_embedder_call_sequence(tmp_path, monkeypatch):
     assert seen["device"] == "cpu"
 
 
+class _StatefulEngine:
+    """Fails, as the real engine does, when a model is used or unloaded while it is not loaded."""
+
+    def __init__(self):
+        self.loaded: set[int] = set()
+        self.log: list[str] = []
+        self.texts: list[str] = []
+        self.fail: dict[str, Exception] = {}
+
+    def _step(self, name):
+        self.log.append(name)
+        if name in self.fail:
+            raise self.fail.pop(name)
+
+    def load(self, profile, artifact):
+        self._step("load")
+        model = self.log.count("load")
+        self.loaded.add(model)
+        return model
+
+    def embed(self, model, texts):
+        if model not in self.loaded:
+            raise RuntimeError("model is not loaded")
+        self._step("embed")
+        self.texts += texts
+        return [[1.0] + [0.0] * 383 for _ in texts]
+
+    def unload(self, model):
+        self.loaded.remove(model)
+        self._step("unload")
+
+
+def _embedder(engine):
+    from cognia.application.semantic_model import _TransformersEmbedder
+
+    return _TransformersEmbedder(engine, "profile", "artifact", "fp", 384)
+
+
+def test_query_between_passages_keeps_the_loaded_model():
+    engine = _StatefulEngine()
+    embedder = _embedder(engine)
+    embedder.embed_passages(["one"])
+    embedder.embed_query("two")
+    embedder.embed_passages(["three"])
+    embedder.close()
+    embedder.close()
+    assert engine.log == ["load", "embed", "embed", "embed", "unload"]
+    assert engine.texts == ["passage: one", "query: two", "passage: three"]
+    assert engine.loaded == set()
+
+
+@pytest.mark.parametrize("call", ["passages", "query"])
+@pytest.mark.parametrize("step", ["load", "embed"])
+def test_engine_failure_gives_only_a_code_and_next_call_reloads(step, call):
+    from cognia.application.semantic_model import SemanticUnavailable
+
+    engine = _StatefulEngine()
+    engine.fail[step] = RuntimeError("C:\\models\\x")
+    embedder = _embedder(engine)
+
+    def run():
+        return embedder.embed_passages(["a"])[0] if call == "passages" else embedder.embed_query("a")
+
+    with pytest.raises(SemanticUnavailable) as caught:
+        run()
+    assert (caught.value.code, str(caught.value)) == ("SEMANTIC_FAILED", "SEMANTIC_FAILED")
+    assert engine.loaded == set()
+    assert len(run()) == 384
+    embedder.close()
+    assert engine.log.count("load") == 2
+    assert engine.loaded == set()
+
+
+@pytest.mark.parametrize("broken", ["registry_error", "no_artifact", "no_dimensions"])
+def test_open_embedder_broken_store_maps_to_integrity(broken, tmp_path, monkeypatch):
+    from cognia.application import wiring
+    from cognia.application.semantic_model import SemanticUnavailable, open_embedder
+    from cognia.lab.artifacts import registry as registry_module
+    from cognia.retrieval.semantic import SemanticSettings
+
+    record = {"artifact_id": "a1"}
+
+    class FakeRegistry:
+        def __init__(self, store):
+            pass
+
+        def get(self, artifact_id):
+            if broken == "registry_error":
+                raise sqlite3.OperationalError("unable to open C:\\data\\registry.db")
+            return None if broken == "no_artifact" else SimpleNamespace(artifact_id="a1", pinned=True)
+
+    monkeypatch.setattr(wiring, "read_arm_pins", lambda root, profile_id: dict(record))
+    monkeypatch.setattr(wiring, "resolve_arm_engine", lambda *args, **kwargs: _StatefulEngine())
+    monkeypatch.setattr(registry_module, "SQLiteArtifactRegistry", FakeRegistry)
+    with pytest.raises(SemanticUnavailable) as caught:
+        open_embedder(SemanticSettings("e5-small", 0.82), tmp_path)
+    assert (caught.value.code, str(caught.value)) == ("SEMANTIC_INTEGRITY", "SEMANTIC_INTEGRITY")
+
+
 def test_normal_suite_does_not_import_torch():
     src = str(Path(cognia.__file__).resolve().parents[1])
     code = (
@@ -201,6 +301,7 @@ def test_normal_suite_does_not_import_torch():
         "FakeEmbedder().embed_query('food')\n"
         "assert 'torch' not in sys.modules\n"
         "assert 'transformers' not in sys.modules\n"
+        "assert 'huggingface_hub' not in sys.modules\n"
     )
     done = subprocess.run([sys.executable, "-I", "-c", code, src], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

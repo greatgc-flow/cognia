@@ -33,7 +33,6 @@ class Embedder(Protocol):
 EmbedderOpener = Callable[[SemanticSettings], Embedder]
 
 _PASSAGE_PREFIX = "passage: "
-_CAUGHT = (OSError, ImportError, RuntimeError, ValueError)
 
 
 class _TransformersEmbedder:
@@ -46,17 +45,17 @@ class _TransformersEmbedder:
         self.dimension = dimension
 
     def _run(self, texts: list[str], keep: bool) -> list[list[float]]:
+        """Use the kept model when there is one; unload here only a model loaded for this call."""
+        owned = self._model is None
         try:
-            model = self._model if self._model is not None else self._engine.load(self._profile, self._artifact)
+            model = self._engine.load(self._profile, self._artifact) if owned else self._model
             if keep:
                 self._model = model
             try:
                 return [[float(x) for x in vec] for vec in self._engine.embed(model, texts)]
             finally:
-                if not keep:
+                if owned and not keep:
                     self._engine.unload(model)
-        except SemanticUnavailable:
-            raise
         except Exception:
             self._drop()
             raise SemanticUnavailable("SEMANTIC_FAILED") from None
@@ -102,10 +101,8 @@ def open_embedder(settings: SemanticSettings, data_root: Path) -> Embedder:
         return _TransformersEmbedder(
             engine, profile, artifact, fingerprint(record), int(record["dimensions"])
         )
-    except SemanticUnavailable:
-        raise
     except LabError as exc:
         code = "SEMANTIC_UNPINNED" if exc.info.code == "UNPINNED" else "SEMANTIC_INTEGRITY"
         raise SemanticUnavailable(code) from None
-    except (*_CAUGHT, KeyError):
+    except Exception:
         raise SemanticUnavailable("SEMANTIC_INTEGRITY") from None
