@@ -52,6 +52,22 @@ def register(parser: ArgumentParser) -> None:
     ))
     trace.add_argument("--revision", type=int, default=1)
 
+    read = commands.add_parser("read")
+    read.set_defaults(operation="read")
+    read.add_argument("ref_id")
+    read.add_argument("--kind", choices=("span",), default="span")
+    read.add_argument("--revision", type=int, default=1)
+
+    context = commands.add_parser("context")
+    context.set_defaults(operation="context")
+    context.add_argument("query")
+    context.add_argument("--max-tokens", type=int, default=2000)
+    context.add_argument("--strict", action="store_true")
+
+    commands.add_parser("capabilities").set_defaults(operation="capabilities")
+    commands.add_parser("mcp", help="serve the read-only evidence tools over stdio").set_defaults(
+        operation="mcp")
+
 
 def _payload(args: Namespace) -> dict:
     if args.operation == "capture":
@@ -75,18 +91,34 @@ def _payload(args: Namespace) -> dict:
             "max_depth": 3,
             "max_nodes": 200,
         }
+    if args.operation == "read":
+        return {"ref": {
+            "namespace": args.namespace, "kind": args.kind,
+            "id": args.ref_id, "revision": args.revision,
+        }}
+    if args.operation == "context":
+        return {
+            "query": args.query, "max_tokens": args.max_tokens,
+            "views": ["evidence"], "strict": args.strict,
+        }
     return {}
 
 
-def _request(args: Namespace, request_id: str) -> dict:
-    """Build the frozen request envelope with the caller's namespace selector verbatim."""
-    deadline = datetime.now(UTC) + timedelta(seconds=30)
+def _deadline(milliseconds: int = 30_000) -> str:
+    deadline = datetime.now(UTC) + timedelta(milliseconds=min(30_000, milliseconds))
+    return deadline.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _request(args: Namespace, request_id: str, payload: dict) -> dict:
+    """Build the frozen request envelope around `payload`; the namespace selector stays verbatim."""
+    max_tokens = args.max_tokens if args.operation == "context" else 2000
     request = {
         "version": cks.REQUEST_VERSION, "request_id": request_id, "trace_id": uuid4().hex,
         "namespace": args.namespace, "scope_ids": args.scope_ids or ["local"],
-        "snapshot": "latest", "deadline_at": deadline.isoformat().replace("+00:00", "Z"),
-        "budget": {"max_items": 200, "max_bytes": 1048576, "max_tokens": 2000, "max_fanout": 8},
-        "payload": _payload(args),
+        "snapshot": "latest",
+        "deadline_at": _deadline(),
+        "budget": {"max_items": 200, "max_bytes": 1048576, "max_tokens": max_tokens, "max_fanout": 8},
+        "payload": payload,
     }
     if args.operation == "capture":
         request["idempotency_key"] = args.idempotency_key
@@ -151,7 +183,7 @@ def _reindex(args: Namespace, request_id: str) -> dict:
             continue
         ns = Namespace(**{**vars(args), "operation": "capture", "root_id": root_id,
                           "relative_path": rel, "idempotency_key": f"reindex:{request_id}-{n}"})
-        req = _request(ns, f"{request_id}-{n}")
+        req = _request(ns, f"{request_id}-{n}", _payload(ns))
         try:
             cks.validate_request("capture", req)
         except cks.ContractViolation:
@@ -194,18 +226,46 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
         cks.validate("envelope.result", result)
         return result
 
-    request = _request(args, request_id)
+    request = _request(args, request_id, _payload(args))
     try:
         cks.validate_request(operation, request)
     except cks.ContractViolation:
         return _failure(request_id, "INVALID_REQUEST", "Invalid evidence request.")
 
-    result = open_evidence(root).dispatch(operation, request)
+    facade = open_evidence(root)
+    deadline_ms = getattr(facade, "deadline_ms", None)
+    if deadline_ms is not None:
+        from cognia.application.guard import CAPPED_OPERATIONS
+
+        if operation in CAPPED_OPERATIONS:
+            request["deadline_at"] = _deadline(deadline_ms)
+    result = facade.dispatch(operation, request)
     cks.validate_result(operation, result)
     return result
 
 
+def _serve_mcp(args: Namespace) -> int:
+    import anyio
+
+    from cognia.mcp.stdio import READ_TOOLS, serve_stdio
+
+    try:
+        evidence = open_evidence(Path(args.data_root))
+        if isinstance(evidence, _UnconfiguredFacade):
+            print("error UNAVAILABLE: No evidence facade is configured.", file=sys.stderr)
+            return 1
+        anyio.run(serve_stdio, evidence, evidence.identity, READ_TOOLS)
+    except KeyboardInterrupt:
+        return 0
+    except Exception:
+        print("error PERMANENT_FAILURE: Evidence service failed.", file=sys.stderr)
+        return 1
+    return 0
+
+
 def run(args: Namespace) -> int:
+    if args.operation == "mcp":
+        return _serve_mcp(args)
     request_id = uuid4().hex
     try:
         result = _dispatch(args, request_id)

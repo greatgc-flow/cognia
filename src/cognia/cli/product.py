@@ -127,8 +127,7 @@ def open_product(root: Path):
 def _dispatch(args: Namespace, request_id: str) -> dict:
     operation = args.operation
     contracts = cks.default()
-    request = evidence._request(args, request_id)
-    request["payload"] = _payload(args)
+    request = evidence._request(args, request_id, _payload(args))
     if operation == "audit" and args.audit_scopes:
         request["scope_ids"] = args.audit_scopes
     if contracts.index["operations"][operation]["mutation"]:
