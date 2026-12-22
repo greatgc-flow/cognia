@@ -279,7 +279,7 @@ def test_mfx34_qw2_rejects_drift_before_load(case, tmp_path, host, loader, monke
             (destination / ".cognia-cuda.json").write_text('{"sha256":"wrong","files":["cudart.dll"]}', encoding="utf-8")
     if case == "prompt":
         drifted = _flip_byte(QW2_PROMPT)
-        monkeypatch.setattr(profiles, "_EXTRACTION_PROMPT", drifted)
+        monkeypatch.setitem(profiles.PROFILE_PROMPTS, "llm-extract", drifted)
     elif case == "prefix":
         spec = replace(spec, query_prefix=_flip_byte(spec.query_prefix.encode()).decode())
     elif case in ("runtime", "cuda-dll"):
@@ -545,6 +545,20 @@ def test_at31_offline(profile_id, device, specs, tmp_path, host, loader, monkeyp
     )
     connect.assert_not_called()
     urlopen.assert_not_called()
+
+
+def test_s3_prompt_requires_flat_qualifiers():
+    prompt = profiles.S3_EXTRACTION_PROMPT
+    assert b"directly on each atom object" in prompt
+    assert b"never inside a nested qualifiers object" in prompt
+    assert profiles.S3_PROMPT_SHA256 == _digest(prompt)
+
+
+def test_profile_prompts_public_map():
+    prompt_map = profiles.PROFILE_PROMPTS
+    assert prompt_map.keys() == {"llm-extract", "llm-compile"}
+    for profile_id, prompt in prompt_map.items():
+        assert _digest(prompt) == SHIPPED_PROFILES[profile_id].prompt_sha256
 
 
 def _write_compile_layout(tmp_path):
