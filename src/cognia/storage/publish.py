@@ -80,6 +80,15 @@ class _Pin:
     view: str
 
 
+@dataclass(frozen=True)
+class PinnedLookup:
+    hits: tuple[tuple[str, LexicalHit, int], ...]  # (generation key, hit, 1-based rank in that generation)
+    missing: tuple[RefV1, ...]  # allowed sources whose generation could not be searched
+    stale: bool  # pin invalid at start or end; all other fields empty
+    legacy: tuple[RefV1, ...] = ()  # reserved for L2b
+    searched: int = 0  # allowed generations actually searched (lets callers tell "all missing" from "no hits")
+
+
 class _InvalidEvidence(ValueError):
     pass
 
@@ -830,28 +839,43 @@ class Publisher:
         artifacts[generation] = current
         return root, pin, artifacts
 
-    def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
+    def search_pinned(self, ctx: AuthorityContext, token: str, query: str) -> PinnedLookup:
         pinned = self._pinned(ctx, token)
         if pinned is None:
-            return []
+            return PinnedLookup((), (), True)
         root, pin, artifacts = pinned
-        hits: list[tuple[str, LexicalHit]] = []
+        hits: list[tuple[str, LexicalHit, int]] = []
+        missing: list[RefV1] = []
+        searched = 0
         for key, artifact in artifacts.items():
             ref = artifact["source"]
             if not self._allowed(ctx, (ref,)):
                 continue
             if not _digest(key):
-                return []
+                missing.append(ref)
+                continue
             staged = self._staged(root, key)
             if not _verified_and_intact(staged, artifact):
-                return []
+                missing.append(ref)
+                continue
             with _connect(staged.lexical_path, root=root, create=False) as db:
                 index = LexicalIndex(db, initialize_schema=False)
-                hits.extend((key, hit) for hit in index.lookup(key, query) if hit.anchor["source"] == ref)
+                found = [hit for hit in index.lookup(key, query) if hit.anchor["source"] == ref]
+            searched += 1
+            hits.extend((key, hit, rank) for rank, hit in enumerate(found, 1))
         with self._visibility_guard():
             if self._pins.get(token) != pin or self._now() >= pin.expires:
-                return []
-            return [(key, hit) for key, hit in hits if self._allowed(ctx, (artifacts[key]["source"],))]
+                return PinnedLookup((), (), True)
+            return PinnedLookup(
+                tuple((key, hit, rank) for key, hit, rank in hits
+                      if self._allowed(ctx, (artifacts[key]["source"],))),
+                tuple(ref for ref in missing if self._allowed(ctx, (ref,))),
+                False, (), searched,
+            )
+
+    def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
+        found = self.search_pinned(ctx, token, query)
+        return [] if found.stale else [(key, hit) for key, hit, _ in found.hits]
 
     def read_pinned(self, ctx: AuthorityContext, token: str, name: str) -> bytes | None:
         if name not in _VIEWS:

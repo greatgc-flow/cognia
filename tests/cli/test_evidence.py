@@ -121,6 +121,20 @@ def cli():
     return main
 
 
+def test_search_top_k(kb, capsys):
+    invoke, facade, _ = kb
+    invoke(SEARCH)
+    assert facade.calls[-1][1]["payload"]["top_k"] == 20
+    invoke(SEARCH + ("--top-k", "5"))
+    assert facade.calls[-1][1]["payload"]["top_k"] == 5
+    calls = len(facade.calls)
+    for bad in ("0", "101", "x"):
+        with pytest.raises(SystemExit):
+            invoke(SEARCH + ("--top-k", bad))
+        capsys.readouterr()
+    assert len(facade.calls) == calls
+
+
 def _kb_args(root, command):
     return ["--data-root", str(root), "kb", "--namespace", "fixture", *command]
 

@@ -684,3 +684,68 @@ def test_cli_cannot_select_trusted_identity_or_register_a_root(config, kb):
     failed_read(kb(ingest_args("review-notes.txt", "not-registered", root_id="service")), "DENIED", "NOT_FOUND")
     assert config.rows("SELECT COUNT(*) FROM source") == [(1,)]
     assert config.rows("SELECT DISTINCT actor FROM capture_receipt") == [(ACTOR,)]
+
+
+def two_sources(kb):
+    first = import_notes(kb, "review-notes.txt", "k-a-0")["source_ref"]
+    second = import_notes(kb, "review-copy.txt", "k-b-0")["source_ref"]
+    return first, second
+
+
+def damage_carried_generation(config):
+    old = config.rows(GENERATIONS, database="publication.sqlite")[0][0]
+    with (config.import_root / "projections" / old / "lexical.sqlite").open("ab") as stream:
+        stream.write(b"damage")
+
+
+def warning_codes(result):
+    return [(warning["code"], warning["ref"]) for warning in result["warnings"]]
+
+
+def test_search_truncation_is_signalled(config, kb):
+    two_sources(kb)
+    full = success(kb(FTS))
+    assert len(full["data"]["hits"]) == 2
+    assert "RESULT_TRUNCATED" not in [code for code, _ in warning_codes(full)]
+    cut = success(kb(("search", "watermark", "--mode", "fts", "--top-k", "1")))
+    assert len(cut["data"]["hits"]) == 1
+    assert ("RESULT_TRUNCATED", None) in warning_codes(cut)
+
+
+def test_search_damaged_generation_partial(config, kb):
+    first, second = two_sources(kb)
+    damage_carried_generation(config)
+    result = success(kb(FTS), "PARTIAL")
+    [hit] = result["data"]["hits"]
+    assert hit["anchors"][0]["source"] == second
+    missing = [f"evidence:source:{first['id']}"]
+    coverage = result["data"]["coverage"]
+    assert (coverage["missing"], coverage["completed"]) == (missing, ["evidence"])
+    assert coverage["required"] == ["evidence", *missing]
+    assert ("PARTITION_UNAVAILABLE", first["id"]) in warning_codes(result)
+
+
+def test_search_damaged_generation_strict(config, kb):
+    two_sources(kb)
+    damage_carried_generation(config)
+    code, result = kb(("search", "watermark", "--mode", "fts", "--strict"))
+    assert (code, result["status"], result["error"]["code"]) == (1, "FAILED", "INCOMPLETE_COVERAGE")
+
+
+def test_search_stale_pin_unavailable(config, kb, monkeypatch):
+    import_notes(kb)
+    monkeypatch.setattr(Publisher, "_pinned", lambda self, ctx, token: None)
+    code, result = kb(FTS)
+    assert (code, result["status"], result["error"]["code"], result["error"]["retryable"]) == (
+        1, "FAILED", "UNAVAILABLE", True,
+    )
+
+
+def test_search_missing_hidden_source_not_named(config, kb):
+    first, second = two_sources(kb)
+    damage_carried_generation(config)
+    config.policy.denied_ref = first
+    result = success(kb(FTS))
+    assert [hit["anchors"][0]["source"] for hit in result["data"]["hits"]] == [second]
+    assert result["data"]["coverage"]["missing"] == []
+    assert first["id"] not in json.dumps(result)
