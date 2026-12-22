@@ -58,18 +58,19 @@ class Snapshot:
 
 @dataclass(frozen=True)
 class LocatorRule:
-    item: re.Pattern[str]
+    prefix: str
     marker: re.Pattern[str]
 
 
 @dataclass(frozen=True)
 class LocatorRules:
     version: str
+    start: re.Pattern[str] | None
     rules: tuple[LocatorRule, ...]
     sha256: str | None
 
 
-NO_RULES = LocatorRules("none", (), None)
+NO_RULES = LocatorRules("none", None, (), None)
 
 
 @dataclass(frozen=True)
@@ -110,9 +111,11 @@ _HEADER_FIELDS = frozenset(
 )
 _ENTRY_FIELDS = frozenset({"record", "id", "path", "role", "sha256", "text"})
 _WITHHELD_FIELDS = frozenset({"record", "id"})
-_DIGITS = re.compile(r"[0-9]+")
-_NUM = r"(?:0|[1-9][0-9]*)"
-_LINE_ITEM = re.compile(rf"({_NUM})(?:[-\u2013]({_NUM}))?")
+_SEP = re.compile(r" *[,\u00b7] *")
+_KEY = re.compile(r"[0-9]{1,9}")
+_ASCII_DIGITS = "0123456789"
+_PREFIX_FORBIDDEN = frozenset(",\u00b7\u2013;:[]")
+_RUN_STOP = frozenset(",\u00b7;|[](){}")
 
 
 def _sha(data: bytes) -> str:
@@ -212,31 +215,49 @@ def load_locator_rules(path: Path) -> LocatorRules:
         obj = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dup)
     except (ValueError, RecursionError):
         raise invalid() from None
-    if not isinstance(obj, dict) or set(obj) != {"rules_version", "rules"}:
+    if not isinstance(obj, dict) or set(obj) != {"rules_version", "source_id", "rules"}:
         raise invalid("fields")
-    version, raw_rules = obj["rules_version"], obj["rules"]
+    version, source, raw_rules = obj["rules_version"], obj["source_id"], obj["rules"]
     if not isinstance(version, str) or not 1 <= len(version) <= 64:
         raise invalid("field rules_version")
+    if not isinstance(source, str):
+        raise invalid("field source_id")
+    try:
+        source_pat = re.compile(source)
+    except re.error:
+        raise invalid("field source_id") from None
+    if source_pat.groups != 0 or source_pat.search("") is not None:
+        raise invalid("field source_id")
     if not isinstance(raw_rules, list) or len(raw_rules) > 8:
         raise invalid("field rules")
     rules: list[LocatorRule] = []
     for n, raw in enumerate(raw_rules, 1):
-        if not isinstance(raw, dict) or set(raw) != {"item", "marker"}:
+        if not isinstance(raw, dict) or set(raw) != {"prefix", "marker"}:
             raise invalid(f"rule {n}")
-        compiled: list[re.Pattern[str]] = []
-        for field in ("item", "marker"):
-            src = raw[field]
-            if not isinstance(src, str):
-                raise invalid(f"rule {n} field {field}")
-            try:
-                pat = re.compile(src)
-            except re.error:
-                raise invalid(f"rule {n} field {field}") from None
-            if pat.groups != 1:
-                raise invalid(f"rule {n} field {field}")
-            compiled.append(pat)
-        rules.append(LocatorRule(compiled[0], compiled[1]))
-    return LocatorRules(version, tuple(rules), _sha(data))
+        prefix, src = raw["prefix"], raw["marker"]
+        if (
+            not isinstance(prefix, str)
+            or not 1 <= len(prefix) <= 16
+            or any(c.isspace() or c.isdigit() or c in _PREFIX_FORBIDDEN for c in prefix)
+            or any(r.prefix == prefix for r in rules)
+        ):
+            raise invalid(f"rule {n} field prefix")
+        if not isinstance(src, str):
+            raise invalid(f"rule {n} field marker")
+        try:
+            marker = re.compile(src)
+        except re.error:
+            raise invalid(f"rule {n} field marker") from None
+        if marker.groups != 1:
+            raise invalid(f"rule {n} field marker")
+        rules.append(LocatorRule(prefix, marker))
+    kinds = "|".join(re.escape(p) for p in sorted((r.prefix for r in rules), key=len, reverse=True))
+    lead = f"(?:{kinds})?" if kinds else ""
+    try:
+        start = re.compile(f"(?:{source}):(?={lead}[0-9])")
+    except re.error:
+        raise invalid("field source_id") from None
+    return LocatorRules(version, start, tuple(rules), _sha(data))
 
 
 # ---- lines ----------------------------------------------------------------
@@ -394,12 +415,6 @@ def load_snapshot(path: Path, allowlist: Allowlist, *, echo: str | None = None) 
 # ---- resolve --------------------------------------------------------------
 
 
-def _key_equal(a: str, b: str) -> bool:
-    if _DIGITS.fullmatch(a) and _DIGITS.fullmatch(b):
-        return int(a) == int(b)
-    return a == b
-
-
 def _passage(entry: Entry, ref: str, first: int, last: int) -> Passage:
     if first == 0:  # empty text
         return Passage(ref, entry.id, entry.path, entry.role, 0, 0, 0, 0, "")
@@ -410,31 +425,140 @@ def _passage(entry: Entry, ref: str, first: int, last: int) -> Passage:
     )  # fmt: skip
 
 
-def _resolve_marker(entry: Entry, ref: str, item: str, rules: LocatorRules) -> Passage | Unresolved:
-    fail = Unresolved(ref, "unresolved_locator")
-    matched = [r for r in rules.rules if r.item.fullmatch(item)]
-    if len(matched) != 1:
-        return fail
-    rule = matched[0]
-    key = rule.item.fullmatch(item)
-    assert key is not None
-    wanted = key.group(1)
-    marker_lines: list[int] = []
-    hits: list[int] = []
+@dataclass(frozen=True)
+class _Item:
+    ref: str  # as written; an inherited prefix is written out
+    rule: int | None  # index of the rule whose prefix applies; None = lines
+    first: str
+    last: str | None
+    mixed: bool  # the end of a range names another kind
+
+
+@dataclass(frozen=True)
+class _Scan:
+    items: tuple[_Item, ...]
+    end: int  # end of the last item read
+    stop: int  # where reading stopped, after any separator
+    rejected: bool  # a later bare item was started and not read
+
+
+def _digits_end(s: str, i: int) -> int:
+    while i < len(s) and s[i] in _ASCII_DIGITS:
+        i += 1
+    return i
+
+
+def _prefix_at(s: str, i: int, rules: LocatorRules) -> int | None:
+    best: int | None = None
+    for n, rule in enumerate(rules.rules):
+        if s.startswith(rule.prefix, i) and (
+            best is None or len(rule.prefix) > len(rules.rules[best].prefix)
+        ):
+            best = n
+    return best
+
+
+def _read_item(
+    s: str, pos: int, rules: LocatorRules, *, first: bool, inherited: int | None
+) -> tuple[_Item, int, bool] | None:
+    """Read one item at `pos`: (item, end, rejected), or None if no item starts here."""
+    own = _prefix_at(s, pos, rules)
+    i = pos + len(rules.rules[own].prefix) if own is not None else pos
+    j = _digits_end(s, i)
+    if j == i:
+        return None
+    rule = own if own is not None else inherited
+    low, high, end, mixed = s[i:j], None, j, False
+    if j < len(s) and (s[j] == "\u2013" or (first and s[j] == "-")):
+        other = _prefix_at(s, j + 1, rules)
+        k = j + 1 + (len(rules.rules[other].prefix) if other is not None else 0)
+        m = _digits_end(s, k)
+        if m > k:
+            high, end = s[k:m], m
+            mixed = other is not None and other != rule
+    if own is None and not first:
+        nxt = s[end : end + 2]
+        if nxt and (
+            nxt[0].isalpha()
+            or nxt[0] == "%"
+            or (nxt[0] in "-./:" and len(nxt) == 2 and nxt[1] in _ASCII_DIGITS)
+        ):
+            return _Item("", rule, low, high, mixed), end, True
+    written = s[pos:end]
+    if own is None and rule is not None:
+        written = rules.rules[rule].prefix + written
+    return _Item(written, rule, low, high, mixed), end, False
+
+
+def _scan(s: str, rules: LocatorRules) -> _Scan:
+    got = _read_item(s, 0, rules, first=True, inherited=None)
+    if got is None:
+        return _Scan((), 0, 0, False)
+    item, end, _ = got
+    items = [item]
+    while True:
+        sep = _SEP.match(s, end)
+        if sep is None:
+            return _Scan(tuple(items), end, end, False)
+        got = _read_item(s, sep.end(), rules, first=False, inherited=items[-1].rule)
+        if got is None:
+            return _Scan(tuple(items), end, sep.end(), False)
+        item, nxt, rejected = got
+        if rejected:
+            return _Scan(tuple(items), end, sep.end(), True)
+        items.append(item)
+        end = nxt
+
+
+def _marker_passage(
+    entry: Entry, ref: str, rule: LocatorRule, low: int, high: int
+) -> Passage | Unresolved:
+    marks: list[tuple[int, int | None]] = []
     for n, (s, e) in enumerate(entry.spans, 1):
         m = rule.marker.match(entry.raw[s:e].decode("utf-8"))
         if m is None:
             continue
-        marker_lines.append(n)
         found = m.group(1)
-        if found is not None and _key_equal(found, wanted):
-            hits.append(n)
-    if len(hits) != 1:
-        return fail
-    first = hits[0]
-    later = [n for n in marker_lines if n > first]
-    last = later[0] - 1 if later else len(entry.spans)
-    return _passage(entry, ref, first, last)
+        marks.append((n, int(found) if found is not None and _KEY.fullmatch(found) else None))
+    first = [i for i, (_, key) in enumerate(marks) if key == low]
+    last = [i for i, (_, key) in enumerate(marks) if key == high]
+    if len(first) != 1 or len(last) != 1 or last[0] < first[0]:
+        return Unresolved(ref, "unresolved_locator")
+    keys = [key for _, key in marks[first[0] : last[0] + 1]]
+    numbers = [k for k in keys if k is not None]
+    if len(numbers) != len(keys) or any(a >= b for a, b in zip(numbers, numbers[1:], strict=False)):
+        return Unresolved(ref, "unresolved_locator")
+    after = last[0] + 1
+    end_line = marks[after][0] - 1 if after < len(marks) else len(entry.spans)
+    return _passage(entry, ref, marks[first[0]][0], end_line)
+
+
+def _item_result(
+    entry: Entry, ident: str, item: _Item, rules: LocatorRules
+) -> Passage | Unresolved:
+    ref = f"{ident}:{item.ref}"
+    nums = [item.first] if item.last is None else [item.first, item.last]
+    if item.mixed or any(len(n) > 9 for n in nums):
+        return Unresolved(ref, "unresolved_locator")
+    if item.rule is None and any(len(n) > 1 and n[0] == "0" for n in nums):
+        return Unresolved(ref, "unresolved_locator")
+    low = int(item.first)
+    high = low if item.last is None else int(item.last)
+    if high < low:
+        return Unresolved(ref, "range_reversed")
+    if item.rule is not None:
+        return _marker_passage(entry, ref, rules.rules[item.rule], low, high)
+    if low < 1 or high > len(entry.spans):
+        return Unresolved(ref, "line_out_of_range")
+    return _passage(entry, ref, low, high)
+
+
+def _lookup(snapshot: Snapshot, ident: str) -> Entry | str:
+    """The entry, or the code that refuses it; checked before any item is read."""
+    if ident in snapshot.hidden:
+        return snapshot.hidden[ident]
+    entry = snapshot.entries.get(ident)
+    return "absent" if entry is None else entry
 
 
 def resolve(
@@ -443,28 +567,60 @@ def resolve(
     ident, sep, items = ref.partition(":")
     if not ident:
         return (Unresolved(ref, "unresolved_locator"),)
-    if ident in snapshot.hidden:
-        return (Unresolved(ref, snapshot.hidden[ident]),)
-    entry = snapshot.entries.get(ident)
-    if entry is None:
-        return (Unresolved(ref, "absent"),)
+    entry = _lookup(snapshot, ident)
+    if isinstance(entry, str):
+        return (Unresolved(ref, entry),)
     count = len(entry.spans)
     if not sep:
         return (_passage(entry, ident, 1 if count else 0, count),)
+    scan = _scan(items, rules)
+    if not scan.items:
+        return (Unresolved(ref, "unresolved_locator"),)
+    out: list[Passage | Unresolved] = [_item_result(entry, ident, i, rules) for i in scan.items]
+    rest = items[scan.stop :].strip(" ")
+    if rest:
+        out.append(Unresolved(f"{ident}:{rest}", "trailing_text"))
+    return tuple(out)
+
+
+def _suspect_run(body: str, scan: _Scan) -> str:
+    """The unread run to report in prose, or "" when the rest is only prose."""
+    touches = (
+        scan.stop == scan.end
+        and scan.end + 1 < len(body)
+        and body[scan.end] in "-\u2013./:"
+        and body[scan.end + 1] in _ASCII_DIGITS
+    )
+    if not (scan.rejected or touches):
+        return ""
+    stop = scan.stop
+    while stop < len(body) and not body[stop].isspace() and body[stop] not in _RUN_STOP:
+        stop += 1
+    return body[scan.stop : stop]
+
+
+def resolve_text(
+    snapshot: Snapshot, text: str, rules: LocatorRules
+) -> tuple[Passage | Unresolved, ...]:
+    """Resolve every citation found in running text, in text order."""
+    if rules.start is None:
+        raise SnapshotRefused("LOCATOR_RULES_INVALID", "field source_id")
+    starts = list(rules.start.finditer(text))
     out: list[Passage | Unresolved] = []
-    for part in re.split(r"[,\u00b7]", items):
-        item = part.strip(" ")
-        sub = f"{ident}:{item}"
-        m = _LINE_ITEM.fullmatch(item)
-        if m is None:
-            out.append(_resolve_marker(entry, sub, item, rules))
+    for n, m in enumerate(starts):
+        ident = m.group(0)[:-1]
+        stop = starts[n + 1].start() if n + 1 < len(starts) else len(text)
+        body = text[m.end() : stop]
+        scan = _scan(body, rules)
+        entry = _lookup(snapshot, ident)
+        if isinstance(entry, str):
+            written = body[: scan.end]
+            out.append(Unresolved(f"{ident}:{written}" if written else ident, entry))
             continue
-        first = int(m.group(1))
-        last = int(m.group(2)) if m.group(2) is not None else first
-        if first < 1 or last < first or last > count:
-            out.append(Unresolved(sub, "line_out_of_range"))
-        else:
-            out.append(_passage(entry, sub, first, last))
+        out.extend(_item_result(entry, ident, i, rules) for i in scan.items)
+        run = _suspect_run(body, scan)
+        if run:
+            out.append(Unresolved(f"{ident}:{run}", "trailing_text"))
     return tuple(out)
 
 
