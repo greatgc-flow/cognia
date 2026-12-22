@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+import os
 from pathlib import Path
 import sqlite3
 
@@ -81,7 +82,9 @@ class SQLiteArtifactRegistry:
             path = self.store.child(view, file.path)
             try:
                 if (file.sha256 is not None and self.store.file_size(path) == file.size
-                        and self.store.cached(file) and self.store.digest(path) == file.sha256):
+                        and self.store.cached(file)
+                        and (os.path.samefile(path, self.store.blob_path(file.sha256))
+                             or self.store.digest(path) == file.sha256)):
                     continue
             except FileNotFoundError:
                 pass

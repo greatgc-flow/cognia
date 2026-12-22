@@ -9,12 +9,13 @@ import re
 import sqlite3
 import stat
 
-from cognia.contracts.lab import CancelToken, Fetcher, PinnedRepo, PlannedFile
+from cognia.contracts.lab import CancelToken, Fetcher, LabError, PinnedRepo, PlannedFile
 
 from ._safety import error, relative_path
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+_LEASE = "lease.sqlite3"
 CHUNK_SIZE = 1024 * 1024
 
 
@@ -73,6 +74,113 @@ class BlobStore:
                     raise error("BUSY", "acquire", "This download job already has a worker.", retryable=True) from None
                 raise
             yield
+
+    @staticmethod
+    def _is_link(info: os.stat_result) -> bool:
+        return stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    def _prune(self, top: Path) -> bool:
+        """Delete only ``*.part`` files and directories left empty below ``top``. Never follows links."""
+        removed = False
+        try:
+            with os.scandir(top) as listing:
+                entries = list(listing)
+        except OSError:
+            return False
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if self._is_link(info):
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    removed |= self._prune(Path(entry.path))
+                    os.rmdir(entry.path)
+                    removed = True
+                elif stat.S_ISREG(info.st_mode) and entry.name.endswith(".part"):
+                    os.unlink(entry.path)
+                    removed = True
+            except OSError:
+                continue
+        return removed
+
+    def _newest(self, top: Path) -> float:
+        """Newest mtime under ``top``, ignoring lease files, which any worker start rewrites."""
+        newest = 0.0
+        try:
+            newest = top.lstat().st_mtime
+            with os.scandir(top) as listing:
+                entries = list(listing)
+        except OSError:
+            return newest
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if self._is_link(info):
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    newest = max(newest, self._newest(Path(entry.path)))
+                elif not entry.name.startswith(_LEASE):
+                    newest = max(newest, info.st_mtime)
+            except OSError:
+                continue
+        return newest
+
+    def discard_staging(self, key: str) -> bool:
+        """Remove the partials, lease and empty directories of one idle staging key; True if anything went."""
+        try:
+            top = self._job_path(key)
+            info = top.lstat()
+            if not stat.S_ISDIR(info.st_mode) or self._is_link(info):
+                return False
+        except (OSError, LabError):
+            return False
+        removed = False
+        had_lease = (top / _LEASE).exists()
+        try:
+            with self.job_lock(key):
+                removed = self._prune(top)
+        except (LabError, OSError, sqlite3.Error):
+            return removed  # BUSY: a worker owns it
+        # The lease connection is closed now; the leftovers are best effort.
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                os.unlink(top / (_LEASE + suffix))
+                removed = removed or had_lease
+            except OSError:
+                pass
+        try:
+            os.rmdir(top)
+            removed = True
+        except OSError:
+            pass
+        return removed
+
+    def sweep_staging(self, *, now: float, max_age: float, keep: frozenset[str]) -> list[str]:
+        """Startup cleanup of idle staging keys; see the wave-1228 cleanup rule. Never raises."""
+        removed: list[str] = []
+        try:
+            staging = self.checked(self.root / "staging")
+            with os.scandir(staging) as listing:
+                names = sorted(entry.name for entry in listing)
+        except (OSError, LabError):
+            return removed
+        for name in names:
+            if name == "qw2-comparison" or name in keep or not _JOB_ID.fullmatch(name):
+                continue
+            try:
+                top = self._job_path(name)
+                info = top.lstat()
+                if not stat.S_ISDIR(info.st_mode) or self._is_link(info):
+                    continue
+                # key == plan digest is the resumable layout; any other key is a pre-1228 job id.
+                if _SHA256.fullmatch(name) and now - self._newest(top) < max_age:
+                    continue
+                if self.discard_staging(name):
+                    removed.append(name)
+            except (OSError, LabError):
+                continue
+        return removed
 
     def connect(self, path: Path, *, timeout: float = 30) -> sqlite3.Connection:
         for suffix in ("", "-wal", "-shm", "-journal"):

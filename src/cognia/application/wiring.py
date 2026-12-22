@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import tomllib
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
@@ -355,15 +356,20 @@ class _Publication(SQLiteArtifactRegistry):
         self._complete = complete
 
     def publish(self, artifact_id: str, materialize: Callable[[], InstalledArtifact]) -> InstalledArtifact:
-        # B1 calls this for both lookup and final publication. Transfer runs outside this
-        # gate. Hold it across SQLite publication and job completion to serialize Stop.
-        with self._jobs._gate:
-            check_cancelled(self._cancel)
-            artifact = super().publish(artifact_id, materialize)
-            if self._complete:
+        # B1 calls this for both lookup and final publication. The jobs gate is not held:
+        # hashing and fsync of large files must not block Stop or other jobs.
+        check_cancelled(self._cancel)
+        artifact = super().publish(artifact_id, materialize)
+        if self._complete:
+            try:
                 self._jobs.update(self._job_id, self._fence, stage="registered")
                 self._jobs.transition(self._job_id, self._fence, JobState.SUCCEEDED, result_ref=artifact.artifact_id)
-            return artifact
+            except LabError:
+                # Stop after the registry commit: the registration stands and the caller ends CANCELLED.
+                # Only CANCEL_REQUESTED may be swallowed; FAILED/INTERRUPTED must still surface.
+                if self._jobs.get(self._job_id).state is not JobState.CANCEL_REQUESTED:
+                    raise
+        return artifact
 
 
 class _WiredLabService(LabService):
@@ -467,7 +473,11 @@ class _WiredLabService(LabService):
             license_id = plan.license
             needs_pin = profile is not None and profile.engine == plan.engine and license_id in _LICENSES
             publication = _Publication(self.registry, self.store, job_id, fence, cancel, complete=not needs_pin)
-            artifact = self.installer.run(plan, progress, cancel, job_id=job_id, registry=publication)
+            # Stage under the plan digest so a retry with a new key resumes the same partial.
+            artifact = self.installer.run(plan, progress, cancel, job_id=plan.plan_digest, registry=publication)
+            # Not a bare check: cancelled() is also true for SUCCEEDED and would turn every success into CANCELLED.
+            if self.store.get(job_id).state is JobState.CANCEL_REQUESTED:
+                check_cancelled(cancel)
             if needs_pin:
                 assert profile is not None and license_id is not None
                 # Registration has committed. A failed companion can be retried
@@ -516,6 +526,28 @@ class _WiredLabService(LabService):
             log.error("install job %s failed: %s", job_id, type(exc).__name__)
             self._finish(job_id, fence, JobState.FAILED, ErrorInfo(
                 code="INTERNAL", stage="install", retryable=False, message="Unexpected internal error."))
+        # Success leaves nothing in staging; failure and Stop keep the partial. Decide by job state:
+        # the "already registered" path raises after the job has SUCCEEDED (cancelled() is true then).
+        if self.store.get(job_id).state is JobState.SUCCEEDED:
+            self.registry.store.discard_staging(plan.plan_digest)
+
+
+STAGING_TTL_SECONDS = 7 * 24 * 3600.0
+
+
+def _sweep_staging(blobs: BlobStore, jobs: _Jobs) -> None:
+    """Startup cleanup of idle staging keys; plans of unfinished download jobs are kept."""
+    try:
+        keep = set()
+        for receipt in jobs.list(active_only=True, limit=1000):
+            digest = jobs.request(receipt.job_id).get("plan_digest")
+            if isinstance(digest, str):
+                keep.add(digest)
+        removed = blobs.sweep_staging(now=time.time(), max_age=STAGING_TTL_SECONDS, keep=frozenset(keep))
+        if removed:
+            log.info("staging sweep removed %d idle download folders", len(removed))
+    except Exception as exc:  # cleanup must never stop the service from starting
+        log.warning("staging sweep skipped: %s", type(exc).__name__)
 
 
 def storage_error(exc: NotFound | OSError) -> LabError:
@@ -649,6 +681,7 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
     with ExitStack() as startup:
         startup.callback(jobs.close)
         jobs.reconcile_startup()
+        _sweep_staging(blobs, jobs)
         service = _WiredLabService(catalog=HfHubCatalog(), planner=_Planner(blobs, host),
                                    installer=_Installer(registry, HttpsFetcher()), registry=registry,
                                    jobs=jobs, engines=_EngineSet(engine, transformers), host=host, data_root=root)
