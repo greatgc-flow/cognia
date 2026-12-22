@@ -21,10 +21,16 @@ def test_ui19_admit_when_fits():
 
 def test_ui19_reject_impossible_codes():
     a = ResourceAdmission(caps())
-    for r, c in ((req(ram=33), "INSUFFICIENT_MEMORY"), (req(vram=13), "INSUFFICIENT_VRAM"),
-                 (req(disk=101), "INSUFFICIENT_DISK")):
+    for r, c in ((req(ram=33), "INSUFFICIENT_MEMORY"), (req(vram=13), "INSUFFICIENT_VRAM")):
         d = a.admit("j", r)
         assert d.verdict == Verdict.REJECT and d.error.code == c and d.error.retryable is False
+
+
+def test_fu10_disk_reject_is_retryable():
+    d = ResourceAdmission(caps()).admit("j", req(disk=101))
+    assert d.verdict == Verdict.REJECT and d.error.code == "INSUFFICIENT_DISK"
+    assert d.error.retryable is True
+    assert d.error.action is not None and "try again" in d.error.action.lower()
 
 
 def test_ui19_reject_vram_without_gpu():
@@ -48,7 +54,62 @@ def test_ui19_queue_disk_and_ram():
     assert a.admit("j3", req(disk=30)).error.code == "INSUFFICIENT_DISK"
 
 
-def test_ui19_reject_until_restart_when_request_exceeds_free_snapshot():
+def test_fu10_reprobe_when_idle_admits_after_memory_frees():
+    seen = iter((caps(ram_free=4), caps(ram_free=24)))
+
+    def probe():
+        return next(seen)
+
+    a = ResourceAdmission(probe(), probe=probe)
+    assert a.admit("j", req(ram=8)).verdict == Verdict.REJECT
+    a.refresh()
+    assert a.admit("j", req(ram=8)).verdict == Verdict.ADMIT
+
+
+def test_fu10_no_reprobe_while_held():
+    count = [0]
+
+    def probe():
+        count[0] += 1
+        return caps()
+
+    a = ResourceAdmission(probe(), probe=probe)
+    assert a.admit("j1", req(ram=1)).verdict == Verdict.ADMIT
+    before = count[0]
+    a.refresh()
+    assert count[0] == before
+    a.release("j1")
+    a.refresh()
+    assert count[0] == before + 1
+
+
+def test_fu10_reprobe_without_gpu_keeps_known_gpu():
+    a = ResourceAdmission(caps(), probe=lambda: caps(ram_free=4, gpus=False))
+    a.refresh()
+    assert a.admit("j", req(ram=8)).verdict == Verdict.REJECT
+    assert a.admit("j", req(vram=8, excl=True)).verdict == Verdict.ADMIT
+
+
+def test_fu10_failed_reprobe_keeps_snapshot():
+    def probe():
+        raise OSError("disk usage is unavailable")
+
+    a = ResourceAdmission(caps(), probe=probe)
+    a.refresh()
+    assert a.admit("j", req(ram=8, vram=8)).verdict == Verdict.ADMIT
+
+
+def test_fu10_lease_taken_during_probe_keeps_snapshot():
+    def probe():
+        assert a.admit("j1", req(ram=1)).verdict == Verdict.ADMIT
+        return caps(ram_free=1)
+
+    a = ResourceAdmission(caps(), probe=probe)
+    a.refresh()
+    assert a.admit("j2", req(ram=8)).verdict == Verdict.ADMIT
+
+
+def test_ui19_reject_retryable_when_request_exceeds_free_snapshot():
     for admission, request, code in (
         (ResourceAdmission(caps(ram_free=4)), req(ram=8), "INSUFFICIENT_MEMORY"),
         (ResourceAdmission(caps(vram_free=4)), req(vram=8), "INSUFFICIENT_VRAM"),
@@ -56,8 +117,9 @@ def test_ui19_reject_until_restart_when_request_exceeds_free_snapshot():
         first = admission.admit("j", request)
         assert first.verdict == Verdict.REJECT
         assert first.error is not None and first.error.code == code
-        assert first.error.retryable is False
-        assert first.error.action is not None and "restart" in first.error.action.lower()
+        assert first.error.retryable is True
+        assert first.error.action is not None
+        assert "try again" in first.error.action.lower() and "restart" not in first.error.action.lower()
         again = admission.admit("j", request)
         assert again.verdict == Verdict.REJECT and again.error == first.error
         assert not admission.leased("j")
