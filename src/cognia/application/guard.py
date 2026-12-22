@@ -11,6 +11,7 @@ from cognia.contracts.ports import AuthorityContext, Lease, RefV1
 
 T = TypeVar("T")
 _CAPTURE_BYTES = 1_048_576
+CAPPED_OPERATIONS = frozenset({"read", "search", "trace", "context"})
 
 
 class Policy(Protocol):
@@ -81,7 +82,7 @@ def forward(operation: str, request: dict, *, identity: AuthorityContext, policy
         if limit is not None:
             validate_setting("slo", key, limit)
     deadline = datetime.fromisoformat(request["deadline_at"])
-    if operation in {"read", "search", "trace"}:
+    if operation in CAPPED_OPERATIONS:
         if max_fanout is not None and request["budget"]["max_fanout"] > max_fanout:
             raise ValueError("BUDGET_EXHAUSTED")
         if (max_query_deadline_ms is not None
