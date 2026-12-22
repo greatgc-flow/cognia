@@ -62,6 +62,11 @@ class StubFacade:
         self.calls = []
         self.denial_code = None
         self.incomplete_coverage = False
+        self.legacy = []
+
+    def legacy_paths(self, scope_ids):
+        self.calls.append(("legacy_paths", tuple(scope_ids)))
+        return tuple(self.legacy.pop(0)) if self.legacy else ()
 
     def init(self, request_id):
         self.calls.append(("init", None))
@@ -322,6 +327,29 @@ def test_cli_unconfigured_facade_is_unavailable(cli, contracts, tmp_path, capsys
         1, "FAILED",
         {"code": "UNAVAILABLE", "retryable": True, "safe_message": "No evidence facade is configured."},
         [],
+    )
+
+
+def test_cli_reindex_uses_capture_dispatch_only(kb, contracts):
+    invoke, facade, _ = kb
+    facade.legacy = [[("src-a", "root-1", "a.txt"), ("src-b", "root-2", None)], []]
+    code, result, err = invoke(("reindex",))
+    assert [call[0] for call in facade.calls] == ["legacy_paths", "capture", "legacy_paths"]
+    assert facade.calls[0] == ("legacy_paths", ("local",))
+    assert facade.calls[2] == ("legacy_paths", ("local",))
+    request = facade.calls[1][1]
+    contracts.validate_request("capture", request)
+    assert request["payload"] == {"root_id": "root-1", "relative_path": "a.txt"}
+    assert request["idempotency_key"] == f"reindex:{request['request_id']}"
+    assert (code, err, result["status"], result["error"]) == (0, "", "OK", None)
+    assert result["data"] == {"reindexed": ["src-a"], "failed": [], "skipped": ["src-b"], "remaining": 0}
+
+
+def test_cli_reindex_unconfigured_is_unavailable(cli, tmp_path, capsys):
+    code = cli.main(_kb_args(tmp_path, ("reindex",)))
+    result = json.loads(capsys.readouterr().out)
+    assert (code, result["status"], result["error"]["code"], result["error"]["retryable"]) == (
+        1, "FAILED", "UNAVAILABLE", True,
     )
 
 

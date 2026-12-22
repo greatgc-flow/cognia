@@ -45,7 +45,7 @@ _EMPTY_SNAPSHOT = "evidence-empty"
 _PENDING = {"code": "PROJECTION_PENDING", "ref": None}
 _LEGACY_MESSAGE = (
     "This source was indexed before Korean matching, so some Korean matches may be missing. "
-    "It is re-indexed the next time its content changes."
+    "Run `kb reindex` to update it."
 )
 
 
@@ -160,6 +160,28 @@ class LocalEvidence:
     def _context(self, context: dict) -> AuthorityContext:
         return replace(self._identity, effective_scope_ids=tuple(context["effective_scope_ids"]),
                        policy_epoch=context["policy_epoch"], snapshot=context["snapshot"])
+
+    def legacy_paths(self, scope_ids: Sequence[str]) -> tuple[tuple[str, str, str | None], ...]:
+        """List legacy-indexed sources as (source id, root id, relative path or None) under the granted scopes."""
+        granted = tuple(scope_ids)
+        if self._identity.role != "owner" or not set(granted).issubset(self._identity.effective_scope_ids):
+            raise PermissionError("DENIED")
+        ctx = replace(self._identity, effective_scope_ids=granted,
+                      policy_epoch=self._config.current_epoch(self._identity.namespace))
+        publisher = self._publisher("capture")
+        generation = publisher.current(ctx, view="evidence")
+        if generation is None:
+            return ()
+        ctx = replace(ctx, snapshot=generation)
+        with publisher.pin(ctx, generation, view="evidence") as token:
+            refs = publisher.legacy_sources(ctx, token)
+        reader = self._capture_reader()
+        found = []
+        for ref in refs:
+            origin = reader.resolve_source(ctx, ref).origin
+            path = origin.kind == "path" and origin.root_id == self._config.root_id
+            found.append((ref["id"], origin.root_id, origin.key if path else None))
+        return tuple(found)
 
     def _root(self) -> Path:
         root = self._config.registered_roots.get((self._identity.namespace, self._config.root_id))

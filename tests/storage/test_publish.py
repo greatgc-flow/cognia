@@ -784,6 +784,74 @@ def test_pinned_lookup_executes_no_schema_statements(lexical_lab: Lab, monkeypat
     assert [sql for sql in statements if sql.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))] == []
 
 
+_LEGACY_DDL = "CREATE VIRTUAL TABLE IF NOT EXISTS lexical_fts USING fts5(body, compact)"
+
+
+@contextmanager
+def legacy_capture(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Captures made inside this block get the pre-Korean two-column lexical table."""
+    real = publish.LexicalIndex
+
+    class LegacyIndex(real):
+        def __init__(self, db, *, initialize_schema=True):
+            if initialize_schema:
+                db.execute(_LEGACY_DDL)
+            super().__init__(db, initialize_schema=initialize_schema)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish, "_LEXICAL_INDEX_VERSION", 1, raising=False)
+        patch.setattr(publish, "LexicalIndex", LegacyIndex)
+        yield
+
+
+def _publish_source(publisher, lab: Lab, number: int, source_id: str, expected: str | None, *,
+                    index: int = 1) -> tuple[publish.PublishResult, RefV1]:
+    _, evidence = inputs(number, source_id=source_id)
+    digest = sha256(f"capture-{source_id}-{number}-{index}".encode()).hexdigest()
+    request = publish._Publication(digest, number, f"capture-{source_id}", digest, evidence_view=True)
+    root = publisher._root(CTX, writer=True)
+    publisher._stage(root, CTX, request, evidence)
+    lease = lab.leases.claim(
+        execution_task_id(CTX.namespace, "publish", request.target, revision=number, input_digest=digest), DEADLINE,
+    )
+    return publisher._publish(root, CTX, request, evidence, expected, lease), evidence.batch.source
+
+
+def _capture_source(publisher, lab: Lab, number: int, source_id: str, expected: str | None) -> tuple[str, RefV1]:
+    result, source = _publish_source(publisher, lab, number, source_id, expected)
+    assert result.swapped
+    return result.generation, source
+
+
+def test_fu17_evidence_order_is_per_source(lexical_lab: Lab) -> None:
+    publisher = lexical_lab.open()
+    current = _capture_source(publisher, lexical_lab, 2, "A", None)[0]
+    current = _capture_source(publisher, lexical_lab, 1, "B", current)[0]  # an earlier event of another source
+
+    older, _ = _publish_source(publisher, lexical_lab, 1, "A", current)
+    assert (older.swapped, older.reason) == (False, "superseded")
+    assert publisher.current(CTX, view="evidence") == current
+
+    again, _ = _publish_source(publisher, lexical_lab, 2, "A", current, index=2)  # same event, new index format
+    assert again.swapped and publisher.current(CTX, view="evidence") == again.generation
+
+
+def test_legacy_sources_lists_two_column_sources(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    publisher = lexical_lab.open()
+    with legacy_capture(monkeypatch):
+        first, ref_a = _capture_source(publisher, lexical_lab, 1, "A", None)
+    _, ref_b = _capture_source(publisher, lexical_lab, 2, "B", first)
+
+    generation = publisher.current(CTX, view="evidence")
+    with publisher.pin(CTX, generation, view="evidence") as token:
+        assert publisher.legacy_sources(CTX, token) == (ref_a,)
+
+    monkeypatch.setattr(lexical_lab, "visible", lambda ctx, refs: tuple(r for r in refs if r["id"] != "A"))
+    hidden = lexical_lab.open()
+    with hidden.pin(CTX, generation, view="evidence") as token:
+        assert hidden.legacy_sources(CTX, token) == ()
+
+
 def test_search_pinned_ranks_per_source(lexical_lab: Lab) -> None:
     parts = {
         1: tuple((unit, b"watermark\n") for unit in ("a1", "a2", "a3")),
