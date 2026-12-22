@@ -249,11 +249,17 @@ def _serve_mcp(args: Namespace) -> int:
 
     from cognia.mcp.stdio import READ_TOOLS, serve_stdio
 
-    evidence = open_evidence(Path(args.data_root))
-    if isinstance(evidence, _UnconfiguredFacade):
-        print("error UNAVAILABLE: No evidence facade is configured.", file=sys.stderr)
+    try:
+        evidence = open_evidence(Path(args.data_root))
+        if isinstance(evidence, _UnconfiguredFacade):
+            print("error UNAVAILABLE: No evidence facade is configured.", file=sys.stderr)
+            return 1
+        anyio.run(serve_stdio, evidence, evidence.identity, READ_TOOLS)
+    except KeyboardInterrupt:
+        return 0
+    except Exception:
+        print("error PERMANENT_FAILURE: Evidence service failed.", file=sys.stderr)
         return 1
-    anyio.run(serve_stdio, evidence, evidence.identity, READ_TOOLS)
     return 0
 
 

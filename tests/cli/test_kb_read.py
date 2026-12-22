@@ -1,9 +1,11 @@
 """CLI read, context, capabilities and mcp commands over the configured local evidence service."""
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
+from cognia.application.evidence import LocalEvidence
 from cognia.cli.main import main
 from cognia.contracts import cks
 from cognia.storage import namespace as namespace_storage
@@ -102,12 +104,46 @@ def test_kb_mcp_unconfigured_keeps_stdout_clean(tmp_path, monkeypatch, capsys):
     assert output.err.strip()
 
 
-def test_d4_cli_deadline_clamped(lab):
+def test_kb_mcp_serves_read_tools_only(lab, monkeypatch):
+    import anyio
+
+    from cognia.mcp.stdio import READ_TOOLS, serve_stdio
+
+    calls = []
+    monkeypatch.setattr(anyio, "run", lambda *call: calls.append(call))
+    assert lab.kb("mcp") == (0, "", "")
+    [(serve, facade, identity, tools)] = calls
+    assert serve is serve_stdio and identity == facade.identity
+    assert tools == READ_TOOLS and "kb_ingest" not in tools
+
+
+@pytest.mark.parametrize("error", [RuntimeError("secret detail"), KeyboardInterrupt()])
+def test_kb_mcp_stop_keeps_stdout_clean(lab, monkeypatch, error):
+    import anyio
+
+    def stop(*call):
+        raise error
+
+    monkeypatch.setattr(anyio, "run", stop)
+    failed = isinstance(error, RuntimeError)
+    message = "error PERMANENT_FAILURE: Evidence service failed.\n" if failed else ""
+    assert lab.kb("mcp") == (int(failed), "", message)
+
+
+def test_d4_cli_deadline_clamped(lab, monkeypatch):
     lab.config.write_text(
-        "[slo]\nquery_hard_deadline_ms = 2000\n" + lab.config.read_text(encoding="utf-8"),
+        lab.config.read_text(encoding="utf-8") + "\n[slo]\nquery_hard_deadline_ms = 2000\n",
         encoding="utf-8",
     )
-    result = lab.run("search", "search", "lantern")
-    assert result["status"] == "OK"
-    assert (result["error"] or {}).get("code") != "BUDGET_EXHAUSTED"
+    left = {}
+    dispatch = LocalEvidence.dispatch
+
+    def record(self, operation, request):
+        deadline = datetime.fromisoformat(request["deadline_at"])
+        left[operation] = (deadline - datetime.now(UTC)).total_seconds()
+        return dispatch(self, operation, request)
+
+    monkeypatch.setattr(LocalEvidence, "dispatch", record)
+    assert lab.run("search", "search", "lantern")["status"] == "OK"
     lab.ingest("gamma.md", b"quartz kiln firing notes for the lower workshop\n")
+    assert left["search"] <= 2 < 10 < left["capture"] <= 30
