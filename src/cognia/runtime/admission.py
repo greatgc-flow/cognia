@@ -28,8 +28,11 @@ def _info(code: str, what: str, retryable: bool, action: str | None) -> ErrorInf
 
 
 class ResourceAdmission:
-    def __init__(self, caps: HostCapabilities):
+    def __init__(self, caps: HostCapabilities, *, disk_free_floor_bytes: int = 0):
+        if type(disk_free_floor_bytes) is not int or disk_free_floor_bytes < 0:
+            raise ValueError("INVALID_DISK_FLOOR")
         self._caps = caps
+        self._disk_free_floor_bytes = disk_free_floor_bytes
         self._leases: dict[str, ResourceRequest] = {}
         self._lock = threading.Lock()
 
@@ -79,7 +82,7 @@ class ResourceAdmission:
         if r.vram_bytes > self._gpu_total() or (r.gpu_exclusive and not c.gpus):
             return _info("INSUFFICIENT_VRAM", "Requested VRAM exceeds the largest available GPU.", False,
                          "Choose a smaller model, lower context, or run on CPU.")
-        if r.disk_bytes > c.disk_free_bytes:
+        if r.disk_bytes > max(0, c.disk_free_bytes - self._disk_free_floor_bytes):
             return _info("INSUFFICIENT_DISK", "Requested disk space exceeds free space at the data root.", False,
                          "Free disk space or pick a smaller artifact.")
         return None
@@ -88,7 +91,8 @@ class ResourceAdmission:
         c, held = self._caps, list(self._leases.values())
         if r.ram_bytes > c.ram_free_bytes - sum(h.ram_bytes for h in held):
             return _info("INSUFFICIENT_MEMORY", "Memory is currently held by other jobs; queued.", True, None)
-        if r.disk_bytes > c.disk_free_bytes - sum(h.disk_bytes for h in held):
+        disk_available = c.disk_free_bytes - self._disk_free_floor_bytes - sum(h.disk_bytes for h in held)
+        if r.disk_bytes > max(0, disk_available):
             return _info("INSUFFICIENT_DISK", "Disk space is currently reserved by other jobs; queued.", True, None)
         uses_gpu = r.vram_bytes > 0 or r.gpu_exclusive
         if uses_gpu:

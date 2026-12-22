@@ -6,25 +6,33 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from threading import Condition
 from uuid import uuid4
 
 from huggingface_hub import constants
 
+from cognia.application import evidence_config
 from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
 from cognia.application.models import InspectResult, PlanSelection, VariantInfo
+from cognia.application.policy_config import (
+    PolicyConfig, PolicyConfigError, parse_policy_slo_config, service_config_path,
+)
 from cognia.application.ports import ProgressFn
 from cognia.application.redact import redact, redact_info
 from cognia.application.refs import parse_ref
+from cognia.compiler.wiki import WikiMaintenancePlan, plan_wiki_maintenance
 from cognia.contracts.lab import (
     CancelToken, Compatibility, DownloadPlan, Engine, EngineId, ErrorInfo, HostCapabilities, HubCatalog,
     InstalledArtifact, JobKind, JobReceipt, JobState, LabError, ModelProfile, PinnedRepo, PlannedFile,
     RepoRef, ResourceRequest, canonical_digest,
 )
 from cognia.contracts.ports import NotFound
+from cognia.domain.review import validate_review
 from cognia.lab.artifacts.hub import HfHubCatalog
 from cognia.lab.artifacts.install import HttpsFetcher, install
 from cognia.lab.artifacts.planner import (
@@ -269,9 +277,10 @@ class _MetadataRead:
 
 
 class _Jobs(SQLiteJobStore):
-    def __init__(self, path: Path, caps: HostCapabilities, *, gpu_generation: bool) -> None:
+    def __init__(self, path: Path, caps: HostCapabilities, *, gpu_generation: bool,
+                 disk_free_floor_bytes: int) -> None:
         super().__init__(path)
-        self._admission = ResourceAdmission(caps)
+        self._admission = ResourceAdmission(caps, disk_free_floor_bytes=disk_free_floor_bytes)
         self._gate = Condition()
         self._gpu_generation = gpu_generation
         self._ownership: ExitStack | None = None
@@ -360,6 +369,8 @@ class _WiredLabService(LabService):
     store: _Jobs
     registry: SQLiteArtifactRegistry
     installer: _Installer
+    validate_review: Callable[..., str]
+    plan_wiki_maintenance: Callable[..., WikiMaintenancePlan]
 
     def _compat(self, files: list[PlannedFile], card: dict) -> Compatibility:
         # Ordinary acquisition uses the GGUF planner. Approved embedding
@@ -518,9 +529,47 @@ def storage_error(exc: NotFound | OSError) -> LabError:
     ))
 
 
+def read_service_document(source: Path | None) -> dict:
+    if source is None:
+        return {}
+    try:
+        with source.open("rb") as stream:
+            return tomllib.load(stream)
+    except FileNotFoundError:
+        return {}
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raise PolicyConfigError("INVALID_CONFIG_SYNTAX", "Invalid service TOML") from None
+
+
+def _bind_policy(service: evidence_config._LocalEvidenceConfig | _WiredLabService, policy: PolicyConfig) -> None:
+    service.validate_review = partial(validate_review, max_approval_ttl_seconds=policy.approval_ttl_max_seconds)
+    service.plan_wiki_maintenance = partial(plan_wiki_maintenance, cooldown_seconds=policy.wiki_cooldown_seconds)
+
+
+def load_evidence_config(data_root: Path) -> evidence_config._LocalEvidenceConfig | None:
+    location = service_config_path()
+    if location is None:
+        return None
+    try:
+        requested = data_root.resolve()
+        source = location.resolve(strict=True)
+        locations = (location.absolute(), source)
+        if any(path.is_relative_to(requested) for path in locations):
+            return None
+        document = read_service_document(source)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    settings = parse_policy_slo_config(document)
+    config = evidence_config.provision(requested, locations, document.get("evidence", []), settings.slo)
+    if config is not None:
+        _bind_policy(config, settings.policy)
+    return config
+
+
 def build_service(data_root: Path | str, *, install_llama: bool = False,
                   runtime_archives: Path | None = None) -> _WiredLabService:
     """Build the local service. Runtime acquisition requires an explicit install request."""
+    settings = parse_policy_slo_config(read_service_document(service_config_path()))
     with ExitStack() as ownership:
         try:
             root = prepare_data_root(Path(data_root).absolute())
@@ -531,7 +580,10 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
             ownership.enter_context(open_namespace(
                 name, authorities=[(name, root / "publication.sqlite")], import_roots={},
             ))
-            service = _build_owned_service(BlobStore(root), install_llama, runtime_archives)
+            disk_floor = settings.slo.disk_free_floor_bytes
+            disk_options = {"disk_free_floor_bytes": disk_floor} if disk_floor else {}
+            service = _build_owned_service(BlobStore(root), install_llama, runtime_archives, **disk_options)
+            _bind_policy(service, settings.policy)
         except NamespaceBusy:
             raise
         except NotFound as exc:
@@ -541,7 +593,8 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
         return service
 
 
-def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives: Path | None) -> _WiredLabService:
+def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives: Path | None, *,
+                         disk_free_floor_bytes: int = 0) -> _WiredLabService:
     root = blobs.root
     system = SystemHostProbe(root)
     caps = system.probe()
@@ -565,7 +618,8 @@ def _build_owned_service(blobs: BlobStore, install_llama: bool, runtime_archives
     registry = SQLiteArtifactRegistry(blobs)
     for name in ("jobs.sqlite3", "jobs.sqlite3-wal", "jobs.sqlite3-shm", "jobs.sqlite3-journal"):
         blobs.child(root, name)
-    jobs = _Jobs(root / "jobs.sqlite3", caps, gpu_generation=release.variant != "cpu")
+    jobs = _Jobs(root / "jobs.sqlite3", caps, gpu_generation=release.variant != "cpu",
+                 disk_free_floor_bytes=disk_free_floor_bytes)
     with ExitStack() as startup:
         startup.callback(jobs.close)
         jobs.reconcile_startup()

@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 
@@ -60,7 +60,7 @@ def _review_digest(canonical_bytes: bytes) -> bytes:
     return sha256(b"cognia.review.v1\n" + canonical_bytes).digest()
 
 
-def _check_expiry(expires_at: object, now: datetime) -> None:
+def _check_expiry(expires_at: object, now: datetime, max_seconds: int | None) -> None:
     if (
         now.utcoffset() is None
         or type(expires_at) is not str
@@ -73,6 +73,8 @@ def _check_expiry(expires_at: object, now: datetime) -> None:
         raise ValueError("NONCANONICAL") from None
     if now >= expiry:
         raise ValueError("EXPIRED")
+    if max_seconds is not None and expiry - now > timedelta(seconds=max_seconds):
+        raise ValueError("APPROVAL_TTL_EXCEEDED")
 
 
 def validate_review(
@@ -83,6 +85,7 @@ def validate_review(
     now: datetime,
     canonicalize: Callable[[object], bytes],
     verify: Callable[[str, bytes, bytes], bool],
+    max_approval_ttl_seconds: int | None = None,
 ) -> str:
     """Return the hex proposal digest after review validation.
 
@@ -92,6 +95,10 @@ def validate_review(
     current policy epoch. The verifier must resolve signer IDs by exact string
     match. Exceptions from `verify()` propagate uncoded.
     """
+    if max_approval_ttl_seconds is not None and (
+        type(max_approval_ttl_seconds) is not int or max_approval_ttl_seconds < 1
+    ):
+        raise ValueError("NONCANONICAL")
     _check_acyclic(parents)
     try:
         author = change["author_id"]
@@ -137,7 +144,7 @@ def validate_review(
     if approval.get("revoked_at") is not None:
         raise ValueError("REVOKED")
     expires_at = approval.get("expires_at")
-    _check_expiry(expires_at, now)
+    _check_expiry(expires_at, now, max_approval_ttl_seconds)
     if "policy_epoch" not in approval:
         raise ValueError("NONCANONICAL")
 

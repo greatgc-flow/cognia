@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import os
-import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
 from cognia.application.guard import Policy
+from cognia.application.policy_config import SloConfig
 from cognia.compiler.spans import SpanBatch
+from cognia.compiler.wiki import WikiMaintenancePlan, plan_wiki_maintenance
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
+from cognia.domain.review import validate_review
 
 
 _FIELDS = {
@@ -32,6 +33,7 @@ _PARSER_FP = sha256(b"builtin-local: UTF-8 line spans with endings, v1").hexdige
 @dataclass(frozen=True)
 class _LocalEvidencePolicy:
     identity: AuthorityContext
+    slo: SloConfig
 
     def authorize(self, actor: str, action: str, ref: RefV1 | None, epoch: int) -> bool:
         identity = self.identity
@@ -54,6 +56,8 @@ class _LocalEvidenceConfig:
     registered_roots: Mapping[tuple[str, str], Path]
     parser_fp: str = _PARSER_FP
     model_profiles: Sequence[object] = ()
+    validate_review: Callable[..., str] = validate_review
+    plan_wiki_maintenance: Callable[..., WikiMaintenancePlan] = plan_wiki_maintenance
 
     def current_epoch(self, namespace: str) -> int:
         return self.identity.policy_epoch if namespace == self.identity.namespace else 0
@@ -87,14 +91,6 @@ class _LocalEvidenceConfig:
         return units, {"wiki.md": b"".join(text), "dense.bin": b""}
 
 
-def _service_file() -> Path | None:
-    override = os.environ.get("COGNIA_SERVICE_CONFIG")
-    if override is not None:
-        return Path(override) if override else None
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    return Path(local_app_data) / "cognia" / "service.toml" if local_app_data else None
-
-
 def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
     path = Path(value)
     if not path.is_absolute():
@@ -105,7 +101,7 @@ def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
     return canonical
 
 
-def _entry(fields: object) -> _LocalEvidenceConfig:
+def _entry(fields: object, slo: SloConfig) -> _LocalEvidenceConfig:
     if not isinstance(fields, dict) or fields.keys() != _FIELDS:
         raise ValueError
     if (fields["profile"] != "builtin-local" or fields["policy"] != "local-evidence"
@@ -128,28 +124,26 @@ def _entry(fields: object) -> _LocalEvidenceConfig:
         fields["actor"], namespace, tuple(fields["scopes"]), None, fields["role"], fields["policy_epoch"],
     )
     return _LocalEvidenceConfig(
-        _absolute_path(fields["service_root"]), identity, _LocalEvidencePolicy(identity), root_id, registered,
+        _absolute_path(fields["service_root"]), identity, _LocalEvidencePolicy(identity, slo), root_id, registered,
     )
 
 
 def load(data_root: Path) -> _LocalEvidenceConfig | None:
     """Load the sole matching entry, failing closed on invalid provisioning."""
+    from cognia.application.wiring import load_evidence_config
+
+    return load_evidence_config(data_root)
+
+
+def provision(
+    requested: Path, locations: tuple[Path, Path], entries: object, slo: SloConfig,
+) -> _LocalEvidenceConfig | None:
+    if not isinstance(entries, list):
+        return None
     try:
-        location = _service_file()
-        if location is None:
-            return None
-        requested = data_root.resolve()
-        source = location.resolve(strict=True)
-        locations = (location.absolute(), source)
-        if any(path.is_relative_to(requested) for path in locations):
-            return None
-        with source.open("rb") as stream:
-            entries = tomllib.load(stream).get("evidence", [])
-        if not isinstance(entries, list):
-            return None
         configs = {}
         for fields in entries:
-            config = _entry(fields)
+            config = _entry(fields, slo)
             root = config.service_root
             protected_roots = (root, *config.registered_roots.values())
             if root in configs or any(path.is_relative_to(base) for path in locations for base in protected_roots):
