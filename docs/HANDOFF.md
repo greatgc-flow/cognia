@@ -2,8 +2,7 @@
 
 ## Now
 
-Now (2026-12-22 17:20): read `_pkg/briefs/resume-1222b.txt` (line 1 = next action). AI_Agent (Hermes, OpenClaw, local LLM test bed) moved into the Engram workspace, guide `docs/AI-AGENT-ENV.md`; LLM reply test and deletion of the old folder remain. NL2 live suite passed at ff0d670; lane ND3 nc-approval-ttl is NOT_APPROVED (test collection error), nothing merged.
-State: Engineering L3 progress 56/67 (84% after wave NE; 53/67 before; ag.deepthink count in `_pkg/briefs/progress-1221/PROGRESS.md`); MVP-B 7/9, MVP-C 2/10; 9 of 19 remaining WPs owner-gated (X-PROFILE/X-LABELS, X-REVIEWER, X-GOLD/X-POLICY/X-SLO). Waves NH, NG, NF and NE merged and pushed (NE3 `9856f20` R=2 approve; NE1 `000fe19` and NE2 `aacbbd5` by lead decision after fix2, see `_pkg/briefs/w8-ne-*.merge-decision.md`); last dev full non-live 3537 passed, 7 skipped. Lane flow (owner 2026-12-20 "모두 권장안"): `LANE_FULL=0` focused lane CI with the full suite gating each dev merge, `REV_COUNT` 1 for cx.standard lanes and 2 for core lanes, reviewers cc.standard+cx.standard while cc is ok, fixes via `fix_chain.sh` on cx.effort. `merge_after.sh` now keeps the worktree unless MERGED_PUSHED. Follow-ups: `_pkg/briefs/followups.md`.
+Now (2026-12-22, session 1222d): read `_pkg/briefs/resume-1222d.txt` (line 1 = next action). Lane ND3 nc-approval-ttl is implemented (24bd83b, 345 focused tests passed) but both reviewers asked for changes; fix1 brief is ready, not started. AI_Agent test bed verified with real replies (`docs/AI-AGENT-ENV.md`); the old folder `D:\AI_Agent` still exists (removal refused by a guard, owner action). Kit commits 26b0858 and 7083ecc are reviewed and unpushed until the ND3 merge.
 
 ## Earlier Now entries
 
