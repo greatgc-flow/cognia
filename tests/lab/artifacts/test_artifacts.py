@@ -393,3 +393,44 @@ def test_ui04_redirect_host_allowlist_covers_hf_regional_cdn(host, ok):
     from cognia.lab.artifacts import install as acquisition
 
     assert acquisition._approved_host(host) is ok
+
+
+@pytest.fixture(params=["fake", "sqlite"])
+def unregister_target(request, setup):
+    from cognia.lab.artifacts.install import install
+    from cognia.testing.fakes import FakeArtifactRegistry
+
+    store, sqlite_registry, _, _, _, plan = setup
+    artifact = install(plan, plan.plan_digest, store, sqlite_registry, FakeFetcher(),
+                       SimpleNamespace(cancelled=lambda: False), job_id="contract")
+    if request.param == "sqlite":
+        return sqlite_registry, artifact, True
+    fake = FakeArtifactRegistry()
+    fake.register(artifact)
+    return fake, artifact, False
+
+
+# T-C3 / R-L8: unregister contract, run against the fake and the real registry.
+def test_registry_unregister_contract(unregister_target):
+    from cognia.contracts.lab import LabError
+
+    registry, artifact, is_real = unregister_target
+    aid = artifact.artifact_id
+
+    assert registry.get(aid) == artifact
+    registry.set_pinned(aid, True)
+    with pytest.raises(LabError) as pinned:
+        registry.unregister(aid)
+    assert pinned.value.info.code == "PINNED"
+    assert registry.get(aid).pinned
+
+    registry.set_pinned(aid, False)
+    registry.unregister(aid)
+    with pytest.raises(LabError) as gone:
+        registry.get(aid)
+    assert gone.value.info.code == "NOT_FOUND"
+
+    registry.unregister("art-unknown")  # no-op for an unknown id
+
+    if is_real:
+        assert Path(artifact.local_dir).joinpath(artifact.files[0].path).is_file()

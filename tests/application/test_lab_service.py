@@ -326,7 +326,7 @@ def test_finding_02_chat_terminal_event_follows_fenced_receipt(tmp_path, engine_
 
     def observe(log, event):
         if event.type in ("done", "error"):
-            states.append(svc.jobs()[-1].state)
+            states.append(svc.jobs()[0].state)
         add(log, event)
 
     monkeypatch.setattr(_ChatLog, "add", observe)
