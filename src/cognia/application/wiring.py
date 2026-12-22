@@ -543,7 +543,17 @@ def read_service_document(source: Path | None) -> dict:
 
 
 def _bind_policy(service: evidence_config._LocalEvidenceConfig | _WiredLabService, policy: PolicyConfig) -> None:
-    service.validate_review = partial(validate_review, max_approval_ttl_seconds=policy.approval_ttl_max_seconds)
+    configured = policy.approval_ttl_max_seconds
+
+    def bound_validate_review(*args: object, max_approval_ttl_seconds: int | None = None, **kwargs: object) -> str:
+        cap = configured
+        if max_approval_ttl_seconds is not None:
+            if type(max_approval_ttl_seconds) is not int or max_approval_ttl_seconds < 1:
+                raise ValueError("NONCANONICAL")
+            cap = max_approval_ttl_seconds if cap is None else min(cap, max_approval_ttl_seconds)
+        return validate_review(*args, max_approval_ttl_seconds=cap, **kwargs)  # type: ignore[arg-type]
+
+    service.validate_review = bound_validate_review
     service.plan_wiki_maintenance = partial(plan_wiki_maintenance, cooldown_seconds=policy.wiki_cooldown_seconds)
 
 
