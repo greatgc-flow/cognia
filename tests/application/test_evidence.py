@@ -561,6 +561,104 @@ def test_mfx23_cli(config, kb, monkeypatch):
     assert success(kb(FTS))["data"]["hits"] == previous["data"]["hits"]
 
 
+GENERATIONS = "SELECT generation FROM evidence_generation ORDER BY event_id"
+
+
+def watermark_sources(kb):
+    nodes = []
+    for hit in success(kb(FTS))["data"]["hits"]:
+        nodes.extend(success(kb(trace_args(hit["target"])))["data"]["nodes"])
+    return nodes
+
+
+def capture_c(kb, key="review-repair"):
+    return kb(ingest_args("repair-notes.txt", key))
+
+
+def test_h1_recapture_after_pointer_moves(config, kb):
+    first = import_notes(kb, "review-notes.txt", "k-a-0")
+    import_notes(kb, "review-copy.txt", "k-b-0")
+    baseline = config.rows(GENERATIONS, database="publication.sqlite")
+    assert len(baseline) == 2
+    for number, path in enumerate(["review-notes.txt", "review-copy.txt"] * 4 + ["review-notes.txt"], start=1):
+        import_notes(kb, path, f"k-{number}")
+    assert config.rows(GENERATIONS, database="publication.sqlite") == baseline
+    assert first["source_ref"] in watermark_sources(kb)
+
+
+def test_h1_recapture_needs_no_publish_claim(config, kb, monkeypatch):
+    from cognia.runtime.leases import LeaseStore
+
+    first = import_notes(kb, "review-notes.txt", "k-a-0")
+    import_notes(kb, "review-copy.txt", "k-b-0")
+
+    def refuse(self, task, deadline):
+        raise ValueError("DEADLINE")
+
+    monkeypatch.setattr(LeaseStore, "claim", refuse)
+    again = import_notes(kb, "review-notes.txt", "k-a-1")
+    assert again["source_ref"] == first["source_ref"]
+
+
+@pytest.mark.parametrize("fault", ["carry", "cas"])
+def test_m1_unpublished_capture_is_retryable(config, kb, monkeypatch, fault):
+    import_notes(kb, "review-notes.txt", "k-a-0")
+    import_notes(kb, "review-copy.txt", "k-b-0")
+    before = config.rows(GENERATIONS, database="publication.sqlite")
+    with monkeypatch.context() as patched:
+        if fault == "carry":
+            from cognia.storage.publish import PublishResult
+
+            patched.setattr(Publisher, "_carry",
+                            lambda self, root, ctx, request, expected, source: PublishResult(request.generation, reason="carry"))
+        else:
+            patched.setattr(Publisher, "_swap", lambda self, *args, **kwargs: False)
+        code, failed = capture_c(kb)
+        assert code == 1
+        assert failed["status"] == "FAILED"
+        assert failed["error"]["code"] == "UNAVAILABLE"
+        assert failed["error"]["retryable"] is True
+        assert config.rows(GENERATIONS, database="publication.sqlite") == before
+        assert success(kb(("search", "sealant", "--mode", "fts")))["data"]["hits"] == []
+    success(capture_c(kb), "ACCEPTED")
+    assert len(config.rows(GENERATIONS, database="publication.sqlite")) == len(before) + 1
+    assert success(kb(("search", "sealant", "--mode", "fts")))["data"]["hits"]
+
+
+def test_m1_cas_loss_is_unavailable(config, kb, monkeypatch):
+    import_notes(kb, "review-notes.txt", "k-a-0")
+    before = config.rows(GENERATIONS, database="publication.sqlite")
+    monkeypatch.setattr(Publisher, "_swap", lambda self, *args, **kwargs: False)
+    code, failed = capture_c(kb)
+    assert (code, failed["status"], failed["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
+    assert config.rows(GENERATIONS, database="publication.sqlite") == before
+
+
+def test_m4_crash_before_swap_needs_no_startup_repair(config, kb, monkeypatch, capsys):
+    import_notes(kb, "review-notes.txt", "k-a-0")
+    previous = success(kb(FTS))["data"]["hits"]
+
+    def crash(self, *args, **kwargs):
+        raise RuntimeError("crash before swap")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Publisher, "_swap", crash)
+        # The crash escapes dispatch, so the CLI reports it on stderr; `kb` requires an empty stderr.
+        assert main(config.argv(ingest_args("repair-notes.txt", "review-repair"))) != 0
+        output = capsys.readouterr()
+    assert "PERMANENT_FAILURE" in output.err
+    assert '"ACCEPTED"' not in output.out
+    assert success(kb(FTS))["data"]["hits"] == previous
+    assert success(kb(("search", "sealant", "--mode", "fts")))["data"]["hits"] == []
+    success(restarted_kb(config, ingest_args("repair-notes.txt", "review-repair")), "ACCEPTED")
+    assert success(kb(("search", "sealant", "--mode", "fts")))["data"]["hits"]
+    uri = (config.service_root / "lease.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        rows = db.execute("SELECT state, attempts FROM tasks").fetchall()
+    assert max(attempts for _, attempts in rows) == 2
+    assert not {"deadline", "exhausted"} & {state for state, _ in rows}
+
+
 def test_cli_read_denial_emits_no_protected_refs_or_bytes(config, kb):
     source = import_notes(kb)["source_ref"]
     [hit] = success(kb(FTS))["data"]["hits"]

@@ -1451,3 +1451,51 @@ def test_imp17_publish_independent_from_commit_and_repair_with_mfx13_mfx14(lab: 
         late.swapped, after_late, first.swapped, replay.swapped,
         publisher.current(CTX), generations, commit_guarded, repair_guarded,
     ) == (False, None, True, False, staged.generation, [(staged.generation,)], True, True)
+
+
+def test_publish_capture_published_generation_skips_claim(monkeypatch) -> None:
+    """T-A2: a published, non-current generation needs no lease claim and no staging write."""
+    publisher = Lab(Path("."), Mock()).open()
+    _, evidence = inputs(1)
+    event = CaptureEvent("job", evidence.batch.source)
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE outbox(event_id, event_type, job_id, source_id, source_revision)")
+    db.execute("CREATE TABLE source_version(source_id, revision, namespace, scope_ids, raw_hash)")
+    db.execute("CREATE TABLE raw_object(namespace, scope_ids, sha256, content)")
+    db.execute("INSERT INTO outbox VALUES(1, 'SOURCE_CAPTURED', 'job', 'S1', 1)")
+    key = (*publish._scope(CTX), sha256(evidence.raw).hexdigest())
+    db.execute("INSERT INTO source_version VALUES('S1', 1, ?, ?, ?)", key)
+    db.execute("INSERT INTO raw_object VALUES(?, ?, ?, ?)", (*key, evidence.raw))
+    store = _stub_capture_store(monkeypatch, lambda _: nullcontext(db))
+    monkeypatch.setattr(publisher, "_root", lambda *a, **kw: Path("."))
+    monkeypatch.setattr(publish, "_qualified_path", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(publisher, "_capture_pipelines", {PARSER: Mock(return_value=evidence)})
+    stage = Mock()
+    monkeypatch.setattr(publisher, "_stage", stage)
+    monkeypatch.setattr(publisher, "_publish", lambda root, ctx, req, *a: publish.PublishResult(req.generation, True))
+    current = Mock(return_value=None)
+    monkeypatch.setattr(publisher, "current", current)
+    monkeypatch.setattr(publisher, "_published", lambda *a, **kw: True)
+
+    def capture(claim):
+        return publisher.publish_capture(
+            CTX, event, store=store, parser_fp=PARSER, unit_ids=evidence.unit_ids, views=evidence.files, claim=claim,
+        )
+
+    with closing(db):
+        first = capture(Mock())
+        assert first.swapped
+        stage.reset_mock()
+
+        def refuse(*args):
+            pytest.fail("claim")
+
+        current.return_value = "b" * 64  # the pointer moved on to another capture
+        republished = capture(refuse)
+        assert republished.generation == first.generation
+        assert not republished.swapped and republished.reason == "published"
+        current.return_value = first.generation
+        again = capture(refuse)
+        assert again.generation == first.generation
+        assert not again.swapped and again.reason == "current"
+        stage.assert_not_called()

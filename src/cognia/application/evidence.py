@@ -40,6 +40,7 @@ from cognia.storage.publish import (
 )
 
 
+_ACCEPTED_UNSWAPPED = frozenset({"current", "published"})
 _EMPTY_SNAPSHOT = "evidence-empty"
 _PENDING = {"code": "PROJECTION_PENDING", "ref": None}
 
@@ -252,7 +253,8 @@ class LocalEvidence:
                         ctx, CaptureEvent(data["job_id"], source), store=store, publisher=publisher,
                         parser_fp=config.parser_fp, parse=config.parse, unit_ids=evidence.unit_ids, views=evidence.files,
                     )
-                if published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid:
+                if (published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid
+                        or not (published.swapped or published.reason in _ACCEPTED_UNSWAPPED)):
                     raise ValueError("UNAVAILABLE")
         return _result(context["request_id"], data, status="ACCEPTED")
 

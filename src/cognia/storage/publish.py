@@ -69,6 +69,7 @@ class PublishResult:
     orphans: frozenset[str] = field(default_factory=frozenset)
     lexical_schema_valid: bool = True
     corrupt: frozenset[str] = field(default_factory=frozenset)
+    reason: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -636,8 +637,10 @@ class Publisher:
         request = _Publication(digest, event_id, event.job_id, digest, evidence_view=True)
         expected = self.current(ctx, view="evidence")
         if expected == digest:
-            return PublishResult(digest)
-        lease = claim(event.job_id, event_id, digest)
+            return PublishResult(digest, reason="current")
+        if expected is not None and self._published(root, ctx.namespace, request):
+            return PublishResult(digest, reason="published")
+        lease =claim(event.job_id, event_id, digest)
         self._stage(root, ctx, request, evidence)
         return self._publish(root, ctx, request, evidence, expected, lease)
 
@@ -707,23 +710,26 @@ class Publisher:
                  expected: str | None, lease: Lease, before_cas: Callable[[], None] | None = None) -> PublishResult:
         _expected_units(evidence)
         generation = request.generation
-        result = PublishResult(generation)
-        if not _matches_event_lease(ctx, request, lease, "publish") or ctx.policy_epoch != self._epoch():
-            return result
+        if not _matches_event_lease(ctx, request, lease, "publish"):
+            return PublishResult(generation, reason="lease")
+        if ctx.policy_epoch != self._epoch():
+            return PublishResult(generation, reason="epoch")
         staged = self._staged(root, generation)
-        if not _managed(staged.lexical_path).is_file() or self._published(root, ctx.namespace, request):
-            return result
+        if not _managed(staged.lexical_path).is_file():
+            return PublishResult(generation, reason="unstaged")
+        if self._published(root, ctx.namespace, request):
+            return PublishResult(generation, reason="published")
         # A SQLite writer reservation keeps stage and repair off this generation until CAS completes.
         with _connect(staged.lexical_path, root=root, create=False) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self._published(root, ctx.namespace, request):
-                return result
+                return PublishResult(generation, reason="published")
             inventory = _inventory(db, generation, evidence.batch, evidence.raw, evidence.unit_ids)
             if _inventory_failed(inventory):
                 return inventory
             manifest = _manifest(root, staged, evidence)
             if manifest is None:
-                return result
+                return PublishResult(generation, reason="manifest")
             source = manifest["source"]
             carried = self._carry(root, ctx, request, expected, source)
             if isinstance(carried, PublishResult):
@@ -732,7 +738,7 @@ class Publisher:
                 before_cas()
             payload = _json({**manifest, "carried": carried})
             swapped = self._swap(root, ctx, request, (source,), payload, expected, lease)
-        return PublishResult(generation, swapped=swapped)
+        return PublishResult(generation, swapped=swapped, reason="" if swapped else "cas")
 
     def _carry(self, root: Path, ctx: AuthorityContext, request: _Publication,
                expected: str | None, source: RefV1) -> dict[str, Artifact] | PublishResult:
@@ -742,16 +748,16 @@ class Publisher:
         with _connect(root / _STATE, create=False) as conn:
             parent = snapshot(conn, ctx.namespace, expected, evidence_view=request.evidence_view)
             if parent is None:
-                return PublishResult(request.generation)
+                return PublishResult(request.generation, reason="carry")
             for key, artifact in parent.items():
                 ref = artifact["source"]
                 if ref["id"] == source["id"] or suppressed(conn, ctx.namespace, ref):
                     continue
                 if not _digest(key) or ref["namespace"] != ctx.namespace:
-                    return PublishResult(request.generation)
+                    return PublishResult(request.generation, reason="carry")
                 staged = self._staged(root, key)
                 if not _verified_and_intact(staged, artifact):
-                    return PublishResult(request.generation)
+                    return PublishResult(request.generation, reason="carry")
                 carried[key] = artifact
         return carried
 
