@@ -272,6 +272,16 @@ def test_qw1_manifest_selects_only_supported_gpu_runtime():
     assert select_bundle(capabilities(gpus=(gpu,), engines={"cuda": "13.10"}), bundles).release.variant == "cuda13"
 
 
+def test_installer_install_fails_closed():
+    from cognia.application import wiring
+    from cognia.contracts.lab import LabError
+
+    installer = wiring._Installer(object(), object())
+    with pytest.raises(LabError) as failed:
+        installer.install(None, None, None)
+    assert failed.value.info.code == "INTERNAL"
+
+
 @pytest.mark.parametrize("header,expected", [
     ("| NVIDIA-SMI 580.10    Driver Version: 580.10    CUDA Version: 13.0     |", "13.0"),
     ("| NVIDIA-SMI 610.88    KMD Version: 610.88    CUDA UMD Version: 13.3     |", "13.3"),
