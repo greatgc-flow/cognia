@@ -2,11 +2,11 @@
 
 ## Now
 
-Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (line 1 = next action); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Until 2026-12-25 16:59 KST all work runs on cc in parallel, hardest work first; the owner is away (rules: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules"). The fixes from the whole-code audit (waves 1226 to 1230) are being implemented and merged one lane at a time; wave 1231 (snapshot reader for an external canon) comes last.
+Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (line 1 = next action); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Until 2026-12-25 16:59 KST all work runs on cc in parallel, hardest work first; the owner is away (rules: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules"). The fixes from the whole-code audit (waves 1226 to 1230 and 1232) are merged. In progress: the last damaged-runtime fix (wave 1233), read-only access for agents, CLI and web (wave 1234), the import and freeze gate (wave 1235), and three designs: setting up and correcting the knowledge base (1237), one comparable search order (1238), search by meaning (1239).
 
 ## State (max 5 lines)
 
-- Source of truth: `git status` and merge receipts. Last full non-live on dev code: 3,737 passed, 7 skipped at `f073633` (2026-12-23).
+- Source of truth: `git status` and merge receipts. Last full non-live on dev code: 4,134 passed, 8 skipped at `37f6349` (2026-12-23).
 - Owner owes: OpenClaw Telegram and Slack tokens, the browser walkthrough time, the cc free reset (only the owner can redeem it; it expires 2026-12-25 16:59 KST). X-REVIEWER: peers substitute provisionally (DECISIONS.md 2026-12-21).
 - Flow: `_pkg/tools/lane.conf`, `lane_go.sh`, `fix_round.sh`, `lane_reseat.sh`; tests run through `pt_shards.py` (parallel shards). Do not run a full suite while a reviewer starts: a CPU at 100% fails its start check. R=1 standard, R=2 core.
 - Grants: reviewed lane merges to `dev` and push are approved; `main` needs owner approval. PROVISIONAL safety decisions stay synthetic-only.
