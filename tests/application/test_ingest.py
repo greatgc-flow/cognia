@@ -1163,6 +1163,24 @@ def test_evidence_workflow_requires_explicit_ttl():
         ingest.EvidenceWorkflow(Mock(), DEADLINE)
 
 
+@pytest.mark.parametrize("override", [86401.0, True, "86401"])
+def test_evidence_commit_rejects_non_integer_ttl_override(monkeypatch, override):
+    claim = Mock()
+    apply_commit = Mock()
+    monkeypatch.setattr(ingest.EvidenceWorkflow, "_claim", claim)
+    monkeypatch.setattr(ingest, "apply_commit", apply_commit)
+    workflow = ingest.EvidenceWorkflow(Mock(), DEADLINE, max_approval_ttl_seconds=86400)
+
+    with pytest.raises(ValueError, match="^APPROVAL_MISMATCH$"):
+        workflow.commit(
+            CTX, "proposal", "approval", 1, "key", connect=Mock(), verify=Mock(),
+            canonicalize=Mock(return_value=b"request"), now=lambda: NOW,
+            max_approval_ttl_seconds=override,
+        )
+    claim.assert_not_called()
+    apply_commit.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "configured, issued_at, rejected",
     [

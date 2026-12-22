@@ -568,10 +568,12 @@ def load_evidence_config(data_root: Path) -> evidence_config._LocalEvidenceConfi
     except OSError:
         return None
     settings = parse_policy_slo_config(document)
-    config = evidence_config.provision(requested, locations, document.get("evidence", []), settings.slo)
+    config = evidence_config.provision(
+        requested, locations, document.get("evidence", []), settings.slo,
+        max_approval_ttl_seconds=settings.policy.approval_ttl_max_seconds,
+    )
     if config is not None:
         _bind_policy(config, settings.policy)
-        config.max_approval_ttl_seconds = settings.policy.approval_ttl_max_seconds
     return config
 
 

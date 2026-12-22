@@ -317,14 +317,16 @@ class EvidenceWorkflow:
         canonicalize: Callable[[object], bytes], now: Callable[[], datetime],
         max_approval_ttl_seconds: int | None = None,
     ) -> StoredResult:
-        request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
-        digest = sha256(canonicalize(request)).hexdigest()
-        lease = self._claim(ExecutionIdentity(ctx.namespace, "commit", proposal_id, input_digest=digest))
         configured_cap = self.max_approval_ttl_seconds
         if max_approval_ttl_seconds is None:
             max_approval_ttl_seconds = configured_cap
-        elif configured_cap is not None and type(max_approval_ttl_seconds) is int:
+        elif type(max_approval_ttl_seconds) is not int:
+            raise ValueError("APPROVAL_MISMATCH")
+        elif configured_cap is not None:
             max_approval_ttl_seconds = min(configured_cap, max_approval_ttl_seconds)
+        request = {"proposal_id": proposal_id, "approval_id": approval_id, "approval_rev": approval_rev}
+        digest = sha256(canonicalize(request)).hexdigest()
+        lease = self._claim(ExecutionIdentity(ctx.namespace, "commit", proposal_id, input_digest=digest))
         return apply_commit(
             ctx, proposal_id, approval_id, approval_rev, key, digest, lease, guard=self.leases,
             connect=connect, verify=verify, canonicalize=canonicalize, now=now,

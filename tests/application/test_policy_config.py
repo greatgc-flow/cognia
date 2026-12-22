@@ -53,6 +53,19 @@ import_roots = {{ documents = {json.dumps(import_root.as_posix())} }}
 """
 
 
+def test_evidence_config_requires_explicit_ttl():
+    identity = AuthorityContext("owner", "notes", ("local",), None, "owner", 7)
+    policy = evidence_config._LocalEvidencePolicy(identity, DEFAULTS.slo)
+    with pytest.raises(TypeError, match="max_approval_ttl_seconds"):
+        evidence_config._LocalEvidenceConfig(Path("service"), identity, policy, "documents", {})
+
+
+def test_evidence_provision_requires_explicit_ttl():
+    location = Path("service.toml")
+    with pytest.raises(TypeError, match="max_approval_ttl_seconds"):
+        evidence_config.provision(Path("service"), (location, location), [], DEFAULTS.slo)
+
+
 def test_nc1_defaults_on_missing_file_and_missing_tables(tmp_path, monkeypatch):
     service = tmp_path / "service.toml"
     data_root = tmp_path / "data"

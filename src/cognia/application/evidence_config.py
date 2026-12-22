@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 
@@ -58,7 +58,7 @@ class _LocalEvidenceConfig:
     model_profiles: Sequence[object] = ()
     validate_review: Callable[..., str] = validate_review
     plan_wiki_maintenance: Callable[..., WikiMaintenancePlan] = plan_wiki_maintenance
-    max_approval_ttl_seconds: int | None = None
+    max_approval_ttl_seconds: int | None = field(kw_only=True)
 
     def current_epoch(self, namespace: str) -> int:
         return self.identity.policy_epoch if namespace == self.identity.namespace else 0
@@ -102,7 +102,7 @@ def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
     return canonical
 
 
-def _entry(fields: object, slo: SloConfig) -> _LocalEvidenceConfig:
+def _entry(fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None) -> _LocalEvidenceConfig:
     if not isinstance(fields, dict) or fields.keys() != _FIELDS:
         raise ValueError
     if (fields["profile"] != "builtin-local" or fields["policy"] != "local-evidence"
@@ -126,6 +126,7 @@ def _entry(fields: object, slo: SloConfig) -> _LocalEvidenceConfig:
     )
     return _LocalEvidenceConfig(
         _absolute_path(fields["service_root"]), identity, _LocalEvidencePolicy(identity, slo), root_id, registered,
+        max_approval_ttl_seconds=max_approval_ttl_seconds,
     )
 
 
@@ -133,18 +134,26 @@ def load(data_root: Path) -> _LocalEvidenceConfig | None:
     """Load the sole matching entry, failing closed on invalid provisioning."""
     from cognia.application.wiring import load_evidence_config
 
-    return load_evidence_config(data_root)
+    from cognia.application.policy_config import PolicyConfigError
+
+    try:
+        return load_evidence_config(data_root)
+    except PolicyConfigError as exc:
+        if exc.code == "INVALID_CONFIG_SYNTAX":
+            return None
+        raise
 
 
 def provision(
     requested: Path, locations: tuple[Path, Path], entries: object, slo: SloConfig,
+    *, max_approval_ttl_seconds: int | None,
 ) -> _LocalEvidenceConfig | None:
     if not isinstance(entries, list):
         return None
     try:
         configs = {}
         for fields in entries:
-            config = _entry(fields, slo)
+            config = _entry(fields, slo, max_approval_ttl_seconds=max_approval_ttl_seconds)
             root = config.service_root
             protected_roots = (root, *config.registered_roots.values())
             if root in configs or any(path.is_relative_to(base) for path in locations for base in protected_roots):
