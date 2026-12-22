@@ -9,6 +9,47 @@ import pytest
 
 from cognia.contracts.lab import HostCapabilities, LabError, PlannedFile
 
+def _gguf_variant(*files):
+    from cognia.contracts.lab import Compatibility
+    from cognia.lab.artifacts.planner import Variant
+
+    planned = tuple(PlannedFile(path=name, size=size, digest_source="none") for name, size in files)
+    return Variant("gguf:m", planned, Compatibility(status="SUPPORTED", engine="llama.cpp"))
+
+
+def _fit_host(vram, ram):
+    from cognia.contracts.lab import GpuInfo
+
+    gpu = GpuInfo(index=0, name="fixture", backend="cuda", vram_total_bytes=vram, vram_free_bytes=vram)
+    return HostCapabilities(os="Windows", python="3.12", cpu_logical=8, ram_total_bytes=64 << 30,
+                            ram_free_bytes=ram, disk_free_bytes=1 << 40, gpus=(gpu,))
+
+
+def test_fits_uses_shared_need():
+    from cognia.lab.artifacts.planner import _fits
+
+    variant = _gguf_variant(("Qwen3-8B-Q4_K_M.gguf", 5_030_000_000))
+    assert _fits(variant, _fit_host(7 << 30, 6 << 30))
+    assert not _fits(variant, _fit_host(5 << 30, 5 << 30))
+
+
+def test_planner_and_engine_agree(tmp_path):
+    from cognia.contracts.lab import ModelProfile
+    from cognia.lab.engines._common import gguf_need
+    from cognia.lab.engines.llamacpp import LlamaCppEngine
+
+    files = (("Qwen3-8B-Q4_K_M.gguf", 5_030_000_000), ("mmproj-F16.gguf", 1_395_864_371))
+    planned = [PlannedFile(path=name, size=size, digest_source="none") for name, size in files]
+    host = _fit_host(24 << 30, 32 << 30)
+    binary = tmp_path / "llama-server.exe"
+    binary.touch()
+    profile = ModelProfile(profile_id="p", artifact_id="a", engine="llama.cpp", entry_file=files[0][0])
+    for variant, gpu in (("cpu", False), ("cuda13", True)):
+        engine = LlamaCppEngine(tmp_path, binary, "b1", variant=variant, host=lambda: host)
+        request = engine.estimate(planned, profile, host)
+        assert (request.ram_bytes, request.vram_bytes) == gguf_need(5_030_000_000, 1_395_864_371, 4096, None, gpu)
+
+
 DATA = b"weights"
 SHA = hashlib.sha256(DATA).hexdigest()
 COMMIT = "a" * 40

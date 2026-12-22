@@ -24,7 +24,10 @@ from cognia.contracts.lab import (
     InstalledArtifact, LoadedModel, ModelProfile, PlannedFile, ResourceRequest, SamplingParams,
 )
 
-from ._common import artifact_path, error, installed_file, local_host, relative_path, require_ram, shard_groups
+from ._common import (
+    artifact_path, error, gguf_need, installed_file, kv_shape, local_host, relative_path, require_ram,
+    requires_projector, shard_groups,
+)
 from .llamacpp_dist import Variant
 
 _LOOPBACK = "127.0.0.1"
@@ -216,7 +219,7 @@ class LlamaCppEngine:
             reasons.append("The declared GGUF architecture is unsupported.")
         required = card.get("mmproj")
         if (isinstance(required, str) and required not in projectors
-                or (required is True or card.get("pipeline_tag") == "image-text-to-text") and not projectors):
+                or (required is True or requires_projector(card)) and not projectors):
             reasons.append("The required mmproj GGUF auxiliary file is missing.")
         if len(projectors) > 1:
             reasons.append("The artifact must contain a single selected mmproj GGUF auxiliary file.")
@@ -228,12 +231,17 @@ class LlamaCppEngine:
     def _gpu_requested(self, profile: ModelProfile) -> bool:
         return profile.gpu_layers != 0 and (self._variant != "cpu" or profile.gpu_layers is not None)
 
-    def estimate(self, files: list[PlannedFile], profile: ModelProfile, host: HostCapabilities) -> ResourceRequest:
-        # Include all expert weights, and reserve workspace plus roughly 1 MiB of KV per token.
-        weights = sum(item.size for item in files if item.path.lower().endswith(".gguf"))
-        total = weights + (256 << 20) + profile.context_tokens * (1 << 20)
+    def _request(self, files: list[PlannedFile], profile: ModelProfile,
+                 shape: tuple[int, int] | None) -> ResourceRequest:
+        weight_names, projector_names = _gguf_files(files)
+        weights = sum(item.size for item in files if item.path in weight_names)
+        projector = sum(item.size for item in files if item.path in projector_names)
         gpu = self._gpu_requested(profile)
-        return ResourceRequest(ram_bytes=total, vram_bytes=total if gpu else 0, gpu_exclusive=gpu)
+        ram, vram = gguf_need(weights, projector, profile.context_tokens, profile.gpu_layers, gpu, shape)
+        return ResourceRequest(ram_bytes=ram, vram_bytes=vram, gpu_exclusive=gpu)
+
+    def estimate(self, files: list[PlannedFile], profile: ModelProfile, host: HostCapabilities) -> ResourceRequest:
+        return self._request(files, profile, None)
 
     def load(self, profile: ModelProfile, artifact: InstalledArtifact) -> LoadedModel:
         if profile.engine != self.engine_id or profile.entry_file is None:
@@ -258,7 +266,7 @@ class LlamaCppEngine:
         if self.version() is None:
             raise error("ENGINE_MISSING", "load", "The pinned llama-server executable is missing.")
         host = self._host()
-        request = self.estimate(actual, profile, host)
+        request = self._request(actual, profile, kv_shape(paths[entry]))
         require_ram(request.ram_bytes, host)
         layers = 0
         device_args = ["--device", "none"]
