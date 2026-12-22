@@ -66,7 +66,7 @@ def _check_source(root: Path, relative_path: str) -> None:
         except FileNotFoundError:
             continue
 
-    parts = relative_path.split("/")
+    parts = spell(relative_path).split("/")
     if parts[0].casefold() in _STATE_NAMES:
         raise NotFound("Source not found.")
     path = root

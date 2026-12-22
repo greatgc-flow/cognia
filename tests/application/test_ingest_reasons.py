@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from cognia.application import refusal
+from cognia.application import ingest, refusal
 from cognia.contracts.ports import NotFound
 
 from .test_evidence import ROOT_ID, config as config, failed_read, ingest_args, kb as kb
@@ -86,3 +86,26 @@ def test_backslash_and_slash_are_one_source(private_root: Path) -> None:
     assert len({result.request_digest for result in results}) == 1
     assert len({result.result["data"]["source_ref"]["id"] for result in results}) == 1
     assert capture_rows(root, "SELECT COUNT(*) FROM source") == [(1,)]
+
+
+UNSAFE = {
+    "./../x": "'.' or '..' part", "a\\..\\b": "'.' or '..' part", ".\\..\\x": "'.' or '..' part",
+    "a//b": "empty folder name", "a/": "empty folder name", "./": "empty folder name",
+    "notes:b": "forbidden character", "a\x01b": "forbidden character", "a*b": "forbidden character",
+}
+
+
+@pytest.mark.parametrize("path", UNSAFE)
+def test_unsafe_paths_stay_refused(tmp_path, path) -> None:
+    # The source check refuses them by itself, whoever calls it.
+    for check in (refusal.spell, lambda name: ingest._check_source(tmp_path, name)):
+        with pytest.raises(refusal.Refused) as refused:
+            check(path)
+        assert (refused.value.reason, refused.value.facts) == ("PATH_UNSAFE", {"rule": UNSAFE[path]})
+
+
+@pytest.mark.parametrize("path", ["/etc/x", "C:foo", "\\\\server\\share\\x"])
+def test_full_paths_stay_refused(path) -> None:
+    with pytest.raises(refusal.Refused) as refused:
+        refusal.spell(path)
+    assert refused.value.reason == "PATH_ABSOLUTE"

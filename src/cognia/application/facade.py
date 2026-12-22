@@ -150,7 +150,8 @@ class Facade:
         except PermissionError:
             return _failure(request, "DENIED")
         except IdempotencyConflict:
-            return _failure(request, "CONFLICT", REASONS["KEY_REUSED"][1])
+            reused = REASONS["KEY_REUSED"][1] if operation == "capture" else None
+            return _failure(request, "CONFLICT", reused)
         except TimeoutError as exc:
             code = str(exc)
             return _failure(request, code if code in self._codes else "TIMEOUT")
