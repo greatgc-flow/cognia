@@ -1,9 +1,15 @@
 # Copy to %LOCALAPPDATA%/cognia/service.toml or set COGNIA_SERVICE_CONFIG.
 # Keep the file outside the service and registered import roots.
 # Uncomment and provision an evidence entry for each local evidence service.
+# Setup rules for the entry below (change only the two folders):
+#   service_root must equal --data-root (default %USERPROFILE%\.cognia) or COGNIA_HOME;
+#   use / in paths, for example C:/Users/you/.cognia
+#   namespace stays "local", the default of the cognia command.
+#   Each import_roots folder needs a small file named .cognia-root (any text,
+#   1-4096 bytes); create it yourself.
 # [[evidence]]
 # service_root = "D:/Cognia/service"
-# namespace = "notes"
+# namespace = "local"
 # actor = "service-user"
 # scopes = ["local"]
 # role = "owner"
