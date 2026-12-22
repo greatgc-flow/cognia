@@ -26,6 +26,9 @@ _ROUTE_REFS: dict[str, tuple[str | None, ...]] = {
     "status": (None, "source_version"),
     "search": (None, "source_version", "span"),
     "trace": ("source_version", "span"),
+    "read": ("span", "source_version"),
+    "context": (None, "span", "source_version"),
+    "capabilities": (None,),
 }
 _PARSER_FP = sha256(b"builtin-local: UTF-8 line spans with endings, v1").hexdigest()
 

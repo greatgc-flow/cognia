@@ -42,6 +42,7 @@ from cognia.storage.publish import (
 
 _ACCEPTED_UNSWAPPED = frozenset({"current", "published"})
 _EMPTY_SNAPSHOT = "evidence-empty"
+_GROUP_TEXT_MAX = 65_536
 _PENDING = {"code": "PROJECTION_PENDING", "ref": None}
 _LEGACY_MESSAGE = (
     "This source was indexed before Korean matching, so some Korean matches may be missing. "
@@ -128,19 +129,36 @@ class LocalEvidence:
     def init(self, request_id: str) -> dict:
         return _result(request_id, {"initialized": True})
 
+    @property
+    def identity(self) -> AuthorityContext:
+        """The service's configured identity; the CLI's selector requests latest."""
+        return replace(self._identity, snapshot="latest")
+
+    @property
+    def deadline_ms(self) -> int | None:
+        """The configured query deadline cap in milliseconds, or None when unset."""
+        return self._config.policy.slo.query_hard_deadline_ms
+
     def dispatch(self, operation: str, request: dict) -> dict:
+        return self.execute(operation, request, client="cli")[1]
+
+    def execute(self, operation: str, request: dict, *, identity: AuthorityContext | None = None,
+                client: str, base_revision: int | None = None) -> tuple[int, dict]:
         handlers = {name: self._unsupported for name in cks.operations()}
         handlers.update(capture=self._capture, status=self._status, doctor=self._doctor,
-                        search=self._search, trace=self._trace)
+                        search=self._search, trace=self._trace, read=self._read,
+                        context=self._pack, capabilities=self._capabilities)
 
-        # Use the service's identity for admission. The CLI's selector requests
-        # latest and the facade resolves it after checking namespace and scope.
-        identity = replace(self._identity, snapshot="latest")
+        # A caller can never widen or swap the principal: any other identity loses its scopes.
+        bound = self.identity
+        if identity is not None and identity != bound:
+            bound = replace(bound, effective_scope_ids=())
+        identity = bound
         scopes = tuple(request["scope_ids"])
 
         def resolve_pin(namespace: str, selector: str) -> str | None:
             generation = _EMPTY_SNAPSHOT
-            if operation in {"search", "trace"}:
+            if operation in {"search", "trace", "read", "context"}:
                 ctx = replace(identity, effective_scope_ids=scopes)
                 generation = self._publisher(operation).current(ctx, view="evidence") or _EMPTY_SNAPSHOT
             return generation if selector in {"latest", generation} else None
@@ -148,10 +166,11 @@ class LocalEvidence:
         facade = Facade(Dispatcher(handlers), policy=self._config.policy,
                         current_epoch=self._config.current_epoch, resolve_pin=resolve_pin, clock=_now)
         # Capture has no canonical revision precondition. The capture store assigns source revisions.
-        base_revision = 0 if operation == "capture" else None
+        if operation == "capture":
+            base_revision = 0
         return facade.execute(
-            operation, request, identity=identity, client="cli", base_revision=base_revision,
-        )[1]
+            operation, request, identity=identity, client=client, base_revision=base_revision,
+        )
 
     @staticmethod
     def _unsupported(context: dict, payload: dict) -> dict:
@@ -207,7 +226,7 @@ class LocalEvidence:
             for ref in refs:
                 if not self._allowed(ctx, action, ref):
                     continue
-                if action in {"search", "trace"}:
+                if action in {"search", "trace", "read", "context"}:
                     try:
                         self._capture_reader().resolve_source(ctx, ref)
                     except NotFound:
@@ -311,12 +330,24 @@ class LocalEvidence:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         ctx = self._context(context)
         snapshot = context["snapshot"]
-        hits = []
+        found, coverage, warnings, status = self._search_hits(
+            ctx, snapshot, payload, min(payload["top_k"], context["budget"]["max_items"]), "search")
+        hits = [{"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
+                 "channel": "exact" if hit.unit_id == payload["query"] else "lexical",
+                 "rank": rank, "anchors": [hit.anchor]} for rank, hit in enumerate(found, 1)]
+        return _result(context["request_id"], {
+            "hits": hits, "coverage": coverage, "next_cursor": None,
+        }, status=status, snapshot=snapshot, warnings=warnings)
+
+    def _search_hits(self, ctx: AuthorityContext, snapshot: str, payload: dict, limit: int,
+                     action: str) -> tuple[list[LexicalHit], dict, list[dict], str]:
+        """Ranked verified hits (at most limit), coverage, warnings and status."""
+        hits: list[LexicalHit] = []
         warnings: list[dict] = [{"code": "LEXICAL_ONLY", "ref": None}]
         coverage = {"required": ["evidence"], "completed": ["evidence"], "missing": []}
         status = "OK"
         if snapshot != _EMPTY_SNAPSHOT:
-            publisher = self._publisher("search")
+            publisher = self._publisher(action)
             query = payload["query"]
             with publisher.pin(ctx, snapshot, view="evidence") as token:
                 found = publisher.search_pinned(ctx, token, query)
@@ -328,11 +359,7 @@ class LocalEvidence:
             if payload["mode"] == "exact":
                 matches = [match for match in matches if match[1].unit_id == query]
             matches.sort(key=lambda item: (item[1].unit_id != query, item[2], item[0], item[1].unit_id))
-            limit = min(payload["top_k"], context["budget"]["max_items"])
-            for _, hit, _ in matches[:limit]:
-                hits.append({"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
-                             "channel": "exact" if hit.unit_id == query else "lexical",
-                             "rank": len(hits) + 1, "anchors": [hit.anchor]})
+            hits = [hit for _, hit, _ in matches[:limit]]
             if len(matches) > limit:
                 warnings.append({"code": "RESULT_TRUNCATED", "ref": None})
             ids = sorted({ref["id"] for ref in found.missing})
@@ -354,17 +381,20 @@ class LocalEvidence:
                 else:
                     warnings.extend({"code": "CHANNEL_UNAVAILABLE", "ref": source_id,
                                      "safe_message": _LEGACY_MESSAGE} for source_id in legacy_ids)
-        return _result(context["request_id"], {
-            "hits": hits, "coverage": coverage, "next_cursor": None,
-        }, status=status, snapshot=snapshot, warnings=warnings)
+        return hits, coverage, warnings, status
 
     def _trace(self, context: dict, payload: dict) -> dict:
         ctx = self._context(context)
-        root = payload["ref"]
-        snapshot = context["snapshot"]
         if payload["direction"] != "ancestors":
             raise ValueError("UNSUPPORTED_CAPABILITY")
-        if snapshot == _EMPTY_SNAPSHOT or root["kind"] not in {"span", "source_version"}:
+        hit = self._locate(ctx, context["snapshot"], payload["ref"], "trace",
+                           {"span", "source_version"})
+        return self._trace_hit(context, payload, ctx, hit)
+
+    def _locate(self, ctx: AuthorityContext, snapshot: str, root: RefV1, action: str,
+                kinds: set[str]) -> LexicalHit:
+        """The verified pinned hit for a routed span or source_version ref, else NotFound."""
+        if snapshot == _EMPTY_SNAPSHOT or root["kind"] not in kinds:
             raise NotFound
         with _existing_database(self._authority) as db:
             if not db.execute("""
@@ -378,14 +408,71 @@ class LocalEvidence:
                 routes = db.execute("""
                     SELECT unit_id FROM evidence_trace_route WHERE source_id=? AND source_revision=?
                 """, (root["id"], root["revision"])).fetchall()
-        publisher = self._publisher("trace")
+        publisher = self._publisher(action)
         with publisher.pin(ctx, snapshot, view="evidence") as token:
             for (unit_id,) in routes:
                 for _, hit in publisher.lookup_pinned(ctx, token, unit_id):
                     source = hit.anchor["source"]
                     if hit.unit_id == unit_id and root in (source, _target(hit)):
-                        return self._trace_hit(context, payload, ctx, hit)
+                        return hit
         raise NotFound
+
+    def _passage(self, ctx: AuthorityContext, hit: LexicalHit, action: str) -> bytes:
+        """The verified quote bytes of a hit, once the span and its source are both allowed."""
+        if not all(self._allowed(ctx, action, ref) for ref in (_target(hit), hit.anchor["source"])):
+            raise PermissionError
+        store = self._capture_reader()
+        return trace_anchor(ctx, hit.anchor, self._config.parser_fp, store, store)
+
+    def _read(self, context: dict, payload: dict) -> dict:
+        ctx = self._context(context)
+        ref = payload["ref"]
+        hit = self._locate(ctx, context["snapshot"], ref, "read", {"span"})
+        passage = self._passage(ctx, hit, "read")
+        if len(passage) > context["budget"]["max_bytes"]:
+            raise ValueError("BUDGET_EXHAUSTED")
+        return _result(context["request_id"], {
+            "ref": ref, "text": passage.decode("utf-8"), "ir": None, "anchors": [hit.anchor],
+            "epistemic": None, "dispute": None, "valid_from": None, "valid_to": None, "report": None,
+        }, snapshot=context["snapshot"], warnings=({"code": "EVIDENCE_ONLY", "ref": None},))
+
+    def _pack(self, context: dict, payload: dict) -> dict:
+        if payload["views"] != ["evidence"]:
+            raise ValueError("UNSUPPORTED_CAPABILITY")
+        ctx = self._context(context)
+        snapshot = context["snapshot"]
+        budget = context["budget"]
+        search = {"query": payload["query"], "mode": "lexical", "strict": payload["strict"],
+                  "views": ["evidence"], "top_k": min(budget["max_items"], 100)}
+        found, coverage, warnings, status = self._search_hits(ctx, snapshot, search, search["top_k"], "context")
+        limit = min(payload["max_tokens"], budget["max_tokens"], budget["max_bytes"])
+        groups, omitted, used, short = [], [], 0, False
+        for hit in found:
+            span = _target(hit)
+            text = self._passage(ctx, hit, "context")
+            size = len(text)
+            if size <= _GROUP_TEXT_MAX and used + size <= limit:
+                used += size
+                groups.append({"canonical_ref": span, "logic_group": None, "mandatory_refs": [],
+                               "evidence": [hit.anchor], "text": text.decode("utf-8"), "token_count": size})
+            else:
+                short = True
+                if len(omitted) < 1000:
+                    omitted.append(span)
+        if short and payload["strict"]:
+            raise ValueError("BUDGET_EXHAUSTED")
+        if short:
+            status = "PARTIAL"
+        warnings = [*warnings, {"code": "EVIDENCE_ONLY", "ref": None},
+                    {"code": "TOKEN_COUNT_ESTIMATED", "ref": None}]
+        return _result(context["request_id"], {
+            "groups": groups, "token_count": {"value": used, "kind": "estimated", "tokenizer_fp": None},
+            "omitted_refs": omitted, "coverage": coverage, "insufficient_budget": short,
+        }, status=status, snapshot=snapshot, warnings=warnings)
+
+    def _capabilities(self, context: dict, payload: dict) -> dict:
+        data = self._doctor(context, payload)["data"]
+        return _result(context["request_id"], {key: value for key, value in data.items() if key != "checks"})
 
     def _trace_hit(self, context: dict, payload: dict, ctx: AuthorityContext, hit: LexicalHit) -> dict:
         root = payload["ref"]
