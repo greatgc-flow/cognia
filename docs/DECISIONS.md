@@ -201,3 +201,12 @@ The owner's standing order to take the recommended option covers the two questio
 - Sources published before this change keep their old index and stay searchable. A search that uses one returns status OK with a `CHANNEL_UNAVAILABLE` warning, because its word matching differs. The alternative, treating them as missing, would have made every existing store PARTIAL.
 - Search has no page cursor across calls: `next_cursor` stays null, `RESULT_TRUNCATED` says there is more, and `--top-k` goes up to 100. D8 is unchanged.
 - A damaged source no longer hides behind an empty result: evidence search reports PARTIAL and names it as `evidence:source:<id>`. A source the caller may not see is never named.
+
+## A new request starts a fresh retry round (LEAD DECISION, 2026-12-23)
+
+The owner's standing order to take the recommended option covers the questions below. Design: wave 1232, D1 to D3.
+
+- Attempt round = one request (owner epoch). A new user request that meets an unfinished task starts a fresh round: attempts go back to zero and the new request's own deadline applies. Inside one request the deadline and the limit of three attempts do not change. The fence still only goes up. The alternative, keeping the failure for good, meant that content whose publish failed once could not be published again. IMP-8 is not reopened.
+- Cognia measures free RAM, disk and GPU memory again before a job when no job holds any, so "free memory, then try again" works without a restart. Totals and the GPU list stay as first measured, so one slow `nvidia-smi` cannot make a GPU job impossible. A reject for free RAM, free GPU memory or free disk is retryable.
+- `cognia kb reindex` rebuilds the search index of local sources that were captured before the Korean search change. The old-index warning names it. Sources it cannot read again are reported as skipped.
+- Publications of a source are ordered by when they were published, per source, not by event number. An older revision that finishes late is recorded as `superseded` and never replaces a newer one.

@@ -14,7 +14,7 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 - No network in tests; deterministic fakes. Real-model or network tests carry `@pytest.mark.live` (skipped by default).
 - Security: bind 127.0.0.1 only; no `trust_remote_code`, pickle loading or `shell=True`; validate user paths against registered roots; never log or return secrets.
 - Dependencies: standard library first; runtime deps are in `pyproject.toml`; ask before adding one.
-- Layering: `domain` and `contracts` import no adapters, web, SQL or network. Views/CLI/MCP call `application` use cases only.
+- Layering: `domain` and `contracts` import no adapters, web, SQL or network. Views/CLI/MCP call `application` use cases only. Lower layers (storage, retrieval, compiler, runtime, system, lab) import neither `application` nor the surfaces; only `testing` may import `testing`.
 
 ## Lane ownership
 
