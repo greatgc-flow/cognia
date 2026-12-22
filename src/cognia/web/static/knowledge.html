@@ -18,10 +18,15 @@
         <option value="wiki">Wiki</option>
         <option value="evidence">Evidence</option>
         <option value="lineage">Wiki lineage</option>
+        <option value="passage">Passage</option>
+        <option value="search">Search</option>
+        <option value="context">Context</option>
+        <option value="capabilities">Capabilities</option>
       </select>
     </label>
-    <label>Source version or Wiki ID <input id="item" required></label>
-    <label>Revision <input id="revision" type="number" min="1" value="1" required></label>
+    <label>Query (search and context) <input id="query"></label>
+    <label>Source version or Wiki ID <input id="item"></label>
+    <label>Revision <input id="revision" type="number" min="1" value="1"></label>
     <button>Open</button>
   </form>
   <p id="status" role="status"></p>

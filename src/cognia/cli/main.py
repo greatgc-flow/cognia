@@ -97,7 +97,11 @@ def _cmd_web(svc: LabService, args) -> int:
         host = getattr(svc, "host", None)
         lab = open_lab_compare(Path(args.data_root), jobs=getattr(svc, "store", None),
                                probe=host.probe if host is not None else None)
-        serve(svc, port=args.port, open_browser=not args.no_browser, compare=lab.web_comparison())
+        from cognia.application.evidence import open_evidence
+
+        evidence = open_evidence(Path(args.data_root))
+        extra = {} if evidence is None else {"knowledge": evidence, "identity": evidence.identity}
+        serve(svc, port=args.port, open_browser=not args.no_browser, compare=lab.web_comparison(), **extra)
     return 0
 
 

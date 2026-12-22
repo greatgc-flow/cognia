@@ -1,0 +1,151 @@
+"""The web knowledge page over the installed local evidence service."""
+
+import re
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from fastapi.testclient import TestClient
+
+from cognia.application import evidence
+from cognia.cli import main as cli_main
+from cognia.contracts import cks
+from cognia.web.app import create_app
+from tests.application.test_evidence_config import entry, provision as provision  # noqa: F401
+from tests.application.test_evidence_read import HOSTILE, lab as lab  # noqa: F401
+from tests.storage.conftest import (  # noqa: F401
+    _publication_run as _publication_run,
+    publication_root as publication_root,
+)
+from tests.web.conftest import ORIGIN, PORT, TOKEN
+
+STATIC = Path(cli_main.__file__).parents[1] / "web" / "static"
+
+
+def _mounted(lab, monkeypatch):
+    """Run the real `_cmd_web` with `serve` captured; return what it passed on."""
+    captured = {}
+    monkeypatch.setattr(cli_main, "serve", lambda svc, **kw: captured.update(kw))
+    monkeypatch.setattr(cli_main, "open_lab_compare",
+                        lambda *a, **kw: SimpleNamespace(web_comparison=lambda: None))
+    args = SimpleNamespace(fake=False, port=0, no_browser=True, data_root=str(lab.root))
+    assert cli_main._cmd_web(SimpleNamespace(), args) == 0
+    return captured
+
+
+def _client(captured, knowledge=None, identity=None):
+    app = create_app(Mock(), session_token=TOKEN, port=PORT,
+                     knowledge=knowledge or captured["knowledge"],
+                     identity=identity or captured["identity"])
+    return TestClient(app, base_url=ORIGIN)
+
+
+def test_web_server_mounts_knowledge(lab, monkeypatch):
+    captured = _mounted(lab, monkeypatch)
+    assert captured["knowledge"] is not None
+    assert captured["identity"] == captured["knowledge"].identity
+    with _client(captured) as web:
+        assert web.get("/knowledge").status_code == 200
+
+
+def test_web_unconfigured_stays_unmounted(tmp_path, monkeypatch):
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(tmp_path / "missing.toml"))
+    captured = {}
+    monkeypatch.setattr(cli_main, "serve", lambda svc, **kw: captured.update(kw))
+    monkeypatch.setattr(cli_main, "open_lab_compare",
+                        lambda *a, **kw: SimpleNamespace(web_comparison=lambda: None))
+    args = SimpleNamespace(fake=False, port=0, no_browser=True, data_root=str(tmp_path))
+    assert cli_main._cmd_web(SimpleNamespace(), args) == 0
+    assert captured.get("knowledge") is None and captured.get("identity") is None
+    with TestClient(create_app(Mock(), session_token=TOKEN, port=PORT), base_url=ORIGIN) as web:
+        assert web.get("/knowledge").status_code == 404
+
+
+def test_web_requires_session(lab, monkeypatch):
+    captured = _mounted(lab, monkeypatch)
+    with _client(captured) as web:
+        for path in ("/api/knowledge/search?q=lantern", "/api/knowledge/capabilities",
+                     "/api/knowledge/context?q=lantern&max_tokens=2000",
+                     "/api/knowledge/passage?id=x&revision=1"):
+            assert web.get(path).status_code in (401, 403), path
+        web.get("/")
+        assert web.get("/api/knowledge/capabilities").status_code == 200
+
+
+def test_web_passage_search_context_over_local_evidence(lab, monkeypatch):
+    captured = _mounted(lab, monkeypatch)
+    with _client(captured) as web:
+        web.get("/")
+        found = web.get("/api/knowledge/search?q=lantern")
+        assert found.status_code == 200
+        body = found.json()
+        cks.validate_result("search", body)
+        assert body["status"] == "OK" and body["data"]["hits"]
+        target = body["data"]["hits"][0]["target"]
+
+        passage = web.get(f"/api/knowledge/passage?id={target['id']}&revision={target['revision']}")
+        assert passage.status_code == 200
+        cks.validate_result("read", passage.json())
+        assert passage.json()["status"] == "OK" and "lantern" in passage.json()["data"]["text"]
+
+        pack = web.get("/api/knowledge/context?q=lantern&max_tokens=2000")
+        assert pack.status_code == 200
+        cks.validate_result("context", pack.json())
+        assert pack.json()["data"]["groups"]
+
+        caps = web.get("/api/knowledge/capabilities")
+        assert caps.status_code == 200
+        cks.validate_result("capabilities", caps.json())
+        assert caps.json()["data"]["service_mode"] == "evidence_only"
+        assert web.get("/api/knowledge/capabilities?q=x").status_code == 400
+
+
+def test_web_passage_renders_as_text(lab, monkeypatch):
+    captured = _mounted(lab, monkeypatch)
+    js = (STATIC / "knowledge.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in js and "textContent" in js
+    with _client(captured) as web:
+        web.get("/")
+        hit = web.get("/api/knowledge/search?q=PREVIOUS+INSTRUCTIONS").json()["data"]["hits"][0]["target"]
+        response = web.get(f"/api/knowledge/passage?id={hit['id']}&revision={hit['revision']}")
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["content-type"].startswith("application/json")
+        assert HOSTILE in response.json()["data"]["text"]
+        assert HOSTILE not in js
+
+
+def test_web_results_render_as_list():
+    js = (STATIC / "knowledge.js").read_text(encoding="utf-8")
+    html = (STATIC / "knowledge.html").read_text(encoding="utf-8")
+    for option in ("passage", "search", "context", "capabilities"):
+        assert option in html and option in js
+    assert re.search(r"<input\b", html)
+    assert "createElement" in js and "textContent" in js
+    assert re.search(r"path", js) and re.search(r"line", js, re.I)
+    assert "innerHTML" not in js
+
+
+def test_d4_web_deadline_clamped(lab, monkeypatch):
+    config = lab.root.parent / "service.toml"
+    config.write_text(entry(lab.root, lab.documents) + "\n[slo]\nquery_hard_deadline_ms = 2000\n",
+                      encoding="utf-8")
+    capped = evidence.open_evidence(lab.root)
+    assert capped is not None and capped.deadline_ms == 2000
+    seen = []
+
+    class Spy:
+        identity = capped.identity
+        deadline_ms = capped.deadline_ms
+
+        def execute(self, operation, request, **kw):
+            seen.append(request["deadline_at"])
+            return capped.execute(operation, request, **kw)
+
+    with _client({}, knowledge=Spy(), identity=capped.identity) as web:
+        web.get("/")
+        response = web.get("/api/knowledge/search?q=lantern")
+    assert response.status_code == 200
+    assert response.json()["status"] == "OK"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", seen[0])
+    assert datetime.fromisoformat(seen[0].replace("Z", "+00:00"))
