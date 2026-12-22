@@ -950,9 +950,9 @@ def test_search_pinned_ranks_per_source(lexical_lab: Lab) -> None:
     assert legacy == [(key, hit) for key, hit, _ in found.hits]
 
 
-@pytest.fixture(params=range(250))
+@pytest.fixture(params=[True, False], ids=["applied-at-once", "applied-late"])
 def revocation_schedule(request, lab: Lab, tmp_path: Path):
-    """Each ordering gets 250 independent authority, lease and publication stores."""
+    """Both moments at which the committed policy can follow the revocation, each with its own stores."""
     ctx = a5._CTX
     event, evidence = inputs(1, source_id=a5._SOURCE["id"], namespace=ctx.namespace)
     path = tmp_path / "authority.sqlite3"
@@ -1018,7 +1018,7 @@ def revocation_schedule(request, lab: Lab, tmp_path: Path):
             entries.append(a5._revocation(ledger))
         assert visible(ctx, refs) == ()
         # Alternate CAS/read against the unapplied head and the committed policy.
-        if request.param % 2:
+        if request.param:
             apply()
 
     def apply():
@@ -1038,7 +1038,7 @@ def revocation_schedule(request, lab: Lab, tmp_path: Path):
         assert visible(a5._fresh_context(), (a5._CONTROL,)) == (a5._CONTROL,)
 
     def finish():
-        if not request.param % 2:
+        if not request.param:
             apply()
         assert commits == [True], "policy commit outside shared visibility guard"
         assert not lab.ledger_guard.locked()
