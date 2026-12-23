@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from mcp import types
@@ -12,6 +14,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
 from cognia.application.facade import Facade
+from cognia.application.served import SERVED, default_scopes
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext
 
@@ -38,7 +41,7 @@ _STAGING = ("patch", "correct")
 _CONTENT_FIELDS = ("content_utf8", "origin_key")
 
 
-def _input_schema(operation: str) -> dict:
+def _input_schema(operation: str, *, served: bool = False, fills_deadline: bool = False) -> dict:
     schema = cks.schema(f"{operation}.request")
     definitions = schema.setdefault("$defs", {})
     definitions.update({name: cks.schema(name) for name in ("common", "rev5_base")})
@@ -49,7 +52,51 @@ def _input_schema(operation: str) -> dict:
         payload.pop("oneOf")
         payload["required"] = list(_CONTENT_FIELDS)
         payload["properties"] = {name: payload["properties"][name] for name in _CONTENT_FIELDS}
+    if served:
+        for name, values in SERVED.get(operation, {}).items():
+            field = definitions["Payload"]["properties"][name]
+            if name == "views":
+                field["items"]["enum"] = list(values)
+                field["maxItems"] = len(values)
+            else:
+                field["enum"] = list(values)
+    if fills_deadline:
+        schema["required"].remove("deadline_at")
+        schema["properties"]["deadline_at"]["description"] = "Optional here; the server sets it when left out."
     return schema
+
+
+def _grant(name: str, facade: Facade, identity: AuthorityContext) -> str:
+    """The request fields this server accepts from the caller, and its configured limits."""
+    scopes = default_scopes(identity.effective_scope_ids)
+    if scopes is None:
+        granted = ", ".join(json.dumps(scope) for scope in identity.effective_scope_ids)
+        scope_text = (f"scope_ids from your grants {granted} "
+                      "(each distinct set is its own store; send the set the sources were added under)")
+    else:
+        scope_text = f"scope_ids {json.dumps(list(scopes))} (each distinct set is its own store)"
+    snapshot = f"snapshot {json.dumps(identity.snapshot)}"
+    if name == "kb_capabilities" and identity.snapshot == "latest":
+        snapshot += " only"
+    deadline = "deadline_at a future UTC time"
+    if name in READ_TOOLS:
+        deadline = "leave deadline_at out (the server sets it) unless you need an earlier one"
+        limit = getattr(facade, "deadline_ms", None)
+        if limit is not None:
+            deadline += f" (at most {limit} ms after server time)"
+    fields = [f"version {json.dumps(cks.REQUEST_VERSION)}", f"namespace {json.dumps(identity.namespace)}",
+              scope_text, snapshot, deadline]
+    fanout = getattr(facade, "fanout_cap", None)
+    if fanout is not None:
+        fields.append(f"budget.max_fanout at most {fanout}")
+    return f"Request fields: {'; '.join(fields)}."
+
+
+def _deadline(facade: Facade) -> str:
+    """A deadline one configured cap (else 30 s) from now."""
+    limit = getattr(facade, "deadline_ms", None) or 30_000
+    moment = datetime.now(UTC) + timedelta(milliseconds=limit)
+    return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 async def _require_protocol(ctx: ServerRequestContext, call_next: CallNext) -> HandlerResult:
@@ -71,9 +118,15 @@ async def serve(
 ) -> None:
     """Serve one session using the identity supplied by the local host."""
     offered = _TOOLS if tools is None else {name: _TOOLS[name] for name in tools}
-    note = "" if tools is None else f" {_DATA_NOTE}"
+    # The grant, served values and server-set deadline apply only to an allow-list.
+    listed = tools is not None
     listing = [
-        types.Tool(name=name, description=description + note, input_schema=_input_schema(operation))
+        types.Tool(
+            name=name,
+            description=(f"{description} {_grant(name, facade, identity)} {_DATA_NOTE}" if listed
+                         else description),
+            input_schema=_input_schema(operation, served=listed, fills_deadline=listed and name in READ_TOOLS),
+        )
         for name, (operation, description) in offered.items()
     ]
 
@@ -90,6 +143,8 @@ async def serve(
             raise MCPError(types.INVALID_PARAMS, "Unknown Cognia tool.")
         operation, _ = tool
         request = params.arguments or {}
+        if tools is not None and params.name in READ_TOOLS and "deadline_at" not in request:
+            request = request | {"deadline_at": _deadline(facade)}
         if operation == "kb_propose":
             try:
                 cks.validate("kb_propose.request", request)
