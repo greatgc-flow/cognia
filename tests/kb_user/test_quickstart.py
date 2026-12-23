@@ -32,7 +32,9 @@ def test_readme_folders_are_those_of_the_example_config():
 def test_readme_commands_run(home, monkeypatch, capsys):
     monkeypatch.setenv("COGNIA_HOME", str(home.service))
     commands = readme_commands()
-    assert [shlex.split(c)[1:3] for c in commands][:2] == [["kb", "ingest"], ["kb", "search"]]
+    kinds = [shlex.split(c)[1:3] for c in commands]
+    assert kinds[:2] == [["kb", "ingest"], ["kb", "search"]]
+    assert ["kb", "job"] in kinds and ["kb", "remove"] in kinds
     (home.documents / ".cognia-root").write_bytes(b"cognia\n")
     folder = home.documents / "회의 자료"
     folder.mkdir()
@@ -46,7 +48,7 @@ def test_readme_commands_run(home, monkeypatch, capsys):
         result = json.loads(out.out)
         assert (code, out.err, result["error"]) == (0, "", None), (command, result)
         data = result["data"]
-        if "source_ref" in data:
+        if "source_ref" in data and "job_id" in data:  # `remove` names a source but starts no job
             facts["<job_id>"] = data["job_id"]
             ref = data["source_ref"]
             facts["<source_id>"] = ref["id"]

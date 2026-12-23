@@ -28,6 +28,7 @@ CASES = {
     "FILE_NOT_PLAIN": Case("folder", "folder"),
     "TOO_LARGE": Case("big.txt", "big", {"size": 1_600_001, "limit": 1_048_576}),
     "KEY_REUSED": Case("review-notes.txt", "reuse"),
+    "REMOVED_SINCE": Case(), "REBUILD_REQUIRED": Case(),
     "JOB_WAITING": Case(facts={"job_id": "capture-" + "a" * 32 + "-1"}),
     "NOT_PUBLISHED": Case(),
 }
