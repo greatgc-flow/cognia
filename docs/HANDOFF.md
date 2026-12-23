@@ -2,7 +2,7 @@
 
 ## Now
 
-Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (the NEXT ACTION line); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Until 2026-12-25 16:59 KST all work runs on cc in parallel (rules: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules"). Merged: the audit fixes (1226 to 1230, 1232, 1233), read-only access for agents, CLI and web (1234), the import and freeze gate (1235), citations (1236), one comparable search order (1238), the staged-gathering checker (1242). In progress: set up and correct the knowledge base (1237), search by meaning in the service (1239), speed with 1,000 files (1240), one data folder, private folders, backup and folder add (1241), answers that agents can act on (1243). Real KB files are not read before the owner approves it.
+Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (the NEXT ACTION line); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Until 2026-12-25 00:00 KST new lanes run on cx with at most one cc review seat, so that the shared cc quota lasts until then (rules: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules"). Merged: the audit fixes (1226 to 1230, 1232, 1233), read-only access for agents, CLI and web (1234), the import and freeze gate (1235), citations (1236), one comparable search order (1238), the staged-gathering checker (1242). In progress: set up and correct the knowledge base (1237), search by meaning in the service (1239), speed with 1,000 files (1240), one data folder, private folders, backup and folder add (1241), answers that agents can act on (1243). Real KB files are not read before the owner approves it.
 
 ## State (max 5 lines)
 
@@ -11,6 +11,17 @@ Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (the NEXT A
 - Flow: `_pkg/tools/lane.conf`, `lane_go.sh`, `fix_round.sh`, `lane_reseat.sh`; tests run through `pt_shards.py` (parallel shards). Do not run a full suite while a reviewer starts: a CPU at 100% fails its start check. R=1 for tests and documents; R=2 for product code, stored data, security or data loss.
 - Grants: reviewed lane merges to `dev` and push are approved; `main` needs owner approval. PROVISIONAL safety decisions stay synthetic-only.
 - External canon: read and propose only (DECISIONS.md 2026-12-23). K5, I2a, I2, V1, V2 and D7 are stopped.
+
+## Who reads what
+
+| Role | Start | Work and checkpoints | Close |
+|---|---|---|---|
+| Lead | Now and State above, then the resume brief | `docs/WORKING-INSTRUCTIONS.md` (delivery gate, efficient delivery, temporary rules); tracker, "Checklist per package" | Update the tracker, Now and the resume brief; record lessons; weekly archive |
+| Planner, scorer | The ask and the design files it names | `_pkg/tools/design_selfcheck.md` before finishing | Score with a reason and a fix per deduction |
+| Implementer | The lane brief, `AGENTS.md` | Red, green and focused tests that the brief names | Reply format in `AGENTS.md`; no Git writes |
+| Reviewer | The review brief, `AGENTS.md` | Scope and revision in the brief; realistic paths only | Verdict, findings with file:line, impact and fix |
+
+Every role can propose a rule or tool change in its reply. The lead decides, changes the general rule or tool, and records it once.
 
 ## Older entries
 

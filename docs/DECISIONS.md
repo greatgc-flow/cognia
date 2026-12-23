@@ -217,3 +217,9 @@ The owner's standing order to take the recommended option covers the questions b
 - The real knowledge base is not connected, and real private documents are not added (M-O03), until the one measurement of the meaning search is done and reported.
 - Knowledge-base documents of the class `personal` are on hold until the owner answers whether a local model may read them; the lanes N, C, C2 and C3 of wave-1231 wait for that answer.
 - Working files in `_pkg/briefs` that are older than 7 days and that no current text names go into a checked archive and are then removed. `_pkg/downloads` stays.
+
+## Search by meaning: what a vector covers (lead, 2026-12-23; measured)
+
+- One vector per line, made by `multilingual-e5-small` (384 values, CPU, offline, opt-in) from the line and its nearest non-blank neighbour on each side (`near3-v1`, 600 characters at most). The citation stays the single line. Similarity floor 0.82; word hits and meaning hits are joined by reciprocal rank with k=60 and equal weights.
+- Measured on the open practice set (97 places). Places missed with the question alone / with search terms and the question: words only 37 / 15, one line per vector 24 / 22, line with neighbours 21 / 12. This was a simulation; it is repeated on the built code before the settings are frozen.
+- The settings are frozen before the one run on the sealed set. The sealed questions, corpus and totals are never used for tuning.

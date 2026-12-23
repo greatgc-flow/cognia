@@ -91,11 +91,12 @@ Can the next operator continue from the canonical record without reconstructing 
 - Use the model and effort that the task needs. The top tier (`cc.deepthink`) is for stored data and its layout, security and design; most code, fixes and reviews use the middle tiers (`cc.effort`, `cc.standard`).
 - If a running task depends on a result that changes, stop it, finish the earlier task, check the plan again, then resume.
 - Before a question goes to the owner, search the decisions and project documents first, and the knowledge base only where the current state in `docs/HANDOFF.md` allows it; then ask with a recommendation.
-- Once a week, put the working files in `_pkg/briefs` (never `_pkg/downloads`) that are older than 7 days and that no current text names into a checked archive, after the checks that `AGENTS.md` requires before a move or deletion; then remove the originals. `_pkg/tools/archive_age.py` lists them, `_pkg/tools/archive_plan.py` checks and moves them.
+- Once a week, and when a session closes, put the entries of `_pkg/briefs`, `_pkg/plan`, `_pkg/tmp` and `_pkg/tools` (never `_pkg/downloads` or `_pkg/private`) that are older than 7 days and that no current text names into a checked archive, after the checks that `AGENTS.md` requires before a move or deletion; then remove the originals. `_pkg/tools/archive_age.py` lists them (a subfolder counts as one entry), `_pkg/tools/archive_plan.py` checks and moves them. Remove a lane's worktree after its merge.
+- Record a lesson or a measured result once, on the day it appears: a rule here, a decision or a measured figure in `docs/DECISIONS.md`, a result of a package in the tracker. A lesson that helps other PeerHub users also goes into one `lesson` issue of the PeerHub repository per day; that repository is public, so write no private data, names or case material.
 
 ## Temporary rules (owner, 2026-12-22 and 2026-12-23; they end 2026-12-25 16:59 KST)
 
-- Run all peer work on cc, in parallel. A cross-check or a score may come from another cc session with a different profile; no second model family is needed.
+- The cc quota is shared by five lead sessions and must last until 2026-12-25 00:00 KST (about 1% per hour for all of them). Start new lanes on cx, one after the other, with at most one cc seat for a review. A score or a cross-check may come from one other session with a different profile; no second model family is needed.
 - Prepare first what other work waits for: analysis, design and planning, then implementation, tests, documentation and cleanup.
 - Do not wait for the owner on work that needs no approval: take the recommended option, continue, and collect owner decisions in one list. `main`, releases, real data and external transfers still need the owner's approval.
 - When the context is about 60% full, write the complete end-of-session handoff first, then let it compact and continue from the handoff.
