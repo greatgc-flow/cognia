@@ -690,6 +690,16 @@ def test_equal_meaning_scores_follow_the_file_order_not_the_random_source_id(con
     assert [hit["anchors"][0]["source"]["id"] for hit in found] == [sources[name] for name in names]
 
 
+def test_more_equal_scores_than_the_depth_limit_keep_the_first_files(config, kb):
+    names = [f"copy-{n:02}.txt" for n in range(12)]
+    sources = {name: capture(kb, config, name, NOTES[:1])["id"] for name in reversed(names)}
+    embed(config)
+
+    found = hits(search(config, PARAPHRASE, top_k=2))
+
+    assert [hit["anchors"][0]["source"]["id"] for hit in found] == [sources[name] for name in names[:2]]
+
+
 def test_order_survives_restart_and_rebuild(config, kb):
     capture(kb, config, "notes.txt", NOTES)
     capture(kb, config, "food.txt", FOOD)

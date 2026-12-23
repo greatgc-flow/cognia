@@ -735,7 +735,8 @@ class LocalEvidence:
                 near = None
                 if vector is not None:
                     try:
-                        near = publisher.search_semantic(ctx, token, vector, fingerprint, min(2 * limit, 200))
+                        near = publisher.search_semantic(ctx, token, vector, fingerprint, min(2 * limit, 200),
+                                                         source_order=rank.source_order)
                     except (OSError, sqlite3.Error):  # unreadable vectors leave the literal search
                         vector, meaning = None, False
             self._lookup_check(found, payload["strict"])
