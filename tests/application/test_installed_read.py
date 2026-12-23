@@ -17,7 +17,6 @@ from cognia.application.evidence import open_evidence
 from cognia.storage import namespace
 from cognia.web.app import COOKIE, create_app
 from tests.application.test_evidence_config import WORKTREE, _fresh_kb, entry
-from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 PROTOCOL = "2026-07-28"
 TOKEN = "parity-session"
