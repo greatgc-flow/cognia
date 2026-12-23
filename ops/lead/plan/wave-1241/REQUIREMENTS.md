@@ -1,72 +1,36 @@
-# Wave 1241 requirements: keep, reach and fill your data
+# Wave 1241 requirements
 
-Goal: one person follows the README on a clean Windows folder and ends with one knowledge base that the CLI, the web page and an agent share, that holds a whole folder of files, and that can be backed up, restored and moved.
+Base for this refresh is `product/`, dev `3eb5841` plus approved ROOTS and TIE-ORDER. One person on a PC can ingest their own plain local folders and keep, restore or move their knowledge base. Acceptance uses invented data, private fixtures and the real CLI unless explicitly a parser or storage check.
 
-Levels: **U** unit (pure function), **I** integration (real files and databases in a private temporary folder, the `publication_root` fixture, in process). All tests use invented text, a private temporary home and no network, GPU or model.
+CLAIM, MEASURE, ANSWERS and STORAGE are merged. ROOTS — Merged handover against the staged product. Its integration with TIE-ORDER still awaits the lead’s full suite. See ANALYSIS for the shipped interfaces used below.
 
-## CLAIM and MEASURE
+## BACKUP
 
-Merged. CLAIM shares the CLI and web data root. MEASURE provides the opt-in scale test and reopen control, with the recorded figures in ANALYSIS §7.
+| ID | Requirement | Acceptance |
+|---|---|---|
+| B1 | Make a verified copy of the selected knowledge base and its entry settings. | After restore and rebind, the same search, trace and existing job-status requests work. An entry with a non-default actor, multiple scopes and roots, and semantic settings keeps every configured non-path field and root name. Captured history, removed versions and current files not yet ingested survive. |
+| B2–B3 | Publish a complete folder at an absent or empty destination. | A non-empty destination retains its contents. An empty one works on Windows. An ordinary disk write failure publishes no partial result and cleans up the run’s staging folder. |
+| B4–B5 | Verify the backup before restoring. | Reject missing, extra or changed files, duplicate or unsafe manifest paths, and links, junctions and hard links. Resolve Windows drive names, alternate spellings and reserved names defensively before any output directory creation. Leave input bytes and existing destination contents intact. |
+| B6 | Hold the normal evidence writer claim for a consistent backup. | A held claim gives retryable busy advice without publishing a backup. An unused setup backs up and restores with absent optional databases. |
+| B7–B9 | Switch bindings only on explicit `kb rebind`. | Restore leaves the registry and `service.toml` byte-identical. Rebind works after the original is gone, and after renaming a setup layout with the stale entry still in TOML. In both cases add and find a new file, then start the local web service. If an older copy remains, its next CLI write gives `CONFLICT` and rebind advice. Repeating rebind is safe. |
+| B10–B12 | Copy knowledge data to an ordinary writable backup folder or drive. | Backup excludes host lab jobs, models, runtimes and credentials/config files outside the knowledge roots. A destination rejected by the private SQLite opener works through a private snapshot. Output and later README say the backup includes captured history, including removed versions, and is unencrypted. Restore requires private storage. |
 
-## ROOTS: a private folder by one command
+## FOLDER
 
-| Id | Requirement | Acceptance | Level |
-|---|---|---|---|
-| R1 | Set up a fresh user-owned folder with one command. | Run `kb setup <new folder>`, apply the printed `COGNIA_HOME`, write the example UTF-8 file, run the printed single-file ingest and search, and find its hit. The first ingest creates the knowledge binding. | I |
-| R2 | Give one local remedy when a selected service or import folder fails the private-folder check. | On a structurally valid config with a rejected folder, local evidence and product commands exit 1 with retryable `UNAVAILABLE` and just the folder, reason and `kb setup` command. Web exits 1 with local `STORAGE_UNAVAILABLE`. Setup itself refuses an unsafe target before writing there. No conflicting setup or TOML-edit advice. | U, I |
-| R3 | Preserve existing permissions and contents. | Existing folder ACLs compare equal after success and refusal. Nonempty unrelated folders and unsafe aliases are refused. Existing marker and TOML bytes survive a failed setup. | U, I |
-| R4 | Keep diagnostics on the operator's console. | Refused web and MCP startup reach neither server. MCP stdout is empty. A running web or MCP request retains its generic public result and exposes no absolute folder path, OS exception, account/SID or setup instruction. | I |
-| R5 | Repeat setup safely. | A second run for the same valid layout reports `config_written: false`, leaves every TOML and marker byte unchanged and prints usable next commands. | I |
-| R6 | Publish only a loadable config. | An invalid existing file or candidate leaves the original bytes intact. A valid append preserves the old byte prefix, including comments, and both live entries load. A refused replace leaves the prior file and no staged file. | I |
-| R7 | Switching knowledge bases is explicit. | Setting up a second layout preserves all binding records. Its instructions explain that switching an already bound account needs `kb rebind` from BACKUP. No automatic rebind or claim. | I |
-| R8 | A disconnected import folder affects only its own configured service. | With a structurally valid entry at another service root whose import folder is absent, local commands on the live root and setup of a new root succeed, and the stale entry stays byte-identical. Selecting the stale root still gives its current `UNAVAILABLE` diagnostic. Duplicates, config containment, bad fields and non-absence errors retain their current handling. BACKUP reuses the same loader for rebind. | I |
-
-## BACKUP: backup, restore, move
-
-| Id | Requirement | Acceptance | Level |
-|---|---|---|---|
-| B1 | Complete copy, settings included | restore of a backup followed by `kb rebind` gives the same search hits, traces and job status as the source, and an entry with the same namespace, actor, scopes, role, policy epoch, policy, profile, root id, root names and semantic settings; tested with a non-default actor | I |
-| B2 | All or nothing | a fault injected at any copy step leaves no folder at the destination name | I |
-| B3 | Only into an empty place | a non-empty destination (backup or restore) is refused, its content untouched; an existing empty folder is accepted and ends up holding the result | I |
-| B4 | Every hash checked first | one changed, missing or extra file makes restore fail and leave no restored folder | I |
-| B5 | No escape | a manifest path that is absolute or has `..` is refused before any write | I |
-| B6 | No torn database | backup is refused while another writer holds the claim | I |
-| B7 | Explicit rebind | restore changes no registry file and no `service.toml`; `kb rebind` does | I |
-| B8 | Moved and restored work | with the original data folder, service root and import folders no longer at their old paths (renamed for the move, deleted for the restore), after `kb rebind` a new file is added and found (audit H1, v1-gap H4), and the web service builds on the moved or restored folder where it had run before | I |
-| B9 | Old place is told | after rebind, adding in the old folder returns `CONFLICT` with a text naming `kb rebind` | I |
-| B10 | Only knowledge data | a shared data root's models, runtimes and jobs are not in the backup | I |
-| B11 | Plain words | backup output and README say it holds the documents, also removed ones still in history, and is not encrypted | U |
-| B12 | Writable external or non-private backup destination | backup into a folder that `publish._private` rejects (patched for that subtree only) succeeds, restores and gives the same hits. No snapshot folder from the run remains after success or a handled fault. | I |
-
-## FOLDER: a whole folder
-
-| Id | Requirement | Acceptance | Level |
-|---|---|---|---|
-| F1 | One command | `kb ingest --root-id documents` adds every eligible file at any depth | I |
-| F2 | A result per file | every walked file appears once with `added`, `updated`, `unchanged`, `skipped`, `failed` or `missing` | I |
-| F3 | Unchanged costs no publication | a second run reports all `unchanged`, calls no capture (spy) and adds no generation or receipt row | I |
-| F4 | Change and change back | A to B to A ends with A searchable and B not | I |
-| F5 | Safe after a power cut | a run killed between capture and publish, run again, ends with every file searchable once | I |
-| F6 | Selection | hidden, link, junction, hard-linked, empty, over 1 MiB and non-UTF-8 files are skipped with a reason and never stored; a link out of the folder is never followed | U, I |
-| F7 | Disappeared | reported as `missing`; its search hits stay | I |
-| F8 | Busy or classified storage failure stops the walk | the first `BUSY_TEXT` or any of the four STORAGE messages stops the run; that file and the rest are `not_run`; exit 1 | U |
-| F9 | Cost stated | one publication for each new, changed, recaptured removed or previously unpublished file | I |
-| F10 | Allow a slow first ingest on a busy PC (BACKLOG row 45) | Both forms of `kb ingest` allow 120 s per capture. An expired capture gives a retryable `TIMEOUT` with “The PC is busy. Run the same command again.” in single-file output or the folder file result. | I |
+| ID | Requirement | Acceptance |
+|---|---|---|
+| F1–F2 | `kb ingest --root-id documents` adds eligible files at every depth in a stable order. | One outcome per considered relative file path: `added`, `updated`, `unchanged`, `skipped`, `failed`, `missing` or `not_run`. Report skipped directory boundaries once. Both single-file options still ingest one file. Exactly one option gives an actionable `INVALID_REQUEST`. |
+| F3–F4 | Skip an unchanged, currently published version and index edited files. | The second run calls no capture and adds no capture receipt or generation. A→B→A produces revision 3 and only A is found. The skip stays inside the authorized scope partition and current publication. |
+| F5, F7, F9 | Recover unpublished captures on rerun and leave missing files searchable. | After an ordinary interrupted publication, rerun publishes the existing revision once. A removed file still present is added again. A previously captured file gone from disk is `missing`; the hits stay. For current-format healthy storage, each new, changed, unpublished or re-added source costs one publication. |
+| F6 | Walk plain UTF-8 text safely. | Ignore managed state. Skip hidden entries, links and junction boundaries, hard links, unsafe names, non-files, empty files, files over 1 MiB and malformed UTF-8. Test eligible siblings and verify skipped bytes never reach capture. |
+| F8 | Stop on evidence writer busy or classified storage failure. | Mark the current and remaining entries `not_run` with the retryable cause. Exit 1. Other per-file failures can continue. Command-wide preflight or inventory I/O failure uses the ordinary failure envelope. |
+| F10 | Give interactive ingest more time on a busy PC (BACKLOG row 45). | Both forms use 120 seconds per capture. A 50.7-second delay fits. Expiry gives retryable `TIMEOUT` with `The PC is busy. Run the same command again.` in the single-file error or the folder file result. Automate with one clock-driven test. |
 
 ## README and HONEST
 
-| Id | Requirement | Acceptance | Level |
-|---|---|---|---|
-| H1 | Help lists only what works | every `kb` verb shown by `kb --help`, run on a configured home, returns a code other than `DENIED` and `UNSUPPORTED_CAPABILITY`; the list is read from the parser, not typed in the test | I |
-| H2 | New verbs cannot slip in | a verb added with help text but no sample in the test fails the test | U |
-| H3 | README from zero | install, setup, folder add, search, web, MCP client entry with `--data-root`, backup, restore, move, upgrade, not built, no encryption | U (text), I (every ```console block `cognia` line runs; setup, web, MCP, backup, restore and rebind stand in ```bat or ```json blocks and have a parser check before README merges) |
+| ID | Requirement | Acceptance |
+|---|---|---|
+| H1–H2 | Help lists working verbs and requires a sample for each listed verb. | Discover the names from the real parser. Every sample on a configured home returns a code other than `DENIED` or `UNSUPPORTED_CAPABILITY`. Adding a helped verb without a sample fails the check. |
+| H3 | README covers install, setup, ingest, search, web, read-only MCP with `--data-root`, backup, restore, move, upgrades and feature limits. | The existing manual quickstart’s `console` commands run through its current test. The added `bat` and `json` examples parse through the real parser before the README is merged. Include the backup history and unencrypted disclosure. |
 
-## What must not change
-
-1. The private-folder rule: `_trusted_acl` accepts and rejects exactly what it does today.
-2. CKS v1 contracts: no new error code, warning code or result field of `capture`.
-3. Single-file `kb ingest` with `--relative-path` and `--idempotency-key`: same result data (`tests/application/test_evidence.py` `test_mfx01_restart`), same three help strings (`tests/kb_user/test_start_messages.py:113-123`), with F10 changing only deadline and expiry guidance.
-4. `kb init` stays a stub that writes nothing. A local folder refusal happens before the stub runs.
-5. `publish.py`, `storage/generation.py` and `domain/` are not edited by this wave.
-6. No new runtime dependency, service, scheduler or backup encryption.
-7. `jobs`, `compare`, `report`, `prune-preview` behave as today with the merged lab lock and storage mapping.
+The private ACL predicate, canonical denial and miss text, remote redaction, CKS v1 requests and results, and ordinary point-of-use qualification stay in force. `kb init` stays a stub. Single-file ingest keeps its arguments, result data and help wording. There are no new dependencies. The lanes leave `publish.py`, `storage/generation.py`, `application/ingest.py`, contracts and domain code unedited.

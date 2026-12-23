@@ -14,7 +14,7 @@ Dependencies in the table set the order. The meaning-search measurement can run 
 | 4a | STORAGE: refresh, score, Ready line, implementation, two reviews, full suite, merge and handover | 4 | - | merged, pushed and handed over | done 2026-12-24 00:36: dev `3eb5841`, 3,970 passed, 9 skipped, 415 s beside other load; one fix round (native lock cause kept) |
 | 5 | Refresh and rescore wave-1241 after STORAGE is merged, pushed and handed over | 4a | - | 91 or more, Ready lines | ROOTS scored 100 on 2026-12-24 (base 3eb5841); FOLDER, BACKUP, README and HONEST get their own refresh after ROOTS |
 | 6 | ROOTS, then hand-over | 5 | 02:30-06:00 | hand-over table filled | both reviews approve 2f49619; waits for the full suite together with TIE-ORDER |
-| 7 | FOLDER and BACKUP together (no common file), then hand-over | 6 | 06:00-10:00 | both merged | - |
+| 7 | FOLDER and BACKUP together (no common file), then hand-over | 6 | after row 6 | both merged | Plans refreshed on the coming product and scored: BACKUP 98; FOLDER 90, its four text deductions applied. After row 6: check that the merged code equals the preview, write the two Ready lines, start the queue blocks |
 | 8 | README, then HONEST, each with hand-over | 7 | 10:00-15:00 | both merged | - |
 | 9 | Whole user path run once on the merged product; numbers into MEASUREMENTS | 8 | 15:00-17:00 | raw result file | - |
 | 10 | Buffer: rework, clean-up, next audit | - | 17:00-18:20 | - | - |
