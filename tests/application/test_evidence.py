@@ -507,8 +507,8 @@ def test_mfx19_status(config, kb):
     assert dependencies["sqlite-fts5"] == (True, "OK")
     status = success(kb(("job", "status", captured["job_id"])))
     assert status["data"]["job_id"] == captured["job_id"]
-    assert status["data"]["counts"]["pending"] == 1
-    assert [warning["code"] for warning in status["warnings"]].count("PROJECTION_PENDING") == 1
+    assert status["data"]["counts"]["pending"] == 0  # the import is published
+    assert "PROJECTION_PENDING" not in [warning["code"] for warning in status["warnings"]]
     config.model.assert_not_called()
 
 
