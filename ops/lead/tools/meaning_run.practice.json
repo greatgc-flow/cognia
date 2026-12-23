@@ -1,0 +1,21 @@
+{
+  "product_dir": "D:/Engram2/workspace/cognia/.worktrees/meaning-freeze",
+  "product_commit": "9707b6aae9531002431c1fbdf3110885b686ce36",
+  "model_data_root": "%USERPROFILE%/.cognia",
+  "work_root": "%LOCALAPPDATA%/cognia-tests",
+  "corpus_dir": "corpus",
+  "document_suffix": ".md",
+  "questions_file": "questions.jsonl",
+  "never_read": ["answers.jsonl"],
+  "expected": {"documents": 48, "questions": 72},
+  "searches": [
+    {"name": "gate-meaning", "input": "terms", "mode": "meaning"},
+    {"name": "raw-meaning", "input": "question", "mode": "meaning"},
+    {"name": "raw-lexical", "input": "question", "mode": "lexical"}
+  ],
+  "builds": 2,
+  "top_k": 100,
+  "result_window": {"slots": 10, "slot_lines": 5, "widen": 2},
+  "threads": 4,
+  "frozen": true
+}

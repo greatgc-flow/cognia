@@ -1,10 +1,10 @@
 Resume brief of the Cognia lead (updated at each handover). Paths are relative to D:/Engram2/workspace/_pkg and are copied to ops/lead/ in the repository.
 NEXT ACTION: follow `docs/HANDOFF.md`. On the lead PC, `private/running.md` lists the jobs that run now: check them and restart only a missing one that still needs work.
-BASE: `dev` includes install fix `548202f` (3,789 passed, 9 skipped, 283 s). Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
-IN PROGRESS: wave-1243 ANSWERS and the meaning-search measurement (step 2). To recover ANSWERS use step 5 in `ops/lead/README.md`.
+BASE: `dev` includes ANSWERS, head `9707b6a` (3,868 passed, 9 skipped, 363 s beside other load). Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
+IN PROGRESS: wave-1243 STORAGE (lane `answer-storage`; ANSWERS is merged) and the meaning-search measurement (step 2).
 ORDER RULE: dependent work is strictly serial (docs/WORKING-INSTRUCTIONS.md "Efficient delivery"): merged, handed over in writing, next plan refreshed and scored 91 or more, Ready line, start. tools/lane_ready.py refuses anything else; LANE_CHECK_ONLY=1 only checks.
 NEXT, in this order (table with states: plan/TRACKER.md "Plan for the next 24 hours"):
-1. Finish ANSWERS through two reviews, the full suite, merge, push and handover. Then refresh and independently score STORAGE. After its own Ready line, finish STORAGE through the same gates.
+1. Finish STORAGE (lane `answer-storage`, private/running.md) through two reviews, its merge window, the full suite, merge, push and handover. Then refresh and rescore wave-1241.
 1b. Install fix: merged in 548202f. Follow-up: docs/BACKLOG.md (lease file outside the staging tree, POSIX only). PeerHub 0.47.17 is out: upgrade the venv when no ask runs, then test one ask; plain --json now prints warnings on stderr.
 2. Meaning search: the runner for the shipped search is written and its three controls pass (kb ingest, kb embed, kb search --mode meaning; docs/HANDOFF.md "Notes to the steps"; private/search/run_cognia.py is an optional starting point); run it on the practice set, compare with the simulation (plan/wave-1239/ANALYSIS.md section 10: near3-v1, floor 0.82, equal weights); freeze commit, runner and settings; record the hashes before requesting the owner-supplied scorer and access for the one sealed run; keep raw results and hashes private and publish only owner-approved aggregates. No full suite at that time.
 3. Refresh and rescore wave-1241 after STORAGE is merged, pushed and handed over. Check the nine deductions in plan/wave-1241-score/wave-1241-rescore.md (81). Then ROOTS, FOLDER and BACKUP together, README, then HONEST.
