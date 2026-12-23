@@ -31,6 +31,7 @@ from cognia.retrieval.lexical import LexicalHit, legacy_differs
 from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore, _scope
+from cognia.storage.namespace import NamespaceBusy as NamespaceBusy  # for the CLI, which may not import storage
 from cognia.storage.namespace import open_namespace
 from cognia.storage.publish import (
     Publisher,

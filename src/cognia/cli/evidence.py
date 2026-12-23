@@ -255,7 +255,7 @@ def _reindex(args: Namespace, request_id: str) -> dict:
 
 
 def _remove(args: Namespace, request_id: str) -> dict:
-    from cognia.storage.namespace import NamespaceBusy
+    from cognia.application.evidence import NamespaceBusy
 
     def again() -> dict:
         return _failure(request_id, "UNAVAILABLE", "Remove could not finish. Run it again.", retryable=True)
