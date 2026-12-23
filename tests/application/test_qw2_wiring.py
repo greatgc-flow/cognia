@@ -5,6 +5,7 @@ import sys
 from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from types import ModuleType
 
 import pytest
@@ -198,10 +199,10 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
     assert install(service, plan, "legacy-install") == old
     assert not pin.exists()
 
+    service.wait_idle()
     lease = nullcontext()
     if staging_busy:
         # Model cleanup holding the staging lease after success is visible.
-        service.wait_idle()
         lease = service.registry.store.job_lock(plan.plan_digest)
     with lease:
         fresh = install(service, plan, "pin-legacy-install")
@@ -209,6 +210,42 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
     assert fresh.job_id != old.job_id
     assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == old.result_ref
+
+
+def test_qw2_competing_install_returns_retryable_busy_during_publication(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    store = service.registry.store
+    publishing = Event()
+    release_publication = Event()
+    publish = store.publish
+    connect = store.connect
+
+    def hold_publication(part, file):
+        publishing.set()
+        assert release_publication.wait(10)
+        return publish(part, file)
+
+    def connect_without_registry_wait(path, *, timeout=30):
+        if path.name == "artifacts.sqlite3" and publishing.is_set():
+            timeout = 0
+        return connect(path, timeout=timeout)
+
+    monkeypatch.setattr(store, "publish", hold_publication)
+    monkeypatch.setattr(store, "connect", connect_without_registry_wait)
+    first = service.install(plan, plan.plan_digest, "first")
+    try:
+        assert publishing.wait(10)
+        second = service.install(plan, plan.plan_digest, "second")
+        second = service.wait(second.job_id, timeout=5)
+    finally:
+        release_publication.set()
+
+    assert service.wait(first.job_id).state == JobState.SUCCEEDED
+    assert len(transport.transfers) == 1
+    assert second.state == JobState.FAILED
+    assert second.error is not None and second.error.code == "BUSY", second.error
+    assert second.error.retryable
 
 
 def test_qw2_embedding_plan_rejects_insufficient_cpu_ram(wired_fix1, monkeypatch):

@@ -220,6 +220,7 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
 
     def reuse_registered() -> InstalledArtifact | None:
         try:
+            registry.get(digest)
             artifact = registry.publish(digest, existing_only)
         except LabError as exc:
             if exc.info.code != "NOT_FOUND":
