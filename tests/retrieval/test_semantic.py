@@ -109,3 +109,57 @@ def test_fuse_channels_tie_prefers_literal():
     dense_shard = RankedShard(("dense", "fp16"), "dense", "fp16", dense)
     plain = fusion.fuse_ranked((lex_shard, dense_shard), limit=2)
     assert [h.evidence_unit_key for h in plain] == ["a|u1", "z|u9"]
+
+
+def test_with_neighbours_uses_previous_and_next_lines_in_source_order():
+    rows = [("u9", "first\n"), ("u2", "middle\n"), ("u1", "last\n")]
+
+    assert list(semantic.with_neighbours(rows)) == [
+        ("u9", "first\nmiddle"),
+        ("u2", "first\nmiddle\nlast"),
+        ("u1", "middle\nlast"),
+    ]
+
+
+def test_with_neighbours_keeps_a_single_line_and_strips_crlf():
+    assert list(semantic.with_neighbours([("only", "  one line  \r\n")])) == [
+        ("only", "  one line  "),
+    ]
+
+
+def test_with_neighbours_skips_blank_units_and_reaches_past_them():
+    rows = [
+        ("blank-first", "\r\n"),
+        ("left", "left\r\n"),
+        ("blank-middle", " \t\r\n"),
+        ("right", "right\n"),
+        ("blank-last", ""),
+    ]
+
+    assert list(semantic.with_neighbours(rows)) == [
+        ("left", "left\nright"),
+        ("right", "left\nright"),
+    ]
+
+
+def test_with_neighbours_omits_oversized_previous_but_keeps_next_at_limit():
+    line = "가" * 599
+    rows = [("previous", "too long\n"), ("center", line + "\n"), ("next", "b\n")]
+
+    assert dict(semantic.with_neighbours(rows))["center"] == line + "\nb"
+
+
+def test_with_neighbours_prefers_previous_when_only_one_neighbour_fits():
+    line = "x" * 599
+    rows = [("previous", "a\n"), ("center", line + "\n"), ("next", "b\n")]
+
+    assert dict(semantic.with_neighbours(rows))["center"] == "a\n" + line
+
+
+def test_with_neighbours_returns_an_over_limit_line_whole():
+    line = "x" * 601
+    assert list(semantic.with_neighbours([("only", line + "\n")])) == [("only", line)]
+
+
+def test_text_rule_is_near3_v1():
+    assert semantic.TEXT_RULE == "near3-v1"

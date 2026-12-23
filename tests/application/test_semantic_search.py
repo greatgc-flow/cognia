@@ -197,7 +197,7 @@ def test_hybrid_unconfigured_is_unsupported_and_never_opens_model(publication_ro
 
 def test_embed_then_hybrid_finds_paraphrase_as_dense(config, kb):
     config.semantic_capture_hook = False
-    source = capture(kb, config, "notes.txt", NOTES)
+    source = capture(kb, config, "notes.txt", NOTES[:1])
     assert sidecars(config) == []
 
     assert embed(config) == report(embedded=[source["id"]])
@@ -224,10 +224,11 @@ def test_empty_index_says_so_in_hybrid(config, kb, model):
 
 
 def test_literal_hits_keep_citations_in_hybrid(config, kb):
-    capture(kb, config, "notes.txt", NOTES)
+    lines = NOTES[1:2]
+    capture(kb, config, "notes.txt", lines)
     embed(config)
     [literal] = hits(search(config, "receipts", "lexical"))
-    assert literal["unit_id"] == unit_ids(NOTES)[1]
+    assert literal["unit_id"] == unit_ids(lines)[0]
 
     result = search(config, "receipts", top_k=10)
 
@@ -245,17 +246,26 @@ def test_truncation_is_the_only_way_a_literal_hit_disappears(config, kb):
     assert query[5] == meaning[5] == 1.0
     assert not any(first[:CONCEPT_DIMS]) and not any(second[:CONCEPT_DIMS])
     config.use(embedder)
-    capture(kb, config, "ledger.txt", lines)
+    # Keep the dense concept out of the literal lines' windows.
+    literal_source = capture(kb, config, "ledger.txt", lines[:2])
+    meaning_source = capture(kb, config, "safe.txt", lines[2:])
     embed(config)
-    a, b, d = unit_ids(lines)
-    assert [hit["unit_id"] for hit in hits(search(config, "ledger", "lexical"))] == [a, b]
+
+    def hit_keys(result):
+        return [(hit["anchors"][0]["source"]["id"], hit["unit_id"]) for hit in hits(result)]
+
+    first_id, second_id = unit_ids(lines[:2])
+    a = (literal_source["id"], first_id)
+    b = (literal_source["id"], second_id)
+    d = (meaning_source["id"], unit_ids(lines[2:])[0])
+    assert hit_keys(search(config, "ledger", "lexical")) == [a, b]
 
     cut = search(config, "ledger", top_k=2)
-    assert [hit["unit_id"] for hit in hits(cut)] == [a, d]
+    assert hit_keys(cut) == [a, d]
     assert "RESULT_TRUNCATED" in codes(cut)
 
     whole = search(config, "ledger", top_k=3)
-    assert [hit["unit_id"] for hit in hits(whole)] == [a, d, b]
+    assert hit_keys(whole) == [a, d, b]
     assert "RESULT_TRUNCATED" not in codes(whole)
 
 
@@ -585,6 +595,58 @@ def test_sources_without_vectors_are_reported_per_source(config, kb):
     assert {"code": "CHANNEL_UNAVAILABLE", "ref": source["id"], "safe_message": SKIPPED_MESSAGE} in result["warnings"]
     assert "LEXICAL_ONLY" in codes(result)
     assert "routing" not in result["data"]["coverage"]
+
+
+def test_neighbour_passages_use_one_prefix_and_hit_cites_its_own_line(config, kb):
+    from cognia.application import semantic_model
+
+    lines = ("Before the note.", "The latch sticks.", "After the note.")
+    query = "jammed"
+    windows = ("\n".join(lines[:2]), "\n".join(lines), "\n".join(lines[1:]))
+    fake = FakeEmbedder(concepts={}, overrides={query: 0, windows[1]: 0})
+    engine = Mock()
+    engine.embed.side_effect = lambda model, texts: fake.embed_passages(texts)
+    config.use(semantic_model._TransformersEmbedder(
+        engine, "profile", "artifact", fake.fingerprint, fake.dimension,
+    ))
+    config.semantic_capture_hook = False
+    source = capture(kb, config, "latch.txt", lines)
+
+    assert embed(config) == report(embedded=[source["id"]])
+    engine.embed.assert_called_once_with(engine.load.return_value, ["passage: " + window for window in windows])
+
+    assert hits(search(config, query, "lexical")) == []
+    [literal] = hits(search(config, "latch", "lexical"))
+    [hit] = hits(search(config, query))
+    assert hit["channel"] == "dense"
+    assert hit["unit_id"] == unit_ids(lines)[1]
+    assert len(hit["anchors"]) == 1
+    assert citation(hit) == citation(literal)
+
+
+def test_line_v1_sidecar_is_reported_as_not_embedded(config, kb, monkeypatch):
+    from cognia.retrieval import semantic
+
+    config.semantic_capture_hook = False
+    # A single-line source produces the same passage under either rule.
+    source = capture(kb, config, "food.txt", ["Keep food cold."])
+    with monkeypatch.context() as old_rule:
+        old_rule.setattr(semantic, "TEXT_RULE", "line-v1")
+        config.use(FakeEmbedder(LEXICON))
+        assert embed(config) == report(embedded=[source["id"]])
+        [old_sidecar] = sidecars(config)
+        [old_hit] = hits(search(config, "음식"))
+        assert old_hit["channel"] == "dense"
+
+    config.use(FakeEmbedder(LEXICON))
+    result = ok(search(config, "음식"))
+
+    assert result["data"]["hits"] == []
+    assert {"code": "CHANNEL_UNAVAILABLE", "ref": source["id"],
+            "safe_message": SKIPPED_MESSAGE} in result["warnings"]
+    assert "LEXICAL_ONLY" in codes(result)
+    assert "routing" not in result["data"]["coverage"]
+    assert sidecars(config) == [old_sidecar]
 
 
 def test_capture_embeds_best_effort(config, kb):
