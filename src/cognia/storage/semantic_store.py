@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from pathlib import Path
 
 from cognia.retrieval.semantic import SemanticSettings, chunks, fingerprint  # noqa: F401
@@ -30,28 +30,37 @@ def write_sidecar(
     """Write ``meta`` and ``rows`` to a temporary file, then replace ``path`` atomically."""
     final = Path(path)
     temporary = final.with_name(f"{final.stem}.{uuid.uuid4().hex}.tmp")
-    with connect(temporary, create=True, root=root) as db:
-        for statement in _SCHEMA:
-            db.execute(statement)
-        db.executemany("INSERT INTO meta(k, v) VALUES (?, ?)", list(meta.items()))
-        db.executemany("INSERT INTO vectors(unit_id, vec) VALUES (?, ?)", rows)
-        db.commit()
-    os.replace(temporary, final)
+    try:
+        with connect(temporary, create=True, root=root) as db:
+            db.execute("BEGIN")
+            for statement in _SCHEMA:
+                db.execute(statement)
+            db.executemany("INSERT INTO meta(k, v) VALUES (?, ?)", list(meta.items()))
+            db.executemany("INSERT INTO vectors(unit_id, vec) VALUES (?, ?)", rows)
+            db.execute("COMMIT")
+        os.replace(temporary, final)
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink()
+        raise
 
 
 def read_meta(connect: Connect, path: Path, *, root: Path | None = None) -> dict[str, str] | None:
-    """Return the stored meta plus derived ``stored`` and ``bad_blobs``; None when absent."""
+    """Return the stored meta plus derived ``stored`` and ``bad_blobs``; None when absent or damaged."""
     if not Path(path).exists():
         return None
-    with connect(path, create=False, root=root) as db:
-        meta = {key: value for key, value in db.execute("SELECT k, v FROM meta")}
-        (stored,) = db.execute("SELECT COUNT(*) FROM vectors").fetchone()
-        try:
-            width = 4 * int(meta["dimension"])
-        except (KeyError, ValueError):
-            bad = stored
-        else:
-            (bad,) = db.execute("SELECT COUNT(*) FROM vectors WHERE length(vec) != ?", (width,)).fetchone()
+    try:
+        with connect(path, create=False, root=root) as db:
+            meta = {key: value for key, value in db.execute("SELECT k, v FROM meta")}
+            (stored,) = db.execute("SELECT COUNT(*) FROM vectors").fetchone()
+            try:
+                width = 4 * int(meta["dimension"])
+            except (KeyError, ValueError):
+                bad = stored
+            else:
+                (bad,) = db.execute("SELECT COUNT(*) FROM vectors WHERE length(vec) != ?", (width,)).fetchone()
+    except sqlite3.DatabaseError:
+        return None
     return {**meta, "stored": str(stored), "bad_blobs": str(bad)}
 
 
@@ -59,7 +68,7 @@ def is_valid(meta: Mapping[str, str] | None, expected: Mapping[str, str], count:
     """True only for a complete file that matches ``expected`` and ``count``."""
     if meta is None or meta.get("complete") != "1":
         return False
-    if any(meta.get(key) != expected.get(key) for key in _EXPECTED_KEYS):
+    if any(key not in meta or meta[key] != expected.get(key) for key in _EXPECTED_KEYS):
         return False
     return meta.get("count") == str(count) == meta.get("stored") and meta.get("bad_blobs") == "0"
 
@@ -93,6 +102,8 @@ def lines_of(db: sqlite3.Connection, generation: str) -> list[tuple[str, str]]:
 
 
 def remove_stale_tmp(directory: Path, fp16: str) -> None:
-    """Delete leftover ``semantic-<fp16>.*.tmp`` files."""
-    for stale in Path(directory).glob(f"semantic-{fp16}.*.tmp"):
-        stale.unlink(missing_ok=True)
+    """Delete leftover ``semantic-<fp16>.*.tmp`` files and their SQLite companions; skip open ones."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        for stale in Path(directory).glob(f"semantic-{fp16}.*.tmp{suffix}"):
+            with suppress(OSError):
+                stale.unlink()
