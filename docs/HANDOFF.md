@@ -2,7 +2,7 @@
 
 ## Now
 
-Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (the NEXT ACTION line); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Until 2026-12-25 00:00 KST new lanes run on cx with at most one cc review seat, so that the shared cc quota lasts until then (rules: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules"). Merged: the audit fixes (1226 to 1230, 1232, 1233), read-only access for agents, CLI and web (1234), the import and freeze gate (1235), citations (1236), one comparable search order (1238), the staged-gathering checker (1242). In progress: set up and correct the knowledge base (1237), search by meaning in the service (1239), speed with 1,000 files (1240), one data folder, private folders, backup and folder add (1241), answers that agents can act on (1243). Real KB files are not read before the owner approves it.
+Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (the NEXT ACTION line); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Which provider new lanes use: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules". Merged: the audit fixes (1226 to 1230, 1232, 1233), read-only access for agents, CLI and web (1234), the import and freeze gate (1235), citations (1236), one comparable search order (1238), the staged-gathering checker (1242). In progress: set up and correct the knowledge base (1237), search by meaning in the service (1239), speed with 1,000 files (1240), one data folder, private folders, backup and folder add (1241), answers that agents can act on (1243). Real KB files are not read before the owner approves it.
 
 ## State (max 5 lines)
 
