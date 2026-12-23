@@ -14,18 +14,29 @@ from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import cast
 
-from cognia.application import guard
+from cognia.application import guard, request_fields
 from cognia.application.dispatch import Dispatcher
 from cognia.application.evidence_config import _LocalEvidencePolicy
 from cognia.application.policy_config import SloConfig
-from cognia.application.redact import redact, redact_json
+from cognia.application.redact import redact, redact_json_counted
 from cognia.application.refusal import REASONS, Refused, explain
+from cognia.application.warnings import bound_message, make_room
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
 from cognia.storage.namespace import NamespaceBusy
 
 
 BUSY_TEXT = "The knowledge base is busy (another cognia command is writing). Retry when it has finished."
+_DENIED_TEXT = "Access denied. Use only the actions, namespace, scope_ids, snapshots and refs granted by this server."
+_CAPABILITIES_SELECTOR = 'Invalid request. Check: snapshot (capabilities takes "latest" only).'
+_HANDLER_BUDGET_TEXT = {
+    "read": "The read exceeded a budget limit. If the passage exceeds budget.max_bytes, "
+            "increase it within the allowed range and retry.",
+    "context": "The context does not fit. Increase the limiting value among payload.max_tokens, "
+               "budget.max_tokens and budget.max_bytes within its allowed range, or narrow the query. "
+               "If the service supports partial context, set payload.strict to false.",
+}
+_DEFAULT_BUDGET_TEXT = "Over a limit. Check budget.max_bytes, budget.max_tokens and budget.max_fanout."
 _PAGINATED = frozenset({"search", "trace"})
 _CURSOR_TTL = timedelta(seconds=300)
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -39,6 +50,11 @@ _REF_FIELDS = frozenset(RefV1.__required_keys__)
 
 class _Rejection(Exception):
     """An expected rejection with a CKS error code."""
+
+    def __init__(self, code: str, text: str | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.text = text
 
 
 @dataclass(frozen=True)
@@ -87,6 +103,8 @@ def _request_id(request: dict) -> str:
 
 
 def _failure(request: dict, code: str, text: str | None = None) -> tuple[int, dict]:
+    if code == "DENIED":
+        text = _DENIED_TEXT
     http, retryable = guard.error_mapping(code)
     return http, {
         "version": cks.RESULT_VERSION,
@@ -102,6 +120,31 @@ def _failure(request: dict, code: str, text: str | None = None) -> tuple[int, di
             "safe_message": text if text is not None else code.replace("_", " ").capitalize() + ".",
         },
     }
+
+
+def _snapshot_expired(identity: AuthorityContext) -> str:
+    if identity.snapshot == "latest":
+        return 'This snapshot is unavailable. Send snapshot "latest" and search again.'
+    return "The server's pinned snapshot is unavailable. Ask the operator to restore or update the pin."
+
+
+def _public_result(result: dict, request: dict, error_text: str | None) -> dict:
+    public = result | {"request_id": _request_id(request)}
+    if error_text is not None:
+        public["error"] = result["error"] | {"safe_message": error_text}
+    safe, count = redact_json_counted(public)
+    if count:
+        warnings = [warning for warning in safe["warnings"] if warning["code"] != "REDACTED"]
+        for warning in warnings:
+            if "safe_message" in warning:
+                warning["safe_message"] = bound_message(warning["safe_message"], 512)
+        safe["warnings"] = [{
+            "code": "REDACTED", "ref": None,
+            "safe_message": f"Secret-like values replaced with [REDACTED]: {count}.",
+        }, *make_room(warnings, 99)]
+    if safe["error"] is not None:
+        safe["error"]["safe_message"] = bound_message(safe["error"]["safe_message"], 2048)
+    return safe
 
 
 class Facade:
@@ -158,12 +201,16 @@ class Facade:
             return _failure(request, "CONFLICT", reused)
         except TimeoutError as exc:
             code = str(exc)
-            return _failure(request, code if code in self._codes else "TIMEOUT")
+            if code not in self._codes:
+                code = "TIMEOUT"
+            return _failure(request, code, self._recovery_text(code, operation, identity, lease))
         except ValueError as exc:
             code = str(exc)
-            return _failure(request, code if code in self._codes else "PERMANENT_FAILURE")
+            if code not in self._codes:
+                code = "PERMANENT_FAILURE"
+            return _failure(request, code, self._recovery_text(code, operation, identity, lease))
         except _Rejection as exc:
-            return _failure(request, str(exc))
+            return _failure(request, exc.code, exc.text)
 
         error = result["error"]
         if error is not None:
@@ -177,20 +224,79 @@ class Facade:
             return http, result
         return self._http[result["status"]], result
 
+    def _deadline_advice(self, operation: str, now: datetime) -> str:
+        stamp = now.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        text = f"Server time is {stamp}. Send a deadline_at later than that"
+        cap = self._slo.query_hard_deadline_ms
+        if operation in guard.CAPPED_OPERATIONS and cap is not None:
+            text += f" and at most {cap} ms after it"
+        return text + "."
+
+    def _recovery_text(
+        self, code: str, operation: str, identity: AuthorityContext, lease: Lease | None,
+        *, admitted_at: datetime | None = None,
+    ) -> str | None:
+        if code == "TIMEOUT":
+            now = self._clock() if admitted_at is None else admitted_at
+            text = f"The request ran out of time. {self._deadline_advice(operation, now)}"
+            if lease is not None and lease.deadline_utc <= now:
+                text += " Ask the operator for a fresh lease."
+            return text
+        if code == "SNAPSHOT_EXPIRED":
+            if admitted_at is not None and lease is not None and lease.expires_utc <= admitted_at:
+                return "The service lease expired. Ask the operator for a fresh lease."
+            return _snapshot_expired(identity)
+        if code == "BUDGET_EXHAUSTED":
+            return _HANDLER_BUDGET_TEXT.get(operation, _DEFAULT_BUDGET_TEXT)
+        return None
+
+    def _admission_budget_text(self, operation: str, request: dict, now: datetime) -> str:
+        if operation in guard.CAPPED_OPERATIONS:
+            text = f"Over a service limit. {self._deadline_advice(operation, now)}"
+            fanout = self._slo.query_fanout_cap
+            if fanout is not None:
+                text += f" Set budget.max_fanout to at most {fanout}."
+            return text
+        size = len(request["payload"]["content_utf8"].encode("utf-8"))
+        ceiling = guard._CAPTURE_BYTES
+        limit = min(ceiling, request["budget"]["max_bytes"])
+        route = " Otherwise use the capture route this service offers, or ask the operator to enable content capture."
+        if size > ceiling:
+            return (
+                f"content_utf8 uses {size} UTF-8 bytes and exceeds the {ceiling}-byte capture limit. "
+                f"If this service accepts content capture, use at most {limit} bytes in each request." + route
+            )
+        return (
+            f"content_utf8 uses {size} UTF-8 bytes. If this service accepts content capture, "
+            f"shorten it to at most {limit} bytes or set budget.max_bytes to at least {size}." + route
+        )
+
     def _execute(
         self, operation: str, request: dict, identity: AuthorityContext, *,
         base_revision: int | None, audit: guard.Audit | None, lease: Lease | None,
         provider: dict | None,
     ) -> dict:
         snapshot = identity.snapshot
+        selector = request.get("snapshot")
+        if snapshot == "latest" and operation in guard.CAPPED_OPERATIONS and isinstance(selector, str):
+            snapshot = selector
         now = self._clock()
         epoch = self._current_epoch(identity.namespace)
-        current = replace(identity, policy_epoch=epoch)
+        current = replace(identity, snapshot=snapshot, policy_epoch=epoch)
         payload = request.get("payload")
         continuing = operation in _PAGINATED and isinstance(payload, dict) and "cursor" in payload
         admission = request
         if continuing:
             admission = request | {"payload": {key: value for key, value in payload.items() if key != "cursor"}}
+        capabilities_error = None
+        named_capabilities = (
+            operation == "capabilities" and snapshot == "latest"
+            and isinstance(selector, str) and selector != "latest"
+        )
+        if named_capabilities:
+            capabilities_error = request_fields.describe(operation, request)
+            if capabilities_error is None:
+                admission = request | {"snapshot": snapshot}
         # Authorize before inspecting a cursor or resolving a pin. The public
         # cursor is replaced with the service's continuation for dispatch.
         try:
@@ -201,7 +307,18 @@ class Facade:
                 max_query_deadline_ms=self._slo.query_hard_deadline_ms,
             )
         except cks.ContractViolation:
-            raise _Rejection("INVALID_REQUEST") from None
+            text = capabilities_error or request_fields.describe(operation, admission)
+            raise _Rejection("INVALID_REQUEST", text) from None
+        except TimeoutError as exc:
+            code = str(exc)
+            if code not in self._codes:
+                code = "TIMEOUT"
+            text = self._recovery_text(code, operation, identity, lease, admitted_at=now)
+            raise _Rejection(code, text) from None
+        except ValueError as exc:
+            if str(exc) != "BUDGET_EXHAUSTED":
+                raise
+            raise _Rejection("BUDGET_EXHAUSTED", self._admission_budget_text(operation, admission, now)) from None
 
         digest = _query_digest(operation, admission) if operation in _PAGINATED else b""
         cursor = None
@@ -210,11 +327,15 @@ class Facade:
         stale_epoch_code = "CURSOR_EXPIRED" if continuing else "DENIED"
         if identity.policy_epoch != epoch:
             raise _Rejection(stale_epoch_code)
+        if named_capabilities:
+            raise _Rejection("INVALID_REQUEST", _CAPABILITIES_SELECTOR)
 
         if snapshot is not None:
             manifest = self._resolve_pin(identity.namespace, snapshot)
             if manifest in {None, "latest"} or (snapshot != "latest" and manifest != snapshot):
-                raise _Rejection("CURSOR_EXPIRED" if continuing else "SNAPSHOT_EXPIRED")
+                if continuing:
+                    raise _Rejection("CURSOR_EXPIRED")
+                raise _Rejection("SNAPSHOT_EXPIRED", _snapshot_expired(identity))
             snapshot = manifest
         current = replace(current, snapshot=snapshot)
         forwarded = admission | {"snapshot": snapshot}
@@ -225,7 +346,9 @@ class Facade:
             base_revision=base_revision, audit=audit, lease=lease, provider=provider,
         )
 
-        safe = redact_json(result | {"request_id": _request_id(request)})
+        error = result["error"]
+        text = self._recovery_text(error["code"], operation, identity, lease) if error is not None else None
+        safe = _public_result(result, request, text)
         page = safe["data"] if operation in _PAGINATED else None
         position = None
         if page is not None:
