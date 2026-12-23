@@ -1,0 +1,64 @@
+n=100 ingest 0.75s cpu 0.66s | search 0.33s cpu 0.34s OK | disk 2 MB | total 76s
+n=200 ingest 0.82s cpu 0.71s | search 1.03s cpu 0.70s OK | disk 4 MB | total 163s
+n=300 ingest 0.90s cpu 0.73s | search 0.93s cpu 0.89s OK | disk 6 MB | total 257s
+n=400 ingest 1.11s cpu 0.81s | search 1.56s cpu 1.39s OK | disk 8 MB | total 374s
+n=500 ingest 1.12s cpu 0.81s | search 2.34s cpu 1.66s OK | disk 10 MB | total 496s
+n=600 ingest 1.04s cpu 0.79s | search 1.98s cpu 1.89s OK | disk 11 MB | total 608s
+n=700 ingest 1.06s cpu 0.82s | search 3.22s cpu 2.27s OK | disk 13 MB | total 727s
+n=800 ingest 1.04s cpu 0.81s | search 2.90s cpu 2.69s OK | disk 15 MB | total 843s
+n=900 ingest 0.98s cpu 0.82s | search 3.21s cpu 2.94s OK | disk 17 MB | total 954s
+n=1000 ingest 0.89s cpu 0.78s | search 3.19s cpu 3.08s OK | disk 19 MB | total 1056s
+== search at n=1000
+         1908259 function calls (1846603 primitive calls) in 4.086 seconds
+
+   Ordered by: internal time
+   List reduced from 586 to 18 due to restriction <18>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+     5027    0.917    0.000    0.917    0.000 {method 'execute' of 'sqlite3.Connection' objects}
+     2066    0.432    0.000    0.520    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_ownership.py:40(_windows_private)
+    14120    0.383    0.000    0.398    0.000 {built-in method nt.stat}
+     1006    0.195    0.000    0.217    0.000 {built-in method _sqlite3.connect}
+     2079    0.092    0.000    0.092    0.000 {built-in method _winapi.CreateFile}
+     1006    0.088    0.000    0.088    0.000 {method 'fetchall' of 'sqlite3.Cursor' objects}
+    10265    0.081    0.000    0.083    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\application\evidence.py:376(<lambda>)
+     4158    0.062    0.000    0.224    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:315(_windows_handle)
+     1006    0.057    0.000    0.057    0.000 {method 'close' of 'sqlite3.Connection' objects}
+    31373    0.054    0.000    0.084    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:358(__init__)
+    10407    0.052    0.000    0.057    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_win32.py:58(sid_string)
+    61416    0.051    0.000    0.059    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:484(_str_normcase)
+    10269    0.046    0.000    0.046    0.000 {method 'findall' of 're.Pattern' objects}
+    31355    0.044    0.000    0.194    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:380(with_segments)
+     3083    0.042    0.000    0.042    0.000 {built-in method _winapi.CloseHandle}
+    10267    0.042    0.000    0.042    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\decoder.py:344(raw_decode)
+    31373    0.039    0.000    0.123    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:1157(__init__)
+    13090    0.036    0.000    0.645    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:470(_qualify)
+
+
+== ingest at n=1000
+         200849 function calls (196124 primitive calls) in 0.391 seconds
+
+   Ordered by: internal time
+   List reduced from 781 to 18 due to restriction <18>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      250    0.057    0.000    0.057    0.000 {method 'execute' of 'sqlite3.Connection' objects}
+      203    0.033    0.000    0.043    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_ownership.py:40(_windows_private)
+       34    0.027    0.001    0.027    0.001 {method 'close' of 'sqlite3.Connection' objects}
+      210    0.025    0.000    0.029    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\gettext.py:224(_expand_lang)
+      378    0.016    0.000    0.016    0.000 {built-in method _winapi.CreateFile}
+       12    0.014    0.001    0.014    0.001 {method '__exit__' of 'sqlite3.Connection' objects}
+      420    0.012    0.000    0.012    0.000 {built-in method nt._path_exists}
+    65065    0.009    0.000    0.009    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:210(<genexpr>)
+      756    0.009    0.000    0.045    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:315(_windows_handle)
+     1027    0.009    0.000    0.019    0.000 {built-in method builtins.all}
+       34    0.009    0.000    0.010    0.000 {built-in method _sqlite3.connect}
+      308    0.009    0.000    0.010    0.000 {built-in method nt.stat}
+       47    0.007    0.000    0.007    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\encoder.py:205(iterencode)
+     1246    0.006    0.000    0.006    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_win32.py:58(sid_string)
+      378    0.005    0.000    0.005    0.000 {built-in method _winapi.CloseHandle}
+        3    0.005    0.002    0.005    0.002 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\decoder.py:344(raw_decode)
+     3916    0.005    0.000    0.007    0.000 <frozen ntpath>:180(splitroot)
+       42    0.004    0.000    0.004    0.000 {built-in method nt._getfinalpathname}
+
+

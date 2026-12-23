@@ -1,0 +1,55 @@
+missed of 97 places = tuning + check topics (para = missed of 22 paraphrase places, na = no-answer questions with results)
+words only: terms  15 =  9+6  (para  8, na 12) | question  37 = 23+14 (para 20, na 12)
+unit floor weight    | meaning, question             | joined, question              | word terms + joined question  | joined, every text
+-- line: 2434 pieces of 50 characters; cosine min/q1/median/q3/max: right place 0.728/0.828/0.871/0.903/0.952; best hit, answerable 0.813/0.856/0.889/0.911/0.952; best hit, no answer 0.826/0.836/0.850/0.864/0.898
+line       0.00 1.0    |  20 = 12+8  (para 15, na 12) |  22 = 13+9  (para 16, na 12) |  14 =  7+7  (para  9, na 12) |  51 = 35+16 (para 17, na 12)
+line       0.00 0.5    |  20 = 12+8  (para 15, na 12) |  25 = 16+9  (para 18, na 12) |  15 =  8+7  (para  9, na 12) |  51 = 35+16 (para 17, na 12)
+line       0.82 1.0    |  24 = 15+9  (para 15, na 12) |  24 = 15+9  (para 16, na 12) |  16 =  9+7  (para 10, na 12) |  22 = 15+7  (para 11, na 12)
+line       0.82 0.5    |  24 = 15+9  (para 15, na 12) |  27 = 18+9  (para 18, na 12) |  16 =  9+7  (para 10, na 12) |  23 = 16+7  (para 12, na 12)
+line       0.84 1.0    |  36 = 25+11 (para 19, na  7) |  30 = 19+11 (para 18, na 12) |  17 = 10+7  (para 11, na 12) |  18 = 11+7  (para 12, na 12)
+line       0.84 0.5    |  36 = 25+11 (para 19, na  7) |  30 = 19+11 (para 18, na 12) |  17 = 10+7  (para 11, na 12) |  18 = 11+7  (para 12, na 12)
+-- near3: 2434 pieces of 150 characters; cosine min/q1/median/q3/max: right place 0.759/0.840/0.867/0.896/0.923; best hit, answerable 0.823/0.858/0.880/0.904/0.923; best hit, no answer 0.835/0.847/0.866/0.881/0.896
+near3      0.00 1.0    |  17 = 10+7  (para 12, na 12) |  19 = 11+8  (para 13, na 12) |  13 =  7+6  (para  9, na 12) |  21 = 15+6  (para 11, na 12)
+near3      0.00 0.5    |  17 = 10+7  (para 12, na 12) |  23 = 15+8  (para 15, na 12) |  15 =  8+7  (para  9, na 12) |  20 = 15+5  (para 11, na 12)
+near3      0.82 1.0    |  22 = 13+9  (para 13, na 12) |  20 = 12+8  (para 13, na 12) |  14 =  8+6  (para  9, na 12) |  10 =  6+4  (para  9, na 12)
+near3      0.82 0.5    |  22 = 13+9  (para 13, na 12) |  24 = 16+8  (para 15, na 12) |  14 =  8+6  (para  9, na 12) |  10 =  6+4  (para  9, na 12)
+near3      0.84 1.0    |  28 = 18+10 (para 15, na  9) |  24 = 15+9  (para 14, na 12) |  16 =  9+7  (para 11, na 12) |  15 =  8+7  (para 10, na 12)
+near3      0.84 0.5    |  28 = 18+10 (para 15, na  9) |  25 = 16+9  (para 15, na 12) |  16 =  9+7  (para 11, na 12) |  14 =  7+7  (para  9, na 12)
+-- near5: 2434 pieces of 249 characters; cosine min/q1/median/q3/max: right place 0.760/0.842/0.865/0.885/0.923; best hit, answerable 0.825/0.857/0.875/0.891/0.923; best hit, no answer 0.831/0.852/0.867/0.887/0.900
+near5      0.00 1.0    |  18 = 13+5  (para 13, na 12) |  17 = 12+5  (para 14, na 12) |  14 =  8+6  (para  9, na 12) |  21 = 15+6  (para 11, na 12)
+near5      0.00 0.5    |  18 = 13+5  (para 13, na 12) |  22 = 15+7  (para 15, na 12) |  14 =  8+6  (para  9, na 12) |  20 = 16+4  (para 10, na 12)
+near5      0.82 1.0    |  21 = 15+6  (para 14, na 12) |  18 = 13+5  (para 14, na 12) |  15 =  9+6  (para  9, na 12) |  11 =  8+3  (para  9, na 12)
+near5      0.82 0.5    |  21 = 15+6  (para 14, na 12) |  22 = 15+7  (para 15, na 12) |  15 =  9+6  (para  9, na 12) |  11 =  8+3  (para  9, na 12)
+near5      0.84 1.0    |  26 = 16+10 (para 15, na 11) |  22 = 14+8  (para 14, na 12) |  15 =  8+7  (para  9, na 12) |  14 =  9+5  (para 10, na 12)
+near5      0.84 0.5    |  26 = 16+10 (para 15, na 11) |  24 = 16+8  (para 15, na 12) |  15 =  8+7  (para  9, na 12) |  15 = 10+5  (para 10, na 12)
+embedded 1229 texts, mean 248 characters: 58s, 21.3/s
+-- near5s2: 1229 pieces of 248 characters; cosine min/q1/median/q3/max: right place 0.756/0.838/0.860/0.881/0.922; best hit, answerable 0.825/0.852/0.870/0.891/0.922; best hit, no answer 0.825/0.851/0.867/0.886/0.900
+near5s2    0.00 1.0    |  16 = 10+6  (para 13, na 12) |  17 = 11+6  (para 14, na 12) |  16 = 10+6  (para 11, na 12) |  41 = 23+18 (para 15, na 12)
+near5s2    0.00 0.5    |  16 = 10+6  (para 13, na 12) |  20 = 14+6  (para 16, na 12) |  17 = 11+6  (para 11, na 12) |  39 = 23+16 (para 15, na 12)
+near5s2    0.82 1.0    |  19 = 12+7  (para 14, na 12) |  17 = 11+6  (para 14, na 12) |  17 = 11+6  (para 11, na 12) |  13 =  9+4  (para  8, na 12)
+near5s2    0.82 0.5    |  19 = 12+7  (para 14, na 12) |  21 = 15+6  (para 16, na 12) |  17 = 11+6  (para 11, na 12) |  14 = 10+4  (para  9, na 12)
+near5s2    0.84 1.0    |  28 = 17+11 (para 16, na 10) |  23 = 14+9  (para 15, na 12) |  15 =  8+7  (para 10, na 12) |  13 =  8+5  (para 10, na 12)
+near5s2    0.84 0.5    |  28 = 17+11 (para 16, na 10) |  24 = 15+9  (para 16, na 12) |  16 =  9+7  (para 11, na 12) |  14 =  9+5  (para 11, na 12)
+embedded 826 texts, mean 247 characters: 38s, 21.6/s
+-- near5s3: 826 pieces of 247 characters; cosine min/q1/median/q3/max: right place 0.758/0.836/0.858/0.880/0.920; best hit, answerable 0.824/0.853/0.869/0.886/0.920; best hit, no answer 0.824/0.845/0.862/0.886/0.895
+near5s3    0.00 1.0    |  17 = 12+5  (para 13, na 12) |  21 = 13+8  (para 15, na 12) |  15 =  9+6  (para 11, na 12) |  61 = 41+20 (para 17, na 12)
+near5s3    0.00 0.5    |  17 = 12+5  (para 13, na 12) |  24 = 16+8  (para 17, na 12) |  17 = 10+7  (para 11, na 12) |  60 = 41+19 (para 17, na 12)
+near5s3    0.82 1.0    |  20 = 14+6  (para 14, na 12) |  19 = 13+6  (para 15, na 12) |  16 = 10+6  (para 11, na 12) |  15 = 11+4  (para  8, na 12)
+near5s3    0.82 0.5    |  20 = 14+6  (para 14, na 12) |  25 = 17+8  (para 17, na 12) |  16 = 10+6  (para 11, na 12) |  15 = 11+4  (para  9, na 12)
+near5s3    0.84 1.0    |  30 = 18+12 (para 16, na 11) |  26 = 16+10 (para 16, na 12) |  15 =  8+7  (para 10, na 12) |  12 =  7+5  (para  8, na 12)
+near5s3    0.84 0.5    |  30 = 18+12 (para 16, na 11) |  27 = 17+10 (para 17, na 12) |  15 =  8+7  (para 10, na 12) |  13 =  8+5  (para  9, na 12)
+embedded 507 texts, mean 247 characters: 26s, 19.4/s
+-- near5s5: 507 pieces of 247 characters; cosine min/q1/median/q3/max: right place 0.746/0.830/0.849/0.879/0.923; best hit, answerable 0.816/0.849/0.865/0.882/0.923; best hit, no answer 0.818/0.834/0.854/0.875/0.894
+near5s5    0.00 1.0    |  22 = 15+7  (para 18, na 12) |  24 = 17+7  (para 19, na 12) |  17 = 11+6  (para 12, na 12) |  76 = 52+24 (para 18, na 12)
+near5s5    0.00 0.5    |  22 = 15+7  (para 18, na 12) |  25 = 18+7  (para 20, na 12) |  19 = 12+7  (para 12, na 12) |  75 = 52+23 (para 18, na 12)
+near5s5    0.82 1.0    |  27 = 19+8  (para 19, na 11) |  23 = 16+7  (para 19, na 12) |  16 = 12+4  (para 12, na 12) |  15 = 10+5  (para 10, na 12)
+near5s5    0.82 0.5    |  27 = 19+8  (para 19, na 11) |  26 = 19+7  (para 20, na 12) |  18 = 12+6  (para 12, na 12) |  16 = 11+5  (para 11, na 12)
+near5s5    0.84 1.0    |  41 = 25+16 (para 22, na  8) |  33 = 19+14 (para 20, na 12) |  17 = 10+7  (para 10, na 12) |  13 =  8+5  (para  9, na 12)
+near5s5    0.84 0.5    |  41 = 25+16 (para 22, na  8) |  33 = 20+13 (para 20, na 12) |  17 = 10+7  (para 10, na 12) |  14 =  9+5  (para 10, na 12)
+-- block300: 467 pieces of 265 characters; cosine min/q1/median/q3/max: right place 0.743/0.828/0.843/0.865/0.925; best hit, answerable 0.812/0.843/0.857/0.881/0.925; best hit, no answer 0.825/0.842/0.858/0.872/0.893
+block300   0.00 1.0    |  30 = 17+13 (para 19, na 12) |  25 = 16+9  (para 19, na 12) |  14 =  8+6  (para 10, na 12) |  89 = 59+30 (para 20, na 12)
+block300   0.00 0.5    |  30 = 17+13 (para 19, na 12) |  27 = 18+9  (para 20, na 12) |  15 =  9+6  (para 10, na 12) |  88 = 58+30 (para 20, na 12)
+block300   0.82 1.0    |  33 = 20+13 (para 19, na 12) |  26 = 17+9  (para 19, na 12) |  16 = 10+6  (para 10, na 12) |  30 = 21+9  (para 17, na 12)
+block300   0.82 0.5    |  33 = 20+13 (para 19, na 12) |  28 = 19+9  (para 20, na 12) |  15 =  9+6  (para 10, na 12) |  30 = 21+9  (para 17, na 12)
+block300   0.84 1.0    |  45 = 28+17 (para 21, na  9) |  31 = 19+12 (para 20, na 12) |  16 =  9+7  (para 11, na 12) |  17 = 10+7  (para 12, na 12)
+block300   0.84 0.5    |  45 = 28+17 (para 21, na  9) |  31 = 19+12 (para 20, na 12) |  15 =  8+7  (para 10, na 12) |  16 =  9+7  (para 11, na 12)

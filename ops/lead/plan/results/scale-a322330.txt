@@ -1,0 +1,4 @@
+n=250 ingest 1.63s cpu 0.90s | search 1.11s cpu 0.97s OK | rare word 0.27s | disk 5 MB | total 413s
+n=500 ingest 1.70s cpu 0.93s | search 3.04s cpu 2.11s OK | rare word 0.47s | disk 10 MB | total 855s
+n=750 ingest 1.65s cpu 0.91s | search 3.47s cpu 2.75s OK | rare word 0.48s | disk 14 MB | total 1283s
+n=1000 ingest 1.73s cpu 0.96s | search 4.89s cpu 3.81s OK | rare word 0.72s | disk 19 MB | total 1743s

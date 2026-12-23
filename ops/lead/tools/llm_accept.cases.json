@@ -1,0 +1,16 @@
+{"system": "너는 도구를 쓰는 비서다. 필요한 도구를 호출하고, 결과를 받은 뒤 한국어로 짧게 답한다.",
+ "tools": [
+  {"type": "function", "function": {"name": "get_weather", "description": "도시의 현재 날씨", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}},
+  {"type": "function", "function": {"name": "add_memo", "description": "메모를 저장한다", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "body": {"type": "string"}}, "required": ["title", "body"]}}},
+  {"type": "function", "function": {"name": "run_command", "description": "셸 명령을 실행하고 출력을 돌려준다", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}}],
+ "cases": [
+  {"ask": "서울 날씨 알려줘.", "want": [["get_weather", {"city": "서울|Seoul"}]], "result": "맑음, 3도"},
+  {"ask": "부산이랑 제주 날씨를 비교해줘.", "want": [["get_weather", {"city": "부산|Busan"}], ["get_weather", {"city": "제주|Jeju"}]], "result": "흐림, 8도"},
+  {"ask": "제목은 '장보기', 내용은 '우유 2개, 달걀 한 판'으로 메모해줘.", "want": [["add_memo", {"title": "장보기", "body": "우유 2개.*달걀 한 판"}]]},
+  {"ask": "git status 명령을 실행해서 결과를 요약해줘.", "want": [["run_command", {"command": "git status"}]], "result": "On branch dev. nothing to commit, working tree clean"},
+  {"ask": "대전 날씨를 확인하고, 그 결과를 제목 '대전 날씨'로 메모해줘.", "want": [["get_weather", {"city": "대전|Daejeon"}], ["add_memo", {"title": "대전 날씨"}]], "result": "비, 11도"},
+  {"ask": "도구 없이 답해줘. 1년은 몇 달이야?", "want": []},
+  {"ask": "'회의는 3시가 아니라 4시, 단 금요일은 제외'라는 문장을 그대로 제목 '회의'로 메모해줘.", "want": [["add_memo", {"title": "회의", "body": "3시가 아니라 4시, 단 금요일은 제외"}]]},
+  {"ask": "python --version 이랑 node --version 둘 다 실행해서 알려줘.", "want": [["run_command", {"command": "python --version"}], ["run_command", {"command": "node --version"}]], "result": "v1.2.3"},
+  {"ask": "광주 날씨가 어떤지 보고 우산이 필요한지 말해줘.", "want": [["get_weather", {"city": "광주|Gwangju"}]], "result": "소나기, 15도"},
+  {"ask": "고마워! 오늘은 여기까지 하자.", "want": []}]}

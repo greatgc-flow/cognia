@@ -8,7 +8,7 @@ Evidence of approval: owner answers in the lead Claude Code session, 2026-12-12 
 
 | Gate | Status | Scope / limits | Evidence |
 |---|---|---|---|
-| Q0 lab | APPROVED (session) 2026-12-12 | Isolated lab, public/synthetic data only. Public HF model/dataset downloads; gated only with the owner's own local HF credential. No remote inference, paid services, `trust_remote_code`, pickle/remote dataset scripts, automatic upload or canonical writes. Data root `D:/Engram2/workspace/cognia-data` (outside Git), disk cap 300 GiB. | owner answer "Approve as proposed" |
+| Q0 lab | APPROVED (session) 2026-12-12 | Isolated lab, public/synthetic data only. Public Hugging Face model and dataset downloads are allowed. Gated downloads require an operator-supplied credential kept outside the repository. No remote inference, paid services, `trust_remote_code`, pickle/remote dataset scripts, automatic upload or canonical writes. Data root `D:/Engram2/workspace/cognia-data` (outside Git; not used in the end: the data root is `COGNIA_HOME`, default `~/.cognia`), disk cap 300 GiB. | owner answer "Approve as proposed" |
 | G0 | PARTIALLY CLOSED | M-O01, M-O05 approved; M-O04/M-O03/M-O06 accepted as bounded risk (below). Gold, retention, independent human review remain OPEN blockers for G2/G4. | owner answers |
 | G1 | NOT_RUN | per package | - |
 | G2/G3/G4 | NOT_RUN | - | - |
@@ -31,7 +31,7 @@ Evidence of approval: owner answers in the lead Claude Code session, 2026-12-12 
 - Artifacts: `huggingface_hub` (revision-pinned plans, filtered downloads).
 - GGUF runtime: prebuilt `llama.cpp` `llama-server` (official GitHub release, version + SHA-256 pinned in repo manifest).
 - Safetensors runtime (optional extra): `transformers` + `torch` CUDA, `trust_remote_code=False`.
-- Reuse: no code imports from Engram/LocalAI/ContentFlow/PeerHub; copy small patterns with attribution (see `docs/design/reuse_inventory.md`). Engram portable Python reused.
+- Cognia has no runtime imports from sibling projects. Small patterns may be reused with attribution. The reference environment uses Engram's portable Python.
 
 ## Contract issues DTO-01..08
 
@@ -53,7 +53,7 @@ LEAD DECISION (PROVISIONAL, 2026-12-13): D6 `cognia kb init` returns a stub-loca
 ## Change log
 
 - 2026-12-12: register created; Q0 approved; G0 M-O01/M-O05 approved; M-O03/M-O04/M-O06 bounded risk accepted; stack approved.
-- 2026-12-12: DTO-01..08 PROVISIONAL per A1 candidate (owner pre-authorized during absence).
+- 2026-12-12: DTO-01..08 were PROVISIONAL per the A1 candidate, with owner pre-authorization.
 - 2026-12-13: owner confirmed DTO-01..08 and the A1 freeze entries (merged A1 at dev 29899ae incl. d843d1e): 18 error codes, typed correction anchors rejecting path-like ids, verified receipts, MFX10 application effects oracle. Deferred by owner: Playwright browser harness (browser-less tests + manual records until D5/U1), cuda12 runtime pin (backlog).
 - A5 (PROVISIONAL, pending owner): reads fail closed while any external deny-ledger partition intersecting the effective scopes of the reader has an unapplied revocation.
 
@@ -125,7 +125,7 @@ Source: owner answers in the lead session 2026-12-17, choosing the recommended o
 - QW2 / D5 dataset: freeze the C1 20-case synthetic set for the first four-arm offline comparison (lexical, multilingual-e5-small, BGE-M3, QW1 extraction). A public MIRACL ko/en run needs separate owner approval after license and pin checks. The owner personally performs the browser walkthrough (inspect arms, follow evidence, export, rerun offline, annotate).
 - X-PROFILE candidate: GPU0 llama.cpp b13171 Windows CUDA + Qwen3-1.7B Q4_K_M on 127.0.0.1 with a frozen non-thinking extraction prompt, plus CPU `intfloat/multilingual-e5-small` (safetensors, bundled tokenizer, mean pooling, `query:`/`passage:`, normalized 384-d). This is the preferred candidate for QW2; exact pins (revisions, hashes, device limits) need owner approval after QW2 results. Any missing asset download or `torch` extra install needs separate authorization.
 - X-LABELS: two fresh, independent cx sessions with no implementation authorship each draft the 40 Rev.5 §24.1 starter oracles (S3's six semantic cases first) before live product probes; the owner adjudicates only disagreements. Labels stay separate from held-out gold.
-- X-LABELS frozen 2026-12-17: `docs/labels/x-labels-starter-v1.md` (40 cases; 30 agreed by both blind labelers cx.effort/cx.deepthink, 8 resolved to the reading closer to Rev.5 §24.1 per reconciliation, MFX08 and MFX11 adjudicated by the owner). Lead-owned and immutable once used by live probes; changes need a new version and owner approval. Working files: `_pkg/briefs/xlabels-1217.*`.
+- X-LABELS frozen 2026-12-17: `docs/labels/x-labels-starter-v1.md` (40 cases; 30 agreed by both blind labelers cx.effort/cx.deepthink, 8 resolved to the reading closer to Rev.5 §24.1 per reconciliation, MFX08 and MFX11 adjudicated by the owner). Lead-owned and immutable once used by live probes; changes need a new version and owner approval. Working files: `xlabels-1217.*` in the brief archive (`_pkg/archive/202612/`, lead's PC).
 
 ## QW2 second HF arm: e5-large replaces bge-m3 (OWNER DECISION, 2026-12-18)
 
@@ -137,7 +137,7 @@ QW2 real-run setup showed that a missing namespace registry or a data root under
 
 ## X-PROFILE approved: first local runtime profile (OWNER DECISION, 2026-12-20)
 
-Owner answered Q1-Q6 of the X-PROFILE packet (`_pkg/briefs/x-profile-packet/PACKET.md` Sections 2 and 6) YES on 2026-12-20 ~03:10 KST ("권장안으로 ㄱㄱㄱ"), approving the Section 2 recommended profile as written. This supersedes the 2026-12-17 "X-PROFILE candidate" line.
+The owner approved the recommended X-PROFILE settings on 2026-12-20, superseding the 2026-12-17 candidate.
 - LLM: Qwen3-1.7B Q4_K_M on llama.cpp b13171 (Windows CUDA 13), GPU0 only, 127.0.0.1, ctx 4096, temperature 0, seed 7.
 - Embedding: CPU `intfloat/multilingual-e5-small`, 384-d. `multilingual-e5-large` stays a QW2 comparison arm only.
 - Limits: VRAM cap 8 GiB, RAM cap 12 GiB (ceilings, checked against free-RAM estimates); fail closed, no CPU or cloud fallback.
@@ -147,7 +147,7 @@ Owner answered Q1-Q6 of the X-PROFILE packet (`_pkg/briefs/x-profile-packet/PACK
 
 ## Owner pending list resolved: all recommended options (OWNER DECISION, 2026-12-21)
 
-Source: owner reply "전부 권장안." on 2026-12-21 ~15:35 KST to the lead's numbered list (items 1-11). Each line states the adopted recommendation.
+On 2026-12-21 the owner approved the eleven recommended Cognia options below.
 - X-PROFILE final pin (P1/S3): the 2026-12-20 profile stands; the owner authorized downloading the pinned `intfloat/multilingual-e5-small` @`614241f622f53c4eeff9890bdc4f31cfecc418b3` (done 2026-12-21 to `_pkg/downloads/e5-small-614241f/`, file SHA-256 equal to HF LFS ETags). The profile is final once the NL1 live conformance passes on host GPU0. Lead live/GPU use is authorized when resources are free and other processes are not affected.
 - X-REVIEWER: one independent human reviewer with no implementation authorship; owner to name the person and slot (pending the name only).
 - X-ASSETS / D2 / D4 / Q4: comparison pins Qwen3-1.7B Q4_K_M, multilingual-e5-small and multilingual-e5-large are approved as lawful local assets; one 30-minute manual browser walkthrough slot by the owner (time pending).
@@ -158,16 +158,20 @@ Source: owner reply "전부 권장안." on 2026-12-21 ~15:35 KST to the lead's n
 
 ## Policy/SLO defaults, NC1 scope cut, cx cap, X-REVIEWER provisional, browser walkthrough (OWNER DECISION, 2026-12-21)
 
-Source: owner replies ("권장안") in lead session 1221c (`_pkg/briefs/handoff-pending-1221c.md`, `_pkg/briefs/policy-slo-draft/OWNER-DECISION.md`).
+The owner approved the recommended Cognia options on 2026-12-21.
 - X-POLICY / X-SLO: all 11 owner questions accepted at draft defaults; tunable values live in one config (`service.toml` `[policy]`/`[slo]`); safety invariants remain fixed.
 - NC1 scope cut (`nc-policy-config`): only the 5 actively consumed policy keys (`approval_ttl_max`, `wiki_cooldown`, `max_fanout`, `max_query_deadline_ms`, `disk_free_floor`) are wired as configurable in `service.toml` now; the other 31 keys remain documented as approved defaults, not yet configurable until a consumer reads them.
-- `cx` pace cap: Cognia `cx` X-7D pace cap raised from `+15` to `+18` during NewWorld (`D:/Engram` T-0405) contention until waves ND/NL/NC finish, then auto-reset to `+15` (`_pkg/tools/lane.conf`, `cap_reset_1221.sh`).
+- Temporary pacing changes and their expiry are recorded in `private/PACE.md` (lead's PC only).
 - X-REVIEWER (PROVISIONAL): peers may substitute for the named human reviewer for `K5` walkthrough and `X-GOLD`, subject to: (a) two independent cross-family labelers (`ag.deepthink`, `cx.deepthink`) with no authorship of the evaluated code, (b) a fresh-session adjudicator with no labeling context, (c) owner 5% spot-check (~23/460 cases) before `X-GOLD` freeze, (d) results marked `peer-adjudicated`. Human re-check stays in `X-RELEASE-REVIEW` at post-MVP G4.
 - Browser walkthrough: one consolidated 30-min owner manual browser walkthrough scheduled after the `NL1` live suite passes on host GPU0 (profile final).
 
+## GitHub default branch (OWNER DECISION, 2026-12-23)
+
+- `dev` is the default branch on GitHub, so that a clone opens the current state. `main` stays unchanged until a release, which needs its own approval.
+
 ## Plan & flow audit D1–D8 (OWNER DECISION, 2026-12-21)
 
-Source: owner reply ("권장안 적용 + 지침 반영 + peerhub 레슨런 이슈") adopting `_pkg/briefs/audit-1221/PLAN-AUDIT.md` (LOW-ROI table) and `FLOW-AUDIT.md`. Plan updated in `_pkg/plan/PLAN_DETAILED.md` (backup `PLAN_DETAILED.pre1221.md`).
+The owner adopted `_pkg/briefs/audit-1221/PLAN-AUDIT.md` (LOW-ROI table) and `FLOW-AUDIT.md`. Plan updated in `_pkg/plan/PLAN_DETAILED.md` (backup `PLAN_DETAILED.pre1221.md`).
 - **D1** (done): dropped parked lanes `imp12-path-citation`, `nx-duration`, `nx-or` (+ `NX5`/`NX5b`/`S1` regex patches); archived in `_pkg/archive/dropped-lanes-1221.bundle`. Low-ROI `ND2` (`nd-portable-followup`) stopped.
 - **D2**: folded `I3` (`storage/equivalence`) into `I2` (`storage/reindex`) as 2 differential tests (`test_mfx39_sets`, `test_mfx39_query`); engineering WP denominator `67 -> 66`.
 - **D3**: reduced `V2` benchmark matrix from 384 Cartesian cells to 16 targeted corner cells (≥3 repeats × ~200 queries).
@@ -185,7 +189,7 @@ Source: owner reply ("권장안 적용 + 지침 반영 + peerhub 레슨런 이�
 
 - An external knowledge canon stays the only authority for the user's knowledge. Cognia reads a versioned snapshot of it and may propose changes; it never writes to the canon and holds no second authority.
 - Stopped under this decision (value only for the lab or for a second authority): K5, I2a, I2, V1, V2 and the D7 atom checks. U1a read handlers, U1 read surfaces and G1 keep their value without the I2 dependency.
-- The first integration is synthetic. The snapshot reader (wave 1231, not built yet) must refuse a snapshot that is not marked synthetic. Reading real canon files and any operational integration need a separate owner decision after the pilot result.
+- The first integration is synthetic. The snapshot reader (wave 1231, merged `828c27e`, gold set `cb1e104`, synthetic snapshots only) must refuse a snapshot that is not marked synthetic. Reading real canon files and any operational integration need a separate owner decision after the pilot result.
 - The canon owns document classes and the allowlist. Cognia enforces them and fails closed: no class means withheld.
 
 ## Audit 1222: fixes and accepted gaps (LEAD DECISION, 2026-12-23)
@@ -214,8 +218,8 @@ The owner's standing order to take the recommended option covers the questions b
 ## Approved recommendations (OWNER DECISION, 2026-12-23)
 
 - Canon writing stays outside Cognia: the requirements R08 and C17 to C22 are STOPPED under the external-canon decision. The code that exists stays; no new work starts on them.
-- The real knowledge base is not connected, and real private documents are not added (M-O03), until the one measurement of the meaning search is done and reported.
-- Knowledge-base documents of the class `personal` are on hold until the owner answers whether a local model may read them; the lanes N, C, C2 and C3 of wave-1231 wait for that answer.
+- The real knowledge base is not connected, and real private documents are not added (M-O03), until the one measurement of the meaning search is done and reported. NOT APPROVED until then, and the report alone approves nothing. After that it still needs its own approval by the owner, which names the allowed document classes, the backup place and the way to withdraw a document.
+- Wave-1231 lanes N and C and item C3 remain on hold pending separate approval for local-model access to real documents.
 - Working files in `_pkg/briefs` that are older than 7 days and that no current text names go into a checked archive and are then removed. `_pkg/downloads` stays.
 
 ## Search by meaning: what a vector covers (lead, 2026-12-23; measured)

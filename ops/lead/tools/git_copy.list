@@ -1,0 +1,28 @@
+# What git needs to resume the lead's work (git_copy.py). Globs relative to _pkg; "*" also crosses folders.
+tools/*
+!tools/__pycache__/*
+!*.new
+# Works only with the lead PC's own model installation.
+!tools/llm_trial.ps1
+# State: tracker, resume brief, queue of the lanes that are not merged.
+plan/TRACKER.md
+briefs/resume.txt
+briefs/queue.txt
+# Plans of open packages: drop a line when its last lane is merged.
+plan/wave-1237/*.md
+plan/wave-1239/*.md
+plan/wave-1240/*.md
+plan/wave-1241/*.md
+plan/wave-1243/*.md
+plan/wave-1241-score/wave-1241-rescore.md
+# The last score request, as a pattern for the next one.
+briefs/wave-1243-score4.md
+plan/audit-1225/REPORT.md
+plan/audit-1225/repro/*.py
+!plan/audit-1225/repro/_private*
+plan/hermes-trial/*
+plan/layered-gather/*
+# Raw results and the scripts that made them, behind docs/MEASUREMENTS.md.
+plan/results/*
+plan/wave-1227/evidence/*
+plan/wave-1229/evidence/*

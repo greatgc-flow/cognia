@@ -1,0 +1,4 @@
+python 3.12.16 numpy 2.5.5 sizeof(memoryview) 184 184
+dim 4 rows 3000: max error 2.22e-16, 20 repeats identical True, scalar 9.0 ms, numpy 5.0 ms, gain 2x
+dim 384 rows 1500: max error 1.67e-16, 20 repeats identical True, scalar 192.9 ms, numpy 6.9 ms, gain 28x
+dim 1024 rows 500: max error 9.02e-17, 20 repeats identical True, scalar 163.4 ms, numpy 4.5 ms, gain 37x

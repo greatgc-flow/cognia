@@ -51,7 +51,7 @@ Report the target version, actual changes, checks performed, meaningful results,
 
 ### When the sources do not fit in one context (owner, 2026-12-23)
 
-Work in planned passes: collect per subject from the sources (bottom-up) and list the points to prove from the task's stated goal (top-down), then join both and search again for each gap. Every source gets a recorded outcome. The method is the page `Wiki/Rules/Staged-Gathering.md` of the external knowledge base, kept by its own session; do not define a second one here. Reading that rule page is allowed; this rule gives no permission to read any other knowledge-base file.
+For Cognia's staged-gathering procedure on synthetic data, see `ops/lead/plan/layered-gather/PLAN.md`, Step 0.
 
 ## CASE C — Data, Search, Synchronization and External Operations
 
@@ -75,28 +75,30 @@ Can the next operator continue from the canonical record without reconstructing 
 - An independent scorer rates that package. Work starts at 91 points or more. The scorer reviews everything in one pass and gives a reason and a concrete fix for each deduction.
 - Very small corrections are applied directly and are not scored again.
 - If the owner does not answer, take the recommended option, report it and continue with other ready work. Collect decisions that need the owner in one list, each with a short explanation and a recommendation.
-- Tell other active sessions about shared limits (quota, CPU, RAM, GPU) before heavy work.
+- Coordinate CPU, RAM and GPU use on shared hosts before heavy work.
 
 ## Efficient delivery (owner, 2026-12-23; no end date)
 
-- Order tasks by real need: a task waits only for a task whose result it uses. Two lanes may edit different functions of one file at the same time, each in its own worktree and only in the functions that its brief names. The lead brings the current `dev` into each lane before its CI; a lane makes no Git writes. The lane table in `AGENTS.md` keeps one lane per path; a file that two briefs name is merged by the lead.
-- Prepare the next tasks while the full suite of the previous ones runs. Code writing for a task starts when the suite of the tasks whose results it uses has passed and `dev` holds it.
+- The lead orchestrates only and delegates every detailed step. Each brief names files by path; the worker writes its full result to a file and replies in at most 3 lines (`RESULT`, `ERROR`, `NEXT`). The lead does not load raw logs or long code. Delivery gates and independent review stay unchanged.
+- Order tasks strictly. A task starts when every task whose result or file it uses is merged, pushed and handed over. Tasks run in parallel only when neither uses the other's result and they own no common file. Plan in the time of an AI that works around the clock; calendar dates never shorten a step.
+- Hand over each finished task before the next one starts: its open points, changed names and files, and measured numbers go into the plan of every waiting task that they affect. Then the lead writes the task's Ready line (score, base commit, predecessors carried over). The start tool (`_pkg/tools/lane_ready.py`, called by `lane_after.sh`) refuses a task without it, below 91 points, or whose own files changed since that base.
 - Run one full suite for all lanes that are ready to merge, not one per fix. Batch small fixes into the next lane that touches the same path.
 - After a run shows new tests failing, and again after the code, run only the test files that the lane names; the full suite before the merge covers the rest.
-- Score a plan at most twice. If only small points keep the second score below 91, the lead closes each of them, records the change in the plan and starts the work without a third score; this is the one exception to the 91-point start gate above. A real design gap makes the plan smaller, and the smaller plan is scored again.
+- A plan below 91 points is repaired and scored again. Keep the rounds few: the scorer gets all earlier deductions, says for each whether it is closed, and gives the replacement text for each new one. If the second score is still below 91, first make the plan smaller.
 - Use two reviewers for product code and for changes to stored data, security or data loss, and one for changes that touch only tests or documents.
 - Start speed or capacity work only when a measurement misses its stated target.
-- Repair the general tool or rule. Do not add exceptions, hardcoded names or scripts for one task; the 91-point exception above is a general rule.
+- Repair the general tool or rule. Do not add exceptions, hardcoded names or scripts for one task.
 - Before a large change, state the expected time and quota before and after it. List work of very low value separately, with an opinion.
 - Use the model and effort that the task needs. The top tier (`cc.deepthink`) is for stored data and its layout, security and design; most code, fixes and reviews use the middle tiers (`cc.effort`, `cc.standard`).
 - If a running task depends on a result that changes, stop it, finish the earlier task, check the plan again, then resume.
-- Before a question goes to the owner, search the decisions and project documents first, and the knowledge base only where the current state in `docs/HANDOFF.md` allows it; then ask with a recommendation.
-- Weekly and at session close, list with `_pkg/tools/archive_age.py` the entries of `_pkg/briefs`, `_pkg/plan`, `_pkg/tmp` and `_pkg/tools` that are older than 7 days and that no current text names (a subfolder counts as one entry). Leave out `_pkg/downloads`, `_pkg/private` and protected records. Check unsaved or unsynced work, references, active tasks and retention under `AGENTS.md`. `_pkg/tools/archive_plan.py` verifies the archive and removes the verified originals; remove empty directories separately. The lead removes a merged worktree after the same checks and first saves unique work in a verified archive.
-- Record every lesson and measured result on the day it appears, once, in its canonical document: rules here, decisions and measured figures in `docs/DECISIONS.md`, package outcomes in the tracker. Prepare one `lesson` issue per day for the PeerHub repository with the lessons and measured results that suit public sharing. The owner approved these issues on 2026-12-23; the repository is public, so leave out private data, names and case material.
+- Before a question goes to the owner, search the decisions and project documents first, and the knowledge base only where the current state in `docs/HANDOFF.md` allows it; then ask with a recommendation. Number the questions (Q1, Q2, …), so that the owner can answer by number.
+- Weekly and at session close, list with `_pkg/tools/archive_age.py` the entries of `_pkg/briefs`, `_pkg/plan`, `_pkg/tmp` and `_pkg/tools` that are older than 7 days and that no current text names (a subfolder counts as one entry). Leave out `_pkg/downloads`, `_pkg/private` and protected records. Check unsaved or unsynced work, references, active tasks and retention under `AGENTS.md`. `_pkg/tools/archive_plan.py` verifies the archive and removes the verified originals; remove empty directories separately. Take the results, lessons and open points out into the canonical documents before a file is archived or deleted, and run `_pkg/tools/link_check.py` afterwards. The lead removes a merged worktree after the same checks and first saves unique work in a verified archive.
+- Git alone must be enough to continue. In every lead docs lane and at session close, run `_pkg/tools/git_copy.py --tree <worktree>`; it copies the files of `git_copy.list` to `ops/lead/`. Read every changed file that it copies for private matters first, because the repository is public; names of other projects go into `_pkg/private/git_copy.names`, account figures into `_pkg/private/PACE.md`. When a package is finished, take its lines out of the list.
+- Record every lesson and measured result on the day it appears, once, in its canonical document: rules here, decisions in `docs/DECISIONS.md`, figures in `docs/MEASUREMENTS.md`, reasons and habits in `docs/LESSONS.md`, open work without a lane in `docs/BACKLOG.md`, package outcomes in the tracker. Prepare one `lesson` issue per day for the PeerHub repository with the lessons and measured results that suit public sharing. The owner approved these issues on 2026-12-23; the repository is public, so leave out private data, names and case material.
 
-## Temporary rules (owner, 2026-12-22 and 2026-12-23; they end 2026-12-25 16:59 KST)
+## Temporary rules (owner, 2026-12-22 and 2026-12-23; end date in `_pkg/private/PACE.md`)
 
-- The five lead sessions share the cc quota, about 1% per hour in total, until 2026-12-25 00:00 KST. Start new lanes on cx, one after the other, and use at most one cc review seat. An independent score or cross-check may come from one other session with a different profile, except where `docs/DECISIONS.md` asks for different model families.
+- Follow the owner's current pacing limits (`_pkg/private/PACE.md`, lead's PC only). An independent score or cross-check may come from a reviewer with a different profile, except where `docs/DECISIONS.md` asks for different model families.
 - Prepare first what other work waits for: analysis, design and planning, then implementation, tests, documentation and cleanup.
 - Do not wait for the owner on work that needs no approval: take the recommended option, continue, and collect owner decisions in one list. `main`, releases, real data and external transfers still need the owner's approval.
 - When the context is about 60% full, write the complete end-of-session handoff first, then let it compact and continue from the handoff.
