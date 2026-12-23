@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from cognia.application import refusal
 from cognia.contracts import cks
+from cognia.contracts.ports import NotFound
 
 if TYPE_CHECKING:
     from cognia.application.evidence import LocalEvidence
@@ -35,6 +36,13 @@ def register(parser: ArgumentParser) -> None:
                         help="File path inside that import root; / or \\ both work.")
     ingest.add_argument("--idempotency-key", required=True,
                         help="Any new text for each new add; reuse only to repeat the same add.")
+
+    remove = commands.add_parser("remove", help="drop one added file from search; the captured copy stays")
+    remove.set_defaults(operation="remove")
+    remove.add_argument("--root-id", required=True,
+                        help="Import root id the file was added from.")
+    remove.add_argument("--relative-path", required=True,
+                        help="Path the file was added with; the file may already be gone.")
 
     job = commands.add_parser("job")
     status = job.add_subparsers(required=True).add_parser("status")
@@ -178,6 +186,9 @@ class _UnconfiguredFacade:
     def legacy_paths(self, scope_ids, namespace=None) -> None:
         return None
 
+    def unpublish(self, root_id, relative_path, *, scope_ids=None, namespace=None) -> None:
+        return None
+
     def dispatch(self, operation: str, request: dict) -> dict:
         return _unconfigured(request["request_id"], self.root, self.problem)
 
@@ -243,11 +254,50 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     }, None)
 
 
+def _remove(args: Namespace, request_id: str) -> dict:
+    from cognia.application.evidence import NamespaceBusy
+
+    def again() -> dict:
+        return _failure(request_id, "UNAVAILABLE", "Remove could not finish. Run it again.", retryable=True)
+
+    facade = open_evidence(Path(args.data_root))
+    try:
+        removed = facade.unpublish(args.root_id, refusal.spell(args.relative_path),
+                                   scope_ids=args.scope_ids or ["local"], namespace=args.namespace)
+    except refusal.Refused as exc:
+        return _failure(request_id, *refusal.explain(exc))
+    except NamespaceBusy:  # a NotFound, so it comes first
+        return again()
+    except NotFound:
+        return _failure(request_id, "NOT_FOUND", "Source not found.")
+    except PermissionError as exc:
+        if exc.errno is not None:  # a file held open by another process, not a refused caller
+            return again()
+        return _failure(request_id, "DENIED", "Only the owner can remove sources in its granted scopes.")
+    except OSError:  # includes TimeoutError
+        return again()
+    except ValueError as exc:
+        if str(exc) not in {"STALE_FENCE", "COMMITTED", "DEADLINE"}:  # a lost lease
+            raise
+        return again()
+    except RuntimeError as exc:
+        if not str(exc).startswith("rebuild required"):
+            raise
+        return _failure(request_id, *refusal.explain(refusal.Refused("REBUILD_REQUIRED")))
+    if removed is None:
+        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None))
+    return _result(request_id, "OK", removed, None)
+
+
 def _dispatch(args: Namespace, request_id: str) -> dict:
     operation = args.operation
     root = Path(args.data_root)
     if operation == "reindex":
         result = _reindex(args, request_id)
+        cks.validate("envelope.result", result)
+        return result
+    if operation == "remove":
+        result = _remove(args, request_id)
         cks.validate("envelope.result", result)
         return result
     if operation == "init":
