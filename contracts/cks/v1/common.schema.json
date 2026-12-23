@@ -113,7 +113,9 @@
         "INSUFFICIENT_BUDGET",
         "PROJECTION_PENDING",
         "IDEMPOTENT_REPLAY",
-        "RESULT_TRUNCATED"
+        "RESULT_TRUNCATED",
+        "LINES_NOT_SEARCHABLE",
+        "SOURCE_FILE_MISSING"
       ]
     },
     "Warning": {
@@ -1063,7 +1065,7 @@
         "evidence": {
           "type": "array",
           "items": {
-            "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Anchor"
+            "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/AnchorV1_2"
           },
           "minItems": 0,
           "maxItems": 32
@@ -1325,6 +1327,70 @@
       "not": {
         "const": "latest"
       }
+    },
+    "OriginV1": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OpaqueId"
+        },
+        "relative_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\\\\\x00-\\x1f:*?\\\"<>|]+$"
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "root_id",
+        "relative_path",
+        "line_start",
+        "line_end"
+      ],
+      "additionalProperties": false
+    },
+    "AnchorV1_2": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "urn:cks:mvp:contracts:1.0#/$defs/Ref"
+        },
+        "start_byte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_byte": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quote_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "parser_fp": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "origin": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OriginV1"
+        }
+      },
+      "required": [
+        "source",
+        "start_byte",
+        "end_byte",
+        "quote_hash",
+        "parser_fp"
+      ],
+      "additionalProperties": false
     }
   }
 }

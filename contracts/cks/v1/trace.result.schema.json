@@ -153,6 +153,9 @@
               "type": "null"
             }
           ]
+        },
+        "origin": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OriginV1"
         }
       },
       "required": [
