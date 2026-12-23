@@ -60,6 +60,9 @@ def test_status_before_publication_is_projecting(config, kb, monkeypatch):
     ),
     # Only the line holding the byte order mark fails to decode; the trailing NUL is a line of its own.
     pytest.param(b"\xff\xfe" + "notes\n".encode("utf-16-le"), (1, 2, 13), id="utf-16"),
+    # No line at all is searchable: the job still ends once its publication is done.
+    pytest.param("회의 자료\r\n".encode("cp949") * 2, (2, 2, 22), id="cp949-only"),
+    pytest.param(b"\xff\xfe" + "notes".encode("utf-16-le"), (1, 1, 12), id="utf-16-one-line"),
 ])
 def test_non_utf8_lines_are_counted_in_capture_and_status(config, kb, raw, counted):
     # The built-in renderer assigns one unit per searchable line of any file.
@@ -70,7 +73,9 @@ def test_non_utf8_lines_are_counted_in_capture_and_status(config, kb, raw, count
     captured = success(kb(ingest_args("minutes.txt", "minutes")), "ACCEPTED")
 
     assert captured["warnings"] == expected
-    assert job_status(kb, captured["data"]["job_id"])["warnings"] == expected
+    status = job_status(kb, captured["data"]["job_id"])
+    assert status["warnings"] == expected
+    assert (status["data"]["state"], status["data"]["counts"]["pending"]) == ("SUCCEEDED", 0)
     source = captured["data"]["source_ref"]
     assert config.rows(f"SELECT raw_hash FROM source_version WHERE source_id = '{source['id']}'") == [
         (sha256(raw).hexdigest(),),
