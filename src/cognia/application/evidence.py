@@ -299,13 +299,17 @@ class LocalEvidence:
                 report["skipped"].append(target.source_ref["id"])
             else:
                 todo.append(target)
+
+        def late() -> bool:
+            return deadline is not None and _now() >= deadline - _EMBED_RESERVE
+
         for done, target in enumerate(todo):
             source_id = target.source_ref["id"]
             rows: list[tuple[str, bytes]] = []
             try:
                 lines = self._under_pin(publisher, ctx, partial(publisher.read_lines, target=target))
                 for batch in chunks(lines, _EMBED_BATCH):
-                    if deadline is not None and _now() >= deadline - _EMBED_RESERVE:
+                    if late():
                         report["remaining"] += len(todo) - done
                         return report
                     # The embedder adds the passage prefix itself.
@@ -313,6 +317,9 @@ class LocalEvidence:
                         [(embed_text(body) or "").removeprefix("passage: ") for _, body in batch])
                     rows.extend((unit_id, array("f", vector).tobytes())
                                 for (unit_id, _), vector in zip(batch, vectors, strict=True))
+                if late():  # the last batch can use up the time: start no write
+                    report["remaining"] += len(todo) - done
+                    return report
                 written = self._under_pin(
                     publisher, ctx, partial(publisher.write_semantic, target=target, rows=rows)) == "written"
             except SemanticUnavailable as error:
@@ -559,8 +566,9 @@ class LocalEvidence:
 
     def _search(self, context: dict, payload: dict) -> dict:
         served = SERVED["search"]
-        hybrid = payload["mode"] == "hybrid" and getattr(self._config, "semantic", None) is not None
-        if tuple(payload["views"]) != served["views"] or not (hybrid or payload["mode"] in served["mode"]):
+        hybrid = payload["mode"] == "hybrid"
+        offered = getattr(self._config, "semantic", None) is not None if hybrid else payload["mode"] in served["mode"]
+        if tuple(payload["views"]) != served["views"] or not offered:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         ctx = self._context(context)
         snapshot = context["snapshot"]

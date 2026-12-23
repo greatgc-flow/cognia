@@ -185,9 +185,10 @@ def test_hybrid_unconfigured_is_unsupported_and_never_opens_model(publication_ro
     before = answers()
     service.semantic_opener = Mock(side_effect=AssertionError("Unconfigured evidence opened a model"))
 
-    refused = search(service, "watermark")
-
-    assert (refused["status"], refused["error"]["code"]) == ("FAILED", "UNSUPPORTED_CAPABILITY")
+    for modes in (("exact", "lexical"), ("exact", "lexical", "hybrid")):  # offering it does not configure it
+        monkeypatch.setitem(evidence.SERVED, "search", {**evidence.SERVED["search"], "mode": modes})
+        refused = search(service, "watermark")
+        assert (refused["status"], refused["error"]["code"]) == ("FAILED", "UNSUPPORTED_CAPABILITY")
     assert answers() == before
     (service.import_root / "more.txt").write_bytes(REPAIR_RAW)
     success(kb(ingest_args("more.txt", "more")), "ACCEPTED")
@@ -378,6 +379,23 @@ def test_capture_hook_embeds_only_the_captured_source(config, kb, monkeypatch):
     assert len(sidecars(config)) == 1
     offset[0] = timedelta()
     assert embed(config) == report(embedded=[old["id"]], skipped=[new["id"]])
+
+
+def test_a_last_batch_past_the_deadline_starts_no_write(config, kb, monkeypatch):
+    offset = moving_clock(monkeypatch)
+
+    def slow(_batch):
+        offset[0] += timedelta(minutes=1)
+
+    config.use(FakeEmbedder(LEXICON, on_batch=slow))
+    with monkeypatch.context() as patch:
+        write = Mock(side_effect=AssertionError("Wrote past the deadline"))
+        patch.setattr(Publisher, "write_semantic", write)
+        new = capture(kb, config, "notes.txt", NOTES)
+        write.assert_not_called()
+
+    offset[0] = timedelta()
+    assert embed(config) == report(embedded=[new["id"]])
 
 
 def test_model_opening_past_the_deadline_embeds_nothing(config, kb, monkeypatch):
