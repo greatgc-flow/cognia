@@ -2,6 +2,7 @@ import errno
 import json
 import os
 import sys
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 from types import ModuleType
@@ -181,7 +182,10 @@ def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1,
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
 
 
-def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(wired_fix1, monkeypatch):
+@pytest.mark.parametrize("staging_busy", [False, True], ids=["idle", "staging-busy"])
+def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
+    wired_fix1, monkeypatch, staging_busy,
+):
     service, root, _, transport, _ = wired_fix1
     plan = service.plan(QW1)
     pin = root / "qw2" / "pins" / "llm-extract.json"
@@ -194,8 +198,15 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(wi
     assert install(service, plan, "legacy-install") == old
     assert not pin.exists()
 
-    fresh = install(service, plan, "pin-legacy-install")
-    assert fresh.state == JobState.SUCCEEDED and fresh.job_id != old.job_id
+    lease = nullcontext()
+    if staging_busy:
+        # Model cleanup holding the staging lease after success is visible.
+        service.wait_idle()
+        lease = service.registry.store.job_lock(plan.plan_digest)
+    with lease:
+        fresh = install(service, plan, "pin-legacy-install")
+    assert fresh.state == JobState.SUCCEEDED, fresh.error
+    assert fresh.job_id != old.job_id
     assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == old.result_ref
 

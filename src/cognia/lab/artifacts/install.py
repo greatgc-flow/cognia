@@ -218,15 +218,26 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
     def existing_only() -> InstalledArtifact:
         raise error("NOT_FOUND", "registry", "This plan has no installed artifact yet.")
 
-    with store.job_lock(job_id):
+    def reuse_registered() -> InstalledArtifact | None:
         try:
             artifact = registry.publish(digest, existing_only)
         except LabError as exc:
             if exc.info.code != "NOT_FOUND":
                 raise
-        else:
-            check_cancelled(cancel)
-            report("registered", plan.total_bytes)
+            return None
+        check_cancelled(cancel)
+        report("registered", plan.total_bytes)
+        return artifact
+
+    # A registered artifact does not use staging, which another job may still be cleaning.
+    artifact = reuse_registered()
+    if artifact is not None:
+        return artifact
+
+    with store.job_lock(job_id):
+        # A competing worker may have registered the artifact before we took the lease.
+        artifact = reuse_registered()
+        if artifact is not None:
             return artifact
 
         parts = []
