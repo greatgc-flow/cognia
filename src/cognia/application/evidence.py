@@ -70,7 +70,8 @@ _UNSEARCHABLE_MESSAGE = (
     "{} of {} lines ({} bytes) are not valid UTF-8 and are not searchable; save the file as UTF-8."
 )
 _MODEL_MESSAGE = (
-    "Search by meaning is unavailable: the model is not installed or failed verification. Literal results only."
+    "Search by meaning is unavailable: the model is not installed or failed verification, "
+    "or its vectors cannot be read. Literal results only."
 )
 _SKIPPED_MESSAGE = "Search by meaning skipped this source: run `kb embed`."
 _EMBED_BATCH = 16
@@ -282,11 +283,9 @@ class LocalEvidence:
             return report
         fingerprint = embedder.fingerprint
         targets = self._under_pin(publisher, ctx, partial(
-            publisher.semantic_targets, fp16=fingerprint[:16], full_fp=fingerprint))
+            publisher.semantic_targets, fp16=fingerprint[:16], full_fp=fingerprint, source=source))
         todo: list[SemanticTarget] = []
         for target in targets:
-            if source is not None and target.source_ref != source:
-                continue
             if target.has_valid_sidecar:
                 report["skipped"].append(target.source_ref["id"])
             else:
@@ -703,8 +702,12 @@ class LocalEvidence:
                 found = publisher.search_pinned(
                     ctx, token, query, rank=rank,
                     select=None if vector is not None else lambda candidates: list(candidates)[:limit])
-                near = None if vector is None else publisher.search_semantic(
-                    ctx, token, vector, fingerprint, min(2 * limit, 200))
+                near = None
+                if vector is not None:
+                    try:
+                        near = publisher.search_semantic(ctx, token, vector, fingerprint, min(2 * limit, 200))
+                    except (OSError, sqlite3.Error):  # unreadable vectors leave the literal search
+                        vector, meaning = None, False
             self._lookup_check(found, payload["strict"])
             if near is not None:
                 if near.stale:

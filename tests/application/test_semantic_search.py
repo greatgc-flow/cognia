@@ -56,8 +56,8 @@ FOOD = ("Food left outside spoils quickly.", "상한 음식은 버린다.")
 PARAPHRASE = "How do I keep food from going bad?"
 UNAVAILABLE = {
     "code": "CHANNEL_UNAVAILABLE", "ref": None,
-    "safe_message": "Search by meaning is unavailable: the model is not installed or failed verification. "
-                    "Literal results only.",
+    "safe_message": "Search by meaning is unavailable: the model is not installed or failed verification, "
+                    "or its vectors cannot be read. Literal results only.",
 }
 SKIPPED_MESSAGE = "Search by meaning skipped this source: run `kb embed`."
 
@@ -393,6 +393,31 @@ def test_embed_refuses_a_scope_outside_the_identity(config, kb):
 
     with pytest.raises(PermissionError):
         open_service(config).embed(["local", "other"], config.identity.namespace)
+
+
+@pytest.mark.parametrize("change", ["namespace", "role"])
+def test_embed_refuses_a_foreign_namespace_and_a_reader(config, kb, change):
+    config.semantic_opener = Mock(side_effect=AssertionError("A refused call opened the model"))
+    namespace = config.identity.namespace
+    service = open_service(config)
+    if change == "namespace":
+        namespace = "elsewhere"
+    else:
+        service._identity = replace(service._identity, role="reader")
+
+    with pytest.raises(PermissionError):
+        service.embed(["local"], namespace)
+
+
+def test_unreadable_vectors_leave_the_literal_hits(config, kb, monkeypatch):
+    capture(kb, config, "notes.txt", NOTES)
+    literal = hits(search(config, "receipts", "lexical"))
+    monkeypatch.setattr(semantic_store, "read_batches", Mock(side_effect=sqlite3.OperationalError("locked")))
+
+    found = search(config, "receipts")
+
+    assert literal and [citation(hit) for hit in hits(found)] == [citation(hit) for hit in literal]
+    assert UNAVAILABLE in found["warnings"]
 
 
 def legacy_references(monkeypatch, count):
