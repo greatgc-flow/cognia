@@ -2,7 +2,7 @@
 
 ## Now
 
-Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (line 1 = next action); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Until 2026-12-25 16:59 KST all work runs on cc in parallel, hardest work first; the owner is away (rules: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules"). The fixes from the whole-code audit (waves 1226 to 1230 and 1232) are merged. In progress: the last damaged-runtime fix (wave 1233), read-only access for agents, CLI and web (wave 1234), the import and freeze gate (wave 1235), and three designs: setting up and correcting the knowledge base (1237), one comparable search order (1238), search by meaning (1239).
+Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (line 1 = next action); the status of every package and lane is in `_pkg/plan/TRACKER.md`. Until 2026-12-25 16:59 KST all work runs on cc in parallel, hardest work first; the owner is away (rules: `docs/WORKING-INSTRUCTIONS.md`, "Temporary rules"). Merged: the fixes from the whole-code audit (waves 1226 to 1230, 1232, 1233), read-only access for agents, CLI and web (1234), the import and freeze gate (1235), one comparable search order (1238), and the storage and model parts of search by meaning (1239). In progress: ingest and search that stay fast with 1,000 files (1240), then setting up and correcting the knowledge base (1237) and the rest of 1239. Real KB files are not read before the owner approves it.
 
 ## State (max 5 lines)
 

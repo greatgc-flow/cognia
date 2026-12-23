@@ -10,6 +10,7 @@ Status: in development on `dev`; not released. See `docs/HANDOFF.md` for current
 ## What works today
 
 - Add UTF-8 text files up to 1 MiB (Korean and English), search them, and trace a hit back to its source.
+- Read the same evidence from the command line, the local web page, or an agent (`cognia kb mcp`, read-only).
 - Not yet: embeddings, PDF/Office files, UTF-16/CP949 text (lines that are not UTF-8 are not searchable).
 
 ## Quickstart (Windows)
@@ -17,7 +18,10 @@ Status: in development on `dev`; not released. See `docs/HANDOFF.md` for current
 1. Copy `src\cognia\application\service.example.toml` to `%LOCALAPPDATA%\cognia\service.toml`.
 2. Uncomment the `[[evidence]]` block and change only the two folders: `service_root` must equal
    `--data-root` (default `%USERPROFILE%\.cognia`, or `COGNIA_HOME`); use `/` in paths.
-3. Create the marker file `.cognia-root` in the import folder, then run:
+3. Create both folders. In the import folder, make the folder `회의 자료` and save a UTF-8 text file
+   `notes.txt` in it that has the word `watermark` on one line.
+4. Open Command Prompt (`cmd`), not PowerShell. The first line below creates the marker file
+   `.cognia-root`; replace each `<...>` with the value printed by an earlier command.
 
 ```console
 echo cognia> D:\Cognia\documents\.cognia-root
