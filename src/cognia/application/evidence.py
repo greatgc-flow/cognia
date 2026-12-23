@@ -19,7 +19,7 @@ from cognia.application import evidence_config, ingest
 from cognia.application.dispatch import Dispatcher
 from cognia.application.facade import Facade
 from cognia.application.guard import Policy
-from cognia.compiler.spans import SpanBatch
+from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts import cks
 from cognia.contracts.lab import HostCapabilities
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, IdempotencyConflict, NotFound, RefV1
@@ -52,6 +52,9 @@ _LEGACY_MESSAGE = (
     "Run `kb reindex` to update it."
 )
 _UNDERFILL_MESSAGE = "Hits from rank {} on match only part of the query."
+_UNSEARCHABLE_MESSAGE = (
+    "{} of {} lines ({} bytes) are not valid UTF-8 and are not searchable; save the file as UTF-8."
+)
 
 
 class LocalConfig(Protocol):
@@ -99,6 +102,15 @@ def _target(hit: LexicalHit) -> RefV1:
     key = json.dumps([hit.unit_id, hit.anchor], sort_keys=True).encode()
     return RefV1(namespace=source["namespace"], kind="span", id=sha256(key).hexdigest(),
                  revision=source["revision"])
+
+
+def _unsearchable(batch: SpanBatch) -> tuple[dict, ...]:
+    """The warning for the lines of a capture that search cannot find, if it has any."""
+    skipped = [span.end_byte - span.start_byte for span in batch.primary if span.disposition != "text"]
+    if not skipped:
+        return ()
+    message = _UNSEARCHABLE_MESSAGE.format(len(skipped), len(batch.primary), sum(skipped))
+    return ({"code": "LINES_NOT_SEARCHABLE", "ref": None, "safe_message": message},)
 
 
 @contextmanager
@@ -318,7 +330,7 @@ class LocalEvidence:
                 if (published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid
                         or not (published.swapped or published.reason in _ACCEPTED_UNSWAPPED)):
                     raise ValueError("UNAVAILABLE")
-        return _result(context["request_id"], data, status="ACCEPTED")
+        return _result(context["request_id"], data, status="ACCEPTED", warnings=_unsearchable(evidence.batch))
 
     @staticmethod
     def _record_routes(db: sqlite3.Connection, batch: SpanBatch, unit_ids: Mapping[int, str]) -> None:
@@ -511,7 +523,7 @@ class LocalEvidence:
         ctx = self._context(context)
         job_id = payload["job_id"]
         with _existing_database(self._root() / "capture.sqlite") as db:
-            row = db.execute("""
+            rows = db.execute("""
                 SELECT o.source_id, o.source_revision FROM outbox o
                 JOIN source_version v ON v.source_id=o.source_id AND v.revision=o.source_revision
                 WHERE o.job_id=? AND o.event_type='SOURCE_CAPTURED' AND v.namespace=?
@@ -520,18 +532,37 @@ class LocalEvidence:
                     WHERE r.source_id=o.source_id AND r.source_revision=o.source_revision
                       AND r.namespace=v.namespace AND r.actor=?
                   )
-            """, (job_id, ctx.namespace, ctx.actor_ref)).fetchone()
-        if row is None:
+            """, (job_id, ctx.namespace, ctx.actor_ref)).fetchall()
+        if not rows:
             raise NotFound
-        source = RefV1(namespace=ctx.namespace, kind="source_version", id=row[0], revision=row[1])
-        self._capture_reader().resolve_source(ctx, source)
+        # outbox.job_id is unique, so the job has exactly this one row.
+        source = RefV1(namespace=ctx.namespace, kind="source_version", id=rows[0][0], revision=rows[0][1])
+        reader = self._capture_reader()
+        reader.resolve_source(ctx, source)
         if not self._allowed(ctx, "status", source):
             raise PermissionError
+        # A status request pins no snapshot, so read the evidence view that is current now.
+        publisher = self._publisher("status")
+        generation = publisher.current(ctx, view="evidence")
+        published = None
+        if generation is not None:
+            pinned = replace(ctx, snapshot=generation)
+            try:
+                with publisher.pin(pinned, generation, view="evidence") as token:
+                    published = publisher.published_in(pinned, token, source)
+            except NotFound:  # the pointer moved between current() and pin(): not yet
+                pass
+        done = published is not None
+        succeeded = len(rows) if done else 0
+        batch = parse_spans(ctx, source, authority=reader, raw_store=reader,
+                            parser_fp=self._config.parser_fp, parse=self._config.parse)
         return _result(context["request_id"], {
-            "job_id": job_id, "workflow": "WF01", "state": "PROJECTING", "stage_receipts": [],
-            "counts": {"total": 2, "succeeded": 1, "failed": 0, "pending": 1, "cancelled": 0},
-            "committed_revision": None, "searchable_snapshot": None,
-        }, warnings=(_PENDING,))
+            "job_id": job_id, "workflow": "WF01", "state": "SUCCEEDED" if done else "PROJECTING",
+            "stage_receipts": [],
+            "counts": {"total": len(rows), "succeeded": succeeded, "failed": 0,
+                       "pending": len(rows) - succeeded, "cancelled": 0},
+            "committed_revision": published, "searchable_snapshot": generation if done else None,
+        }, warnings=(*(() if done else (_PENDING,)), *_unsearchable(batch)))
 
     def _doctor(self, context: dict, payload: dict) -> dict:
         result = self._health(context)

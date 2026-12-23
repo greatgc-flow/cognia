@@ -981,6 +981,24 @@ class Publisher:
         finally:
             self._pins.pop(token, None)
 
+    def published_in(self, ctx: AuthorityContext, token: str, source: RefV1) -> int | None:
+        """The publication order of the pinned evidence generation if it holds `source` or a newer revision.
+
+        The caller has already authorized `source`. A pin that is gone, changed or expired raises `TimeoutError`.
+        """
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, artifacts = pinned
+        if not any(artifact["source"]["id"] == source["id"] and artifact["source"]["revision"] >= source["revision"]
+                   for artifact in artifacts.values()):
+            return None
+        with _connect(root / _STATE, create=False) as conn:
+            return conn.execute(
+                "SELECT event_id FROM evidence_generation WHERE namespace = ? AND generation = ?",
+                (ctx.namespace, pin.generation),
+            ).fetchone()[0]
+
     def _pinned(self, ctx: AuthorityContext, token: str) -> tuple[Path, _Pin, dict[str, Artifact]] | None:
         pin = self._pins.get(token)
         if pin is None or pin.ctx != ctx or self._now() >= pin.expires or ctx.policy_epoch != self._epoch():
