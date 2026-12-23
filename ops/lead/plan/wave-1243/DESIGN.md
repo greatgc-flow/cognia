@@ -12,7 +12,7 @@ The current evidence pointer advances when another source publishes, a revision 
 
 ### ANSWERS follow-up
 
-**A running MCP session keeps the grants of its start; reload or deny on change.** Decide before connecting a real knowledge base. ANSWERS keeps the startup-bound grants and epoch.
+ANSWERS keeps startup-bound grants and epoch. Grant changes in running sessions are tracked in `docs/BACKLOG.md`.
 
 ## 2. Facade errors (A2, A4–A6)
 

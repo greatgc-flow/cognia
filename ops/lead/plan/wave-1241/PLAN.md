@@ -1,20 +1,20 @@
 # Wave 1241 plan: lanes
 
-Base: written on `dev` = `aa94708`, order updated on 2026-12-23 for `bc6b723`; refreshed and scored again after ANSWERS is merged (tracker, plan step 5). Merged: CLAIM, MEASURE and, from other waves, source-remove, semantic-service, semantic-cli. Owned paths are relative to `cognia/`. Designs: `DESIGN.md` §1-§6. No test in this package has been run by its author.
+Base: written on `dev` = `aa94708`, order updated on 2026-12-23 for `bc6b723`. Refresh and rescore wave-1241 after STORAGE is merged, pushed and handed over (tracker, step 5). Merged: CLAIM, MEASURE and, from other waves, source-remove, semantic-service, semantic-cli. Owned paths are relative to `cognia/`. Designs: `DESIGN.md` §1-§6. No test in this package has been run by its author.
 
 ## Order
 
 | Lane | Waits for | Why (shared file or contract) | Can start now | Review |
 |---|---|---|---|---|
 | L1 CLAIM | nothing | | **merged** | R=2 |
-| L2 ROOTS | 1243 ANSWERS | `src/cognia/application/wiring.py`; `src/cognia/cli/evidence.py` | no | R=2 |
-| L3 BACKUP | L2; 1243 ANSWERS | `src/cognia/cli/product.py`, the config writer in `kb_setup.py`; `namespace.py` from L1; `facade.py` and `STORAGE_TEXT` from ANSWERS | no | R=2 |
-| L4 FOLDER | L2; 1243 ANSWERS | `BUSY_TEXT` in `facade.py`; `src/cognia/cli/evidence.py`; `application/evidence.py`; `STORAGE_TEXT` | no | R=2 |
+| L2 ROOTS | 1243 ANSWERS and STORAGE | `src/cognia/application/wiring.py`; `src/cognia/cli/evidence.py` | no | R=2 |
+| L3 BACKUP | L2 (after 1243 ANSWERS and STORAGE) | `src/cognia/cli/product.py`, the config writer in `kb_setup.py`; `namespace.py` from L1; `facade.py` and `STORAGE_TEXT` from STORAGE | no | R=2 |
+| L4 FOLDER | L2, 1243 ANSWERS and STORAGE | `BUSY_TEXT` in `facade.py`; `src/cognia/cli/evidence.py`; `application/evidence.py`; `STORAGE_TEXT` | no | R=2 |
 | L5 MEASURE | nothing | | **merged** | R=1 |
 | L7 README | L2, L3, L4 | `README.md` | no | R=1 |
 | L6 HONEST | L3, L4, L7 | `cli/product.py`, `cli/evidence.py`; its test needs the final verb set and README | no | R=2 |
 
-"1243 ANSWERS" means every lane that ANSWERS consists of. After a split, name both lanes here and in the table of shared files, and both suffixes in the queue blocks. The `carried` list of each `Ready` line is the predecessor list of that lane's block in `_pkg/briefs/queue.txt`, word for word.
+Copy each queue block's predecessor list into its `Ready` line after scoring. Use `carried agent-answers answer-storage` for ROOTS and `carried agent-answers answer-storage private-folders` for FOLDER.
 
 Order: L2 first, alone (L2 and L4 both edit `cli/evidence.py`). When L2 is merged and handed over, L3 and L4 run beside each other; they share no file. Then L7, then L6. A lane starts only when every lane it waits for is merged.
 
@@ -26,12 +26,14 @@ The six lanes of v1-gap `PLAN.md` are kept; L7 (README) is added so that the fil
 
 | File | Open lanes (their order) | Wave 1241 lane | Who merges first |
 |---|---|---|---|
-| `src/cognia/cli/evidence.py` | none (source-remove and semantic-cli are merged) | L2, L4, L6 | L2, then L4, then L6 |
+| `src/cognia/cli/evidence.py` | 1243 ANSWERS, STORAGE | L2, L4, L6 | ANSWERS, STORAGE, L2, L4, L6 |
 | `README.md` | none (source-remove is merged) | L7 | L7 only |
-| `application/facade.py`, `storage/namespace.py` | 1243 ANSWERS | L1 (merged), L3 | ANSWERS, then L3 (`_pkg/plan/wave-1243/PLAN.md`) |
-| `application/wiring.py` | 1243 ANSWERS | L1, L2 | ANSWERS, then L2 |
+| `application/facade.py` | 1243 ANSWERS, STORAGE | L3 | ANSWERS, STORAGE, then L3 |
+| `storage/namespace.py` | 1243 STORAGE | L1 (merged), L3 | STORAGE, then L3 |
+| `application/evidence.py` | 1243 ANSWERS, STORAGE | L4 | ANSWERS, STORAGE, then L4 |
+| `application/wiring.py` | 1243 STORAGE | L1 (merged), L2 | STORAGE, then L2 |
 
-L5 and the new files share nothing with an open lane. Wave 1243 D5 gives this wave two edits, both after ANSWERS: backup commands answer a storage fault with `UNAVAILABLE` + `STORAGE_TEXT` (L3), and the folder add stops on `STORAGE_TEXT` (L4). L4 adds one read-only method to `application/evidence.py`, after 1239 semantic-service. No lane here edits `storage/publish.py`, `storage/generation.py`, `application/ingest.py` or `domain/`.
+L5 and the new files share nothing with an open lane. Wave 1243 D5 gives this wave two edits, both after STORAGE: backup commands answer a storage fault with `UNAVAILABLE` + `STORAGE_TEXT` (L3), and the folder add stops on `STORAGE_TEXT` (L4). L4 adds one read-only method to `application/evidence.py`, after 1239 semantic-service. No lane here edits `storage/publish.py`, `storage/generation.py`, `application/ingest.py` or `domain/`.
 
 ### Focused test command
 

@@ -77,7 +77,7 @@ Selected on 2026-12-23 from 1,156 recorded reviewer lines (2026-12-12 to 2026-12
 
 ## Also noted (check before a release)
 
-- A running MCP session keeps the grants it had at startup. Decide before connecting a real knowledge base whether to reload grants or deny requests when grants change.
+- A running MCP session keeps its startup grants. Decide whether to reload grants or deny requests after a grant change.
 - On POSIX, keep the install lease file outside the staging tree so staging cleanup cannot remove it.
 - `src/cognia/retrieval/exact_dense.py` (UNVERIFIED): scratch memory is bounded by row count, not bytes/dimension; `_TIE_MARGIN = 1e-9` is fixed regardless of dimension.
 - `src/cognia/retrieval/canon_snapshot.py` (UNVERIFIED): unbounded `int()` digit string raises bare `ValueError`; optional regex group can raise `TypeError`; user-supplied locator regexes have no runtime/size bound.

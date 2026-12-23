@@ -99,7 +99,7 @@ Can the next operator continue from the canonical record without reconstructing 
 
 ## Temporary rules (owner, 2026-12-22 and 2026-12-23; end date in `_pkg/private/PACE.md`)
 
-- Follow the owner's current pacing limits (`_pkg/private/PACE.md`, lead's PC only). An independent score or cross-check may come from a reviewer with a different profile, except where `docs/DECISIONS.md` asks for different model families.
+- Follow the local pacing settings. An independent score or cross-check may come from a reviewer with a different profile, except where `docs/DECISIONS.md` asks for different model families.
 - Prepare first what other work waits for: analysis, design and planning, then implementation, tests, documentation and cleanup.
 - Do not wait for the owner on work that needs no approval: take the recommended option, continue, and collect owner decisions in one list. `main`, releases, real data and external transfers still need the owner's approval.
 - When the context is about 60% full, write the complete end-of-session handoff first, then let it compact and continue from the handoff.

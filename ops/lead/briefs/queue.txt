@@ -1,22 +1,28 @@
 # Lanes that are not merged yet, in the order of real need. Each block is ONE background Bash call.
 # Start a block only when no process of it runs and its lanes are not merged; delete a block when its lanes are merged.
-# Plans: plan/<wave>/PLAN.md. Before a block: export REV_PROFILES="cx.effort cc.standard" FIX_PROFILE=cx.effort (within the owner's pacing limits, private/PACE.md).
+# Plans: plan/<wave>/PLAN.md. Before a block: export REV_PROFILES="cx.effort cc.standard" FIX_PROFILE=cx.effort.
 
 # A block starts only when its plan has 91 points or more and every lane it names is merged.
 # Product code: 2 reviewers. Tests or documents only: 1.
-# When ANSWERS is split into two lanes: replace "agent-answers" in the quoted predecessor lists of the ROOTS and FOLDER blocks by the suffixes
-# of both lanes, change the "Waits for" table and the shared-files table of plan/wave-1241/PLAN.md in the same way, and copy the predecessor list of each
-# block (the quoted words after the wave) into "carried" of that lane's Ready line. BACKUP, README and HONEST wait through ROOTS.
+# Copy each block's quoted predecessor list into its plan's Ready line as carried.
+# BACKUP, README and HONEST wait for STORAGE through ROOTS.
 
 P=D:/Engram2/workspace/_pkg; REV_PROFILES="cx.deepthink ag.deepthink" bash $P/tools/lane_after.sh wave-1243 "search-index-ranked semantic-cli" <<'E'
 ANSWERS|agent-answers|cx.effort|2|tests/application/test_agent_answers.py tests/mcp/test_stdio_agent.py tests/mcp/test_stdio_grants.py tests/mcp/test_stdio.py tests/mcp/test_stdio_readonly.py tests/application/test_facade.py tests/application/test_guard.py tests/application/test_policy_config.py tests/application/test_evidence.py tests/application/test_evidence_read.py tests/application/test_served.py tests/application/test_source_remove.py tests/application/test_semantic_search.py tests/application/test_capture_truth.py tests/application/test_search_order.py tests/application/test_sdk.py tests/application/test_add_file_messages.py tests/application/test_ingest_reasons.py tests/cli/test_evidence.py tests/cli/test_kb_read.py tests/cli/test_kb_semantic.py tests/web/test_knowledge.py tests/web/test_knowledge_evidence.py tests/kb_user/test_kb_remove.py tests/qualification/test_g1.py|fix(app): answers take a named snapshot and say what to change
 E
 
-P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "agent-answers" <<'E'
+# STORAGE starts after the ANSWERS handover and its own independent score and Ready line.
+# The lane tool reads Owned from the STORAGE section of plan/wave-1243/PLAN.md.
+# Check the uncommented block with LANE_CHECK_ONLY=1 before starting it.
+# P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1243 "agent-answers" <<'E'
+# STORAGE|answer-storage|cx.effort|2|tests/application/test_storage_full.py tests/runtime/test_dispatch.py tests/runtime/test_leases.py tests/runtime/test_jobs.py tests/storage/test_namespace.py tests/storage/test_registered_roots.py tests/storage/test_capture.py tests/storage/test_publish.py tests/storage/test_catalogue.py tests/application/test_evidence_config.py tests/application/test_ingest.py tests/application/test_installed_read.py tests/application/test_policy_config.py tests/application/test_wiring.py tests/system/test_host.py tests/cli/test_first_run.py tests/web/test_first_run.py tests/application/test_agent_answers.py tests/mcp/test_stdio_agent.py tests/mcp/test_stdio_grants.py tests/mcp/test_stdio.py tests/mcp/test_stdio_readonly.py tests/application/test_facade.py tests/application/test_guard.py tests/application/test_evidence.py tests/application/test_evidence_read.py tests/application/test_served.py tests/application/test_source_remove.py tests/application/test_semantic_search.py tests/application/test_capture_truth.py tests/application/test_search_order.py tests/application/test_sdk.py tests/application/test_add_file_messages.py tests/application/test_ingest_reasons.py tests/cli/test_evidence.py tests/cli/test_kb_read.py tests/cli/test_kb_semantic.py tests/web/test_knowledge.py tests/web/test_knowledge_evidence.py tests/kb_user/test_kb_remove.py tests/qualification/test_g1.py|fix(storage): report required storage faults as retryable
+# E
+
+P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "agent-answers answer-storage" <<'E'
 ROOTS|private-folders|cx.effort|2|tests/application/test_private_folders.py tests/kb_user tests/application/test_policy_config.py tests/application/test_evidence_config.py tests/application/test_semantic_config.py tests/cli/test_product.py tests/cli/test_evidence.py tests/application/test_ingest.py tests/application/test_evidence_read.py tests/application/test_installed_read.py tests/cli/test_kb_read.py tests/web/test_knowledge_evidence.py tests/qualification/test_g1.py|feat(kb): kb setup makes a private folder and refusals name the command
 E
 
-P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "agent-answers private-folders" <<'E'
+P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "agent-answers answer-storage private-folders" <<'E'
 FOLDER|kb-folder|cx.effort|2|tests/kb_user tests/cli/test_evidence.py tests/cli/test_kb_read.py tests/application/test_evidence.py tests/qualification/test_g1.py|feat(kb): add a whole folder with one command
 E
 

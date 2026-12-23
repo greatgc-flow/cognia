@@ -8,7 +8,7 @@ Evidence of approval: owner answers in the lead Claude Code session, 2026-12-12 
 
 | Gate | Status | Scope / limits | Evidence |
 |---|---|---|---|
-| Q0 lab | APPROVED (session) 2026-12-12 | Isolated lab, public/synthetic data only. Public Hugging Face model and dataset downloads are allowed. Gated downloads require an operator-supplied credential kept outside the repository. No remote inference, paid services, `trust_remote_code`, pickle/remote dataset scripts, automatic upload or canonical writes. Data root `D:/Engram2/workspace/cognia-data` (outside Git; not used in the end: the data root is `COGNIA_HOME`, default `~/.cognia`), disk cap 300 GiB. | owner answer "Approve as proposed" |
+| Q0 lab | APPROVED (session) 2026-12-12 | Isolated lab, public/synthetic data only. Public Hugging Face model and dataset downloads are allowed. Gated downloads require an operator-supplied credential kept outside the repository. No remote inference, paid services, `trust_remote_code`, pickle/remote dataset scripts, automatic upload or canonical writes. Data root `D:/Engram2/workspace/cognia-data` (outside Git; not used in the end: the data root is `COGNIA_HOME`, default `~/.cognia`), disk cap 300 GiB. | Owner approval recorded. |
 | G0 | PARTIALLY CLOSED | M-O01, M-O05 approved; M-O04/M-O03/M-O06 accepted as bounded risk (below). Gold, retention, independent human review remain OPEN blockers for G2/G4. | owner answers |
 | G1 | NOT_RUN | per package | - |
 | G2/G3/G4 | NOT_RUN | - | - |
