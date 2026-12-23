@@ -12,7 +12,7 @@ Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough
 
 ## Now
 
-- Code: `dev` includes ANSWERS and STORAGE. Last recorded full non-live suite: `9707b6a`, 3,868 passed and 9 skipped in 363 s beside other load. Not released.
+- Code: `dev` includes ANSWERS and STORAGE. Last recorded full non-live suite: `3eb5841`, 3,970 passed and 9 skipped in 415 s beside other load. Not released.
 - Wave 1243 is complete: SURFACE, PYRANGE, ANSWERS and STORAGE are merged and pushed.
 - Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). Its runner now also searches by terms, builds the index twice and records the model file hashes. The sealed run waits: the extended runner once ended with a native crash in a small check under full CPU load, and the cause is open.
 
@@ -70,7 +70,7 @@ Strict order: a step starts when the step it waits for is merged and handed over
 |---|---|---|---|
 | 1 | Wave-1243 ANSWERS | - | Done: merged at `9707b6a` |
 | 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time; needs inputs from the owner (note below) | Raw results kept, freeze hashes recorded before the sealed run, report to the owner and record only approved aggregates in `docs/MEASUREMENTS.md` |
-| 3 | Wave-1243 STORAGE | 1 | Done: merged after two approvals |
+| 3 | Wave-1243 STORAGE | 1 | Done: merged at `3eb5841` after two approvals |
 | 4 | Refresh and rescore wave-1241 on the `dev` that includes STORAGE. Check the nine deductions. | 3 | 91 or more, `Ready` lines |
 | 5 | Lanes ROOTS, then FOLDER and BACKUP together, then README, then HONEST | 4 | Each merged and handed over |
 | 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Every row of its pass table met; raw result kept, figures in `docs/MEASUREMENTS.md`. Without an external drive that one row is `NOT_RUN`: the step is done, and "backup on an external drive: not checked" stays in State as an open check |
