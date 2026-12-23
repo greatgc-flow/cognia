@@ -78,22 +78,28 @@ def unrouted(db: sqlite3.Connection, hashes: Mapping[str, str], query: str) -> s
     The word match reads the whole catalogue, then the named sources are kept. No statistic is
     computed across sources.
     """
-    catalogued = [gen for gen, (digest, _, legacy) in members(db, list(hashes)).items()
-                  if digest == hashes[gen] and not legacy]
     plan = plan_query(query)
+    return set(nonmatches(db, hashes, query, None if plan is None else plan.full))
+
+
+def nonmatches(db: sqlite3.Connection, hashes: Mapping[str, str], query: str,
+               expression: str | None) -> dict[str, int]:
+    """Return unit counts for current nonlegacy members with neither a literal nor a MATCH hit."""
+    catalogued = {gen: rows for gen, (digest, rows, legacy) in members(db, list(hashes)).items()
+                  if digest == hashes[gen] and not legacy}
+    if not catalogued:
+        return {}
     routed: set[str] = set()
-    for chunk, marks in _chunks(catalogued):
-        sql = f"SELECT gen FROM catalogue_units WHERE unit_id = ? AND gen IN ({marks})"
-        values = [query, *chunk]
-        if plan is not None:
-            sql = f"""
-                SELECT u.gen FROM catalogue_fts CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid
-                WHERE catalogue_fts MATCH ? AND u.gen IN ({marks})
-                UNION {sql}
-            """
-            values = [plan.full, *chunk, *values]
-        routed.update(gen for gen, in db.execute(sql, values))
-    return set(catalogued) - routed
+    if expression is not None:
+        routed.update(gen for gen, in db.execute("""
+            SELECT DISTINCT u.gen FROM catalogue_fts
+            CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid
+            WHERE catalogue_fts MATCH ?
+        """, (expression,)) if gen in catalogued)
+    for chunk, marks in _chunks(list(catalogued)):
+        routed.update(gen for gen, in db.execute(
+            f"SELECT gen FROM catalogue_units WHERE unit_id = ? AND gen IN ({marks})", (query, *chunk)))
+    return {gen: rows for gen, rows in catalogued.items() if gen not in routed}
 
 
 def incomplete(db: sqlite3.Connection, hashes: Mapping[str, str]) -> set[str]:

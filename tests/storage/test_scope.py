@@ -51,10 +51,9 @@ def test_search_qualifies_shared_folders_once(lab: Lab, monkeypatch: pytest.Monk
     def files(keys):
         return [path for key in keys for path in (projections / key, projections / key / publish._LEXICAL)]
 
-    # The catalogue answers "rank": only the two sources with a hit are opened, whatever the size.
-    expected = {"rank": [*shared, projections / catalogue.NAME, *files(generations[:2])],
-                "ranked": [*shared, *files(generations)]}
-    totals = {"rank": _depth(root) + 3 + 3 + 1 + 2 * 2, "ranked": _depth(root) + 3 + 3 + 2 * size}
+    # Both paths qualify the catalogue and only the two matching source folders and files.
+    expected = [*shared, projections / catalogue.NAME, *files(generations[:2])]
+    total = _depth(root) + 3 + 3 + 1 + 2 * 2
     real_private, real_staged = publish._private, reader._staged
     qualified: list[Path] = []
     staged: list[str] = []
@@ -72,21 +71,21 @@ def test_search_qualifies_shared_folders_once(lab: Lab, monkeypatch: pytest.Monk
     # A second connection keeps the -wal and -shm sidecars in place for the whole search.
     with closing(sqlite3.connect(state, isolation_level=None)) as keeper:
         keeper.execute("SELECT count(*) FROM sqlite_schema").fetchall()
-        # The two-part query matches nothing in full, so the partial tier reopens every source.
+        # The two-part query matches nothing in full, so the partial tier reopens the routed sources.
         for query, path in (("needle", "rank"), ("needle", "ranked"), ("needle absent", "ranked")):
-            once, total = expected[path], totals[path]
             with reader.pin(CTX, generations[-1]) as token:
-                assert all(item.exists() for item in once)
+                assert all(item.exists() for item in expected)
                 qualified.clear()
                 staged.clear()
                 found = search(reader, token, query, path)
             assert not found.stale and found.searched == size
+            assert set(staged) == set(generations[:2])
             if query == "needle":
                 assert hit_keys(found) == sorted(generations[:2])
             else:
-                assert len(staged) > size, "the partial tier did not reopen any source"
+                assert len(staged) > 2, "the partial tier did not reopen any source"
             assert len(qualified) == total, f"{query!r}/{path}: {len(qualified)} ACL reads, expected {total}"
-            assert Counter(qualified) == Counter(once)
+            assert Counter(qualified) == Counter(expected)
 
 
 @windows_only
@@ -95,8 +94,8 @@ def test_search_handles(lab: Lab, monkeypatch: pytest.MonkeyPatch, size: int) ->
     generations = publish_many(lab, size, hits={1, 2})
     reader = lab.open(trusted=False)
     shared = 2 * _depth(lab.root) + 5
-    # "rank" opens the catalogue, then four handles per confirmed source; "ranked" two per source, two more if confirmed.
-    totals = {"rank": shared + 1 + 4 * 2, "ranked": shared + 2 * size + 2 * 2}
+    # One catalogue handle and four handles per confirmed source (two to scan, two to confirm).
+    total = shared + 1 + 4 * 2
     real = publish._windows_handle
     opened: list[Path] = []
 
@@ -110,7 +109,7 @@ def test_search_handles(lab: Lab, monkeypatch: pytest.MonkeyPatch, size: int) ->
             opened.clear()
             found = search(reader, token, "needle", path)
         assert not found.stale and found.searched == size
-        assert len(opened) == totals[path], f"{path}: {len(opened)} handles, expected {totals[path]}"
+        assert len(opened) == total, f"{path}: {len(opened)} handles, expected {total}"
 
 
 @windows_only
