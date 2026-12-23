@@ -349,9 +349,9 @@ def _deadline_advice(when, cap=None):
 
 @pytest.mark.parametrize("case", [
     "past", "over-deadline", "over-fanout", "over-content-budget", "over-content-ceiling",
-    "lease-expired", "lease-deadline",
+    "lease-expired", "lease-deadline", "policy-timeout", "policy-timeout-text",
 ])
-def test_admission_recovery(case):
+def test_admission_recovery(case, monkeypatch):
     """A5: admission preserves status and explains the actual limit or expiry."""
     service = _Service()
     service.now += timedelta(microseconds=123789)
@@ -367,7 +367,7 @@ def test_admission_recovery(case):
     recovery = None
     advice = _deadline_advice(service.now, 5000)
     http, code, retry = 400, "BUDGET_EXHAUSTED", False
-    if case == "past":
+    if case == "past" or case.startswith("policy-timeout"):
         http, code, retry = 504, "TIMEOUT", True
         message = f"The request ran out of time. {advice}"
     elif case in {"over-deadline", "over-fanout"}:
@@ -404,6 +404,13 @@ def test_admission_recovery(case):
 
     cks.validate_request(operation, body)
     _clear(service)
+    if case.startswith("policy-timeout"):
+        failure = TimeoutError(*(["policy lookup timed out"] if case.endswith("-text") else []))
+
+        def authorize(*_):
+            raise failure
+
+        monkeypatch.setattr(service.policy, "authorize", authorize)
     status, result = _execute(gateway, identity, operation, body, lease=lease)
     _undispatched(service)
     cks.validate_result(operation, result)

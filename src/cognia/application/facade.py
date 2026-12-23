@@ -311,6 +311,8 @@ class Facade:
             raise _Rejection("INVALID_REQUEST", text) from None
         except TimeoutError as exc:
             code = str(exc)
+            if code not in self._codes:
+                code = "TIMEOUT"
             text = self._recovery_text(code, operation, identity, lease, admitted_at=now)
             raise _Rejection(code, text) from None
         except ValueError as exc:
