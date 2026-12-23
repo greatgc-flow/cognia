@@ -14,12 +14,14 @@ from cognia.compiler.wiki import WikiMaintenancePlan, plan_wiki_maintenance
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
 from cognia.domain.review import validate_review
+from cognia.retrieval.semantic import DEFAULT_FLOOR, SemanticSettings
 
 
 _FIELDS = {
     "service_root", "namespace", "actor", "scopes", "role", "policy_epoch",
     "policy", "root_id", "import_roots", "profile",
 }
+_OPTIONAL_FIELDS = {"semantic_profile", "semantic_floor"}
 _ROUTE_REFS: dict[str, tuple[str | None, ...]] = {
     "capture": (None, "source_version", "receipt"),
     "doctor": (None,),
@@ -62,6 +64,7 @@ class _LocalEvidenceConfig:
     validate_review: Callable[..., str] = validate_review
     plan_wiki_maintenance: Callable[..., WikiMaintenancePlan] = plan_wiki_maintenance
     max_approval_ttl_seconds: int | None = field(kw_only=True)
+    semantic: SemanticSettings | None = field(default=None, kw_only=True)
 
     def current_epoch(self, namespace: str) -> int:
         return self.identity.policy_epoch if namespace == self.identity.namespace else 0
@@ -125,11 +128,27 @@ def _folder(value: object, field_name: str, *, existing_directory: bool = False)
         raise _bad(field_name) from None
 
 
+def _semantic(fields: Mapping[str, object]) -> SemanticSettings | None:
+    if "semantic_profile" not in fields:
+        if "semantic_floor" in fields:
+            raise _bad("semantic_floor")
+        return None
+    profile = fields["semantic_profile"]
+    if profile != "e5-small":
+        raise _bad("semantic_profile")
+    floor = fields.get("semantic_floor", DEFAULT_FLOOR)
+    if type(floor) is not float:
+        raise _bad("semantic_floor")
+    if not 0 < floor < 1:
+        raise _bad("semantic_floor", "OUT_OF_RANGE")
+    return SemanticSettings(profile, floor)
+
+
 def _entry(fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None) -> _LocalEvidenceConfig:
     """Build one entry; a refusal names the field path (never a value) in a PolicyConfigError."""
     if not isinstance(fields, dict):
         raise PolicyConfigError("INVALID_CONFIG_TYPE", "evidence")
-    unknown = sorted(str(key) for key in fields.keys() - _FIELDS)
+    unknown = sorted(str(key) for key in fields.keys() - _FIELDS - _OPTIONAL_FIELDS)
     if unknown:
         raise _bad(unknown[0][:40], "UNKNOWN_CONFIG_KEY")
     missing = sorted(_FIELDS - fields.keys())
@@ -160,7 +179,7 @@ def _entry(fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | No
     )
     return _LocalEvidenceConfig(
         _folder(fields["service_root"], "service_root"), identity, _LocalEvidencePolicy(identity, slo), root_id,
-        registered, max_approval_ttl_seconds=max_approval_ttl_seconds,
+        registered, max_approval_ttl_seconds=max_approval_ttl_seconds, semantic=_semantic(fields),
     )
 
 
