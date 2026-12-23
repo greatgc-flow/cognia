@@ -14,7 +14,7 @@ Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough
 
 - Code: `dev` includes the install fix at `548202f`. The full non-live suite had 3,789 passed and 9 skipped in 283 s. Not released.
 - Wave 1243 was split. ANSWERS scored 91 on `b6ab506` and is in implementation on `lane/agent-answers`. The merge waits for a quiet PC.
-- STORAGE follows ANSWERS. After the merge and handover, refresh STORAGE on the new `dev` and get its own score of at least 91 before starting it. The step 2 runner is being written.
+- STORAGE follows ANSWERS. After the merge and handover, refresh STORAGE on the new `dev` and get its own score of at least 91 before starting it. The step 2 runner is written and its three controls passed.
 
 ## Done
 
@@ -80,7 +80,7 @@ Beside this chain, whenever the PC is free: the idle-PC timing of the 1,000-file
 
 ### Notes to the steps
 
-**Step 2, runner in progress.** Keep `semantic_bench.py` for sweeps on practice data. The runner takes a set folder, an output folder and a settings file, and uses only shipped commands in a new, empty service: `cognia kb ingest` for each document, `cognia kb embed`, `cognia kb search --mode meaning` for each question; it writes the hits and a file with commit, hashes of script, settings and inputs, warnings and times, and stops at any status that is not complete.
+**Step 2, runner written, three controls passed.** Keep `semantic_bench.py` for sweeps on practice data. The runner takes a set folder, an output folder and a settings file, and uses only shipped commands in a new, empty service: `cognia kb ingest` for each document, `cognia kb embed`, `cognia kb search --mode meaning` for each question; it writes the hits and a file with commit, hashes of script, settings and inputs, warnings and times, and stops at any status that is not complete.
 A complete status is not enough: without a model or vectors the search answers with word hits only. So the run counts only if
 - `kb embed` reports `failed` empty and `remaining` 0 before the first question; `skipped` is recorded and explained;
 - every answer has `coverage.routing` = `sem.<first 12 characters of the model fingerprint>.f820` (the 820 is the floor 0.82) and an empty `coverage.missing`;

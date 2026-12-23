@@ -19,7 +19,7 @@ The new commands print one JSON line: the `envelope.result` shape made by `cli/e
 | `INVALID_REQUEST` | false | destination not empty, not a set-up folder, unsafe manifest path, source cannot be backed up |
 | `UNAVAILABLE` | true | another writer holds the claim; not configured (existing text) |
 | `CONFLICT` | false | the knowledge base is bound to another folder |
-| `PERMANENT_FAILURE` | false | damaged backup, or an I/O failure other than a full disk |
+| `PERMANENT_FAILURE` | false | damaged backup or an unclassified I/O failure |
 
 After wave-1243 STORAGE is merged and handed over, backup commands return retryable `UNAVAILABLE` with `STORAGE_FULL_TEXT` for a full disk or quota and `STORAGE_TEXT` for other classified storage faults.
 
