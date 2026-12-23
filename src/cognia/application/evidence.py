@@ -251,9 +251,16 @@ class LocalEvidence:
             published = removed = None
             if generation is not None:
                 pinned = replace(ctx, snapshot=generation)
-                with publisher.pin(pinned, generation, view="evidence") as token:
-                    published = publisher.published_in(pinned, token, latest)
-                    removed = publisher.removed_in(pinned, token, latest)
+                try:
+                    with publisher.pin(pinned, generation, view="evidence") as token:
+                        published = publisher.published_in(pinned, token, latest)
+                        removed = publisher.removed_in(pinned, token, latest)
+                except NotFound:
+                    if publisher.current(ctx, view="evidence") == generation:
+                        raise
+                    raise TimeoutError("UNAVAILABLE") from None  # another writer moved the pointer
+            if publisher.hidden(ctx, latest):
+                raise Refused("NOT_PUBLISHED")
             if published is None:
                 if removed is not None:
                     raise Refused("NOT_PUBLISHED")
@@ -390,7 +397,10 @@ class LocalEvidence:
                     published = workflow.publish_capture(
                         ctx, CaptureEvent(data["job_id"], source), store=store, publisher=publisher,
                         parser_fp=config.parser_fp, parse=config.parse, unit_ids=evidence.unit_ids, views=evidence.files,
+                        receipt=data["capture_receipt_ref"],
                     )
+                if published.reason == "removed":
+                    raise Refused("REMOVED_SINCE")
                 if (published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid
                         or not (published.swapped or published.reason in _ACCEPTED_UNSWAPPED)):
                     raise ValueError("UNAVAILABLE")
@@ -445,10 +455,15 @@ class LocalEvidence:
                 pass
         root_id = self._config.root_id
         if len(warnings) + len(gone) <= 100:
-            warnings.extend({"code": "SOURCE_FILE_MISSING", "ref": source_id, "safe_message":
-                             f"File {path} is no longer in import root {root_id}; run kb remove to drop it."}
-                            for source_id, path in gone)
-        elif len(warnings) < 100:
+            for source_id, path in gone:
+                text = f" is no longer in import root {root_id}; run kb remove to drop it."
+                room = 512 - len("File ") - len(text)  # the contract's safe_message limit
+                if len(path) > room:
+                    path = "..." + path[-(room - 3):]
+                warnings.append({"code": "SOURCE_FILE_MISSING", "ref": source_id,
+                                 "safe_message": f"File {path}{text}"})
+        else:
+            del warnings[99:]  # a full list gives up its last entry, so the fact is not lost
             warnings.append({"code": "SOURCE_FILE_MISSING", "ref": None, "safe_message":
                              f"{len(gone)} files are no longer in import root {root_id}; "
                              "run kb remove to drop them."})

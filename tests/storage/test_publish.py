@@ -1756,3 +1756,23 @@ def test_removal_generation_is_not_an_artifact(lexical_lab: Lab) -> None:
         assert publisher.published_in(CTX, token, kept) == 3
         assert publisher.removed_in(CTX, token, gone) == 2
         assert publisher.removed_in(CTX, token, kept) is None
+
+
+def test_lookup_removed_reads_the_generation_that_served_each_source(lexical_lab: Lab) -> None:
+    publisher = lexical_lab.open()
+
+    def claim(target: str, number: int, digest: str) -> Lease:
+        task_id = execution_task_id(CTX.namespace, "publish", target, revision=number, input_digest=digest)
+        return lexical_lab.leases.claim(task_id, DEADLINE)
+
+    removed, current = [], None
+    for number, source_id in ((7, "A"), (3, "B")):
+        current, source = _capture_source(publisher, lexical_lab, number, source_id, current)
+        current = publisher.unpublish_source(CTX, source, claim=claim).generation
+        unit_id = next(iter(inputs(number, source_id=source_id)[1].unit_ids.values()))
+        removed.append((source, unit_id))
+
+    with publisher.pin(CTX, current, view="evidence") as token:
+        for source, unit_id in removed:
+            hit = publisher.lookup_removed(CTX, token, source, unit_id)
+            assert hit is not None and (hit.unit_id, hit.anchor["source"]) == (unit_id, source)

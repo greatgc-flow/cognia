@@ -926,9 +926,12 @@ class Publisher:
     def publish_capture(
         self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, parser_fp: str,
         unit_ids: Mapping[int, str], views: Mapping[str, bytes], claim: Callable[[str, int, str], Lease],
-        batch: SpanBatch | None = None,
+        batch: SpanBatch | None = None, receipt: RefV1 | None = None,
     ) -> PublishResult:
-        """Bind the trusted parser's inventory to a scoped, durable capture before staging."""
+        """Bind the trusted parser's inventory to a scoped, durable capture before staging.
+
+        `receipt` is the capture receipt of this request: one a removal has already seen cannot publish.
+        """
         root = self._root(ctx, writer=True)
         path = root / "capture.sqlite"
         source = event.source_ref.copy()
@@ -950,6 +953,10 @@ class Publisher:
             if row is None:
                 raise NotFound("Capture unavailable")
             event_id, raw_hash, raw = row
+            accepted = None if receipt is None else db.execute(
+                "SELECT rowid FROM capture_receipt WHERE receipt_id=? AND namespace=? AND source_id=?",
+                (receipt["id"], ctx.namespace, source["id"]),
+            ).fetchone()
             pipeline = self._capture_pipelines.get(parser_fp)
             if pipeline is None or sha256(raw).hexdigest() != raw_hash:
                 raise _InvalidEvidence("Capture mismatch")
@@ -964,10 +971,12 @@ class Publisher:
         digest = sha256(_json(identity).encode()).hexdigest()
         request = _Publication(digest, event_id, event.job_id, digest, evidence_view=True)
         expected = self.current(ctx, view="evidence")
+        entry = None if expected is None else self._removed_entry(root, ctx.namespace, expected, source["id"])
+        if entry is not None and accepted is not None and accepted[0] <= entry["receipts"]:
+            return PublishResult(digest, reason="removed")
         if expected == digest:
             return PublishResult(digest, reason="current")
         if expected is not None and self._published(root, ctx.namespace, request):
-            entry = self._removed_entry(root, ctx.namespace, expected, source["id"])
             if entry is None or entry["source"]["revision"] != source["revision"]:
                 return PublishResult(digest, reason="published")
             # Re-add after `remove`: these bytes publish again, under an identity that names the removal.
@@ -978,7 +987,7 @@ class Publisher:
                 return PublishResult(digest, reason="current")
             if self._published(root, ctx.namespace, request):
                 return PublishResult(digest, reason="published")
-        lease =claim(event.job_id, event_id, digest)
+        lease = claim(event.job_id, event_id, digest)
         self._stage(root, ctx, request, evidence)
         return self._publish(root, ctx, request, evidence, expected, lease)
 
@@ -1007,8 +1016,6 @@ class Publisher:
             parent_removed = _removed(conn, ctx.namespace, expected)
             order = _active(conn, ctx.namespace, evidence_view=True)[1]
         digest = sha256(_json(("SOURCE_REMOVED", expected, source, _LEXICAL_INDEX_VERSION)).encode()).hexdigest()
-        if expected == digest:
-            return PublishResult(digest, reason="current")
         request = _Publication(digest, order, f"remove-{source['id']}-{source['revision']}", digest,
                                evidence_view=True)
         if self._published(root, ctx.namespace, request):
@@ -1021,7 +1028,16 @@ class Publisher:
         carried = self._carry(root, ctx, request, expected, source)
         if isinstance(carried, PublishResult):
             return carried
-        entry = {"source": source, "published_order": published_order, "removed_by": digest}
+        # Receipt rows are never deleted, so the highest rowid marks every request accepted so far.
+        receipts = 0
+        if _managed_exists(root / "capture.sqlite"):
+            with _connect(root / "capture.sqlite", create=False) as conn:
+                receipts = conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM capture_receipt WHERE namespace = ? AND source_id = ?",
+                    (ctx.namespace, source["id"]),
+                ).fetchone()[0]
+        entry = {"source": source, "generation": key, "published_order": published_order, "removed_by": digest,
+                 "receipts": receipts}
         payload = _json({"removed": {**parent_removed, source["id"]: entry}, "carried": carried})
         swapped = self._swap(root, ctx, request, (source,), payload, expected, lease)
         return PublishResult(digest, swapped=swapped, reason="" if swapped else "cas")
@@ -1237,6 +1253,16 @@ class Publisher:
                 (ctx.namespace, pin.generation),
             ).fetchone()[0]
 
+    def hidden(self, ctx: AuthorityContext, source: RefV1) -> bool:
+        """True when this caller may not be told about `source`: denied by policy, or suppressed."""
+        if not self._allowed(ctx, (source,)):
+            return True
+        state = self._root(ctx) / _STATE
+        if not _managed_exists(state):
+            return False
+        with _connect(state, create=False) as conn:
+            return suppressed(conn, ctx.namespace, source)
+
     def removed_in(self, ctx: AuthorityContext, token: str, source: RefV1) -> int | None:
         """The publication order `source` or a newer revision had before the pinned generation removed it.
 
@@ -1263,10 +1289,7 @@ class Publisher:
             entry = _removed(conn, ctx.namespace, pin.generation).get(source["id"])
             if entry is None or entry["source"] != source or suppressed(conn, ctx.namespace, source):
                 return None
-            row = conn.execute(
-                "SELECT generation, manifest FROM evidence_generation WHERE namespace = ? AND event_id = ?",
-                (ctx.namespace, entry["published_order"]),
-            ).fetchone()
+            row = _snapshot_manifest(conn, ctx.namespace, entry["generation"], evidence_view=True)
         if row is None or not self._allowed(ctx, (source,)):
             return None
         key, artifact = row[0], json.loads(row[1])

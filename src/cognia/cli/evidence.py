@@ -255,18 +255,35 @@ def _reindex(args: Namespace, request_id: str) -> dict:
 
 
 def _remove(args: Namespace, request_id: str) -> dict:
+    from cognia.storage.namespace import NamespaceBusy
+
+    def again() -> dict:
+        return _failure(request_id, "UNAVAILABLE", "Remove could not finish. Run it again.", retryable=True)
+
     facade = open_evidence(Path(args.data_root))
     try:
         removed = facade.unpublish(args.root_id, refusal.spell(args.relative_path),
                                    scope_ids=args.scope_ids or ["local"], namespace=args.namespace)
     except refusal.Refused as exc:
         return _failure(request_id, *refusal.explain(exc))
+    except NamespaceBusy:  # a NotFound, so it comes first
+        return again()
     except NotFound:
         return _failure(request_id, "NOT_FOUND", "Source not found.")
-    except PermissionError:
+    except PermissionError as exc:
+        if exc.errno is not None:  # a file held open by another process, not a refused caller
+            return again()
         return _failure(request_id, "DENIED", "Only the owner can remove sources in its granted scopes.")
-    except TimeoutError:
-        return _failure(request_id, "UNAVAILABLE", "Remove could not finish. Run it again.", retryable=True)
+    except OSError:  # includes TimeoutError
+        return again()
+    except ValueError as exc:
+        if str(exc) not in {"STALE_FENCE", "COMMITTED", "DEADLINE"}:  # a lost lease
+            raise
+        return again()
+    except RuntimeError as exc:
+        if not str(exc).startswith("rebuild required"):
+            raise
+        return _failure(request_id, *refusal.explain(refusal.Refused("REBUILD_REQUIRED")))
     if removed is None:
         return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None))
     return _result(request_id, "OK", removed, None)
