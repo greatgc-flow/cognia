@@ -14,7 +14,7 @@ from cognia.retrieval.fusion import FusedHit, RankedRow, RankedShard, fuse_ranke
 
 DEFAULT_FLOOR = 0.82
 MAX_LENGTH = 512
-TEXT_RULE = "line-v1"
+TEXT_RULE = "near3-v1"
 
 _FINGERPRINT_FIELDS = (
     "repo_id",
@@ -53,6 +53,36 @@ def embed_text(body: str) -> str | None:
 
 def query_text(query: str) -> str:
     return "query: " + query
+
+
+def with_neighbours(
+    rows: Iterable[tuple[str, str]], limit: int = 600,
+) -> tuple[tuple[str, str], ...]:
+    """Add the nearest non-blank lines of one source, testing the previous line first.
+
+    The center line is always kept. Separating line feeds do not count toward the limit.
+    """
+    lines: list[tuple[str, str]] = []
+    for unit_id, body in rows:
+        line = body[:-2] if body.endswith("\r\n") else body.removesuffix("\n")
+        if line.strip():
+            lines.append((unit_id, line))
+
+    windows: list[tuple[str, str]] = []
+    for index, (unit_id, line) in enumerate(lines):
+        parts = [line]
+        remaining = limit - len(line)
+        if index > 0:
+            previous = lines[index - 1][1]
+            if len(previous) <= remaining:
+                parts.insert(0, previous)
+                remaining -= len(previous)
+        if index + 1 < len(lines):
+            following = lines[index + 1][1]
+            if len(following) <= remaining:
+                parts.append(following)
+        windows.append((unit_id, "\n".join(parts)))
+    return tuple(windows)
 
 
 def fingerprint(record: Mapping[str, str]) -> str:

@@ -6,16 +6,18 @@ import json
 import os
 import sqlite3
 import sys
+from array import array
 from bisect import bisect_right
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from hashlib import sha256
 from itertools import accumulate
 from pathlib import Path
 from time import monotonic
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from cognia.application import evidence_config, ingest
 from cognia.application.dispatch import Dispatcher
@@ -25,18 +27,22 @@ from cognia.application.refusal import Refused
 from cognia.application.served import SERVED
 from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts import cks
-from cognia.contracts.lab import HostCapabilities
+from cognia.contracts.lab import HostCapabilities, LabError
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, IdempotencyConflict, NotFound, RefV1
 from cognia.domain.anchors import Anchor, trace_anchor
+from cognia.retrieval.fusion import RankedRow
 from cognia.retrieval.lexical import LexicalHit, legacy_differs
+from cognia.retrieval.semantic import apply_floor, chunks, embed_text, fuse_channels, routing_label
 from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.namespace import NamespaceBusy as NamespaceBusy  # for the CLI, which may not import storage
 from cognia.storage.namespace import open_namespace
 from cognia.storage.publish import (
+    PinnedLookup,
     Publisher,
     Ranking,
+    SemanticTarget,
     _connect,
     _directory,
     _managed,
@@ -45,7 +51,11 @@ from cognia.storage.publish import (
     qualified_capture_store,
 )
 
+if TYPE_CHECKING:
+    from cognia.application.semantic_model import Embedder
 
+
+_T = TypeVar("_T")
 _ACCEPTED_UNSWAPPED = frozenset({"current", "published"})
 _EMPTY_SNAPSHOT = "evidence-empty"
 _GROUP_TEXT_MAX = 65_536
@@ -61,6 +71,14 @@ _UNDERFILL_MESSAGE = "Hits from rank {} on match only part of the query."
 _UNSEARCHABLE_MESSAGE = (
     "{} of {} lines ({} bytes) are not valid UTF-8 and are not searchable; save the file as UTF-8."
 )
+_MODEL_MESSAGE = (
+    "Search by meaning is unavailable: the model is not installed or failed verification, "
+    "or its vectors cannot be read. Literal results only."
+)
+_SKIPPED_MESSAGE = "Search by meaning skipped this source: run `kb embed`."
+_EMBED_BATCH = 16
+# The capture hook stops this long before the request deadline.
+_EMBED_RESERVE = timedelta(seconds=2)
 
 
 class LocalConfig(Protocol):
@@ -237,6 +255,121 @@ class LocalEvidence:
             path = origin.kind == "path" and origin.root_id == self._config.root_id
             found.append((ref["id"], origin.root_id, origin.key if path else None))
         return tuple(found)
+
+    def embed(self, scope_ids: Sequence[str], namespace: str | None = None) -> dict:
+        """Write the missing vectors of the current generation under the granted scopes."""
+        granted = tuple(scope_ids)
+        if (self._identity.role != "owner" or not set(granted).issubset(self._identity.effective_scope_ids)
+                or namespace not in (None, self._identity.namespace)):
+            raise PermissionError("DENIED")
+        if getattr(self._config, "semantic", None) is None:
+            raise ValueError("UNSUPPORTED_CAPABILITY")
+        ctx = replace(self._identity, effective_scope_ids=granted,
+                      policy_epoch=self._config.current_epoch(self._identity.namespace))
+        with closing(self._open_embedder()) as embedder:
+            return self._embed_missing(ctx, embedder)
+
+    def _open_embedder(self) -> Embedder:
+        settings = getattr(self._config, "semantic")
+        opener = getattr(self._config, "semantic_opener", None)
+        if opener is not None:
+            return opener(settings)
+        from cognia.application.semantic_model import open_embedder
+
+        return open_embedder(settings, self._service_root)
+
+    def _embed_missing(self, ctx: AuthorityContext, embedder: Embedder,
+                       deadline: datetime | None = None, source: RefV1 | None = None) -> dict:
+        """Give every visible source without valid vectors (or only `source`) its own.
+
+        Each read and write has its own pin, and none is held while the model runs.
+        """
+        from cognia.application.semantic_model import SemanticUnavailable
+
+        report: dict = {"embedded": [], "skipped": [], "failed": [], "remaining": 0}
+        publisher = self._publisher("search")
+        if publisher.current(ctx, view="evidence") is None:
+            return report
+        fingerprint = embedder.fingerprint
+        targets = self._under_pin(publisher, ctx, partial(
+            publisher.semantic_targets, fp16=fingerprint[:16], full_fp=fingerprint, source=source))
+        todo: list[SemanticTarget] = []
+        for target in targets:
+            if target.has_valid_sidecar:
+                report["skipped"].append(target.source_ref["id"])
+            else:
+                todo.append(target)
+
+        def late() -> bool:
+            return deadline is not None and _now() >= deadline - _EMBED_RESERVE
+
+        for done, target in enumerate(todo):
+            source_id = target.source_ref["id"]
+            rows: list[tuple[str, bytes]] = []
+            try:
+                lines = self._under_pin(publisher, ctx, partial(publisher.read_lines, target=target))
+                for batch in chunks(lines, _EMBED_BATCH):
+                    if late():
+                        report["remaining"] += len(todo) - done
+                        return report
+                    # The embedder adds the passage prefix itself.
+                    vectors = embedder.embed_passages(
+                        [(embed_text(body) or "").removeprefix("passage: ") for _, body in batch])
+                    rows.extend((unit_id, array("f", vector).tobytes())
+                                for (unit_id, _), vector in zip(batch, vectors, strict=True))
+                # The last batch or the wait for the pin can use up the time: start no write then.
+                outcome = "late" if late() else self._under_pin(
+                    publisher, ctx, lambda pinned, token: "late" if late() else publisher.write_semantic(
+                        pinned, token, target=target, rows=rows))
+                if outcome == "late":
+                    report["remaining"] += len(todo) - done
+                    return report
+                written = outcome == "written"
+            except SemanticUnavailable as error:
+                report["failed"].append({"id": source_id, "code": error.code})
+                report["remaining"] += 1
+            except (TimeoutError, NotFound):  # before OSError, which includes TimeoutError
+                report["remaining"] += 1
+            except (OSError, sqlite3.Error):
+                report["failed"].append({"id": source_id, "code": "SEMANTIC_STORAGE"})
+                report["remaining"] += 1
+            else:
+                if written:
+                    report["embedded"].append(source_id)
+                else:
+                    report["remaining"] += 1
+        return report
+
+    @staticmethod
+    def _under_pin(publisher: Publisher, ctx: AuthorityContext, use: Callable[[AuthorityContext, str], _T]) -> _T:
+        """`use` under a fresh pin on the current evidence generation; NotFound when that cannot be had."""
+        for _ in range(2):  # the pointer can move between current() and pin(): try once more
+            generation = publisher.current(ctx, view="evidence")
+            if generation is None:
+                break
+            pinned = replace(ctx, snapshot=generation)
+            try:
+                with publisher.pin(pinned, generation, view="evidence") as token:
+                    return use(pinned, token)
+            except NotFound:
+                continue
+        raise NotFound
+
+    def _embed_captured(self, ctx: AuthorityContext, source: RefV1, deadline: datetime) -> None:
+        """Best effort vectors for the source just captured; a failure never fails the capture.
+
+        The deadline is checked between steps, so the model load or one batch can overrun it.
+        """
+        if (getattr(self._config, "semantic", None) is None
+                or not getattr(self._config, "semantic_capture_hook", True)
+                or _now() >= deadline - _EMBED_RESERVE):
+            return
+        try:
+            with closing(self._open_embedder()) as embedder:
+                if _now() < deadline - _EMBED_RESERVE:  # opening the model takes time
+                    self._embed_missing(ctx, embedder, deadline, source)
+        except Exception:  # `kb embed` and search report what is still missing
+            pass
 
     def unpublish(self, root_id: str, relative_path: str, *, scope_ids: Sequence[str] | None = None,
                   namespace: str | None = None) -> dict:
@@ -416,6 +549,7 @@ class LocalEvidence:
                 if (published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid
                         or not (published.swapped or published.reason in _ACCEPTED_UNSWAPPED)):
                     raise ValueError("UNAVAILABLE")
+        self._embed_captured(ctx, source, deadline)
         return _result(context["request_id"], data, status="ACCEPTED", warnings=_unsearchable(evidence.batch))
 
     @staticmethod
@@ -435,18 +569,24 @@ class LocalEvidence:
 
     def _search(self, context: dict, payload: dict) -> dict:
         served = SERVED["search"]
-        if tuple(payload["views"]) != served["views"] or payload["mode"] not in served["mode"]:
+        hybrid = payload["mode"] == "hybrid"
+        offered = getattr(self._config, "semantic", None) is not None if hybrid else payload["mode"] in served["mode"]
+        if tuple(payload["views"]) != served["views"] or not offered:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         ctx = self._context(context)
         snapshot = context["snapshot"]
-        found, coverage, warnings, status = self._search_hits(
-            ctx, snapshot, payload, min(payload["top_k"], context["budget"]["max_items"]), "search")
+        limit = min(payload["top_k"], context["budget"]["max_items"])
+        if hybrid:
+            found, channels, coverage, warnings, status = self._search_hybrid(ctx, snapshot, payload, limit)
+        else:
+            found, coverage, warnings, status = self._search_hits(ctx, snapshot, payload, limit, "search")
+            channels = ["lexical"] * len(found)
         self._warn_missing_files(ctx, found, warnings)
         anchors = self._with_origin(ctx, "search", found)
         hits = [{"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
-                 "channel": "exact" if hit.unit_id == payload["query"] else "lexical",
+                 "channel": "exact" if hit.unit_id == payload["query"] else channel,
                  "rank": rank, "anchors": [anchor]}
-                for rank, (hit, anchor) in enumerate(zip(found, anchors, strict=True), 1)]
+                for rank, (hit, channel, anchor) in enumerate(zip(found, channels, anchors, strict=True), 1)]
         return _result(context["request_id"], {
             "hits": hits, "coverage": coverage, "next_cursor": None,
         }, status=status, snapshot=snapshot, warnings=warnings)
@@ -509,12 +649,9 @@ class LocalEvidence:
             with publisher.pin(ctx, snapshot, view="evidence") as token:
                 found = publisher.search_pinned(
                     ctx, token, query, rank=rank, select=lambda candidates: ordered(candidates)[:limit])
-            if found.stale or (found.missing and not found.searched):
-                raise ValueError("UNAVAILABLE")
+            self._lookup_check(found, payload["strict"])
             if not found.searched and not found.missing:
                 warnings[0]["safe_message"] = _EMPTY_MESSAGE  # sources exist, but none in these scopes
-            if found.missing and payload["strict"]:
-                raise ValueError("INCOMPLETE_COVERAGE")
             matches = ordered(found.hits)
             hits = [hit for _, hit, _ in matches[:limit]]
             first_partial = len(matches) - found.partial + 1
@@ -523,26 +660,129 @@ class LocalEvidence:
                                  "safe_message": _UNDERFILL_MESSAGE.format(first_partial)})
             if len(matches) > limit:
                 warnings.append({"code": "RESULT_TRUNCATED", "ref": None})
-            ids = sorted({ref["id"] for ref in found.missing})
-            if ids:
-                items = ["evidence:source:" + source_id for source_id in ids]
-                if len(items) > 127:
-                    items = ["evidence:sources-unavailable"]
-                coverage = {"required": ["evidence", *items], "completed": ["evidence"], "missing": items}
-                status = "PARTIAL"
-                if len(warnings) + len(ids) > 100:
-                    warnings.append({"code": "PARTITION_UNAVAILABLE", "ref": None})
-                else:
-                    warnings.extend({"code": "PARTITION_UNAVAILABLE", "ref": source_id} for source_id in ids)
-            legacy_ids = sorted({ref["id"] for ref in found.legacy})
-            if legacy_ids and legacy_differs(query):
-                if len(warnings) + len(legacy_ids) > 100:
-                    warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None,
-                                     "safe_message": f"{len(legacy_ids)} sources: " + _LEGACY_MESSAGE})
-                else:
-                    warnings.extend({"code": "CHANNEL_UNAVAILABLE", "ref": source_id,
-                                     "safe_message": _LEGACY_MESSAGE} for source_id in legacy_ids)
+            coverage, status = self._lookup_report(found, query, warnings)
         return hits, coverage, warnings, status
+
+    @staticmethod
+    def _lookup_check(found: PinnedLookup, strict: bool) -> None:
+        """Refuse a lookup that cannot answer the request."""
+        if found.stale or (found.missing and not found.searched):
+            raise ValueError("UNAVAILABLE")
+        if found.missing and strict:
+            raise ValueError("INCOMPLETE_COVERAGE")
+
+    @staticmethod
+    def _lookup_report(found: PinnedLookup, query: str, warnings: list[dict],
+                       limit: int = 100) -> tuple[dict, str]:
+        """Coverage and status of a lookup; its partition and legacy warnings join `warnings`, up to `limit`."""
+        coverage = {"required": ["evidence"], "completed": ["evidence"], "missing": []}
+        status = "OK"
+        ids = sorted({ref["id"] for ref in found.missing})
+        legacy_ids = sorted({ref["id"] for ref in found.legacy}) if legacy_differs(query) else []
+        if ids:
+            items = ["evidence:source:" + source_id for source_id in ids]
+            if len(items) > 127:
+                items = ["evidence:sources-unavailable"]
+            coverage = {"required": ["evidence", *items], "completed": ["evidence"], "missing": items}
+            status = "PARTIAL"
+            if len(warnings) + len(ids) + bool(legacy_ids) > limit:  # leave the legacy warning its place
+                warnings.append({"code": "PARTITION_UNAVAILABLE", "ref": None})
+            else:
+                warnings.extend({"code": "PARTITION_UNAVAILABLE", "ref": source_id} for source_id in ids)
+        if legacy_ids:
+            if len(warnings) + len(legacy_ids) > limit:
+                warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None,
+                                 "safe_message": f"{len(legacy_ids)} sources: " + _LEGACY_MESSAGE})
+            else:
+                warnings.extend({"code": "CHANNEL_UNAVAILABLE", "ref": source_id,
+                                 "safe_message": _LEGACY_MESSAGE} for source_id in legacy_ids)
+        return coverage, status
+
+    def _search_hybrid(self, ctx: AuthorityContext, snapshot: str, payload: dict,
+                       limit: int) -> tuple[list[LexicalHit], list[str], dict, list[dict], str]:
+        """`_search_hits` fused with search by meaning, and the channel that found each hit.
+
+        Without a model or any vectors the hits are those of lexical mode.
+        """
+        settings = getattr(self._config, "semantic")
+        query = payload["query"]
+        vector: list[float] | None = None
+        fingerprint = ""
+        try:  # no pin is held while the model loads and runs
+            with closing(self._open_embedder()) as embedder:
+                fingerprint = embedder.fingerprint
+                vector = embedder.embed_query(query)
+        except Exception:  # any model failure leaves the literal search
+            pass
+        found = PinnedLookup((), (), False)
+        dense: list[tuple[str, LexicalHit]] = []  # ("<key>|<unit_id>", hit), best first
+        absent: tuple[RefV1, ...] = ()
+        meaning = vector is not None  # whether search by meaning ran
+        if snapshot != _EMPTY_SNAPSHOT:
+            origins: dict = {}
+            publisher = self._publisher("search", origins=origins)
+            rank = Ranking(limit, lambda ref: origins.get(ref["id"], ()))
+            with publisher.pin(ctx, snapshot, view="evidence") as token:
+                # Fusion can lift any lexical hit, so with a query vector every one is verified.
+                found = publisher.search_pinned(
+                    ctx, token, query, rank=rank,
+                    select=None if vector is not None else lambda candidates: list(candidates)[:limit])
+                near = None
+                if vector is not None:
+                    try:
+                        near = publisher.search_semantic(ctx, token, vector, fingerprint, min(2 * limit, 200))
+                    except (OSError, sqlite3.Error):  # unreadable vectors leave the literal search
+                        vector, meaning = None, False
+            self._lookup_check(found, payload["strict"])
+            if near is not None:
+                if near.stale:
+                    raise ValueError("UNAVAILABLE")
+                by_id = {f"{key}|{hit.unit_id}": hit for key, hit, _ in near.hits}
+                scored = [(f"{key}|{hit.unit_id}", score) for key, hit, score in near.hits]
+                dense = [(row_id, by_id[row_id]) for row_id, _ in apply_floor(scored, settings.floor)]
+                absent = near.absent
+                meaning = bool(near.hits) or not near.absent
+
+        warnings: list[dict] = [] if meaning else [{"code": "LEXICAL_ONLY", "ref": None}]
+        if not found.searched and not found.missing:  # nothing in these scopes: say it as word search does
+            meaning = False
+            warnings = [{"code": "LEXICAL_ONLY", "ref": None, "safe_message": _EMPTY_MESSAGE}]
+        lexical = [(f"{key}|{hit.unit_id}", hit) for key, hit, _ in found.hits]
+        lexical_keys = {row_id for row_id, _ in lexical}
+        if meaning:
+            def rows(hits: list[tuple[str, LexicalHit]], exact: bool) -> list[RankedRow]:
+                return [RankedRow(n, evidence_unit_key=row_id, anchors=(hit.anchor,),
+                                  exact_identifier=exact and hit.unit_id == query)
+                        for n, (row_id, hit) in enumerate(hits, 1)]
+
+            fused = [str(hit.evidence_unit_key)
+                     for hit in fuse_channels(rows(lexical, True), rows(dense, False), lexical_keys)]
+            by_id = dict([*dense, *lexical])
+            matches = [by_id[row_id] for row_id in fused]
+            channels = ["lexical" if row_id in lexical_keys else "dense" for row_id in fused]
+        else:
+            matches = [hit for _, hit in lexical]
+            channels = ["lexical"] * len(matches)
+            first_partial = len(matches) - found.partial + 1
+            if found.partial and first_partial <= limit:
+                warnings.append({"code": "CANDIDATE_UNDERFILL", "ref": None,
+                                 "safe_message": _UNDERFILL_MESSAGE.format(first_partial)})
+        if len(matches) > limit:
+            warnings.append({"code": "RESULT_TRUNCATED", "ref": None})
+        ids = sorted({ref["id"] for ref in absent})
+        # Room for what follows: the model warning, or at least a summary of the skipped sources.
+        coverage, status = self._lookup_report(found, query, warnings, 100 - (vector is None) - bool(ids))
+        if meaning:
+            coverage["routing"] = routing_label(fingerprint, settings.floor)
+        if vector is None:
+            warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None, "safe_message": _MODEL_MESSAGE})
+        if len(warnings) + len(ids) > 100:
+            warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None,
+                             "safe_message": f"{len(ids)} sources: " + _SKIPPED_MESSAGE})
+        else:
+            warnings.extend({"code": "CHANNEL_UNAVAILABLE", "ref": source_id,
+                             "safe_message": _SKIPPED_MESSAGE} for source_id in ids)
+        return matches[:limit], channels[:limit], coverage, warnings, status
 
     def _trace(self, context: dict, payload: dict) -> dict:
         ctx = self._context(context)
@@ -758,7 +998,28 @@ class LocalEvidence:
         result["data"]["dependency_status"].extend(
             {"name": "evidence-projections", "required": False, "state": "FAILED", "detail_code": code}
             for code in codes)
+        settings = getattr(self._config, "semantic", None)
+        if settings is not None:
+            self._report_model(result["data"], settings.profile_id)
         return result
+
+    def _report_model(self, data: dict, profile_id: str) -> None:
+        """Report the pins of the semantic profile as the model's state; the model is not loaded."""
+        state, detail = "OK", None
+        try:
+            from cognia.application import wiring  # needs the model libraries
+
+            wiring.read_arm_pins(self._service_root, profile_id)
+        except LabError as error:
+            state, detail = (("MISSING", "SEMANTIC_UNPINNED") if error.info.code == "UNPINNED"
+                             else ("FAILED", "SEMANTIC_INTEGRITY"))
+        except Exception:  # doctor reports missing libraries or unreadable pins, it does not fail on them
+            state, detail = "FAILED", "SEMANTIC_INTEGRITY"
+        for item in data["dependency_status"]:
+            if item["name"] == "model":
+                item.update(state=state, detail_code=detail)
+        data["checks"].append({"check": "model_profile", "required": False,
+                               "state": "PASS" if state == "OK" else "FAIL"})
 
     def _sweep_projections(self, ctx: AuthorityContext) -> tuple[str, tuple[str, ...]]:
         """The sqlite_integrity state and the damaged projections of the published generation."""
