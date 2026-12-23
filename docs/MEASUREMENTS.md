@@ -31,7 +31,19 @@ Key observations (`wave-1239/ANALYSIS.md` §10):
 - Fusion weight: half weight for meaning was never clearly better than equal weight (`1.0`).
 - Paraphrase with search terms: words only 8 missed, `near3-v1` 9 missed; gain is mainly on sentence questions.
 - Neighbour cap `400` vs `600` chars: identical on this set (longest line 149 bytes); `600` kept to protect long lines.
-- Note: fusion was simulated over shipped `kb search` word hits; must be repeated on built code (`SEMSVC`+`SEMWIN`+`SEMCLI`) before freezing the sealed run.
+- Note: in this table fusion was simulated over shipped `kb search` word hits. The table below repeats the question-alone case on built code.
+
+Built product, `dev` `9707b6a`, `ops/lead/tools/meaning_run.py`, question alone, all 72 questions, 97 expected places. Run twice on 2026-12-23 beside other work; both runs gave the same hits, byte for byte.
+
+| Group (places) | Words only, missed | By meaning, missed |
+|---|---|---|
+| **All (97)** | 36 (simulated 37) | **22** (simulated 21) |
+| Korean (80) | 29 | 18 |
+| English (17) | 7 | 4 |
+| Korean paraphrase (22) | 20 | 16 |
+
+- Questions without an answer: both searches show hits for all 12, so a hit is not proof that an answer exists.
+- Times on a busy PC, not comparable with idle figures: embedding 48 documents 120 s; one question, median, 0.5 s by words and 5.8 s by meaning (each command loads the model again).
 
 ### 1.2 Other quality and parity checks
 | Question | Setting (data, host, commit) | Result | Decision | Source |
@@ -139,6 +151,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `0159783` (RANKIDX) | 3,774 | 9 | 750.73 s with other work on the PC; 28 deselected | merge receipt |
 | `bc6b723` (wave 1239 SEMCLI) | 3,782 | 9 | 301.17 s, 4 shards; 28 deselected | merge receipt |
 | `548202f` (install-lease) | 3,789 | 9 | 283 s | merge receipt |
+| `9707b6a` (wave 1243 ANSWERS) | 3,868 | 9 | 363 s beside other load; 28 deselected | merge receipt |
 
 ## 5. Delivery (scores, review rounds, quota)
 
@@ -208,7 +221,6 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 
 ## 8. Not measured yet
 
-- **Meaning search on built product code** (`SEMSVC` + `SEMWIN` + `SEMCLI`): practice-set figures above used simulated fusion. Must be repeated before the sealed run.
 - **Sealed C2 semantic search run**: after the practice run and freeze, use the owner-supplied scorer once. Keep raw results private and report only approved aggregates.
 - **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` on an idle PC (busy PC, section 2.1: a rare word meets it with 0.72 s, a word in every file does not with 4.89 s).
 - **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.

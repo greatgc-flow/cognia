@@ -10,8 +10,8 @@ Dependencies in the table set the order. The meaning-search measurement can run 
 | 1 | SEMCLI: full suite, merge, hand-over | - | 18:25-19:15 | hand-over table filled | done 18:30: dev bc6b723, 3,782 passed in 301 s; open point (agents not told of `hybrid`) carried into ANSWERS as A7 |
 | 2 | ANSWERS: package refreshed and scored | 1 | - | 91 or more, Ready line | Scored 91 on `b6ab506` after the split. See `plan/wave-1243/PLAN.md` for the `Ready ANSWERS` line and `docs/MEASUREMENTS.md` §5.1 for the earlier scores. |
 | 3 | Frozen meaning-search measurement, once, report only | no other step | outside full-suite runs | raw result and freeze hashes kept private. Only approved aggregates reported | Runner written; its three controls passed. Practice run, then review, then freeze. See `docs/HANDOFF.md`, "Notes to the steps". |
-| 4 | ANSWERS: red, green, 2 reviews, suite, merge, hand-over | 2 | 21:00-01:00 | hand-over table filled | lane runs since 22:00; stopped once on a wrong time format in one test, fixed, resumed 22:08; suite when the PC is quiet |
-| 4a | STORAGE: refresh, score, Ready line, implementation, two reviews, full suite, merge and handover | 4 | - | merged, pushed and handed over | waits for ANSWERS |
+| 4 | ANSWERS: red, green, 2 reviews, suite, merge, hand-over | 2 | 21:00-01:00 | hand-over table filled | done 22:54: dev `9707b6a`, 3,868 passed, 9 skipped, 363 s beside other load |
+| 4a | STORAGE: refresh, score, Ready line, implementation, two reviews, full suite, merge and handover | 4 | - | merged, pushed and handed over | scored 100 on `9707b6a` in one round (one scorer, no deduction named; the red tests and two code reviews are the real check); lane runs since 23:19 |
 | 5 | Refresh and rescore wave-1241 after STORAGE is merged, pushed and handed over | 4a | - | 91 or more, Ready lines | 81 at the last score |
 | 6 | ROOTS, then hand-over | 5 | 02:30-06:00 | hand-over table filled | - |
 | 7 | FOLDER and BACKUP together (no common file), then hand-over | 6 | 06:00-10:00 | both merged | - |

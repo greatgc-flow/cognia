@@ -12,9 +12,9 @@ Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough
 
 ## Now
 
-- Code: `dev` includes the install fix at `548202f`. The full non-live suite had 3,789 passed and 9 skipped in 283 s. Not released.
-- Wave 1243 was split. ANSWERS scored 91 on `b6ab506` and is in implementation on `lane/agent-answers`. The merge waits for a quiet PC.
-- STORAGE follows ANSWERS. After the merge and handover, refresh STORAGE on the new `dev` and get its own score of at least 91 before starting it. The step 2 runner is written and its three controls passed.
+- Code: `dev` includes ANSWERS and STORAGE. Last recorded full non-live suite: `9707b6a`, 3,868 passed and 9 skipped in 363 s beside other load. Not released.
+- Wave 1243 is complete: SURFACE, PYRANGE, ANSWERS and STORAGE are merged and pushed.
+- Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). Its runner now also searches by terms, builds the index twice and records the model file hashes. The sealed run waits: the extended runner once ended with a native crash in a small check under full CPU load, and the cause is open.
 
 ## Done
 
@@ -30,7 +30,7 @@ One line per theme; lanes, scores, commits and test counts are in the tracker, m
 | Set up, fill, check and correct a knowledge base | 1237 | `cognia kb` commands with plain messages, also to remove and re-add a source |
 | Search by meaning (opt-in, CPU, offline) | 1239 | Built and merged, with its commands. The one report-only measurement is still to do |
 | Speed with 1,000 files | 1240 | Rare word 0.72 s (target 1 s met); a word in every file 4.89 s on a busy PC (missed) |
-| Agent answers, first part | 1243 SURFACE, PYRANGE | Merged. ANSWERS is in implementation. STORAGE follows its handover. |
+| Agent answers | 1243 SURFACE, PYRANGE, ANSWERS, STORAGE | Merged. |
 | Lab install | install-lease | If an already registered artifact’s lease is busy, a repeat install waits briefly for cleanup and can still return `BUSY` when that wait expires. If cleanup removes the lease folder between creation and opening, the installer retries. |
 | One data folder, comparable numbers | 1241 CLAIM, MEASURE | Merged; five lanes are open |
 | External canon reader and its gold set | 1231 CSNAP `828c27e`, GOLD31 `cb1e104` | Merged, synthetic snapshots only; the other lanes are on hold |
@@ -50,11 +50,10 @@ One line per theme; lanes, scores, commits and test counts are in the tracker, m
 
 ## Open issues
 
-1. **Agents are not told of `hybrid`.** The MCP tool list never offers this search mode, although the service answers it when a model is configured. It is requirement A7 of ANSWERS. On the command line the mode is called `meaning`.
-2. **wave-1241 plan at 81.** Nine deductions in `ops/lead/plan/wave-1241-score/wave-1241-rescore.md`; the largest: `kb backup` as designed fails on an ordinary external drive. The lead changed the plan for them, but no scorer has checked it.
-3. **Common-word search misses its target** (4.89 s at 1,000 files, `docs/BACKLOG.md` 44).
-4. **`README.md` is behind the code**, for example it says "Not yet: embeddings". Lane README of wave-1241 rewrites it.
-5. Smaller reviewer follow-ups: `docs/BACKLOG.md`. Not measured yet: `docs/MEASUREMENTS.md` section 8.
+1. **wave-1241 plan at 81.** Nine deductions in `ops/lead/plan/wave-1241-score/wave-1241-rescore.md`; the largest: `kb backup` as designed fails on an ordinary external drive. The lead changed the plan for them, but no scorer has checked it.
+2. **Common-word search misses its target** (4.89 s at 1,000 files, `docs/BACKLOG.md` 44).
+3. **`README.md` is behind the code**, for example it says "Not yet: embeddings". Lane README of wave-1241 rewrites it.
+4. Smaller reviewer follow-ups: `docs/BACKLOG.md`. Not measured yet: `docs/MEASUREMENTS.md` section 8.
 
 Waiting for the owner; nothing in "To do" needs these answers:
 
@@ -69,9 +68,9 @@ Strict order: a step starts when the step it waits for is merged and handed over
 
 | # | Step | Waits for | Done when |
 |---|---|---|---|
-| 1 | Recover or restart wave-1243 ANSWERS using step 5 in [the lead setup guide](../ops/lead/README.md#continue-on-another-pc-or-after-a-loss). If it still needs to merge, get two approvals and pass the full merge suite on a quiet PC. | - | Merged, pushed and handed over |
+| 1 | Wave-1243 ANSWERS | - | Done: merged at `9707b6a` |
 | 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time; needs inputs from the owner (note below) | Raw results kept, freeze hashes recorded before the sealed run, report to the owner and record only approved aggregates in `docs/MEASUREMENTS.md` |
-| 3 | Refresh wave-1243 STORAGE on the ANSWERS merge. Give STORAGE a separate queue block that waits for `agent-answers`. After its independent score of at least 91 and its own `Ready` line, check the block with `LANE_CHECK_ONLY=1`, implement, get two approvals and pass the full merge suite. | 1 | Merged, pushed and handed over |
+| 3 | Wave-1243 STORAGE | 1 | Done: merged after two approvals |
 | 4 | Refresh and rescore wave-1241 on the `dev` that includes STORAGE. Check the nine deductions. | 3 | 91 or more, `Ready` lines |
 | 5 | Lanes ROOTS, then FOLDER and BACKUP together, then README, then HONEST | 4 | Each merged and handed over |
 | 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Every row of its pass table met; raw result kept, figures in `docs/MEASUREMENTS.md`. Without an external drive that one row is `NOT_RUN`: the step is done, and "backup on an external drive: not checked" stays in State as an open check |
