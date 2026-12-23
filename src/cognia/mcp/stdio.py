@@ -41,7 +41,10 @@ _STAGING = ("patch", "correct")
 _CONTENT_FIELDS = ("content_utf8", "origin_key")
 
 
-def _input_schema(operation: str, *, served: bool = False, fills_deadline: bool = False) -> dict:
+def _input_schema(
+    operation: str, *, served: bool = False, fills_deadline: bool = False,
+    search_modes: tuple[str, ...] | None = None,
+) -> dict:
     schema = cks.schema(f"{operation}.request")
     definitions = schema.setdefault("$defs", {})
     definitions.update({name: cks.schema(name) for name in ("common", "rev5_base")})
@@ -54,6 +57,8 @@ def _input_schema(operation: str, *, served: bool = False, fills_deadline: bool 
         payload["properties"] = {name: payload["properties"][name] for name in _CONTENT_FIELDS}
     if served:
         for name, values in SERVED.get(operation, {}).items():
+            if operation == "search" and name == "mode":
+                values = search_modes if search_modes is not None else tuple(mode for mode in values if mode != "hybrid")
             field = definitions["Payload"]["properties"][name]
             if name == "views":
                 field["items"]["enum"] = list(values)
@@ -82,6 +87,8 @@ def _grant(name: str, facade: Facade, identity: AuthorityContext, schema: dict) 
         # Admission wants the pinned id back, and the local resolver knows no such pin for this operation.
         snapshot = (f"{snapshot} only" if identity.snapshot == "latest"
                     else f"kb_capabilities is refused under the pinned {snapshot}")
+    elif name in READ_TOOLS and identity.snapshot == "latest":
+        snapshot = 'snapshot "latest" or the snapshot returned by search while it is current'
     deadline = "deadline_at a future UTC time"
     if name in READ_TOOLS:
         deadline = "leave deadline_at out (the server sets it) unless you need an earlier one"
@@ -94,6 +101,8 @@ def _grant(name: str, facade: Facade, identity: AuthorityContext, schema: dict) 
     fanout = getattr(facade, "fanout_cap", None)
     if fanout is not None:
         clauses.append(("budget", f"budget.max_fanout at most {fanout}"))
+    if name == "kb_search" and "hybrid" in schema["$defs"]["Payload"]["properties"]["mode"]["enum"]:
+        clauses.append(("payload", 'payload.mode "hybrid" also finds passages by meaning'))
     return f"Request fields: {'; '.join(text for field, text in clauses if field in schema['properties'])}."
 
 
@@ -127,7 +136,10 @@ async def serve(
     listed = tools is not None
     listing = []
     for name, (operation, description) in offered.items():
-        schema = _input_schema(operation, served=listed, fills_deadline=listed and name in READ_TOOLS)
+        search_modes = getattr(facade, "search_modes", None) if listed and operation == "search" else None
+        schema = _input_schema(
+            operation, served=listed, fills_deadline=listed and name in READ_TOOLS, search_modes=search_modes,
+        )
         if listed:
             description = f"{description} {_grant(name, facade, identity, schema)} {_DATA_NOTE}"
         listing.append(types.Tool(name=name, description=description, input_schema=schema))

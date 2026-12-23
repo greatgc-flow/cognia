@@ -255,8 +255,12 @@ def test_missing_file_is_reported_when_warnings_are_full(config, kb, monkeypatch
 
     service._warn_missing_files(service.identity, [SimpleNamespace(anchor={"source": ref})], warnings)
 
-    assert len(warnings) == 100
-    assert warnings[-1]["code"] == "SOURCE_FILE_MISSING" and warnings[-1]["ref"] is None
+    cks.validate("common#Warnings", warnings)
+    assert warnings == [
+        {"code": "RESULT_TRUNCATED", "ref": None, "safe_message": "100 notices. x"},
+        {"code": "SOURCE_FILE_MISSING", "ref": None,
+         "safe_message": f"1 files are no longer in import root {ROOT_ID}; run kb remove to drop them."},
+    ]
 
 
 def test_waiting_job_text_says_to_run_the_same_ingest_again(config, kb):

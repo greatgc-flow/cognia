@@ -15,9 +15,22 @@ _PENDING = re.compile(rf"(?i)\b(?:bearer(?:\s+\S*)?|(?:{_SECRET_KEYS})\s*(?:[=:]
 
 
 def redact(text: str) -> str:
-    text = _PATTERNS[0].sub("[REDACTED]", text)
-    text = _PATTERNS[1].sub("Bearer [REDACTED]", text)
-    return _PATTERNS[2].sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
+    return _redact_counted(text)[0]
+
+
+def _redact_counted(text: str) -> tuple[str, int]:
+    text, tokens = _PATTERNS[0].subn("[REDACTED]", text)
+    text, bearer = _PATTERNS[1].subn("Bearer [REDACTED]", text)
+    count = tokens + bearer
+
+    def assignment(match: re.Match[str]) -> str:
+        nonlocal count
+        replacement = f"{match.group(1)}{match.group(2)}[REDACTED]"
+        count += replacement != match.group()
+        return replacement
+
+    safe = _PATTERNS[2].sub(assignment, text)
+    return safe, count
 
 
 class StreamRedactor:
@@ -47,10 +60,23 @@ def redact_info(info: ErrorInfo) -> ErrorInfo:
 
 def redact_json(obj):
     """Recursively redact secrets in JSON-compatible data (defence in depth for client responses)."""
-    if isinstance(obj, str):
-        return redact(obj)
-    if isinstance(obj, list):
-        return [redact_json(x) for x in obj]
-    if isinstance(obj, dict):
-        return {redact(k): redact_json(v) for k, v in obj.items()}
-    return obj
+    return redact_json_counted(obj)[0]
+
+
+def redact_json_counted(obj):
+    """Return the redacted copy and count all substitutions that changed text."""
+    count = 0
+
+    def visit(value):
+        nonlocal count
+        if isinstance(value, str):
+            safe, changes = _redact_counted(value)
+            count += changes
+            return safe
+        if isinstance(value, list):
+            return [visit(item) for item in value]
+        if isinstance(value, dict):
+            return {visit(key): visit(item) for key, item in value.items()}
+        return value
+
+    return visit(obj), count

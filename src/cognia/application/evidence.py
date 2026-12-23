@@ -25,6 +25,7 @@ from cognia.application.facade import Facade
 from cognia.application.guard import Policy
 from cognia.application.refusal import Refused
 from cognia.application.served import SERVED
+from cognia.application.warnings import make_room
 from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts import cks
 from cognia.contracts.lab import HostCapabilities, LabError
@@ -567,16 +568,20 @@ class LocalEvidence:
                 db.execute("INSERT OR IGNORE INTO evidence_trace_route VALUES (?, ?, ?, ?)",
                            (target["id"], batch.source["id"], batch.source["revision"], unit_id))
 
+    @property
+    def search_modes(self) -> tuple[str, ...]:
+        modes = tuple(mode for mode in SERVED["search"]["mode"] if mode != "hybrid")
+        if getattr(self._config, "semantic", None) is not None:
+            return (*modes, "hybrid")
+        return modes
+
     def _search(self, context: dict, payload: dict) -> dict:
-        served = SERVED["search"]
-        hybrid = payload["mode"] == "hybrid"
-        offered = getattr(self._config, "semantic", None) is not None if hybrid else payload["mode"] in served["mode"]
-        if tuple(payload["views"]) != served["views"] or not offered:
+        if tuple(payload["views"]) != SERVED["search"]["views"] or payload["mode"] not in self.search_modes:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         ctx = self._context(context)
         snapshot = context["snapshot"]
         limit = min(payload["top_k"], context["budget"]["max_items"])
-        if hybrid:
+        if payload["mode"] == "hybrid":
             found, channels, coverage, warnings, status = self._search_hybrid(ctx, snapshot, payload, limit)
         else:
             found, coverage, warnings, status = self._search_hits(ctx, snapshot, payload, limit, "search")
@@ -618,13 +623,13 @@ class LocalEvidence:
                 warnings.append({"code": "SOURCE_FILE_MISSING", "ref": source_id,
                                  "safe_message": f"File {path}{text}"})
         else:
-            del warnings[99:]  # a full list gives up its last entry, so the fact is not lost
+            warnings[:] = make_room(warnings, 99)
             warnings.append({"code": "SOURCE_FILE_MISSING", "ref": None, "safe_message":
                              f"{len(gone)} files are no longer in import root {root_id}; "
                              "run kb remove to drop them."})
 
     def _search_hits(self, ctx: AuthorityContext, snapshot: str, payload: dict, limit: int,
-                     action: str) -> tuple[list[LexicalHit], dict, list[dict], str]:
+                     action: str, *, warning_limit: int = 100) -> tuple[list[LexicalHit], dict, list[dict], str]:
         """Ranked verified hits (at most limit), coverage, warnings and status."""
         hits: list[LexicalHit] = []
         warnings: list[dict] = [{"code": "LEXICAL_ONLY", "ref": None}]
@@ -660,7 +665,7 @@ class LocalEvidence:
                                  "safe_message": _UNDERFILL_MESSAGE.format(first_partial)})
             if len(matches) > limit:
                 warnings.append({"code": "RESULT_TRUNCATED", "ref": None})
-            coverage, status = self._lookup_report(found, query, warnings)
+            coverage, status = self._lookup_report(found, query, warnings, warning_limit)
         return hits, coverage, warnings, status
 
     @staticmethod
@@ -890,7 +895,9 @@ class LocalEvidence:
         budget = context["budget"]
         search = {"query": payload["query"], "mode": "lexical", "strict": payload["strict"],
                   "views": ["evidence"], "top_k": min(budget["max_items"], 100)}
-        found, coverage, warnings, status = self._search_hits(ctx, snapshot, search, search["top_k"], "context")
+        found, coverage, warnings, status = self._search_hits(
+            ctx, snapshot, search, search["top_k"], "context", warning_limit=98,
+        )
         limit = min(payload["max_tokens"], budget["max_tokens"], budget["max_bytes"])
         groups, omitted, used, short = [], [], 0, False
         for hit in found:
