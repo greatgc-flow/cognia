@@ -20,7 +20,7 @@ from cognia.domain.anchors import InvalidAnchor
 from cognia.retrieval.exact_dense import scan_exact_dense
 from cognia.retrieval.lexical import LexicalHit, LexicalIndex, UnitFacts, normalize_compact, plan_query
 from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, weights
-from cognia.retrieval.semantic import embed_text
+from cognia.retrieval.semantic import with_neighbours
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage import catalogue, semantic_store
 from cognia.storage._ownership import _private
@@ -1826,7 +1826,7 @@ class Publisher:
     def read_lines(
         self, ctx: AuthorityContext, token: str, target: SemanticTarget,
     ) -> tuple[tuple[str, str], ...]:
-        """Return the target's embeddable lines as `(unit_id, body)` in row order (read-only).
+        """Return the target's line windows as `(unit_id, text)` in row order.
 
         A lapsed pin raises `TimeoutError`; a target that can no longer be read raises `NotFound`.
         """
@@ -1844,7 +1844,7 @@ class Publisher:
                 raise TimeoutError("UNAVAILABLE")
             if not self._allowed(ctx, (artifact["source"],)):
                 raise NotFound("Publication unavailable")
-        return tuple((unit_id, body) for unit_id, body in lines if embed_text(body) is not None)
+        return with_neighbours(lines)
 
     @_scoped()
     def write_semantic(

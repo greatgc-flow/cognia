@@ -267,7 +267,11 @@ def test_write_semantic_after_ttl_rechecks_and_succeeds(lab: Lab) -> None:
     with publisher.pin(CTX, generation, view="evidence") as token:
         target, = targets(publisher, token)
         lines = publisher.read_lines(CTX, token, target)
-    assert [tuple(line) for line in lines] == [(unit_id, body.decode()) for unit_id, body in PARTS]
+    assert lines == (
+        ("u1", "first line\nsecond line"),
+        ("u2", "first line\nsecond line\nthird line"),
+        ("u3", "second line\nthird line"),
+    )
     clock[0] += publish._PIN_TTL + timedelta(seconds=1)  # the embedding, with no pin held
 
     current = publisher.current(CTX, view="evidence")
@@ -292,6 +296,29 @@ def test_write_semantic_on_expired_pin_is_unavailable(lab: Lab) -> None:
             publisher.write_semantic(CTX, token, target, rows)
 
     assert semantic_files(lab) == []
+
+
+def test_read_lines_windows_stay_within_each_published_source(lab: Lab) -> None:
+    publisher = lab.open()
+    first, ref_a = publish_source(
+        publisher, lab, 1, "A", None,
+        parts=(("u9", b"A first\r\n"), ("blank", b" \r\n"), ("u1", b"A last\n")),
+    )
+    generation, ref_b = publish_source(
+        publisher, lab, 2, "B", first,
+        parts=(("u9", b"B first\n"), ("u1", b"B last\n")),
+    )
+
+    with publisher.pin(CTX, generation, view="evidence") as token:
+        by_source = {
+            target.source_ref["id"]: publisher.read_lines(CTX, token, target)
+            for target in targets(publisher, token)
+        }
+
+    assert by_source == {
+        ref_a["id"]: (("u9", "A first\nA last"), ("u1", "A first\nA last")),
+        ref_b["id"]: (("u9", "B first\nB last"), ("u1", "B first\nB last")),
+    }
 
 
 def test_write_semantic_skips_when_lexical_hash_changed(lab: Lab) -> None:
