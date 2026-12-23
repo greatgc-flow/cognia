@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from cognia.application.guard import Policy
-from cognia.application.policy_config import SloConfig
+from cognia.application.policy_config import PolicyConfigError, SloConfig
 from cognia.compiler.spans import SpanBatch
 from cognia.compiler.wiki import WikiMaintenancePlan, plan_wiki_maintenance
 from cognia.contracts import cks
@@ -105,31 +105,62 @@ def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
     return canonical
 
 
+def _bad(field_name: str, code: str = "INVALID_CONFIG_TYPE") -> PolicyConfigError:
+    return PolicyConfigError(code, f"evidence.{field_name}")
+
+
+def _checked(schema: str, value: object, field_name: str) -> None:
+    try:
+        cks.validate(schema, value)
+    except (cks.ContractViolation, TypeError, ValueError):
+        raise _bad(field_name) from None
+
+
+def _folder(value: object, field_name: str, *, existing_directory: bool = False) -> Path:
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        return _absolute_path(value, existing_directory=existing_directory)
+    except (OSError, RuntimeError, ValueError):
+        raise _bad(field_name) from None
+
+
 def _entry(fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None) -> _LocalEvidenceConfig:
-    if not isinstance(fields, dict) or fields.keys() != _FIELDS:
-        raise ValueError
-    if (fields["profile"] != "builtin-local" or fields["policy"] != "local-evidence"
-            or fields["role"] not in ("owner", "reader")
-            or type(fields["policy_epoch"]) is not int or fields["policy_epoch"] < 1):
-        raise ValueError
+    """Build one entry; a refusal names the field path (never a value) in a PolicyConfigError."""
+    if not isinstance(fields, dict):
+        raise PolicyConfigError("INVALID_CONFIG_TYPE", "evidence")
+    unknown = sorted(str(key) for key in fields.keys() - _FIELDS)
+    if unknown:
+        raise _bad(unknown[0][:40], "UNKNOWN_CONFIG_KEY")
+    missing = sorted(_FIELDS - fields.keys())
+    if missing:
+        raise _bad(missing[0])
+    for name, allowed in (("profile", ("builtin-local",)), ("policy", ("local-evidence",)),
+                          ("role", ("owner", "reader"))):
+        if fields[name] not in allowed:
+            raise _bad(name)
+    if type(fields["policy_epoch"]) is not int:
+        raise _bad("policy_epoch")
+    if fields["policy_epoch"] < 1:
+        raise _bad("policy_epoch", "OUT_OF_RANGE")
     namespace, root_id = fields["namespace"], fields["root_id"]
-    cks.validate("common#NamespaceId", namespace)
-    cks.validate("common#OpaqueId", fields["actor"])
-    cks.validate("common#OpaqueId", root_id)
-    cks.validate("common#ScopeIds", fields["scopes"])
+    _checked("common#NamespaceId", namespace, "namespace")
+    _checked("common#OpaqueId", fields["actor"], "actor")
+    _checked("common#OpaqueId", root_id, "root_id")
+    _checked("common#ScopeIds", fields["scopes"], "scopes")
     imports = fields["import_roots"]
     if not isinstance(imports, dict) or root_id not in imports:
-        raise ValueError
+        raise _bad("import_roots")
     registered = {}
     for name, directory in imports.items():
-        cks.validate("common#OpaqueId", name)
-        registered[namespace, name] = _absolute_path(directory, existing_directory=True)
+        _checked("common#OpaqueId", name, "import_roots")
+        registered[namespace, name] = _folder(directory, "import_roots", existing_directory=True)
     identity = AuthorityContext(
         fields["actor"], namespace, tuple(fields["scopes"]), None, fields["role"], fields["policy_epoch"],
     )
     return _LocalEvidenceConfig(
-        _absolute_path(fields["service_root"]), identity, _LocalEvidencePolicy(identity, slo), root_id, registered,
-        max_approval_ttl_seconds=max_approval_ttl_seconds,
+        _folder(fields["service_root"], "service_root"), identity, _LocalEvidencePolicy(identity, slo), root_id,
+        registered, max_approval_ttl_seconds=max_approval_ttl_seconds,
     )
 
 
@@ -147,6 +178,42 @@ def load(data_root: Path) -> _LocalEvidenceConfig | None:
         raise
 
 
+def diagnose(data_root: Path) -> str | None:
+    """Name why no entry serves `data_root`: `CODE: field or rule`, never a value; None if nothing to name."""
+    from cognia.application.policy_config import parse_policy_slo_config, service_config_path
+    from cognia.application.wiring import _service_config_locations, read_service_document
+
+    location = service_config_path()
+    if location is None:
+        return None
+    try:
+        document = read_service_document(Path(location).resolve())
+        settings = parse_policy_slo_config(document)
+        entries = document.get("evidence", [])
+        if not entries:
+            return None
+        if not isinstance(entries, list):
+            return "INVALID_CONFIG_TYPE: evidence"
+        requested = data_root.resolve()
+        locations = _service_config_locations(location, data_root)
+        configs: dict[Path, _LocalEvidenceConfig] = {}
+        for fields in entries:
+            config = _entry(fields, settings.slo,
+                            max_approval_ttl_seconds=settings.policy.approval_ttl_max_seconds)
+            root = config.service_root
+            if root in configs:
+                return "two [[evidence]] entries share one service_root"
+            if any(path.is_relative_to(base) for path in locations
+                   for base in (root, *config.registered_roots.values())):
+                return "a data path lies inside a service_root or import root"
+            configs[root] = config
+    except PolicyConfigError as exc:
+        return str(exc)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    return None if requested in configs else "no [[evidence]] entry has service_root = this data root"
+
+
 def provision(
     requested: Path, locations: tuple[Path, Path], entries: object, slo: SloConfig,
     *, max_approval_ttl_seconds: int | None,
@@ -155,7 +222,7 @@ def provision(
         return None
     try:
         configs = {}
-        for fields in entries:
+        for fields in entries:  # a refusal here is explained by `diagnose`
             config = _entry(fields, slo, max_approval_ttl_seconds=max_approval_ttl_seconds)
             root = config.service_root
             protected_roots = (root, *config.registered_roots.values())
