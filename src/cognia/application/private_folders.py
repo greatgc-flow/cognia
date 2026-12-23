@@ -1,13 +1,19 @@
 """Read-only private-folder diagnostics for the local operator."""
 
+from __future__ import annotations
+
 import stat
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unicodedata import category
 
 from cognia.application.policy_config import PolicyConfigError
 from cognia.application.redact import redact
 from cognia.storage import publish
 from cognia.storage.faults import storage_fault
+
+if TYPE_CHECKING:
+    from cognia.application.evidence import LocalConfig
 
 
 def directory_prefix(folder: Path) -> tuple[Path, Path | None]:
@@ -57,6 +63,20 @@ def problem(folder: Path, *, allow_missing: bool = False) -> tuple[Path, str] | 
                 raise
             return component, "has permissions Cognia cannot read"
     return None
+
+
+def check_config(config: LocalConfig, selector: Path) -> None:
+    """Check the operator's selector and the selected entry's folder spellings."""
+    roots = (config.service_root, *config.registered_roots.values())
+    declared = getattr(config, "declared_folders", ()) or roots
+    checked = set()
+    for index, (original, canonical) in enumerate(zip(declared, roots, strict=True)):
+        folders = (selector.absolute(), original, canonical) if index == 0 else (original, canonical)
+        for folder in folders:
+            if folder not in checked:
+                if (refusal := problem(folder, allow_missing=index == 0)) is not None:
+                    raise FolderNotPrivate(*refusal)
+                checked.add(folder)
 
 
 class FolderNotPrivate(PolicyConfigError):

@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 import os
 import tomllib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from cognia.application import evidence_config
 from cognia.application.facade import classified_storage_text
 from cognia.application.policy_config import PolicyConfigError, parse_policy_slo_config, service_config_path
-from cognia.application.private_folders import FolderNotPrivate, problem
+from cognia.application.private_folders import FolderNotPrivate, check_config, problem
 from cognia.application.redact import redact
 from cognia.contracts.ports import NotFound
 from cognia.storage import namespace, publish
@@ -81,35 +81,54 @@ def _configuration(service_root: Path, documents: Path | None = None):
         raise SetupRefused("Set COGNIA_SERVICE_CONFIG to the file to write.")
     given = _absolute(location)
     _check_folder(given.parent, allow_missing=True)
-    try:
-        exists = _check_file(given)
-    except NotFound:
-        raise SetupRefused("service.toml was not changed: Config must be a private plain file.") from None
-    resolved = evidence_config.resolve_config_path(given)
-    locations = (given, resolved)
     roots = (service_root,) if documents is None else (service_root, documents)
     protected = (*roots, *(evidence_config.resolve_config_path(root) for root in roots))
-    if any(path.is_relative_to(root) for path in locations for root in protected):
+    if any(given.is_relative_to(root) for root in protected):
         raise SetupRefused("service.toml was not changed: a data path lies inside a service_root or import root")
 
-    if resolved != given:
-        raise SetupRefused("service.toml was not changed: Config must be a private plain file.")
     namespace.prepare_data_root(given.parent)
-    with publish._directory(given.parent):
-        publish._qualify_tree(given.parent)
+    with ExitStack() as ownership:
+        try:
+            namespace._lock(ownership, given.parent, f".{given.name}.setup.lock")
+        except namespace.NamespaceBusy:
+            raise SetupRefused(
+                "Another Cognia command is updating this config. Retry when it has finished.",
+                code="UNAVAILABLE", retryable=True,
+            ) from None
         previous = None
-        if exists:
-            try:
-                _check_file(given)
+        try:
+            exists = _check_file(given)
+            resolved = evidence_config.resolve_config_path(given)
+            if resolved != given:
+                raise NotFound("Config alias")
+            if exists:
                 with publish._file(given, writable=False) as stream:
                     previous = stream.read()
-            except NotFound:
-                raise SetupRefused("service.toml was not changed: Config must be a private plain file.") from None
+        except NotFound:
+            raise SetupRefused("service.toml was not changed: Config must be a private plain file.") from None
+        locations = (given, resolved)
         configs, disconnected = _validate(previous or b"", locations)
         requested = evidence_config.resolve_config_path(service_root)
         if requested in disconnected:
             raise _config_error(PolicyConfigError("INVALID_CONFIG_TYPE", "evidence.import_roots"))
         yield given, locations, previous, configs.get(requested)
+
+
+@contextmanager
+def _staged_file(path: Path, content: bytes):
+    stage = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    stream = _exclusive(stage)
+    try:
+        with stream:
+            _check_file(stage)
+            if stream.write(content) != len(content):
+                raise OSError("Incomplete setup file write")
+            stream.flush()
+            os.fsync(stream.fileno())
+        _check_file(stage)
+        yield stage
+    finally:
+        stage.unlink(missing_ok=True)
 
 
 def _append(
@@ -123,20 +142,9 @@ def _append(
     if requested not in configs:
         field = "import_roots" if requested in disconnected else "service_root"
         raise _config_error(PolicyConfigError("INVALID_CONFIG_TYPE", f"evidence.{field}"))
-    stage = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    stream = _exclusive(stage)
-    try:
-        with stream:
-            _check_file(stage)
-            stream.write(candidate)
-            stream.flush()
-            os.fsync(stream.fileno())
-        _check_file(stage)
+    with _staged_file(path, candidate) as stage:
         _check_file(path)
         os.replace(stage, path)
-    except BaseException:
-        stage.unlink(missing_ok=True)
-        raise
 
 
 def _write_error(exc: OSError | NotFound) -> SetupRefused:
@@ -193,15 +201,16 @@ def _make_layout(base: Path, service: Path, documents: Path) -> None:
     with publish._directory(documents):
         publish._qualify_tree(documents)
         if not _check_marker(marker):
-            try:
-                stream = _exclusive(marker)
-            except FileExistsError:
-                if not _check_marker(marker):
-                    raise SetupRefused(_INVALID_MARKER) from None
-            else:
-                with stream:
-                    _check_file(marker)
-                    stream.write(b"cognia\n")
+            with _staged_file(marker, b"cognia\n") as stage:
+                try:
+                    if os.name == "nt":
+                        # Windows rename fails if the destination already exists.
+                        os.rename(stage, marker)
+                    else:
+                        os.link(stage, marker)
+                except FileExistsError:
+                    if not _check_marker(marker):
+                        raise SetupRefused(_INVALID_MARKER) from None
 
 
 def _entry_text(service: Path, documents: Path) -> str:
@@ -232,6 +241,10 @@ def setup(base: Path) -> dict:
                         or selected.registered_roots.get(("local", "documents"))
                         != evidence_config.resolve_config_path(documents)):
                     raise SetupRefused("This service_root already has different settings. Choose a new folder.")
+                try:
+                    check_config(selected, service)
+                except FolderNotPrivate as exc:
+                    raise SetupRefused(exc.advice) from None
             _make_layout(base, service, documents)
             if selected is None:
                 _append(path, locations, previous, service, _entry_text(service, documents), _TEMPLATE.read_bytes())

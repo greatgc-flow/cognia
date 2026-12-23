@@ -102,7 +102,7 @@ def _cmd_web(svc: LabService, args) -> int:
         root = Path(args.data_root)
         jobs = getattr(svc, "store", None)
         try:
-            evidence = open_evidence(root, check_local_folders=True)
+            evidence = open_evidence(root, preserve_storage_faults=True, check_local_folders=True)
         except FolderNotPrivate as exc:
             if jobs is not None:
                 jobs.close()

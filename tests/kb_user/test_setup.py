@@ -14,7 +14,7 @@ import anyio
 import pytest
 from fastapi.testclient import TestClient
 
-from cognia.application import evidence, wiring
+from cognia.application import evidence, kb_setup, wiring
 from cognia.application.facade import STORAGE_TEXT
 from cognia.cli import main as cli
 from cognia.cli.evidence import UNCONFIGURED
@@ -261,7 +261,8 @@ def test_setup_refuses_bad_config_or_unsafe_destination(home, monkeypatch, capsy
     assert {path: path.read_bytes() for path in originals} == originals
     if contents is not None:
         assert set(target.rglob("*")) == contents
-    assert set(home.base.iterdir()) - {target} == top - {target}
+    lock = home.config.with_name(f".{home.config.name}.setup.lock")
+    assert set(home.base.iterdir()) - {target, lock} == top - {target, lock}
     if case == "replace":
         assert _result(*_setup(target, capsys), "OK")["config_written"] is True
         assert home.config.read_bytes().startswith(originals[home.config])
@@ -452,3 +453,211 @@ def test_setup_appends_with_disconnected_import(home, monkeypatch, capsys):
     assert evidence.load_local_config(target / "service") is not None
     offline.rename(other_documents)
     assert evidence.load_local_config(other_service) is not None
+
+
+@pytest.mark.parametrize("transport", ["cli", "web", "mcp"])
+@pytest.mark.parametrize(("fault", "reason"), [
+    ("file", "is not a folder"), ("access", "has permissions Cognia cannot read"),
+])
+def test_selected_invalid_import_gets_local_folder_advice(home, startup, monkeypatch, capsys,
+                                                       transport, fault, reason):
+    stores, compare, serve, mcp = startup
+    if fault == "file":
+        home.documents.rename(home.base / "offline")
+        home.documents.write_bytes(b"replacement file")
+    else:
+        resolve, lstat = Path.resolve, Path.lstat
+
+        def unreadable(path, operation, *args, **kwargs):
+            if path == home.documents:
+                raise PermissionError(errno.EACCES, "private native fault")
+            return operation(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", lambda path, *a, **kw: unreadable(path, resolve, *a, **kw))
+        monkeypatch.setattr(Path, "lstat", lambda path, *a, **kw: unreadable(path, lstat, *a, **kw))
+
+    assert evidence.load_local_config(home.service) is None
+    message = f'Folder "%USERPROFILE%{os.sep}documents" {reason}. {REMEDY}'
+    if transport == "cli":
+        code, result = home.kb(["init"], capsys)
+        assert (code, result["error"]) == (1, {
+            "code": "UNAVAILABLE", "retryable": True, "safe_message": message,
+        })
+    else:
+        argv = ["web", "--no-browser"] if transport == "web" else ["kb", "mcp"]
+        error = "STORAGE_UNAVAILABLE" if transport == "web" else "UNAVAILABLE"
+        assert home.run(argv, capsys) == (1, "", f"error {error}: {message}\n")
+    assert len(stores) == int(transport == "web")
+    assert all(store.closed for store in stores)
+    for server in (compare, serve, mcp):
+        server.assert_not_called()
+
+
+def test_web_evidence_config_io_closes_claim_before_serving(home, startup, monkeypatch, capsys):
+    stores, compare, serve, mcp = startup
+    original = Path.open
+    failed = []
+
+    def fail_config(path, *args, **kwargs):
+        if path == home.config and stores:
+            assert stores[0]._ownership is not None and not stores[0].closed
+            failed.append(path)
+            raise OSError(errno.EIO, "private native fault")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_config)
+    assert home.run(["web", "--no-browser"], capsys) == (
+        1, "", f"error STORAGE_UNAVAILABLE: {STORAGE_TEXT}\n  -> Check the drive, then start again.\n",
+    )
+    assert failed == [home.config]
+    assert len(stores) == 1 and stores[0].closed
+    for server in (compare, serve, mcp):
+        server.assert_not_called()
+
+
+def test_local_selector_refuses_junction_without_descending(home, startup, monkeypatch, capsys):
+    _, _, _, mcp = startup
+    alias = home.base / "selector"
+    directory_alias(alias, home.service)
+    lstat = Path.lstat
+
+    def no_descent(path, *args, **kwargs):
+        assert alias not in path.parents
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", no_descent)
+    selector = ["--data-root", str(alias), "kb"]
+    message = f'Folder "%USERPROFILE%{os.sep}selector" is a link or junction. {REMEDY}'
+    assert cli.main([*selector, "init"]) == 1
+    out = capsys.readouterr()
+    assert out.err == "" and json.loads(out.out)["error"] == {
+        "code": "UNAVAILABLE", "retryable": True, "safe_message": message,
+    }
+    assert cli.main([*selector, "mcp"]) == 1
+    assert capsys.readouterr() == ("", f"error UNAVAILABLE: {message}\n")
+    mcp.assert_not_called()
+    _result(*home.kb(["init"], capsys), "OK")
+    assert home.run(["kb", "mcp"], capsys) == (0, "", "")
+    mcp.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["alias", "extra-acl"])
+def test_setup_refuses_selected_entry_with_unsafe_import_without_changes(fresh, monkeypatch, capsys, case):
+    config, _ = fresh
+    root = config.parent
+    base = root / "kb"
+    service, documents = base / "service", base / "documents"
+    service.mkdir(parents=True)
+    documents.mkdir()
+    _notes(documents)
+    marker = documents / ".cognia-root"
+    extra = root / "extra"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
+    if case == "alias":
+        directory_alias(extra, documents)
+        config.write_text(entry(service, extra, namespace="local"), encoding="utf-8")
+        message = f'Folder "%USERPROFILE%{os.sep}extra" is a link or junction. {REMEDY}'
+    else:
+        extra.mkdir()
+        config.write_text(entry(service, documents, namespace="local").replace(
+            " }", f", extra = {json.dumps(extra.as_posix())} }}",
+        ), encoding="utf-8")
+        _reject(monkeypatch, extra)
+        message = _advice("extra")
+    before = config.read_bytes(), marker.read_bytes()
+    acl = _acl_snapshot(root, base, service, documents, extra, config, marker)
+    code, result = _setup(base, capsys)
+    assert (code, result["error"]) == (1, {
+        "code": "INVALID_REQUEST", "retryable": False, "safe_message": message,
+    })
+    assert (config.read_bytes(), marker.read_bytes()) == before
+    assert _acl_snapshot(*acl) == acl
+
+
+def test_setup_marker_write_failure_leaves_no_stage_and_retries(home, monkeypatch, capsys):
+    base = home.base / "new"
+    documents = base / "documents"
+    marker = documents / ".cognia-root"
+    original = home.config.read_bytes()
+    exclusive = kb_setup._exclusive
+
+    class PartialWrite:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self.stream.__exit__(*exc)
+
+        def write(self, data):
+            self.stream.write(data[:1])
+            raise PermissionError(errno.EACCES, "private marker fault")
+
+    def fail_marker(path):
+        stream = exclusive(path)
+        return PartialWrite(stream) if path.parent == documents else stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kb_setup, "_exclusive", fail_marker)
+        code, result = _setup(base, capsys)
+    assert (code, result["error"]["code"]) == (1, "PERMANENT_FAILURE")
+    assert home.config.read_bytes() == original
+    assert list(documents.iterdir()) == []
+    assert _result(*_setup(base, capsys), "OK")["config_written"] is True
+    assert marker.read_bytes() == b"cognia\n"
+    assert list(documents.iterdir()) == [marker]
+
+
+def test_setup_and_write_entry_serialize_appends_without_losing_either(home, monkeypatch):
+    first = home.base / "first"
+    second, documents = home.base / "second-service", home.base / "second-documents"
+    second.mkdir()
+    documents.mkdir()
+    second_entry = entry(second, documents)
+    original = home.config.read_bytes()
+    replace = os.replace
+    attempts = []
+
+    def interleave(source, destination, *args, **kwargs):
+        if destination == home.config and not attempts:
+            attempts.append(None)
+            try:
+                attempts[0] = kb_setup.write_entry(second, second_entry)
+            except kb_setup.SetupRefused as exc:
+                attempts[0] = exc
+        return replace(source, destination, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interleave)
+        assert kb_setup.setup(first)["config_written"] is True
+    [attempt] = attempts
+    if isinstance(attempt, kb_setup.SetupRefused):
+        assert (attempt.code, attempt.retryable, str(attempt)) == (
+            "UNAVAILABLE", True, "Another Cognia command is updating this config. Retry when it has finished.",
+        )
+        assert kb_setup.write_entry(second, second_entry) is True
+    else:
+        assert attempt is True
+    assert home.config.read_bytes().startswith(original)
+    assert evidence.load_local_config(first / "service") is not None
+    assert evidence.load_local_config(second) is not None
+
+
+def test_write_entry_appends_once_and_preserves_config_on_refusal(home):
+    original = home.config.read_bytes()
+    service = home.base / "second-service"
+    service.mkdir()
+    candidate = entry(service, home.documents)
+    assert kb_setup.write_entry(service, candidate) is True
+    appended = home.config.read_bytes()
+    assert appended == original + b"\n" + candidate.encode("utf-8")
+    assert kb_setup.write_entry(service, candidate) is False
+    assert home.config.read_bytes() == appended
+    rejected = home.base / "rejected-service"
+    with pytest.raises(kb_setup.SetupRefused, match="service.toml was not changed") as caught:
+        kb_setup.write_entry(rejected, entry(rejected, home.documents, policy_epoch=0))
+    assert caught.value.code == "INVALID_REQUEST"
+    assert home.config.read_bytes() == appended

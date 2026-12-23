@@ -11,6 +11,7 @@ from pathlib import Path
 
 from cognia.application.guard import Policy
 from cognia.application.policy_config import PolicyConfigError, SloConfig
+from cognia.application.private_folders import FolderNotPrivate, _FolderProblem, directory_prefix
 from cognia.compiler.spans import SpanBatch
 from cognia.compiler.wiki import WikiMaintenancePlan, plan_wiki_maintenance
 from cognia.contracts import cks
@@ -117,7 +118,7 @@ def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
         raise ValueError
     canonical = resolve_config_path(path, strict=existing_directory)
     if existing_directory and not stat.S_ISDIR(canonical.stat().st_mode):
-        raise ValueError
+        raise NotADirectoryError
     return canonical
 
 
@@ -162,6 +163,7 @@ def _semantic(fields: Mapping[str, object]) -> SemanticSettings | None:
 def _entry(
     fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None,
     missing_imports: set[Path] | None = None,
+    import_problems: list[tuple[Path, str]] | None = None,
 ) -> _LocalEvidenceConfig:
     """Build one entry; a refusal names the field path (never a value) in a PolicyConfigError."""
     if not isinstance(fields, dict):
@@ -191,7 +193,7 @@ def _entry(
     registered = {}
     for name, directory in imports.items():
         _checked("common#OpaqueId", name, "import_roots")
-        registered[namespace, name] = _import_folder(directory, missing_imports)
+        registered[namespace, name] = _import_folder(directory, missing_imports, import_problems)
     identity = AuthorityContext(
         fields["actor"], namespace, tuple(fields["scopes"]), None, fields["role"], fields["policy_epoch"],
     )
@@ -203,24 +205,35 @@ def _entry(
     )
 
 
-def _import_folder(value: object, missing_imports: set[Path] | None) -> Path:
+def _import_folder(
+    value: object, missing_imports: set[Path] | None, import_problems: list[tuple[Path, str]] | None,
+) -> Path:
     if missing_imports is None:
         return _folder(value, "import_roots", existing_directory=True)
+    if not isinstance(value, str) or not (declared := Path(value)).is_absolute():
+        raise _bad("import_roots")
     try:
-        if not isinstance(value, str):
-            raise ValueError
         try:
             return _absolute_path(value, existing_directory=True)
         except FileNotFoundError:
-            from cognia.application.private_folders import directory_prefix
-
-            declared = Path(value)
             _, missing = directory_prefix(declared)
             if missing is None or missing == Path(declared.anchor) or ".." in declared.parts:
                 raise ValueError
             canonical = resolve_config_path(declared)
             missing_imports.add(canonical)
             return canonical
+        except (PermissionError, NotADirectoryError) as exc:
+            if import_problems is None or storage_fault(exc):
+                raise
+            directory_prefix(declared)
+            reason = "is not a folder" if isinstance(exc, NotADirectoryError) else "has permissions Cognia cannot read"
+            raise _FolderProblem(declared, reason) from exc
+    except _FolderProblem as exc:
+        if import_problems is None or ".." in declared.parts:
+            raise _bad("import_roots") from None
+        import_problems.append((exc.folder, exc.reason))
+        # Only used for containment while validating a local refusal.
+        return declared
     except (OSError, RuntimeError, ValueError) as exc:
         if storage_fault(exc):
             raise
@@ -229,16 +242,26 @@ def _import_folder(value: object, missing_imports: set[Path] | None) -> Path:
 
 def scan(
     locations: tuple[Path, Path], entries: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None,
+    local_selector: Path | None = None,
 ) -> tuple[dict[Path, _LocalEvidenceConfig], set[Path]]:
-    """Validate all entries, tracking disconnected roots separately from selectable roots."""
+    """Validate all entries before returning a selection or raising a local folder refusal."""
     if not isinstance(entries, list):
         raise PolicyConfigError("INVALID_CONFIG_TYPE", "evidence")
     configs: dict[Path, _LocalEvidenceConfig] = {}
     disconnected: set[Path] = set()
+    selected_problem = None
     for fields in entries:
         missing: set[Path] = set()
-        config = _entry(fields, slo, max_approval_ttl_seconds=max_approval_ttl_seconds, missing_imports=missing)
+        problems: list[tuple[Path, str]] | None = [] if local_selector is not None else None
+        config = _entry(
+            fields, slo, max_approval_ttl_seconds=max_approval_ttl_seconds,
+            missing_imports=missing, import_problems=problems,
+        )
         root = config.service_root
+        if problems:
+            if root != local_selector:
+                raise _bad("import_roots")
+            selected_problem = problems[0]
         if root in configs or root in disconnected:
             raise PolicyConfigError("DUPLICATE_SERVICE_ROOT", "two [[evidence]] entries share one service_root")
         protected = (root, *config.registered_roots.values(),
@@ -249,6 +272,8 @@ def scan(
             disconnected.add(root)
         else:
             configs[root] = config
+    if selected_problem is not None:
+        raise FolderNotPrivate(*selected_problem)
     return configs, disconnected
 
 
@@ -272,7 +297,7 @@ def load(data_root: Path) -> _LocalEvidenceConfig | None:
         raise
 
 
-def diagnose(data_root: Path) -> str | None:
+def diagnose(data_root: Path, *, check_local_folders: bool = False) -> str | None:
     """Name why no entry serves `data_root`: `CODE: field or rule`, never a value; None if nothing to name."""
     from cognia.application.policy_config import parse_policy_slo_config, service_config_path
     from cognia.application.wiring import _service_config_locations, read_service_document
@@ -290,7 +315,10 @@ def diagnose(data_root: Path) -> str | None:
         locations = _service_config_locations(location, data_root)
         configs, disconnected = scan(
             locations, entries, settings.slo, max_approval_ttl_seconds=settings.policy.approval_ttl_max_seconds,
+            local_selector=requested if check_local_folders else None,
         )
+    except FolderNotPrivate:
+        raise
     except PolicyConfigError as exc:
         return diagnostic(exc)
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
