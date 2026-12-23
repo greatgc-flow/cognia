@@ -8,7 +8,7 @@ Dependencies in the table set the order. The meaning-search measurement can run 
 | # | Step | Waits for | Expected (KST) | Finished when | State |
 |---|---|---|---|---|---|
 | 1 | SEMCLI: full suite, merge, hand-over | - | 18:25-19:15 | hand-over table filled | done 18:30: dev bc6b723, 3,782 passed in 301 s; open point (agents not told of `hybrid`) carried into ANSWERS as A7 |
-| 2 | ANSWERS: package refreshed and scored | 1 | - | 91 or more, Ready line | Scored 91 on `b6ab506` after the split. See `plan/wave-1243/PLAN.md` for the score history. |
+| 2 | ANSWERS: package refreshed and scored | 1 | - | 91 or more, Ready line | Scored 91 on `b6ab506` after the split. See `plan/wave-1243/PLAN.md` for the `Ready ANSWERS` line and `docs/MEASUREMENTS.md` §5.1 for the earlier scores. |
 | 3 | Frozen meaning-search measurement, once, report only | no other step | outside full-suite runs | raw result and freeze hashes kept private. Only approved aggregates reported | Runner in progress. See `docs/HANDOFF.md`, "Notes to the steps". |
 | 4 | ANSWERS: red, green, 2 reviews, suite, merge, hand-over | 2 | 21:00-01:00 | hand-over table filled | lane runs since 22:00; stopped once on a wrong time format in one test, fixed, resumed 22:08; suite when the PC is quiet |
 | 4a | STORAGE: refresh, score, Ready line, implementation, two reviews, full suite, merge and handover | 4 | - | merged, pushed and handed over | waits for ANSWERS |

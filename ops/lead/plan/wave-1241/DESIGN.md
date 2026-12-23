@@ -21,7 +21,7 @@ The new commands print one JSON line: the `envelope.result` shape made by `cli/e
 | `CONFLICT` | false | the knowledge base is bound to another folder |
 | `PERMANENT_FAILURE` | false | damaged backup, or an I/O failure other than a full disk |
 
-A full disk or other storage fault follows wave 1243 (`_pkg/plan/wave-1243/PLAN.md` D5): once its lane ANSWERS is merged, the backup commands answer `UNAVAILABLE` with its `STORAGE_TEXT`.
+After wave-1243 STORAGE is merged and handed over, backup commands return retryable `UNAVAILABLE` with `STORAGE_FULL_TEXT` for a full disk or quota and `STORAGE_TEXT` for other classified storage faults.
 
 ## 1. CLAIM
 
@@ -183,7 +183,7 @@ Move = move the folder, set `COGNIA_HOME` to the new service folder, `kb rebind`
 | Case | Result |
 |---|---|
 | power cut during backup or restore | only a `.partial-`/`.restoring-` folder; never the destination name |
-| disk full | temporary folder removed; `PERMANENT_FAILURE`, after ANSWERS `UNAVAILABLE` + `STORAGE_TEXT` (§0) |
+| disk full | temporary folder removed; retryable `UNAVAILABLE` + `STORAGE_FULL_TEXT` (§0) |
 | backup of a moved, not rebound folder | the claim raises `NamespaceMoved` → the same `CONFLICT` |
 | two entries share `local` on one account | one is current; `kb rebind` switches |
 
@@ -221,7 +221,7 @@ A new index format does not make a file "changed": `kb reindex` upgrades it, as 
 `data` = `{"files": [{"path", "status", "reason"?}], "counts": {"added","updated","unchanged","skipped","failed","missing","not_run"}}`, envelope `OK`. `reason` for `failed` is the error code. Exit 1 if `failed` or `not_run` is above 0.
 
 ### Failure cases
-- A result whose `safe_message` is `BUSY_TEXT`, or wave 1243's `STORAGE_TEXT` (D5), stops the run: that file and all later ones are `not_run`.
+- A result whose `safe_message` is `BUSY_TEXT`, `STORAGE_FULL_TEXT` or `STORAGE_TEXT` stops the run: that file and all later ones are `not_run`.
 - Any other failure marks the file `failed` and the run goes on.
 - A file that changes between the walk and the capture is read again by capture; its own refusal applies.
 - Power cut: run again. Captured and published files are `unchanged` and are not dispatched; captured, unpublished ones are published and also read `unchanged`; the rest are `added`. Keys are new per run, so no `CONFLICT`.

@@ -26,14 +26,14 @@ The six lanes of v1-gap `PLAN.md` are kept; L7 (README) is added so that the fil
 
 | File | Open lanes (their order) | Wave 1241 lane | Who merges first |
 |---|---|---|---|
-| `src/cognia/cli/evidence.py` | 1243 ANSWERS, STORAGE | L2, L4, L6 | ANSWERS, STORAGE, L2, L4, L6 |
+| `src/cognia/cli/evidence.py` | 1243 STORAGE | L2, L4, L6 | STORAGE, then L2, then L4, then L6 |
 | `README.md` | none (source-remove is merged) | L7 | L7 only |
 | `application/facade.py` | 1243 ANSWERS, STORAGE | L3 | ANSWERS, STORAGE, then L3 |
 | `storage/namespace.py` | 1243 STORAGE | L1 (merged), L3 | STORAGE, then L3 |
 | `application/evidence.py` | 1243 ANSWERS, STORAGE | L4 | ANSWERS, STORAGE, then L4 |
 | `application/wiring.py` | 1243 STORAGE | L1 (merged), L2 | STORAGE, then L2 |
 
-L5 and the new files share nothing with an open lane. Wave 1243 D5 gives this wave two edits, both after STORAGE: backup commands answer a storage fault with `UNAVAILABLE` + `STORAGE_TEXT` (L3), and the folder add stops on `STORAGE_TEXT` (L4). L4 adds one read-only method to `application/evidence.py`, after 1239 semantic-service. No lane here edits `storage/publish.py`, `storage/generation.py`, `application/ingest.py` or `domain/`.
+L5 and the new files share nothing with an open lane. After STORAGE is handed over, backup maps classified faults to retryable `UNAVAILABLE` with `STORAGE_FULL_TEXT` or `STORAGE_TEXT` (L3). Folder add stops on either storage message or `BUSY_TEXT` (L4). L4 adds one read-only method to `application/evidence.py`, after 1239 semantic-service. No lane here edits `storage/publish.py`, `storage/generation.py`, `application/ingest.py` or `domain/`.
 
 ### Focused test command
 
