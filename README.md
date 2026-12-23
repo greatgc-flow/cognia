@@ -16,14 +16,16 @@ Status: in development on `dev`; not released. See `docs/HANDOFF.md` for current
 ## Quickstart (Windows)
 
 1. Copy `src\cognia\application\service.example.toml` to `%LOCALAPPDATA%\cognia\service.toml`.
-2. Uncomment the `[[evidence]]` block and change only the two folders: `service_root` must equal
-   `--data-root` (default `%USERPROFILE%\.cognia`, or `COGNIA_HOME`); use `/` in paths.
+2. Uncomment the `[[evidence]]` block. The steps below use its two example folders, `D:/Cognia/service`
+   and `D:/Cognia/documents`; if you choose others, change them here and in the commands (`/` in this file).
 3. Create both folders. In the import folder, make the folder `회의 자료` and save a UTF-8 text file
    `notes.txt` in it that has the word `watermark` on one line.
-4. Open Command Prompt (`cmd`), not PowerShell. The first line below creates the marker file
-   `.cognia-root`; replace each `<...>` with the value printed by an earlier command.
+4. Open Command Prompt (`cmd`), not PowerShell. The first line tells Cognia which service folder to use
+   (repeat it in each new window); the second creates the marker file `.cognia-root`. `kb ingest` prints
+   the values for `<...>`: `job_id`, and `id` and `revision` inside `source_ref`.
 
 ```console
+set COGNIA_HOME=D:\Cognia\service
 echo cognia> D:\Cognia\documents\.cognia-root
 cognia kb ingest --root-id documents --relative-path "회의 자료/notes.txt" --idempotency-key first
 cognia kb search watermark --mode fts

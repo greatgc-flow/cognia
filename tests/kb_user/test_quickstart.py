@@ -1,13 +1,16 @@
-"""Every `cognia` command in the README quickstart runs through main() exactly as written."""
+"""The README quickstart: its folders are those of the example config, and every `cognia` command runs as written."""
 
 import json
 import re
 import shlex
+import tomllib
 from pathlib import Path
 
 from cognia.cli.main import main
 
-README = Path(__file__).resolve().parents[2] / "README.md"
+ROOT = Path(__file__).resolve().parents[2]
+README = ROOT / "README.md"
+EXAMPLE = ROOT / "src/cognia/application/service.example.toml"
 FENCE = re.compile(r"^```console\n(.*?)^```", re.DOTALL | re.MULTILINE)
 
 
@@ -15,6 +18,15 @@ def readme_commands():
     blocks = FENCE.findall(README.read_text(encoding="utf-8"))
     assert blocks, "README has no console block"
     return [line.strip() for block in blocks for line in block.splitlines() if line.strip().startswith("cognia ")]
+
+
+def test_readme_folders_are_those_of_the_example_config():
+    text = EXAMPLE.read_text(encoding="utf-8")
+    block = text[text.index("# [[evidence]]") : text.index("[policy]")]
+    entry = tomllib.loads(re.sub(r"^# ", "", block, flags=re.MULTILINE))["evidence"][0]
+    lines = "".join(FENCE.findall(README.read_text(encoding="utf-8"))).splitlines()
+    assert lines[0] == "set COGNIA_HOME=" + entry["service_root"].replace("/", "\\")
+    assert lines[1] == "echo cognia> " + entry["import_roots"]["documents"].replace("/", "\\") + "\\.cognia-root"
 
 
 def test_readme_commands_run(home, monkeypatch, capsys):
