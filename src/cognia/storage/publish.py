@@ -85,9 +85,11 @@ class _Pin:
 
 @dataclass(frozen=True)
 class PinnedLookup:
-    hits: tuple[tuple[str, LexicalHit, int], ...]  # (generation key, hit, 1-based rank in that generation)
+    # (generation key, hit, 1-based rank): rank=None ranks within that generation; the ranked path gives
+    # the position in one order across the whole generation set, so its ranks compare across generations.
+    hits: tuple[tuple[str, LexicalHit, int], ...]
     missing: tuple[RefV1, ...]  # allowed sources whose generation could not be searched
-    stale: bool  # pin invalid at start or end; all other fields empty
+    stale: bool  # pin invalid at start, after an opened source or at the end; all other fields empty
     legacy: tuple[RefV1, ...] = ()  # allowed sources served from a legacy lexical file
     searched: int = 0  # allowed generations actually searched (lets callers tell "all missing" from "no hits")
     partial: int = 0  # the last `partial` hits match only part of the query (ranked path only)
@@ -105,7 +107,31 @@ _PARTIAL_MAX_PARTS = 64
 
 
 class _StaleRank(Exception):
-    pass
+    """The pinned search can no longer be served: a file changed or the pin lapsed during the scan."""
+
+
+def _ref_key(ref: RefV1) -> tuple:
+    return ref["namespace"], ref["kind"], ref["id"], ref["revision"]
+
+
+class _Hold:
+    """A search's hold on its pin, renewed after each opened source exactly as `legacy_sources` does."""
+
+    def __init__(self, publisher: "Publisher", token: str, pin: _Pin) -> None:
+        self._publisher, self._token, self.pin = publisher, token, pin
+
+    def held(self) -> bool:
+        """Call under the visibility guard."""
+        return self._publisher._pins.get(self._token) == self.pin and self._publisher._now() < self.pin.expires
+
+    def renew(self) -> None:
+        publisher = self._publisher
+        with publisher._visibility_guard():
+            now = publisher._now()
+            if publisher._pins.get(self._token) != self.pin or now >= self.pin.expires:
+                raise _StaleRank
+            self.pin = replace(self.pin, expires=now + _PIN_TTL)
+            publisher._pins[self._token] = self.pin
 
 
 class _InvalidEvidence(ValueError):
@@ -541,6 +567,13 @@ class Publisher:
     def _allowed(self, ctx: AuthorityContext, refs: tuple[RefV1, ...]) -> bool:
         return ctx.policy_epoch == self._epoch() and self._visible(ctx, refs) == refs
 
+    def _visible_set(self, ctx: AuthorityContext, refs: Iterable[RefV1]) -> set[tuple]:
+        """Keys (`_ref_key`) of the refs `ctx` may see, decided by one `visible_refs` call."""
+        unique = tuple({_ref_key(ref): ref for ref in refs}.values())
+        if not unique or ctx.policy_epoch != self._epoch():
+            return set()
+        return {_ref_key(ref) for ref in self._visible(ctx, unique)}
+
     @staticmethod
     def _staged(root: Path, generation: str, *, create: bool = False) -> StagedGeneration:
         directory = root / _PROJECTIONS / generation
@@ -876,24 +909,47 @@ class Publisher:
         artifacts[generation] = current
         return root, pin, artifacts
 
+    def _scan(
+        self, root: Path, artifacts: dict[str, Artifact], visible: Set[tuple], hold: _Hold,
+    ) -> Iterator[tuple[str, RefV1, LexicalIndex | None]]:
+        """Yield each visible source as (key, ref, index), in manifest order; index None means missing.
+
+        The pin is renewed after each opened source; a lapsed pin raises `_StaleRank`.
+        """
+        for key, artifact in artifacts.items():
+            ref = artifact["source"]
+            if _ref_key(ref) not in visible:
+                continue
+            if not _digest(key):
+                yield key, ref, None
+                continue
+            staged = self._staged(root, key)
+            if _verified_and_intact(staged, artifact):
+                with _connect(staged.lexical_path, root=root, create=False) as db:
+                    yield key, ref, LexicalIndex(db, initialize_schema=False)
+            else:
+                yield key, ref, None
+            hold.renew()
+
     @contextmanager
-    def _reopened(self, root: Path, key: str, artifact: Artifact) -> Iterator[LexicalIndex]:
+    def _reopened(self, root: Path, key: str, artifact: Artifact, hold: _Hold) -> Iterator[LexicalIndex]:
         staged = self._staged(root, key)
         if not _verified_and_intact(staged, artifact):
             raise _StaleRank
         with _connect(staged.lexical_path, root=root, create=False) as db:
             yield LexicalIndex(db, initialize_schema=False)
+        hold.renew()
 
     def _partial_tier(
         self, root: Path, artifacts: dict[str, Artifact], eligible: list[str], plan, query: str,
-        rank: Ranking, free: int, excluded: dict[str, set[str]],
+        rank: Ranking, free: int, excluded: dict[str, set[str]], hold: _Hold,
     ) -> list[tuple[str, float, object]]:
         """Return the best `free + 1` partial candidates as (key, coverage, facts)."""
         parts = plan.parts[:_PARTIAL_MAX_PARTS]
         counts: dict[str, tuple[int, ...]] = {}
         n, dfs = 0, [0] * len(parts)
         for key in eligible:
-            with self._reopened(root, key, artifacts[key]) as index:
+            with self._reopened(root, key, artifacts[key], hold) as index:
                 total, per_part = index.part_counts(key, parts)
             counts[key] = per_part
             n += total
@@ -910,7 +966,7 @@ class Publisher:
             ref = artifacts[key]["source"]
             masks: dict[int, int] = {}
             kept: list[tuple[float, object]] = []
-            with self._reopened(root, key, artifacts[key]) as index:
+            with self._reopened(root, key, artifacts[key], hold) as index:
                 for i in informative:
                     for rowid in index.part_rowids(key, parts[i], query):
                         masks[rowid] = masks.get(rowid, 0) | 1 << i
@@ -935,6 +991,7 @@ class Publisher:
         if pinned is None:
             return PinnedLookup((), (), True)
         root, pin, artifacts = pinned
+        hold = _Hold(self, token, pin)
         plan = plan_query(query)
         literal: list[tuple[str, LexicalHit]] = []
         full: list[tuple[str, object]] = []
@@ -942,19 +999,12 @@ class Publisher:
         legacy: list[RefV1] = []
         eligible: list[str] = []
         searched = 0
-        for key, artifact in artifacts.items():
-            ref = artifact["source"]
-            if not self._allowed(ctx, (ref,)):
-                continue
-            if not _digest(key):
-                missing.append(ref)
-                continue
-            staged = self._staged(root, key)
-            if not _verified_and_intact(staged, artifact):
-                missing.append(ref)
-                continue
-            with _connect(staged.lexical_path, root=root, create=False) as db:
-                index = LexicalIndex(db, initialize_schema=False)
+        visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        try:
+            for key, ref, index in self._scan(root, artifacts, visible, hold):
+                if index is None:
+                    missing.append(ref)
+                    continue
                 if index.legacy:
                     legacy.append(ref)
                 else:
@@ -963,7 +1013,9 @@ class Publisher:
                 if hit is not None and hit.anchor["source"] == ref:
                     literal.append((key, hit))
                 full.extend((key, f) for f in index.full_facts(key, query, plan) if f.anchor["source"] == ref)
-            searched += 1
+                searched += 1
+        except _StaleRank:
+            return PinnedLookup((), (), True)
 
         def source(key: str) -> tuple[str, ...]:
             return rank.source_order(artifacts[key]["source"])
@@ -980,7 +1032,7 @@ class Publisher:
             for key, f in full:
                 excluded.setdefault(key, set()).add(f.unit_id)
             try:
-                partial = self._partial_tier(root, artifacts, eligible, plan, query, rank, free, excluded)
+                partial = self._partial_tier(root, artifacts, eligible, plan, query, rank, free, excluded, hold)
             except _StaleRank:
                 return PinnedLookup((), (), True)
             counted = True
@@ -988,14 +1040,14 @@ class Publisher:
                    + [(key, LexicalHit(f.unit_id, f.anchor), False) for key, f in full]
                    + [(key, LexicalHit(f.unit_id, f.anchor), True) for key, _, f in partial])
         with self._visibility_guard():
-            if self._pins.get(token) != pin or self._now() >= pin.expires:
+            if not hold.held():
                 return PinnedLookup((), (), True)
-            allowed: dict[str, bool] = {}
+            keys = {key for key, _, _ in ordered} | (set(eligible) if counted else set())
+            allowed = self._visible_set(
+                ctx, [*(artifacts[key]["source"] for key in keys), *missing, *legacy])
 
             def permitted(key: str) -> bool:
-                if key not in allowed:
-                    allowed[key] = self._allowed(ctx, (artifacts[key]["source"],))
-                return allowed[key]
+                return _ref_key(artifacts[key]["source"]) in allowed
 
             if counted and not all(permitted(key) for key in eligible):
                 return PinnedLookup((), (), True)
@@ -1006,8 +1058,8 @@ class Publisher:
                     hits.append((key, hit, len(hits) + 1))
                     partial_count += is_partial
             return PinnedLookup(
-                tuple(hits), tuple(ref for ref in missing if self._allowed(ctx, (ref,))), False,
-                tuple(ref for ref in legacy if self._allowed(ctx, (ref,))), searched, partial_count,
+                tuple(hits), tuple(ref for ref in missing if _ref_key(ref) in allowed), False,
+                tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched, partial_count,
             )
 
     def search_pinned(self, ctx: AuthorityContext, token: str, query: str, *,
@@ -1018,36 +1070,34 @@ class Publisher:
         if pinned is None:
             return PinnedLookup((), (), True)
         root, pin, artifacts = pinned
+        hold = _Hold(self, token, pin)
         hits: list[tuple[str, LexicalHit, int]] = []
         missing: list[RefV1] = []
         legacy: list[RefV1] = []
         searched = 0
-        for key, artifact in artifacts.items():
-            ref = artifact["source"]
-            if not self._allowed(ctx, (ref,)):
-                continue
-            if not _digest(key):
-                missing.append(ref)
-                continue
-            staged = self._staged(root, key)
-            if not _verified_and_intact(staged, artifact):
-                missing.append(ref)
-                continue
-            with _connect(staged.lexical_path, root=root, create=False) as db:
-                index = LexicalIndex(db, initialize_schema=False)
+        visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        try:
+            for key, ref, index in self._scan(root, artifacts, visible, hold):
+                if index is None:
+                    missing.append(ref)
+                    continue
                 if index.legacy:
                     legacy.append(ref)
                 found = [hit for hit in index.lookup(key, query) if hit.anchor["source"] == ref]
-            searched += 1
-            hits.extend((key, hit, rank) for rank, hit in enumerate(found, 1))
+                searched += 1
+                hits.extend((key, hit, n) for n, hit in enumerate(found, 1))
+        except _StaleRank:
+            return PinnedLookup((), (), True)
         with self._visibility_guard():
-            if self._pins.get(token) != pin or self._now() >= pin.expires:
+            if not hold.held():
                 return PinnedLookup((), (), True)
+            allowed = self._visible_set(
+                ctx, [*(artifacts[key]["source"] for key in dict.fromkeys(key for key, _, _ in hits)),
+                      *missing, *legacy])
             return PinnedLookup(
-                tuple((key, hit, rank) for key, hit, rank in hits
-                      if self._allowed(ctx, (artifacts[key]["source"],))),
-                tuple(ref for ref in missing if self._allowed(ctx, (ref,))),
-                False, tuple(ref for ref in legacy if self._allowed(ctx, (ref,))), searched,
+                tuple((key, hit, n) for key, hit, n in hits if _ref_key(artifacts[key]["source"]) in allowed),
+                tuple(ref for ref in missing if _ref_key(ref) in allowed),
+                False, tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched,
             )
 
     def legacy_sources(self, ctx: AuthorityContext, token: str) -> tuple[RefV1, ...]:
