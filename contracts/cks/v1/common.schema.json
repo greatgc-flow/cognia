@@ -115,7 +115,8 @@
         "IDEMPOTENT_REPLAY",
         "RESULT_TRUNCATED",
         "LINES_NOT_SEARCHABLE",
-        "SOURCE_FILE_MISSING"
+        "SOURCE_FILE_MISSING",
+        "REDACTED"
       ]
     },
     "Warning": {
