@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from cognia.retrieval.lexical import LexicalIndex
 from cognia.storage import catalogue, publish
 from tests.storage.test_publish import CTX, Lab, _claim_publish, inputs, lab, legacy_capture, lexical_lab  # noqa: F401
 from tests.storage.test_publish_rank import publish_sources
@@ -279,24 +280,47 @@ def test_catalogue_runtime_error_falls_back(lexical_lab: Lab, monkeypatch: pytes
         raise RuntimeError("rebuild required: re-ingest from source")
 
     monkeypatch.setattr(catalogue, "unrouted", refuse)
-    monkeypatch.setattr(catalogue, "drifted", refuse)
+    monkeypatch.setattr(catalogue, "incomplete", refuse)
     reader = lexical_lab.open(trusted=False)
     with reader.pin(CTX, generations[-1]) as token:
         found = search(reader, token, "needle", "rank")
 
     assert not found.stale and not found.missing and found.searched == 3
     assert hit_keys(found) == sorted(generations[:2])
-    assert publish._drifted(lexical_lab.root, {generations[0]: ("0" * 64, 1)}) == {generations[0]}
+    assert publish._drifted(lexical_lab.root, {generations[0]: "0" * 64}) == {generations[0]}
 
 
-def test_busy_catalogue_is_not_replaced(lexical_lab: Lab) -> None:
+def test_unit_without_word_row_is_copied() -> None:
+    """The member row counts every unit of the file, and an exact unit id still routes to it."""
+    with closing(sqlite3.connect(":memory:")) as source, closing(sqlite3.connect(":memory:")) as db:
+        LexicalIndex(source)
+        source.executemany("INSERT INTO lexical_units (row_id, generation, unit_id, anchor) VALUES (?, 'g', ?, '{}')",
+                           [(1, "u1"), (2, "u2")])
+        source.execute("INSERT INTO lexical_fts (rowid, body, compact, grams, cgrams) VALUES (1, 'needle', '', '', '')")
+        catalogue.initialize(db)
+        catalogue.add(db, "g", "h", source)
+
+        assert catalogue.members(db, ["g"]) == {"g": ("h", 2, 0)}
+        assert catalogue.incomplete(db, {"g": "h"}) == set()
+        assert catalogue.unrouted(db, {"g": "h"}, "u2") == set()
+
+
+def test_busy_catalogue_is_not_replaced(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     writer = _writer(lexical_lab, 2)
     first = _add(lexical_lab, writer, 1, None)
+    real, unlinked = Path.unlink, []
+
+    def unlink(path: Path, *args, **kwargs) -> None:
+        unlinked.append(path.name)
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
     with closing(sqlite3.connect(_catalogue_file(lexical_lab.root), isolation_level=None)) as db:
         db.execute("BEGIN EXCLUSIVE")
         _add(lexical_lab, writer, 2, first)
         db.execute("ROLLBACK")
 
+    assert _NAME not in unlinked  # Windows refuses to remove an open file, which would hide the attempt
     assert set(_members(lexical_lab.root)) == {first}
 
 

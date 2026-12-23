@@ -754,8 +754,8 @@ def _unrouted(root: Path, artifacts: Mapping[str, Artifact], visible: Set[tuple]
         return set()
 
 
-def _drifted(root: Path, expected: Mapping[str, tuple[str, int]]) -> set[str]:
-    """The sources whose catalogue rows differ from their files; all of them if it cannot be read.
+def _drifted(root: Path, hashes: Mapping[str, str]) -> set[str]:
+    """The sources (key to lexical hash) whose catalogue rows are not complete; all of them if it cannot be read.
 
     An absent catalogue is not built yet, so it differs from none.
     """
@@ -763,9 +763,9 @@ def _drifted(root: Path, expected: Mapping[str, tuple[str, int]]) -> set[str]:
         if not _managed_exists(root / _PROJECTIONS / catalogue.NAME):
             return set()
         with _catalogue_db(root) as db:
-            return catalogue.drifted(db, expected)
+            return catalogue.incomplete(db, hashes)
     except (sqlite3.Error, OSError, NotFound, RuntimeError):
-        return set(expected)
+        return set(hashes)
 
 
 def _sidecar(root: Path, key: str, fp16: str) -> Path:
@@ -1738,19 +1738,15 @@ class Publisher:
         hold = _Hold(self, token, pin)
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
         damaged: list[str] = []
-        intact: dict[str, tuple[str, int]] = {}  # key -> (lexical hash, units in the file)
+        intact: dict[str, str] = {}  # key -> lexical hash
         try:
             for key, artifact in artifacts.items():
                 if _ref_key(artifact["source"]) not in visible:
                     continue
                 try:
-                    staged = self._staged(root, key) if _digest(key) else None
-                    if staged is not None and _verified_and_intact(staged, artifact):
-                        with _connect(staged.lexical_path, root=root, create=False) as db:
-                            units, = db.execute(
-                                "SELECT count(*) FROM lexical_units WHERE generation = ?", (key,)).fetchone()
-                        intact[key] = (artifact["lexical_hash"], units)
-                except (NotFound, OSError, RuntimeError, sqlite3.Error):  # refused, unreadable or needs a rebuild
+                    if _digest(key) and _verified_and_intact(self._staged(root, key), artifact):
+                        intact[key] = artifact["lexical_hash"]
+                except (NotFound, OSError, RuntimeError):  # refused, unreadable or needs a rebuild
                     pass
                 if key not in intact:
                     damaged.append(key)

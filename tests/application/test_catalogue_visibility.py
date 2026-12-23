@@ -200,3 +200,15 @@ def test_catalogue_tamper_doctor(config, kb, damage):
     assert integrity(result) == [check("PASS")]
     assert projections(result) == []
     assert old not in str(result)
+
+
+@pytest.mark.parametrize("damage", [member_gone, units_gone, other_hash, other_row_count])
+def test_publication_repairs_what_doctor_reports(config, kb, damage):
+    import_notes(kb)
+    old = first_key(config)
+    before = sources_hit(kb)
+    with closing(sqlite3.connect(_catalogue_file(config.import_root))) as db, db:
+        assert damage(db, old).rowcount >= 1
+    assert projections(doctor(kb)) == [failed(f"catalogue:{old}")]
+
+    assert_repaired(config, kb, old, before)

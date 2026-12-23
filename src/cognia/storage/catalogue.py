@@ -53,7 +53,7 @@ def add(db: sqlite3.Connection, gen: str, lexical_hash: str, source: sqlite3.Con
     legacy = LexicalIndex(source, initialize_schema=False).legacy
     units = [] if legacy else source.execute("""
         SELECT u.unit_id, u.anchor, f.body, f.compact, f.grams, f.cgrams
-        FROM lexical_units AS u JOIN lexical_fts AS f ON f.rowid = u.row_id
+        FROM lexical_units AS u LEFT JOIN lexical_fts AS f ON f.rowid = u.row_id
         WHERE u.generation = ? ORDER BY u.row_id
     """, (gen,)).fetchall()
     with db:
@@ -99,7 +99,8 @@ def unrouted(db: sqlite3.Connection, hashes: Mapping[str, str], query: str) -> s
 def incomplete(db: sqlite3.Connection, hashes: Mapping[str, str]) -> set[str]:
     """Return the keys of `hashes` (key to lexical hash) lacking a member row of that hash or some of its rows.
 
-    It opens no source file, so a publication uses it to choose what to write again.
+    The one rule for `kb doctor` and for the refill at a publication. It opens no source file: `add`
+    writes the member row and all units of a file of that hash in one transaction.
     """
     held = members(db, list(hashes))
     counts: dict[str, int] = {}
@@ -108,10 +109,3 @@ def incomplete(db: sqlite3.Connection, hashes: Mapping[str, str]) -> set[str]:
             f"SELECT gen, count(*) FROM catalogue_units WHERE gen IN ({marks}) GROUP BY gen", chunk))
     return {gen for gen, digest in hashes.items()
             if gen not in held or held[gen][:2] != (digest, counts.get(gen, 0))}
-
-
-def drifted(db: sqlite3.Connection, expected: Mapping[str, tuple[str, int]]) -> set[str]:
-    """Return the keys of `expected` (key to lexical hash and unit count of its file) whose rows differ."""
-    held = members(db, list(expected))
-    return incomplete(db, {gen: digest for gen, (digest, _) in expected.items()}) | {
-        gen for gen, (_, rows, legacy) in held.items() if not legacy and rows != expected[gen][1]}
