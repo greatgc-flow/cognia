@@ -44,6 +44,8 @@ from cognia.storage.publish import (
 _ACCEPTED_UNSWAPPED = frozenset({"current", "published"})
 _EMPTY_SNAPSHOT = "evidence-empty"
 _GROUP_TEXT_MAX = 65_536
+# dependency_status holds 256 items: 2 dependencies, these, and "projection:more".
+_DAMAGED_MAX = 253
 _PENDING = {"code": "PROJECTION_PENDING", "ref": None}
 _LEGACY_MESSAGE = (
     "This source was indexed before Korean matching, so some Korean matches may be missing. "
@@ -486,7 +488,7 @@ class LocalEvidence:
         }, status=status, snapshot=snapshot, warnings=warnings)
 
     def _capabilities(self, context: dict, payload: dict) -> dict:
-        data = self._doctor(context, payload)["data"]
+        data = self._health(context)["data"]
         return _result(context["request_id"], {key: value for key, value in data.items() if key != "checks"})
 
     def _trace_hit(self, context: dict, payload: dict, ctx: AuthorityContext, hit: LexicalHit) -> dict:
@@ -532,6 +534,35 @@ class LocalEvidence:
         }, warnings=(_PENDING,))
 
     def _doctor(self, context: dict, payload: dict) -> dict:
+        result = self._health(context)
+        state, codes = self._sweep_projections(self._context(context))
+        if len(codes) > _DAMAGED_MAX:
+            codes = (*codes[:_DAMAGED_MAX], "projection:more")
+        result["data"]["checks"].append({"check": "sqlite_integrity", "required": False, "state": state})
+        result["data"]["dependency_status"].extend(
+            {"name": "evidence-projections", "required": False, "state": "FAILED", "detail_code": code}
+            for code in codes)
+        return result
+
+    def _sweep_projections(self, ctx: AuthorityContext) -> tuple[str, tuple[str, ...]]:
+        """The sqlite_integrity state and the damaged projections of the published generation."""
+        # The policy allows "doctor" no source ref, so visibility is that of the search serving the files.
+        publisher = self._publisher("search")
+        try:
+            generation = publisher.current(ctx, view="evidence")
+            if generation is None:
+                return "NOT_RUN", ()
+            ctx = replace(ctx, snapshot=generation)
+            with publisher.pin(ctx, generation, view="evidence") as token:
+                codes = publisher.damaged_pinned(ctx, token)
+        except (NotFound, OSError):  # OSError includes the TimeoutError of a lapsed pin
+            return "NOT_RUN", ()
+        except sqlite3.DatabaseError:
+            return "FAIL", ()
+        return ("FAIL" if codes else "PASS"), codes
+
+    def _health(self, context: dict) -> dict:
+        """Dependency state without reading any source; `capabilities` reports exactly this."""
         dependency, check = "DEGRADED", "NOT_RUN"
         try:
             with _existing_database(self._authority) as db:

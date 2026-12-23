@@ -1130,6 +1130,39 @@ class Publisher:
                 raise TimeoutError("UNAVAILABLE")
             return tuple(ref for ref in legacy if self._allowed(ctx, (ref,)))
 
+    def damaged_pinned(self, ctx: AuthorityContext, token: str) -> tuple[str, ...]:
+        """Name (`projection:<key>`) each visible source of the pinned generation with damaged files (read-only).
+
+        Every file is hashed; hidden sources are never opened or named. A pin that is gone, changed or
+        expired raises `TimeoutError`. The pin is renewed after each source so a long sweep can finish.
+        """
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, artifacts = pinned
+        hold = _Hold(self, token, pin)
+        visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        damaged: list[str] = []
+        try:
+            for key, artifact in artifacts.items():
+                if _ref_key(artifact["source"]) not in visible:
+                    continue
+                try:
+                    intact = _digest(key) and _verified_and_intact(self._staged(root, key), artifact)
+                except (NotFound, OSError, RuntimeError):  # refused, unreadable or needs a rebuild
+                    intact = False
+                if not intact:
+                    damaged.append(key)
+                hold.renew()
+        except _StaleRank:
+            raise TimeoutError("UNAVAILABLE") from None
+        with self._visibility_guard():
+            # An epoch change hides every source, which must not read as "nothing is damaged".
+            if not hold.held() or ctx.policy_epoch != self._epoch():
+                raise TimeoutError("UNAVAILABLE")
+            allowed = self._visible_set(ctx, (artifacts[key]["source"] for key in damaged))
+            return tuple(f"projection:{key}" for key in damaged if _ref_key(artifacts[key]["source"]) in allowed)
+
     def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
         found = self.search_pinned(ctx, token, query)
         return [] if found.stale else [(key, hit) for key, hit, _ in found.hits]
