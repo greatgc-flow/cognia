@@ -66,30 +66,35 @@ def _input_schema(operation: str, *, served: bool = False, fills_deadline: bool 
     return schema
 
 
-def _grant(name: str, facade: Facade, identity: AuthorityContext) -> str:
+def _grant(name: str, facade: Facade, identity: AuthorityContext, schema: dict) -> str:
     """The request fields this server accepts from the caller, and its configured limits."""
     scopes = default_scopes(identity.effective_scope_ids)
-    if scopes is None:
+    if not identity.effective_scope_ids:
+        scope_text = "no scope_ids (no scope is granted)"
+    elif scopes is None:
         granted = ", ".join(json.dumps(scope) for scope in identity.effective_scope_ids)
         scope_text = (f"scope_ids from your grants {granted} "
                       "(each distinct set is its own store; send the set the sources were added under)")
     else:
         scope_text = f"scope_ids {json.dumps(list(scopes))} (each distinct set is its own store)"
     snapshot = f"snapshot {json.dumps(identity.snapshot)}"
-    if name == "kb_capabilities" and identity.snapshot == "latest":
-        snapshot += " only"
+    if name == "kb_capabilities":
+        # Admission wants the pinned id back, and the local resolver knows no such pin for this operation.
+        snapshot = (f"{snapshot} only" if identity.snapshot == "latest"
+                    else f"kb_capabilities is refused under the pinned {snapshot}")
     deadline = "deadline_at a future UTC time"
     if name in READ_TOOLS:
         deadline = "leave deadline_at out (the server sets it) unless you need an earlier one"
         limit = getattr(facade, "deadline_ms", None)
         if limit is not None:
             deadline += f" (at most {limit} ms after server time)"
-    fields = [f"version {json.dumps(cks.REQUEST_VERSION)}", f"namespace {json.dumps(identity.namespace)}",
-              scope_text, snapshot, deadline]
+    clauses = [("version", f"version {json.dumps(cks.REQUEST_VERSION)}"),
+               ("namespace", f"namespace {json.dumps(identity.namespace)}"),
+               ("scope_ids", scope_text), ("snapshot", snapshot), ("deadline_at", deadline)]
     fanout = getattr(facade, "fanout_cap", None)
     if fanout is not None:
-        fields.append(f"budget.max_fanout at most {fanout}")
-    return f"Request fields: {'; '.join(fields)}."
+        clauses.append(("budget", f"budget.max_fanout at most {fanout}"))
+    return f"Request fields: {'; '.join(text for field, text in clauses if field in schema['properties'])}."
 
 
 def _deadline(facade: Facade) -> str:
@@ -120,15 +125,12 @@ async def serve(
     offered = _TOOLS if tools is None else {name: _TOOLS[name] for name in tools}
     # The grant, served values and server-set deadline apply only to an allow-list.
     listed = tools is not None
-    listing = [
-        types.Tool(
-            name=name,
-            description=(f"{description} {_grant(name, facade, identity)} {_DATA_NOTE}" if listed
-                         else description),
-            input_schema=_input_schema(operation, served=listed, fills_deadline=listed and name in READ_TOOLS),
-        )
-        for name, (operation, description) in offered.items()
-    ]
+    listing = []
+    for name, (operation, description) in offered.items():
+        schema = _input_schema(operation, served=listed, fills_deadline=listed and name in READ_TOOLS)
+        if listed:
+            description = f"{description} {_grant(name, facade, identity, schema)} {_DATA_NOTE}"
+        listing.append(types.Tool(name=name, description=description, input_schema=schema))
 
     async def list_tools(
         _ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None,
@@ -143,7 +145,7 @@ async def serve(
             raise MCPError(types.INVALID_PARAMS, "Unknown Cognia tool.")
         operation, _ = tool
         request = params.arguments or {}
-        if tools is not None and params.name in READ_TOOLS and "deadline_at" not in request:
+        if tools is not None and params.name in READ_TOOLS and request.get("deadline_at") is None:
             request = request | {"deadline_at": _deadline(facade)}
         if operation == "kb_propose":
             try:

@@ -13,11 +13,13 @@ from mcp.shared.exceptions import MCPError
 from mcp.shared.memory import create_client_server_memory_streams
 
 from cognia.application import evidence
+from cognia.application.dispatch import Dispatcher
+from cognia.application.facade import Facade
 from cognia.contracts import cks
 from cognia.mcp import stdio
 from cognia.mcp.stdio import READ_TOOLS
 from tests.application.test_evidence_config import entry
-from tests.application.test_evidence_read import lab as lab
+from tests.application.test_evidence_read import lab as lab, request
 
 from .test_stdio import (  # noqa: F401  (run_guarded is a pytest fixture)
     IDENTITY,
@@ -150,41 +152,175 @@ def test_tool_outside_the_read_set_needs_its_own_deadline(run_guarded):
     run_guarded(check)
 
 
-def test_first_call_from_the_tool_list(lab, run_guarded):
+def _from_description(tool, payload):
+    """A request whose envelope holds only what the tool's description says."""
+    def granted(pattern):
+        found = re.search(pattern, tool.description)
+        assert found is not None, (pattern, tool.description)
+        return found.group(1)
+
+    return {
+        "version": granted(r'version "([^"]+)"'),
+        "request_id": "req1", "trace_id": "trace1",
+        "namespace": granted(r'namespace "([^"]+)"'),
+        "scope_ids": json.loads(granted(r"scope_ids (\[[^\]]*\])")),
+        "snapshot": granted(r'snapshot "([^"]+)"'),
+        "budget": {"max_items": 10, "max_bytes": 65536, "max_tokens": 2000,
+                   "max_fanout": int(granted(r"max_fanout at most (\d+)"))},
+        "payload": payload,
+    }
+
+
+def _offered(tool, name):
+    """The first value the tool's schema offers for a payload field."""
+    field = tool.input_schema["$defs"]["Payload"]["properties"][name]
+    return field["items"]["enum"][:1] if name == "views" else field["enum"][-1]
+
+
+@pytest.mark.parametrize("name", ["kb_search", "kb_read", "kb_evidence", "kb_context", "kb_capabilities"])
+def test_first_call_from_the_tool_list(lab, run_guarded, name):
     config = lab.root.parent / "service.toml"
-    config.write_text("[slo]\nquery_hard_deadline_ms = 5000\n" + entry(lab.root, lab.documents),
-                      encoding="utf-8")
+    config.write_text("[slo]\nquery_hard_deadline_ms = 5000\nquery_fanout_cap = 8\n"
+                      + entry(lab.root, lab.documents), encoding="utf-8")
     service = evidence.open_evidence(lab.root)
-    assert service is not None and service.deadline_ms == 5000
+    assert service is not None and (service.deadline_ms, service.fanout_cap) == (5000, 8)
 
     async def check():
         async with _served(service, service.identity, READ_TOOLS) as session:
-            tool = (await _listed(session))["kb_search"]
-            text, schema = tool.description, tool.input_schema
+            tools = await _listed(session)
 
-            def granted(pattern, guess):
-                found = re.search(pattern, text)
-                return guess if found is None else found.group(1)
+            async def first_call(called, payload):
+                request = _from_description(tools[called], payload)
+                outcome = (await session.call_tool(called, request)).structured_content
+                assert outcome["status"] == "OK", (called, outcome["error"], tools[called].description)
+                _advertised_validator(tools[called].input_schema).validate(request)
+                return outcome["data"]
 
-            payload = schema["$defs"]["Payload"]["properties"]
-            assert "lexical" in payload["mode"]["enum"]
-            request = {
-                "version": granted(r'version "([^"]+)"', cks.REQUEST_VERSION),
-                "request_id": "req1", "trace_id": "trace1",
-                "namespace": granted(r'namespace "([^"]+)"', "default"),
-                "scope_ids": json.loads(granted(r"scope_ids (\[[^\]]*\])", '["default"]')),
-                "snapshot": granted(r'snapshot "([^"]+)"', "latest"),
-                "budget": {"max_items": 10, "max_bytes": 65536, "max_tokens": 2000,
-                           "max_fanout": int(granted(r"max_fanout at most (\d+)", "8"))},
-                "payload": {"query": "lantern", "mode": "lexical", "strict": False,
-                            "views": payload["views"]["items"]["enum"][:1], "top_k": 10},
-            }
-            outcome = (await session.call_tool("kb_search", request)).structured_content
-            assert outcome["status"] == "OK", (outcome["error"], text)
-            assert outcome["data"]["hits"]
-            _advertised_validator(schema).validate(request)
+            async def target():
+                search = tools["kb_search"]
+                found = await first_call("kb_search", {
+                    "query": "lantern", "mode": _offered(search, "mode"), "strict": False,
+                    "views": _offered(search, "views"), "top_k": 10})
+                assert found["hits"]
+                return found["hits"][0]["target"]
+
+            if name == "kb_search":
+                await target()
+            elif name == "kb_read":
+                assert "lantern" in (await first_call(name, {"ref": await target()}))["text"]
+            elif name == "kb_evidence":
+                ref = await target()
+                traced = await first_call(name, {
+                    "ref": ref, "direction": _offered(tools[name], "direction"),
+                    "edge_types": ["parsed_from"], "max_depth": 1, "max_nodes": 10})
+                assert traced["edges"]
+            elif name == "kb_context":
+                packed = await first_call(name, {
+                    "query": "lantern", "max_tokens": 2000, "views": _offered(tools[name], "views"),
+                    "strict": False})
+                assert packed["groups"]
+            else:
+                assert (await first_call(name, {}))["service_mode"] == "evidence_only"
 
     run_guarded(check)
+
+
+def test_pinned_identity_is_refused_capabilities_by_the_facade(lab):
+    service = lab.service
+    identity = replace(service.identity, snapshot="G7")
+    handlers = dict.fromkeys(cks.operations(), lambda _context, _payload: {})
+    facade = Facade(Dispatcher(handlers), policy=service._config.policy,
+                    current_epoch=service._config.current_epoch,
+                    resolve_pin=lambda _namespace, selector: selector, clock=lambda: datetime.now(UTC))
+    _, outcome = facade.execute("capabilities", request({}), identity=identity, client="mcp")
+    assert outcome["error"]["code"] == "DENIED", outcome
+    # The local service serves no identity but its own.
+    for selector in ("latest", "G7"):
+        body = request({}) | {"snapshot": selector}
+        _, outcome = service.execute("capabilities", body, identity=identity, client="mcp")
+        assert outcome["error"] is not None, (selector, outcome)
+
+
+def test_pinned_capabilities_is_said_to_be_refused(run_guarded):
+    async def check():
+        identity = replace(IDENTITY, snapshot="G7")
+        async with _served(FakeFacade(), identity, READ_TOOLS) as session:
+            text = (await _listed(session))["kb_capabilities"].description
+            assert 'kb_capabilities is refused under the pinned snapshot "G7"' in text, text
+
+    run_guarded(check)
+
+
+def test_no_granted_scope_is_said(run_guarded):
+    async def check():
+        identity = replace(IDENTITY, effective_scope_ids=())
+        async with _served(FakeFacade(), identity, READ_TOOLS) as session:
+            for tool in (await _listed(session)).values():
+                text = tool.description
+                assert "no scope is granted" in text, text
+                assert "  " not in text and "[]" not in text and "from your grants" not in text, text
+
+    run_guarded(check)
+
+
+def _named_fields(text):
+    clauses = text.partition("Request fields: ")[2]
+    return set(re.findall(r"\b(version|namespace|scope_ids|snapshot|deadline_at|budget)\b", clauses))
+
+
+def test_grant_names_only_fields_of_the_tool(run_guarded):
+    async def check():
+        async with _served(CappedFacade(), IDENTITY, tuple(stdio._TOOLS)) as session:
+            tools = await _listed(session)
+        assert list(tools) == list(stdio._TOOLS)
+        budget = cks.schema("rev5_base")["$defs"]["Budget"]["properties"]
+        for name, tool in tools.items():
+            named = _named_fields(tool.description)
+            assert named and named <= set(tool.input_schema["properties"]), (name, tool.description)
+            if "budget.max_fanout" in tool.description:
+                assert "max_fanout" in budget
+
+    run_guarded(check)
+
+
+def test_clause_for_a_field_the_tool_lacks_is_left_out(run_guarded, monkeypatch):
+    advertised = stdio._input_schema
+
+    def narrowed(operation, **options):
+        schema = advertised(operation, **options)
+        for field in ("snapshot", "budget"):
+            del schema["properties"][field]
+        return schema
+
+    monkeypatch.setattr(stdio, "_input_schema", narrowed)
+
+    async def check():
+        async with _served(CappedFacade(), IDENTITY, ("kb_job_status",)) as session:
+            text = (await _listed(session))["kb_job_status"].description
+            assert _named_fields(text) == {"version", "namespace", "scope_ids", "deadline_at"}, text
+            assert "max_fanout" not in text
+
+    run_guarded(check)
+
+
+def test_null_deadline_is_set_by_the_server(run_guarded):
+    async def check():
+        facade = CappedFacade()
+        async with _read_only(facade) as session:
+            before = datetime.now(UTC)
+            await session.call_tool("kb_search", _request("search") | {"deadline_at": None})
+            after = datetime.now(UTC)
+            sent = datetime.fromisoformat(facade.calls[-1][1]["deadline_at"])
+            limit = timedelta(milliseconds=5000)
+            assert before + limit - timedelta(milliseconds=1) <= sent <= after + limit
+
+    run_guarded(check)
+
+
+def test_read_tool_schemas_have_a_required_deadline():
+    for name in READ_TOOLS:
+        schema = cks.schema(f"{stdio._TOOLS[name][0]}.request")
+        assert "deadline_at" in schema["properties"] and "deadline_at" in schema["required"], name
 
 
 @pytest.mark.parametrize(("facade_type", "limit"), [(CappedFacade, 5000), (FakeFacade, 30_000)])

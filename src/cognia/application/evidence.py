@@ -56,7 +56,7 @@ _LEGACY_MESSAGE = (
     "This source was indexed before Korean matching, so some Korean matches may be missing. "
     "Run `kb reindex` to update it."
 )
-_EMPTY_MESSAGE = "The evidence index is empty: no source has been added yet."
+_EMPTY_MESSAGE = "No evidence is indexed for these scope_ids yet."
 _UNDERFILL_MESSAGE = "Hits from rank {} on match only part of the query."
 _UNSEARCHABLE_MESSAGE = (
     "{} of {} lines ({} bytes) are not valid UTF-8 and are not searchable; save the file as UTF-8."
@@ -511,6 +511,8 @@ class LocalEvidence:
                     ctx, token, query, rank=rank, select=lambda candidates: ordered(candidates)[:limit])
             if found.stale or (found.missing and not found.searched):
                 raise ValueError("UNAVAILABLE")
+            if not found.searched and not found.missing:
+                warnings[0]["safe_message"] = _EMPTY_MESSAGE  # sources exist, but none in these scopes
             if found.missing and payload["strict"]:
                 raise ValueError("INCOMPLETE_COVERAGE")
             matches = ordered(found.hits)
