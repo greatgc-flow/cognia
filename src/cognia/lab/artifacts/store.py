@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from time import monotonic
 
 from cognia.contracts.lab import CancelToken, Fetcher, LabError, PinnedRepo, PlannedFile
 
@@ -64,14 +65,33 @@ class BlobStore:
     @contextmanager
     def job_lock(self, job_id: str, *, timeout: float = 0) -> Iterator[None]:
         """Serialize retries of the same staging job across processes; BUSY after `timeout` seconds."""
-        db = self.checked(self._job_path(job_id) / "lease.sqlite3")
-        db.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self.connect(db, timeout=timeout)) as conn:
+        db = self.checked(self._job_path(job_id) / _LEASE)
+        busy = error("BUSY", "acquire", "This download job already has a worker.", retryable=True)
+        deadline = monotonic() + timeout
+        for attempt in range(3):
+            try:
+                db.parent.mkdir(parents=True, exist_ok=True)
+                connection = self.connect(db, timeout=max(0, deadline - monotonic()))
+                break
+            except (FileExistsError, sqlite3.OperationalError) as exc:
+                if isinstance(exc, sqlite3.OperationalError) and exc.sqlite_errorcode != sqlite3.SQLITE_CANTOPEN:
+                    raise
+                # Cleanup can remove the directory before SQLite opens the lease.
+                if attempt < 2 and (timeout == 0 or monotonic() < deadline):
+                    continue
+                try:
+                    db.parent.stat()
+                except FileNotFoundError:
+                    raise busy from None
+                except OSError:
+                    pass  # Preserve the open error if the directory cannot be inspected.
+                raise
+        with closing(connection) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
                 if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY:
-                    raise error("BUSY", "acquire", "This download job already has a worker.", retryable=True) from None
+                    raise busy from None
                 raise
             yield
 

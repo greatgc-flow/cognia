@@ -1,6 +1,7 @@
 """Consent-bound installation and a pinned HTTPS Range fetcher."""
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime
 import re
 import hashlib
@@ -222,13 +223,18 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
     def existing_only() -> InstalledArtifact:
         raise error("NOT_FOUND", "registry", "This plan has no installed artifact yet.")
 
-    try:
-        registry.get(digest)
-        lease_wait = _CLEANUP_WAIT_SECONDS
-    except LabError:  # not installed; the transaction below reports any other problem
-        lease_wait = 0
+    with ExitStack() as lease:
+        try:
+            lease.enter_context(store.job_lock(job_id))
+        except LabError as busy:
+            if busy.info.code != "BUSY":
+                raise
+            try:
+                registry.get(digest)
+            except Exception:
+                raise busy from None
+            lease.enter_context(store.job_lock(job_id, timeout=_CLEANUP_WAIT_SECONDS))
 
-    with store.job_lock(job_id, timeout=lease_wait):
         try:
             artifact = registry.publish(digest, existing_only)
         except LabError as exc:

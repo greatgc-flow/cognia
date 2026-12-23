@@ -2,7 +2,8 @@ import errno
 import json
 import os
 import sys
-from contextlib import nullcontext
+import sqlite3
+from contextlib import ExitStack, contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
@@ -196,27 +197,106 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
         legacy.setattr(wiring, "_arm_profile", lambda *args: None)
         old = install(service, plan, "legacy-install")
     assert old.state == JobState.SUCCEEDED and old.result_ref == plan.plan_digest
-    assert not service.registry.get(plan.plan_digest).pinned and not pin.exists()
+    installed = service.registry.get(plan.plan_digest)
+    assert not installed.pinned and not pin.exists()
     transfer_count = len(transport.transfers)
     assert install(service, plan, "legacy-install") == old
     assert not pin.exists()
 
     service.wait_idle()
     # Cleanup can still hold the staging lease after success is visible.
-    lease = service.registry.store.job_lock(plan.plan_digest) if staging_busy else nullcontext()
+    store = service.registry.store
+    job_lock = store.job_lock
+    observed_busy = Event()
+
+    @contextmanager
+    def observe_busy(*args, **kwargs):
+        with ExitStack() as lease:
+            try:
+                lease.enter_context(job_lock(*args, **kwargs))
+            except LabError as exc:
+                if exc.info.code == "BUSY":
+                    observed_busy.set()
+                raise
+            yield
+
+    lease = job_lock(plan.plan_digest) if staging_busy else nullcontext()
     with lease:
+        monkeypatch.setattr(store, "job_lock", observe_busy)
         fresh = service.install_confirmed(plan.plan_digest, plan.plan_digest, "pin-legacy-install")
         if staging_busy:
-            with pytest.raises(TimeoutError):  # it waits for the cleanup instead of failing
-                service.wait(fresh.job_id, timeout=0.5)
+            assert observed_busy.wait(8), service.job(fresh.job_id).error
     fresh = service.wait(fresh.job_id)
     assert fresh.state == JobState.SUCCEEDED, fresh.error
     assert fresh.job_id != old.job_id
     assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == old.result_ref
+    assert service.registry.get(plan.plan_digest) == installed.model_copy(update={"pinned": True})
 
 
-def test_qw2_competing_install_returns_retryable_busy_during_publication(wired_fix1, monkeypatch):
+def test_qw2_install_reopens_lease_after_cleanup_removes_staging(wired_fix1, monkeypatch):
+    service, root, _, transport, _ = wired_fix1
+    store = service.registry.store
+    plan = service.plan(QW1)
+    cleanup_holds_lease = Event()
+    release_cleanup = Event()
+    cleanup_finished = Event()
+    contender_open_pending = Event()
+    open_errors = []
+    prune = store._prune
+    discard = store.discard_staging
+    connect = store.connect
+
+    def hold_prune(top):
+        if not cleanup_finished.is_set():
+            cleanup_holds_lease.set()
+            assert release_cleanup.wait(10)
+        return prune(top)
+
+    def observe_discard(key):
+        result = discard(key)
+        cleanup_finished.set()
+        return result
+
+    def delay_open(path, *, timeout=30):
+        if path.name == "lease.sqlite3" and cleanup_holds_lease.is_set() and not contender_open_pending.is_set():
+            assert path.parent.is_dir()
+            contender_open_pending.set()
+            assert cleanup_finished.wait(10)
+            assert not path.parent.exists()
+            try:
+                return connect(path, timeout=timeout)
+            except sqlite3.OperationalError as exc:
+                open_errors.append(exc.sqlite_errorcode)
+                raise
+        return connect(path, timeout=timeout)
+
+    monkeypatch.setattr(store, "_prune", hold_prune)
+    monkeypatch.setattr(store, "discard_staging", observe_discard)
+    monkeypatch.setattr(store, "connect", delay_open)
+    first = service.install_confirmed(plan.plan_digest, plan.plan_digest, "first")
+    try:
+        assert cleanup_holds_lease.wait(8)
+        assert service.wait(first.job_id).state == JobState.SUCCEEDED
+        installed = service.registry.get(plan.plan_digest)
+        second = service.install_confirmed(plan.plan_digest, plan.plan_digest, "second")
+        assert contender_open_pending.wait(8)
+    finally:
+        release_cleanup.set()
+
+    second = service.wait(second.job_id)
+    assert open_errors == [sqlite3.SQLITE_CANTOPEN]
+    assert second.state == JobState.SUCCEEDED, second.error
+    assert second.result_ref == installed.artifact_id
+    assert service.registry.get(plan.plan_digest) == installed
+    assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == installed.artifact_id
+    assert len(transport.transfers) == 1
+
+
+@pytest.mark.parametrize("registry_read_fails", [False, True], ids=["unpublished", "registry-read-fails"])
+def test_qw2_competing_install_returns_retryable_busy_during_publication(
+    wired_fix1, monkeypatch, registry_read_fails,
+):
     service, _, _, transport, _ = wired_fix1
     plan = service.plan(QW1)
     store = service.registry.store
@@ -229,12 +309,18 @@ def test_qw2_competing_install_returns_retryable_busy_during_publication(wired_f
         assert release_publication.wait(10)
         return publish(part, file)
 
+    def fail_registry_read(*args):
+        raise sqlite3.OperationalError("injected registry read failure")
+
     monkeypatch.setattr(store, "publish", hold_publication)
     first = service.install(plan, plan.plan_digest, "first")
     try:
         assert publishing.wait(10)
-        second = service.install(plan, plan.plan_digest, "second")
-        second = service.wait(second.job_id, timeout=5)
+        with monkeypatch.context() as contender:
+            if registry_read_fails:
+                contender.setattr(wiring._Publication, "get", fail_registry_read)
+            second = service.install(plan, plan.plan_digest, "second")
+            second = service.wait(second.job_id, timeout=5)
     finally:
         release_publication.set()
 
