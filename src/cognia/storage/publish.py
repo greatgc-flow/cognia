@@ -1789,28 +1789,35 @@ class Publisher:
 
     @_scoped()
     def semantic_targets(
-        self, ctx: AuthorityContext, token: str, fp16: str, full_fp: str,
+        self, ctx: AuthorityContext, token: str, fp16: str, full_fp: str, source: RefV1 | None = None,
     ) -> tuple[SemanticTarget, ...]:
-        """List the visible, verified artifacts of the pinned generation (read-only, no pin renewal).
+        """List the visible, verified artifacts of the pinned generation, or only that of `source` (read-only).
 
-        A pin that is gone, changed or expired raises `TimeoutError`.
+        The pin is renewed after each checked source so a long list can finish. A pin that is gone,
+        changed or expired raises `TimeoutError`.
         """
         pinned = self._pinned(ctx, token)
         if pinned is None:
             raise TimeoutError("UNAVAILABLE")
         root, pin, artifacts = pinned
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
-        targets = [
-            SemanticTarget(
-                key, artifact["source"], artifact["lexical_hash"], root / _PROJECTIONS / key / _LEXICAL,
-                _sidecar_valid(root, key, artifact, fp16, full_fp), full_fp,
-            )
-            for key, artifact in artifacts.items()
-            if _ref_key(artifact["source"]) in visible and self._servable(root, key, artifact)
-        ]
+        hold = _Hold(self, token, pin)
+        targets: list[SemanticTarget] = []
+        for key, artifact in artifacts.items():
+            if _ref_key(artifact["source"]) not in visible or (source is not None and artifact["source"] != source):
+                continue
+            if self._servable(root, key, artifact):
+                targets.append(SemanticTarget(
+                    key, artifact["source"], artifact["lexical_hash"], root / _PROJECTIONS / key / _LEXICAL,
+                    _sidecar_valid(root, key, artifact, fp16, full_fp), full_fp,
+                ))
+            try:
+                hold.renew()
+            except _StaleRank:
+                raise TimeoutError("UNAVAILABLE") from None
         with self._visibility_guard():
             # An epoch change hides every source, which must not read as "nothing to embed".
-            if not _Hold(self, token, pin).held() or ctx.policy_epoch != self._epoch():
+            if not hold.held() or ctx.policy_epoch != self._epoch():
                 raise TimeoutError("UNAVAILABLE")
             allowed = self._visible_set(ctx, (target.source_ref for target in targets))
             return tuple(target for target in targets if _ref_key(target.source_ref) in allowed)

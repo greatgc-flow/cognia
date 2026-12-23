@@ -98,6 +98,32 @@ def test_targets_list_only_visible_verified_artifacts(lab: Lab, monkeypatch: pyt
         assert targets(reader, token) == ()
 
 
+def test_targets_of_many_sources_outlast_one_pin(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [NOW]
+    publisher = lab.open(now=lambda: clock[0])
+    generation, sources = None, []
+    for number, name in enumerate(("one", "two", "three"), 1):
+        generation, source = publish_source(publisher, lab, number, name, generation)
+        sources.append(source)
+    servable = publisher._servable
+    checked = []
+
+    def slow(root, key, artifact):
+        checked.append(artifact["source"])
+        clock[0] += timedelta(seconds=40)
+        return servable(root, key, artifact)
+
+    monkeypatch.setattr(publisher, "_servable", slow)
+    with publisher.pin(CTX, generation, view="evidence") as token:
+        found = targets(publisher, token)
+    assert sorted(target.source_ref["id"] for target in found) == sorted(ref["id"] for ref in sources)
+
+    checked.clear()
+    with publisher.pin(CTX, generation, view="evidence") as token:
+        (only,) = publisher.semantic_targets(CTX, token, FP16, FP, sources[1])
+    assert only.source_ref == sources[1] and checked == [sources[1]]
+
+
 def test_write_then_search_semantic_finds_nearest_unit(lab: Lab) -> None:
     publisher = lab.open()
     generation, _ = publish_source(publisher, lab, 1, "A", None)
