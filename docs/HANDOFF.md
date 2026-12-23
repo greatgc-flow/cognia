@@ -8,7 +8,7 @@ Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (the NEXT A
 
 - Source of truth: `git status` and merge receipts. Each merge receipt names the last full non-live run; the numbers are in the tracker.
 - Owner owes: OpenClaw Telegram and Slack tokens, the browser walkthrough time, the cc free reset (only the owner can redeem it; it expires 2026-12-25 16:59 KST). X-REVIEWER: peers substitute provisionally (DECISIONS.md 2026-12-21).
-- Flow: `_pkg/tools/lane.conf`, `lane_go.sh`, `fix_round.sh`, `lane_reseat.sh`; tests run through `pt_shards.py` (parallel shards). Do not run a full suite while a reviewer starts: a CPU at 100% fails its start check. R=1 standard; R=2 for stored data, security or data loss.
+- Flow: `_pkg/tools/lane.conf`, `lane_go.sh`, `fix_round.sh`, `lane_reseat.sh`; tests run through `pt_shards.py` (parallel shards). Do not run a full suite while a reviewer starts: a CPU at 100% fails its start check. R=1 for tests and documents; R=2 for product code, stored data, security or data loss.
 - Grants: reviewed lane merges to `dev` and push are approved; `main` needs owner approval. PROVISIONAL safety decisions stay synthetic-only.
 - External canon: read and propose only (DECISIONS.md 2026-12-23). K5, I2a, I2, V1, V2 and D7 are stopped.
 

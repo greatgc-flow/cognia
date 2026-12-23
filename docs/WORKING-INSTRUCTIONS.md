@@ -51,7 +51,7 @@ Report the target version, actual changes, checks performed, meaningful results,
 
 ### When the sources do not fit in one context (owner, 2026-12-23)
 
-Work in planned passes: collect per subject from the sources (bottom-up) and list the points to prove from the aim (top-down), then join both and search again for each gap. Every source gets a recorded outcome. The method is the page `Wiki/Rules/Staged-Gathering.md` of the external knowledge base, kept by its own session; do not define a second one here. This rule gives no permission to read real knowledge-base files.
+Work in planned passes: collect per subject from the sources (bottom-up) and list the points to prove from the task's stated goal (top-down), then join both and search again for each gap. Every source gets a recorded outcome. The method is the page `Wiki/Rules/Staged-Gathering.md` of the external knowledge base, kept by its own session; do not define a second one here. This rule gives no permission to read real knowledge-base files.
 
 ## CASE C — Data, Search, Synchronization and External Operations
 
@@ -79,20 +79,21 @@ Can the next operator continue from the canonical record without reconstructing 
 
 ## Efficient delivery (owner, 2026-12-23)
 
-- Order tasks by real need: a task waits only for a task whose result it uses. Two lanes may edit different functions of one file at the same time, each in its own worktree and only in the functions that its brief names. The lead brings the current `dev` into each lane before its CI; a lane makes no Git writes.
-- Prepare the next tasks while the full suite of the previous ones runs. Code writing starts when that suite has passed and `dev` holds it.
+- Order tasks by real need: a task waits only for a task whose result it uses. Two lanes may edit different functions of one file at the same time, each in its own worktree and only in the functions that its brief names. The lead brings the current `dev` into each lane before its CI; a lane makes no Git writes. The lane table still names one lane per path; a shared file is named in both briefs and merged by the lead.
+- Prepare the next tasks while the full suite of the previous ones runs. Code writing for a task starts when the suite of the tasks whose results it uses has passed and `dev` holds it.
 - Run one full suite for all lanes that are ready to merge, not one per fix. Put small fixes into the next lane.
-- The run that shows new tests failing, and the run after the code, cover only the test files that the lane names. The full suite before the merge covers the rest.
-- Score a plan at most twice. If only small points keep the second score below 91, the lead closes each of them, records the change in the plan and starts the work without a third score. A real design gap makes the plan smaller, and the smaller plan is scored again.
-- Use two reviewers for changes to stored data, security or data loss and one for the rest.
+- After a run shows new tests failing, and again after the code, run only the test files that the lane names; the full suite before the merge covers the rest.
+- Score a plan at most twice. If only small points keep the second score below 91, the lead closes each of them, records the change in the plan and starts the work without a third score; this is the one exception to the 91-point start gate above. A real design gap makes the plan smaller, and the smaller plan is scored again.
+- Use two reviewers for product code and for changes to stored data, security or data loss, and one for changes that touch only tests or documents.
 - Start speed or capacity work only when a measurement misses its stated target.
 - Repair the general tool or rule. Do not add exceptions, hardcoded names or scripts for one task.
 - Before a large change, state the expected time and quota before and after it. List work of very low value separately, with an opinion.
 - Use the model and effort that the task needs. The top tier (`cc.deepthink`) is for stored data and its layout, security and design; most code, fixes and reviews use the middle tiers (`cc.effort`, `cc.standard`).
 - If a running task depends on a result that changes, stop it, finish the earlier task, check the plan again, then resume.
-- Before a question goes to the owner, search the knowledge base and the decisions first; then ask with a recommendation.
+- Before a question goes to the owner, search the decisions and project documents first, and the knowledge base only where the current state in `docs/HANDOFF.md` allows it; then ask with a recommendation.
+- Once a week, move working files older than 7 days that no current text names into a checked archive (`_pkg/tools/archive_age.py` lists them, `_pkg/tools/archive_plan.py` checks and moves them).
 
-## Temporary rules (owner, 2026-12-22; they end 2026-12-25 16:59 KST)
+## Temporary rules (owner, 2026-12-22 and 2026-12-23; they end 2026-12-25 16:59 KST)
 
 - Run all peer work on cc, in parallel. A cross-check or a score may come from another cc session with a different profile; no second model family is needed.
 - Prepare first what other work waits for: analysis, design and planning, then implementation, tests, documentation and cleanup.

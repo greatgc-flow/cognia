@@ -210,3 +210,10 @@ The owner's standing order to take the recommended option covers the questions b
 - Cognia measures free RAM, disk and GPU memory again before a job when no job holds any, so "free memory, then try again" works without a restart. Totals and the GPU list stay as first measured, so one slow `nvidia-smi` cannot make a GPU job impossible. A reject for free RAM, free GPU memory or free disk is retryable.
 - `cognia kb reindex` rebuilds the search index of local sources that were captured before the Korean search change. The old-index warning names it. Sources it cannot read again are reported as skipped.
 - Publications of a source are ordered by when they were published, per source, not by event number. An older revision that finishes late is recorded as `superseded` and never replaces a newer one.
+
+## Approved recommendations (OWNER DECISION, 2026-12-23)
+
+- Canon writing stays outside Cognia: the requirements R08 and C17 to C22 are STOPPED under the external-canon decision. The code that exists stays; no new work starts on them.
+- The real knowledge base is not connected, and real private documents are not added (M-O03), until the one measurement of the meaning search is done and reported.
+- Knowledge-base documents of the class `personal` stay out of scope, also for a local model. The question is on hold.
+- Working files in `_pkg/briefs` that are older than 7 days and that no current text names go into a checked archive and are then removed. `_pkg/downloads` stays.
