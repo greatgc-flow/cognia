@@ -1,7 +1,7 @@
 """Exact UTF-8 byte anchors into immutable captured evidence."""
 
 from hashlib import sha256
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from cognia.contracts.cks import validate
 from cognia.contracts.ports import AuthorityPort, CaptureContext, RawStorePort, RefV1
@@ -11,12 +11,22 @@ class InvalidAnchor(ValueError):
     """The anchor cannot be verified against the original bytes and parser fingerprint."""
 
 
+class Origin(TypedDict):
+    """The file under an import root, and the 1-based lines, that hold an anchor's bytes."""
+
+    root_id: str
+    relative_path: str
+    line_start: int
+    line_end: int
+
+
 class Anchor(TypedDict):
     source: RefV1
     start_byte: int
     end_byte: int
     quote_hash: str
     parser_fp: str
+    origin: NotRequired[Origin]
 
 
 def _slice(raw: bytes, start: int, end: int) -> bytes:
