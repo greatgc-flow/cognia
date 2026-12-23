@@ -100,6 +100,10 @@ def _read_raw(sha256: str, stream: BinaryIO, size: int) -> bytes:
     return raw
 
 
+# Refs per resolve_sources statement: 2 + 2 * 400 parameters stays below SQLite's oldest limit of 999.
+_RESOLVE_CHUNK = 400
+
+
 def _scope(ctx: CaptureContext) -> tuple[str, str]:
     return ctx.namespace, json.dumps(sorted(set(ctx.effective_scope_ids)), separators=(",", ":"))
 
@@ -247,6 +251,37 @@ class SQLiteCaptureStore:
             raise NotFound("Source version not found.")
         kind, root_id, key, digest = row
         return SourceVersion(ref.copy(), SourceOrigin(kind, root_id, key), _ref(ctx.namespace, "raw", digest))
+
+    def resolve_sources(self, ctx: CaptureContext, refs: tuple[RefV1, ...]) -> dict[tuple, SourceVersion]:
+        """Resolve many refs in one connection; equals `resolve_source` per ref, leaving out the refs it refuses.
+
+        The result is keyed by (namespace, kind, id, revision).
+        """
+        wanted: dict[tuple, RefV1] = {}
+        for ref in refs:
+            if ref["namespace"] == ctx.namespace and ref["kind"] == "source_version":
+                wanted.setdefault((ref["namespace"], ref["kind"], ref["id"], ref["revision"]), ref)
+        if not wanted:
+            return {}
+        self._check_namespace(ctx)
+        found: dict[tuple, SourceVersion] = {}
+        keys = list(wanted)
+        with self._connect() as connection:
+            for start in range(0, len(keys), _RESOLVE_CHUNK):
+                chunk = keys[start:start + _RESOLVE_CHUNK]
+                rows = connection.execute(
+                    "SELECT v.source_id, v.revision, s.origin_kind, s.root_id, s.origin_key, v.raw_hash "
+                    "FROM source_version AS v JOIN source AS s USING (source_id) "
+                    "WHERE v.namespace = ? AND v.scope_ids = ? AND (v.source_id, v.revision) IN (VALUES "
+                    + ",".join("(?,?)" for _ in chunk) + ")",
+                    (*_scope(ctx), *(value for key in chunk for value in (key[2], key[3]))),
+                ).fetchall()
+                for source_id, revision, kind, root_id, key, digest in rows:
+                    ref = wanted.get((ctx.namespace, "source_version", source_id, revision))
+                    if ref is not None:
+                        found[(ctx.namespace, "source_version", source_id, revision)] = SourceVersion(
+                            ref.copy(), SourceOrigin(kind, root_id, key), _ref(ctx.namespace, "raw", digest))
+        return found
 
 
 @dataclass(frozen=True)

@@ -49,7 +49,7 @@ def test_ranked_search_stale_when_stats_source_revoked(lexical_lab: Lab, monkeyp
 
     generation = publish_sources(lexical_lab, PARTIAL_PARTS)[-1]
     reader = lexical_lab.open(trusted=False)
-    staged, allowed = reader._staged, reader._allowed
+    staged, visible = reader._staged, reader._visible
     state = {"calls": 0, "revoked": False}
 
     def watching(root, key):
@@ -59,15 +59,66 @@ def test_ranked_search_stale_when_stats_source_revoked(lexical_lab: Lab, monkeyp
         return staged(root, key)
 
     def gated(ctx, refs):
-        return not (state["revoked"] and any(ref["id"] == "S1" for ref in refs)) and allowed(ctx, refs)
+        return tuple(ref for ref in visible(ctx, refs) if not (state["revoked"] and ref["id"] == "S1"))
 
     monkeypatch.setattr(reader, "_staged", watching)
-    monkeypatch.setattr(reader, "_allowed", gated)
+    monkeypatch.setattr(reader, "_visible", gated)
     with reader.pin(CTX, generation) as token:
         found = reader.search_pinned(CTX, token, "alpha gamma", rank=Ranking(10))
 
     assert state["calls"] >= 3, "the partial tier did not run a second pass"
     assert found.stale is True
+
+
+def test_ranked_search_stale_when_file_changes_between_passes(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cognia.storage.publish import Ranking
+
+    generation = publish_sources(lexical_lab, PARTIAL_PARTS)[-1]
+    reader = lexical_lab.open(trusted=False)
+    staged = reader._staged
+    state = {"calls": 0}
+
+    def watching(root, key):
+        state["calls"] += 1
+        found = staged(root, key)
+        if state["calls"] == 3:  # the partial tier reopens a source the scan already read
+            with found.lexical_path.open("ab") as stream:
+                stream.write(b"changed between passes")
+        return found
+
+    monkeypatch.setattr(reader, "_staged", watching)
+    with reader.pin(CTX, generation) as token:
+        found = reader.search_pinned(CTX, token, "alpha gamma", rank=Ranking(10))
+
+    assert state["calls"] >= 3, "the partial tier did not reopen a source"
+    assert found == publish.PinnedLookup((), (), True)
+
+
+def test_partial_tier_uses_first_64_parts(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cognia.retrieval.lexical import LexicalIndex, plan_query
+    from cognia.storage.publish import Ranking
+
+    generation = publish_sources(lexical_lab, PARTIAL_PARTS)[-1]
+    query = " ".join(["alpha", "gamma", *(f"zq{n}" for n in range(70))])
+    plan = plan_query(query)
+    assert plan is not None and len(plan.parts) == 72
+    seen: list[tuple[str, ...]] = []
+    counts = LexicalIndex.part_counts
+
+    def recording(self, key, parts):
+        seen.append(tuple(parts))
+        return counts(self, key, parts)
+
+    monkeypatch.setattr(LexicalIndex, "part_counts", recording)
+    reader = lexical_lab.open(trusted=False)
+    with reader.pin(CTX, generation) as token:
+        found = reader.search_pinned(CTX, token, query, rank=Ranking(10))
+
+    assert not found.stale
+    assert seen, "the partial tier did not run"
+    assert set(seen) == {plan.parts[:publish._PARTIAL_MAX_PARTS]} and publish._PARTIAL_MAX_PARTS == 64
 
 
 def test_ranked_search_without_rank_is_unchanged(lexical_lab: Lab) -> None:

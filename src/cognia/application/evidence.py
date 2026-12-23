@@ -224,17 +224,21 @@ class LocalEvidence:
 
     def _publisher(self, action: str, *, leases=None, pipeline=None, origins: dict | None = None) -> Publisher:
         def visible(ctx: AuthorityContext, refs: tuple[RefV1, ...]) -> tuple[RefV1, ...]:
+            allowed = tuple(ref for ref in refs if self._allowed(ctx, action, ref))
+            if action not in {"search", "trace", "read", "context"} or not allowed:
+                return allowed
+            # One capture open for the whole batch; a ref without a captured version is not visible.
+            try:
+                resolved = self._capture_reader().resolve_sources(ctx, allowed)
+            except NotFound:
+                return ()
             accepted = []
-            for ref in refs:
-                if not self._allowed(ctx, action, ref):
+            for ref in allowed:
+                found = resolved.get((ref["namespace"], ref["kind"], ref["id"], ref["revision"]))
+                if found is None:
                     continue
-                if action in {"search", "trace", "read", "context"}:
-                    try:
-                        origin = self._capture_reader().resolve_source(ctx, ref).origin
-                    except NotFound:
-                        continue
-                    if origins is not None:
-                        origins[ref["id"]] = (origin.root_id, origin.kind, origin.key)
+                if origins is not None:
+                    origins[ref["id"]] = (found.origin.root_id, found.origin.kind, found.origin.key)
                 accepted.append(ref)
             return tuple(accepted)
 

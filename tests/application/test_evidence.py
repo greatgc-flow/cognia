@@ -715,6 +715,24 @@ def test_search_truncation_is_signalled(config, kb):
     assert ("RESULT_TRUNCATED", None) in warning_codes(cut)
 
 
+def test_context_gets_partial_hits_and_underfill(config, kb, monkeypatch):
+    def render(batch, pieces):
+        raw = b"".join(bytes.fromhex(piece.decode("ascii")) for piece in pieces)
+        ids = {start: f"line-{start}" for start, _ in parse_lines(raw)}
+        return ids, {"wiki.md": b"# Evidence\n" + raw, "dense.bin": b"|".join(pieces)}
+
+    monkeypatch.setattr(config, "render", render)
+    # Each word is in 3 of 12 lines, so the two lines with one word each come back as partial hits.
+    text = "alpha beta\nalpha x1\nalpha x2\nbeta y1\nbeta y2\n" + "".join(f"filler f{n}\n" for n in range(7))
+    (config.import_root / "partial.txt").write_bytes(text.encode())
+    import_notes(kb, "partial.txt", "partial-key")
+    result = success(kb(("context", "alpha beta")))
+    cks.validate_result("context", result)
+    assert len(result["data"]["groups"]) == 5
+    underfill = {"code": "CANDIDATE_UNDERFILL", "ref": None, "safe_message": evidence._UNDERFILL_MESSAGE.format(2)}
+    assert underfill in result["warnings"]
+
+
 def test_search_damaged_generation_partial(config, kb):
     first, second = two_sources(kb)
     damage_carried_generation(config)
