@@ -186,6 +186,26 @@ def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1,
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
 
 
+def observe_busy(store, monkeypatch):
+    """Return an event that is set when a worker finds the staging lease held."""
+    job_lock = store.job_lock
+    observed = Event()
+
+    @contextmanager
+    def observing(*args, **kwargs):
+        with ExitStack() as lease:
+            try:
+                lease.enter_context(job_lock(*args, **kwargs))
+            except LabError as exc:
+                if exc.info.code == "BUSY":
+                    observed.set()
+                raise
+            yield
+
+    monkeypatch.setattr(store, "job_lock", observing)
+    return observed
+
+
 @pytest.mark.parametrize("staging_busy", [False, True], ids=["idle", "staging-busy"])
 def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
     wired_fix1, monkeypatch, staging_busy,
@@ -205,24 +225,9 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
 
     service.wait_idle()
     # Cleanup can still hold the staging lease after success is visible.
-    store = service.registry.store
-    job_lock = store.job_lock
-    observed_busy = Event()
-
-    @contextmanager
-    def observe_busy(*args, **kwargs):
-        with ExitStack() as lease:
-            try:
-                lease.enter_context(job_lock(*args, **kwargs))
-            except LabError as exc:
-                if exc.info.code == "BUSY":
-                    observed_busy.set()
-                raise
-            yield
-
-    lease = job_lock(plan.plan_digest) if staging_busy else nullcontext()
+    lease = service.registry.store.job_lock(plan.plan_digest) if staging_busy else nullcontext()
     with lease:
-        monkeypatch.setattr(store, "job_lock", observe_busy)
+        observed_busy = observe_busy(service.registry.store, monkeypatch)
         fresh = service.install_confirmed(plan.plan_digest, plan.plan_digest, "pin-legacy-install")
         if staging_busy:
             assert observed_busy.wait(8), service.job(fresh.job_id).error
@@ -232,6 +237,20 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
     assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == old.result_ref
     assert service.registry.get(plan.plan_digest) == installed.model_copy(update={"pinned": True})
+
+
+def test_qw2_stop_ends_an_install_that_waits_for_the_cleanup(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    assert install(service, plan, "seed").state == JobState.SUCCEEDED
+    service.wait_idle()
+    with service.registry.store.job_lock(plan.plan_digest):
+        observed_busy = observe_busy(service.registry.store, monkeypatch)
+        waiting = service.install_confirmed(plan.plan_digest, plan.plan_digest, "waiting")
+        assert observed_busy.wait(8)
+        service.cancel(waiting.job_id)
+        assert service.wait(waiting.job_id, timeout=5).state == JobState.CANCELLED
+    assert len(transport.transfers) == 1
 
 
 def test_qw2_install_reopens_lease_after_cleanup_removes_staging(wired_fix1, monkeypatch):
@@ -336,7 +355,7 @@ def test_qw2_overlapping_reuse_of_an_installed_plan_returns_retryable_busy(wired
     plan = service.plan(QW1)
     assert install(service, plan, "seed").state == JobState.SUCCEEDED
     service.wait_idle()
-    monkeypatch.setattr(install_module, "_CLEANUP_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(install_module, "_CLEANUP_WAIT_SECONDS", 0.2, raising=False)
     store = service.registry.store
     validating = Event()
     release_validation = Event()

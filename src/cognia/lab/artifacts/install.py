@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 import re
 import hashlib
+from time import monotonic
 from http.client import HTTPException
 import json
 from pathlib import Path, PurePosixPath
@@ -233,7 +234,17 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
                 registry.get(digest)
             except Exception:
                 raise busy from None
-            lease.enter_context(store.job_lock(job_id, timeout=_CLEANUP_WAIT_SECONDS))
+            deadline = monotonic() + _CLEANUP_WAIT_SECONDS
+            while True:  # short waits, so that Stop works while the cleanup holds the lease
+                check_cancelled(cancel)
+                remaining = deadline - monotonic()
+                try:
+                    lease.enter_context(store.job_lock(job_id, timeout=max(0, min(0.2, remaining))))
+                    break
+                except LabError as exc:
+                    if exc.info.code != "BUSY" or remaining <= 0:
+                        raise
+            check_cancelled(cancel)
 
         try:
             artifact = registry.publish(digest, existing_only)
