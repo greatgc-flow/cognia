@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from cognia.retrieval.lexical import LexicalIndex
 from cognia.storage import publish
 from tests.storage.test_publish import CTX, Lab, lab, lexical_lab  # noqa: F401
+from tests.storage.test_publish_rank import publish_sources
 from tests.storage.test_visibility_batch import hit_keys, publish_many, search
 
 
@@ -160,6 +162,131 @@ def _broken_pages(data: bytearray) -> None:
     page = 65536 if page == 1 else page
     assert len(data) > page
     data[page:] = b"\xff" * (len(data) - page)  # the schema page stays readable
+
+
+def test_damage_first_met_in_the_partial_tier_drops_only_that_source(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generations = publish_many(lexical_lab, 12, hits={1, 2, 3})
+    _rewrite(_lexical(lexical_lab.root, generations[0]), _flip)  # the scan reads it without error
+    real = LexicalIndex.part_counts
+
+    def part_counts(index, generation, parts):
+        if generation == generations[0]:
+            raise sqlite3.DatabaseError("database disk image is malformed")
+        return real(index, generation, parts)
+
+    monkeypatch.setattr(LexicalIndex, "part_counts", part_counts)
+    reader = lexical_lab.open(trusted=False)
+    with reader.pin(CTX, generations[-1]) as token:
+        found = search(reader, token, "needle absent", "ranked")
+
+    assert not found.stale
+    assert _missing(found) == ["S1"] and found.searched == 11
+    assert hit_keys(found) == sorted(generations[1:3]) and found.partial == 2
+
+
+def test_damaged_source_that_fills_the_page_gives_way_to_partial_matches(lexical_lab: Lab) -> None:
+    generations = publish_sources(lexical_lab, {
+        1: (("s1a", b"alpha gamma\n"), ("s1b", b"alpha gamma two\n")),
+        2: (("s2a", b"alpha five\n"), ("s2b", b"filler one\n"), ("s2c", b"filler two\n"), ("s2d", b"filler three\n")),
+    })
+    _rewrite(_lexical(lexical_lab.root, generations[0]), _flip)
+    reader = lexical_lab.open(trusted=False)
+    with reader.pin(CTX, generations[-1]) as token:
+        found = reader.search_pinned(CTX, token, "alpha gamma", rank=publish.Ranking(2))
+
+    assert not found.stale and _missing(found) == ["S1"]
+    assert [hit.unit_id for _, hit, _ in found.hits] == ["s2a"] and found.partial == 1
+
+
+def _drop_start_byte(data: bytearray) -> None:
+    assert b'"start_byte"' in data
+    data[:] = data.replace(b'"start_byte"', b'"start_bytX"')
+
+
+@pytest.mark.parametrize("path", ["rank", "ranked"])
+def test_anchor_without_start_byte_drops_only_that_source(lexical_lab: Lab, path: str) -> None:
+    generations = publish_many(lexical_lab, 3)
+    _rewrite(_lexical(lexical_lab.root, generations[0]), _drop_start_byte)
+    reader = lexical_lab.open(trusted=False)
+    with reader.pin(CTX, generations[-1]) as token:
+        found = search(reader, token, "needle", path)
+
+    assert not found.stale and _missing(found) == ["S1"]
+    assert hit_keys(found) == sorted(generations[1:])
+
+
+def _taken_away(path: Path) -> None:
+    path.unlink()
+
+
+def _replaced_by_a_folder(path: Path) -> None:
+    path.unlink()
+    path.mkdir()
+
+
+@pytest.mark.parametrize("path", ["rank", "ranked"])
+@pytest.mark.parametrize("change", [_taken_away, _replaced_by_a_folder])
+def test_deleted_or_non_plain_lexical_file_drops_only_that_source(lexical_lab: Lab, change, path: str) -> None:
+    generations = publish_many(lexical_lab, 3)
+    change(_lexical(lexical_lab.root, generations[0]))
+    reader = lexical_lab.open(trusted=False)
+    with reader.pin(CTX, generations[-1]) as token:
+        found = search(reader, token, "needle", path)
+
+    assert not found.stale and _missing(found) == ["S1"]
+    assert hit_keys(found) == sorted(generations[1:])
+
+
+@pytest.mark.parametrize("path", ["rank", "ranked"])
+def test_revocation_after_confirmation_never_serves_an_unhashed_hit(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, path: str,
+) -> None:
+    generations = publish_many(lexical_lab, 3)
+    reader = lexical_lab.open(trusted=False)
+    real_hash, visible = publish._hash_served, reader._visible
+    hashed: list[str] = []
+    revoked: set[str] = set()
+
+    def hash_served(file, digest):
+        hashed.append(file.parent.name)
+        revoked.add(f"S{generations.index(file.parent.name) + 1}")
+        return real_hash(file, digest)
+
+    monkeypatch.setattr(publish, "_hash_served", hash_served)
+    monkeypatch.setattr(reader, "_visible", lambda ctx, refs: tuple(
+        ref for ref in visible(ctx, refs) if ref["id"] not in revoked))
+    rank = None if path == "rank" else publish.Ranking(10)
+    with reader.pin(CTX, generations[-1]) as token:
+        found = reader.search_pinned(CTX, token, "needle", rank=rank, select=lambda hits: list(hits)[:1])
+
+    assert hashed and (found.stale or {key for key, _, _ in found.hits[:1]} <= set(hashed))
+
+
+@pytest.mark.parametrize("query", ["needle", "needle absent"])
+def test_changed_mtime_with_intact_bytes_is_hashed_once_and_served(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, query: str,
+) -> None:
+    generations = publish_many(lexical_lab, 12, hits={1, 2, 3})
+    touched = _lexical(lexical_lab.root, generations[0])
+    info = touched.stat()
+    os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns - 10**9))
+    reader = lexical_lab.open(trusted=False)
+    real = publish.file_digest
+    digests: list[str] = []
+
+    def digest(stream, name):
+        digests.append(name)
+        return real(stream, name)
+
+    monkeypatch.setattr(publish, "file_digest", digest)
+    with reader.pin(CTX, generations[-1]) as token:
+        found = search(reader, token, query, "ranked")
+
+    assert not found.stale and not found.missing
+    assert hit_keys(found) == sorted(generations[:3])
+    assert len(digests) == 3
 
 
 @pytest.mark.parametrize("path", ["rank", "ranked"])
