@@ -674,6 +674,12 @@ def _search_index(path: Path, artifact: Artifact, root: Path) -> Iterator[tuple[
         raise _Damaged from None
 
 
+def _stamp_matches(info: os.stat_result, stamp: list[int] | None) -> bool:
+    """Whether a lexical file is still the plain file whose size and mtime the manifest recorded."""
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and [info.st_size, info.st_mtime_ns] == stamp)
+
+
 @contextmanager
 def _stamped_index(path: Path, artifact: Artifact, root: Path) -> Iterator[tuple[LexicalIndex, bool]]:
     if not artifact.get("lexical_hash") or artifact.get("verified_lexical_hash") != artifact["lexical_hash"]:
@@ -688,8 +694,7 @@ def _stamped_index(path: Path, artifact: Artifact, root: Path) -> Iterator[tuple
         with _connect(path, root=root, create=False) as db:
             if not hashed:
                 info = os.lstat(path)  # the open connection's handle keeps this name on one file
-                if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                        and [info.st_size, info.st_mtime_ns] == stamp):
+                if not _stamp_matches(info, stamp):
                     if not _hash_matches(path, digest):
                         raise _Restamped
                     hashed = True
@@ -1557,10 +1562,11 @@ class Publisher:
                 candidates = catalogue.nonmatches(db, hashes, query, expression)
         except (sqlite3.Error, OSError, NotFound, RuntimeError):
             candidates = {}
-        # Leave unavailable files to _scan so they get the usual missing-source report.
+        # Leave absent, changed and unstamped files to _scan: it hashes them and reports the missing ones.
         for key, rows in candidates.items():
+            path = root / _PROJECTIONS / key / _LEXICAL
             with suppress(OSError, NotFound):
-                if _managed_exists(root / _PROJECTIONS / key / _LEXICAL):
+                if _managed_exists(path) and _stamp_matches(os.lstat(path), artifacts[key].get("lexical_stat")):
                     nonmatches[key] = rows
         nonmatching_rows = sum(nonmatches.values())
         searched = len(nonmatches)

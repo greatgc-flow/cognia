@@ -1,5 +1,6 @@
 """Ranked catalogue routing and partial-tier statistics (wave 1240)."""
 
+import os
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
@@ -69,10 +70,17 @@ def test_index_ranked_finds_source_holding_only_the_last_part(lexical_lab: Lab) 
     assert "s4a" in {hit.unit_id for _, hit, _ in indexed.hits}
 
 
-def test_index_ranked_reports_missing_nonmatch(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R11a ranked excludes a missing lexical file from the report and partial-tier weights."""
+@pytest.mark.parametrize("damage", ["deleted", "truncated"])
+def test_index_ranked_reports_missing_nonmatch(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, damage: str,
+) -> None:
+    """R11a ranked excludes a deleted or damaged lexical file from the report and partial-tier weights."""
     _, _, nonmatch = publish_sources(lexical_lab, {**PARTIAL_PARTS, 3: _NO_MATCH})
-    (lexical_lab.root / publish._PROJECTIONS / nonmatch / publish._LEXICAL).unlink()
+    lexical = lexical_lab.root / publish._PROJECTIONS / nonmatch / publish._LEXICAL
+    if damage == "deleted":
+        lexical.unlink()
+    else:
+        os.truncate(lexical, lexical.stat().st_size // 2)
     weights = publish.weights
     observed: list[tuple[int, tuple[int, ...]]] = []
 
