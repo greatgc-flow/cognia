@@ -722,8 +722,8 @@ def _check_db_inventory(sources):
         "application.installcheck._open_read_only": set(),
     }
     assert sorted(sites) == sorted(producers), "unclassified or missing SQLite producer"
-    # Projections of one generation, named by model fingerprint; only publish._connect opens them.
-    projections = {"semantic-{}.sqlite"}
+    # Projections that only publish._connect opens: vectors of one generation, and the catalogue over all of them.
+    projections = {"semantic-{}.sqlite", "lexical-catalogue.sqlite"}
     assert filenames | set().union(*producers.values()) == set(namespace._Namespace.purposes) | projections
 
 
