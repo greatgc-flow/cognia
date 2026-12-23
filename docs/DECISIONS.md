@@ -215,5 +215,5 @@ The owner's standing order to take the recommended option covers the questions b
 
 - Canon writing stays outside Cognia: the requirements R08 and C17 to C22 are STOPPED under the external-canon decision. The code that exists stays; no new work starts on them.
 - The real knowledge base is not connected, and real private documents are not added (M-O03), until the one measurement of the meaning search is done and reported.
-- Knowledge-base documents of the class `personal` stay out of scope, also for a local model. The question is on hold.
+- Knowledge-base documents of the class `personal` are on hold until the owner answers whether a local model may read them; the lanes N, C, C2 and C3 of wave-1231 wait for that answer.
 - Working files in `_pkg/briefs` that are older than 7 days and that no current text names go into a checked archive and are then removed. `_pkg/downloads` stays.
