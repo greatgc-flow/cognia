@@ -1,9 +1,11 @@
 """Consent-bound installation and a pinned HTTPS Range fetcher."""
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime
 import re
 import hashlib
+from time import monotonic
 from http.client import HTTPException
 import json
 from pathlib import Path, PurePosixPath
@@ -195,6 +197,10 @@ def _validate_files(plan: DownloadPlan) -> None:
         raise error("MISSING_ARTIFACT", "acquire", "The plan does not contain artifact files.")
 
 
+# How long an installed plan waits for the staging cleanup of the job that installed it.
+_CLEANUP_WAIT_SECONDS = 10
+
+
 def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry: SQLiteArtifactRegistry,
             fetcher: Fetcher, cancel: CancelToken, *, job_id: str,
             progress: Progress | None = None) -> InstalledArtifact:
@@ -218,7 +224,28 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
     def existing_only() -> InstalledArtifact:
         raise error("NOT_FOUND", "registry", "This plan has no installed artifact yet.")
 
-    with store.job_lock(job_id):
+    with ExitStack() as lease:
+        try:
+            lease.enter_context(store.job_lock(job_id))
+        except LabError as busy:
+            if busy.info.code != "BUSY":
+                raise
+            try:
+                registry.get(digest)
+            except Exception:
+                raise busy from None
+            deadline = monotonic() + _CLEANUP_WAIT_SECONDS
+            while True:  # short waits, so that Stop works while the cleanup holds the lease
+                check_cancelled(cancel)
+                remaining = deadline - monotonic()
+                try:
+                    lease.enter_context(store.job_lock(job_id, timeout=max(0, min(0.2, remaining))))
+                    break
+                except LabError as exc:
+                    if exc.info.code != "BUSY" or remaining <= 0:
+                        raise
+            check_cancelled(cancel)
+
         try:
             artifact = registry.publish(digest, existing_only)
         except LabError as exc:

@@ -2,8 +2,11 @@ import errno
 import json
 import os
 import sys
+import sqlite3
+from contextlib import ExitStack, contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from types import ModuleType
 
 import pytest
@@ -11,6 +14,8 @@ import pytest
 from cognia.application import wiring
 from cognia.application.models import PlanSelection
 from cognia.contracts.lab import DownloadPlan, GpuInfo, HostCapabilities, JobState, LabError, ModelProfile, RepoRef, canonical_digest
+from cognia.lab.artifacts import install as install_module
+from cognia.lab.artifacts._safety import error
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.engines import llamacpp
 from cognia.lab.engines.llamacpp import LlamaCppEngine
@@ -181,7 +186,30 @@ def test_qw2_pin_publication_restores_selection_on_job_write_failure(wired_fix1,
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == plan.plan_digest
 
 
-def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(wired_fix1, monkeypatch):
+def observe_busy(store, monkeypatch):
+    """Return an event that is set when a worker finds the staging lease held."""
+    job_lock = store.job_lock
+    observed = Event()
+
+    @contextmanager
+    def observing(*args, **kwargs):
+        with ExitStack() as lease:
+            try:
+                lease.enter_context(job_lock(*args, **kwargs))
+            except LabError as exc:
+                if exc.info.code == "BUSY":
+                    observed.set()
+                raise
+            yield
+
+    monkeypatch.setattr(store, "job_lock", observing)
+    return observed
+
+
+@pytest.mark.parametrize("staging_busy", [False, True], ids=["idle", "staging-busy"])
+def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
+    wired_fix1, monkeypatch, staging_busy,
+):
     service, root, _, transport, _ = wired_fix1
     plan = service.plan(QW1)
     pin = root / "qw2" / "pins" / "llm-extract.json"
@@ -189,15 +217,225 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(wi
         legacy.setattr(wiring, "_arm_profile", lambda *args: None)
         old = install(service, plan, "legacy-install")
     assert old.state == JobState.SUCCEEDED and old.result_ref == plan.plan_digest
-    assert not service.registry.get(plan.plan_digest).pinned and not pin.exists()
+    installed = service.registry.get(plan.plan_digest)
+    assert not installed.pinned and not pin.exists()
     transfer_count = len(transport.transfers)
     assert install(service, plan, "legacy-install") == old
     assert not pin.exists()
 
-    fresh = install(service, plan, "pin-legacy-install")
-    assert fresh.state == JobState.SUCCEEDED and fresh.job_id != old.job_id
+    service.wait_idle()
+    # Cleanup can still hold the staging lease after success is visible.
+    lease = service.registry.store.job_lock(plan.plan_digest) if staging_busy else nullcontext()
+    with lease:
+        observed_busy = observe_busy(service.registry.store, monkeypatch)
+        fresh = service.install_confirmed(plan.plan_digest, plan.plan_digest, "pin-legacy-install")
+        if staging_busy:
+            assert observed_busy.wait(8), service.job(fresh.job_id).error
+    fresh = service.wait(fresh.job_id)
+    assert fresh.state == JobState.SUCCEEDED, fresh.error
+    assert fresh.job_id != old.job_id
     assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
     assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == old.result_ref
+    assert service.registry.get(plan.plan_digest) == installed.model_copy(update={"pinned": True})
+
+
+def test_qw2_stop_ends_an_install_that_waits_for_the_cleanup(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    assert install(service, plan, "seed").state == JobState.SUCCEEDED
+    service.wait_idle()
+    with service.registry.store.job_lock(plan.plan_digest):
+        observed_busy = observe_busy(service.registry.store, monkeypatch)
+        waiting = service.install_confirmed(plan.plan_digest, plan.plan_digest, "waiting")
+        assert observed_busy.wait(8)
+        service.cancel(waiting.job_id)
+        assert service.wait(waiting.job_id, timeout=5).state == JobState.CANCELLED
+    assert len(transport.transfers) == 1
+
+
+def test_qw2_install_reopens_lease_after_cleanup_removes_staging(wired_fix1, monkeypatch):
+    service, root, _, transport, _ = wired_fix1
+    store = service.registry.store
+    plan = service.plan(QW1)
+    cleanup_holds_lease = Event()
+    release_cleanup = Event()
+    cleanup_finished = Event()
+    contender_open_pending = Event()
+    open_errors = []
+    prune = store._prune
+    discard = store.discard_staging
+    connect = store.connect
+
+    def hold_prune(top):
+        if not cleanup_finished.is_set():
+            cleanup_holds_lease.set()
+            assert release_cleanup.wait(10)
+        return prune(top)
+
+    def observe_discard(key):
+        result = discard(key)
+        cleanup_finished.set()
+        return result
+
+    def delay_open(path, *, timeout=30):
+        if path.name == "lease.sqlite3" and cleanup_holds_lease.is_set() and not contender_open_pending.is_set():
+            assert path.parent.is_dir()
+            contender_open_pending.set()
+            assert cleanup_finished.wait(10)
+            assert not path.parent.exists()
+            try:
+                return connect(path, timeout=timeout)
+            except sqlite3.OperationalError as exc:
+                open_errors.append(exc.sqlite_errorcode)
+                raise
+        return connect(path, timeout=timeout)
+
+    monkeypatch.setattr(store, "_prune", hold_prune)
+    monkeypatch.setattr(store, "discard_staging", observe_discard)
+    monkeypatch.setattr(store, "connect", delay_open)
+    first = service.install_confirmed(plan.plan_digest, plan.plan_digest, "first")
+    try:
+        assert cleanup_holds_lease.wait(8)
+        assert service.wait(first.job_id).state == JobState.SUCCEEDED
+        installed = service.registry.get(plan.plan_digest)
+        second = service.install_confirmed(plan.plan_digest, plan.plan_digest, "second")
+        assert contender_open_pending.wait(8)
+    finally:
+        release_cleanup.set()
+
+    second = service.wait(second.job_id)
+    assert open_errors == [sqlite3.SQLITE_CANTOPEN]
+    assert second.state == JobState.SUCCEEDED, second.error
+    assert second.result_ref == installed.artifact_id
+    assert service.registry.get(plan.plan_digest) == installed
+    assert wiring.read_arm_pins(root, "llm-extract")["artifact_id"] == installed.artifact_id
+    assert len(transport.transfers) == 1
+
+
+@pytest.mark.parametrize("registry_read_fails", [False, True], ids=["unpublished", "registry-read-fails"])
+def test_qw2_competing_install_returns_retryable_busy_during_publication(
+    wired_fix1, monkeypatch, registry_read_fails,
+):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    store = service.registry.store
+    publishing = Event()
+    release_publication = Event()
+    publish = store.publish
+
+    def hold_publication(part, file):
+        publishing.set()
+        assert release_publication.wait(10)
+        return publish(part, file)
+
+    def fail_registry_read(*args):
+        raise sqlite3.OperationalError("injected registry read failure")
+
+    monkeypatch.setattr(store, "publish", hold_publication)
+    first = service.install(plan, plan.plan_digest, "first")
+    try:
+        assert publishing.wait(10)
+        with monkeypatch.context() as contender:
+            if registry_read_fails:
+                contender.setattr(wiring._Publication, "get", fail_registry_read)
+            second = service.install(plan, plan.plan_digest, "second")
+            second = service.wait(second.job_id, timeout=5)
+    finally:
+        release_publication.set()
+
+    assert service.wait(first.job_id).state == JobState.SUCCEEDED
+    assert len(transport.transfers) == 1
+    assert second.state == JobState.FAILED
+    assert second.error is not None and second.error.code == "BUSY", second.error
+    assert second.error.retryable
+
+
+def test_qw2_overlapping_reuse_of_an_installed_plan_returns_retryable_busy(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    assert install(service, plan, "seed").state == JobState.SUCCEEDED
+    service.wait_idle()
+    monkeypatch.setattr(install_module, "_CLEANUP_WAIT_SECONDS", 0.2, raising=False)
+    store = service.registry.store
+    validating = Event()
+    release_validation = Event()
+    cached = store.cached
+
+    def hold_validation(*args, **kwargs):
+        validating.set()
+        assert release_validation.wait(10)
+        return cached(*args, **kwargs)
+
+    monkeypatch.setattr(store, "cached", hold_validation)
+    first = service.install_confirmed(plan.plan_digest, plan.plan_digest, "reuse-first")
+    try:
+        assert validating.wait(10)
+        second = service.install_confirmed(plan.plan_digest, plan.plan_digest, "reuse-second")
+        second = service.wait(second.job_id, timeout=5)
+    finally:
+        release_validation.set()
+
+    assert service.wait(first.job_id).state == JobState.SUCCEEDED
+    assert len(transport.transfers) == 1
+    assert second.state == JobState.FAILED
+    assert second.error is not None and second.error.code == "BUSY", second.error
+    assert second.error.retryable
+
+
+def test_qw2_distinct_revisions_reuse_shared_blob_without_second_fetch(wired_fix1, monkeypatch):
+    service, _, catalog, transport, _ = wired_fix1
+    first_plan = service.plan(QW1)
+    content = catalog.content(first_plan.repo)
+    catalog.revisions[QW1] = "f" * 40
+    second_plan = service.plan(QW1)
+    assert first_plan.repo.commit != second_plan.repo.commit
+    assert first_plan.plan_digest != second_plan.plan_digest
+    assert first_plan.files == second_plan.files
+    [shared_file] = first_plan.files
+    assert shared_file.sha256
+    monkeypatch.setattr(catalog, "content", lambda repo: content)
+
+    first_publishing = Event()
+    second_ready = Event()
+    release_first = Event()
+    store = service.registry.store
+    publish_blob = store.publish
+    publish_artifact = wiring._Publication.publish
+    fetch = transport.fetch
+
+    def hold_first_blob(part, file):
+        if first_plan.plan_digest in part.parts:
+            first_publishing.set()
+            assert release_first.wait(10)
+        return publish_blob(part, file)
+
+    def observe_publication(publication, artifact_id, materialize):
+        if artifact_id == second_plan.plan_digest:
+            second_ready.set()
+        return publish_artifact(publication, artifact_id, materialize)
+
+    def fetch_first_only(repo, path, dest, expected, cancel):
+        if repo == second_plan.repo:
+            second_ready.set()
+            raise error("OFFLINE", "acquire", "Fetching is disabled for the second revision.")
+        fetch(repo, path, dest, expected, cancel)
+
+    monkeypatch.setattr(store, "publish", hold_first_blob)
+    monkeypatch.setattr(wiring._Publication, "publish", observe_publication)
+    monkeypatch.setattr(transport, "fetch", fetch_first_only)
+    first = service.install(first_plan, first_plan.plan_digest, "first")
+    try:
+        assert first_publishing.wait(10)
+        second = service.install(second_plan, second_plan.plan_digest, "second")
+        assert second_ready.wait(5)
+    finally:
+        release_first.set()
+
+    assert service.wait(first.job_id).state == JobState.SUCCEEDED
+    second = service.wait(second.job_id)
+    assert second.state == JobState.SUCCEEDED, second.error
+    assert second.result_ref == second_plan.plan_digest
+    assert transport.transfers == [(first_plan.repo, shared_file.path)]
 
 
 def test_qw2_embedding_plan_rejects_insufficient_cpu_ram(wired_fix1, monkeypatch):
