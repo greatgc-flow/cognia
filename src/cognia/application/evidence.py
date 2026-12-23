@@ -8,15 +8,16 @@ import sqlite3
 import sys
 from array import array
 from bisect import bisect_right
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from hashlib import sha256
 from itertools import accumulate
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from cognia.application import evidence_config, ingest
 from cognia.application.dispatch import Dispatcher
@@ -51,7 +52,8 @@ if TYPE_CHECKING:
     from cognia.application.semantic_model import Embedder
 
 
-_ACCEPTED_UNSWAPPED = frozenset({"current", "published"})
+_T = TypeVar("_T")
+_ACCEPTED_UNSWAPPED =frozenset({"current", "published"})
 _EMPTY_SNAPSHOT = "evidence-empty"
 _GROUP_TEXT_MAX = 65_536
 # dependency_status holds 256 items: 2 dependencies, these, and "projection:more".
@@ -265,31 +267,33 @@ class LocalEvidence:
         return open_embedder(settings, self._service_root)
 
     def _embed_missing(self, ctx: AuthorityContext, embedder: Embedder,
-                       deadline: datetime | None = None) -> dict:
-        """Give every visible source without valid vectors its own; no pin is held while the model runs."""
+                       deadline: datetime | None = None, source: RefV1 | None = None) -> dict:
+        """Give every visible source without valid vectors (or only `source`) its own.
+
+        Each read and write has its own pin, and none is held while the model runs.
+        """
         from cognia.application.semantic_model import SemanticUnavailable
 
         report: dict = {"embedded": [], "skipped": [], "failed": [], "remaining": 0}
         publisher = self._publisher("search")
-        generation = publisher.current(ctx, view="evidence")
-        if generation is None:
+        if publisher.current(ctx, view="evidence") is None:
             return report
-        pinned = replace(ctx, snapshot=generation)
-        todo: list[tuple[SemanticTarget, tuple[tuple[str, str], ...]]] = []
-        with publisher.pin(pinned, generation, view="evidence") as token:
-            fingerprint = embedder.fingerprint
-            for target in publisher.semantic_targets(pinned, token, fingerprint[:16], fingerprint):
-                if target.has_valid_sidecar:
-                    report["skipped"].append(target.source_ref["id"])
-                    continue
-                try:
-                    todo.append((target, publisher.read_lines(pinned, token, target)))
-                except NotFound:
-                    report["remaining"] += 1
-        for done, (target, lines) in enumerate(todo):
+        fingerprint = embedder.fingerprint
+        targets = self._under_pin(publisher, ctx, partial(
+            publisher.semantic_targets, fp16=fingerprint[:16], full_fp=fingerprint))
+        todo: list[SemanticTarget] = []
+        for target in targets:
+            if source is not None and target.source_ref != source:
+                continue
+            if target.has_valid_sidecar:
+                report["skipped"].append(target.source_ref["id"])
+            else:
+                todo.append(target)
+        for done, target in enumerate(todo):
             source_id = target.source_ref["id"]
             rows: list[tuple[str, bytes]] = []
             try:
+                lines = self._under_pin(publisher, ctx, partial(publisher.read_lines, target=target))
                 for batch in chunks(lines, _EMBED_BATCH):
                     if deadline is not None and _now() >= deadline - _EMBED_RESERVE:
                         report["remaining"] += len(todo) - done
@@ -299,46 +303,51 @@ class LocalEvidence:
                         [(embed_text(body) or "").removeprefix("passage: ") for _, body in batch])
                     rows.extend((unit_id, array("f", vector).tobytes())
                                 for (unit_id, _), vector in zip(batch, vectors, strict=True))
+                written = self._under_pin(
+                    publisher, ctx, partial(publisher.write_semantic, target=target, rows=rows)) == "written"
             except SemanticUnavailable as error:
                 report["failed"].append({"id": source_id, "code": error.code})
                 report["remaining"] += 1
-                continue
-            try:
-                written = self._write_vectors(publisher, ctx, target, rows)
-            except TimeoutError:
-                report["remaining"] += len(todo) - done
-                break
-            if written:
-                report["embedded"].append(source_id)
-            else:
+            except (TimeoutError, NotFound):  # before OSError, which includes TimeoutError
                 report["remaining"] += 1
+            except (OSError, sqlite3.Error):
+                report["failed"].append({"id": source_id, "code": "SEMANTIC_STORAGE"})
+                report["remaining"] += 1
+            else:
+                if written:
+                    report["embedded"].append(source_id)
+                else:
+                    report["remaining"] += 1
         return report
 
     @staticmethod
-    def _write_vectors(publisher: Publisher, ctx: AuthorityContext, target: SemanticTarget,
-                       rows: list[tuple[str, bytes]]) -> bool:
-        """Write one source's vectors under a fresh pin; False when the source is no longer the one read."""
+    def _under_pin(publisher: Publisher, ctx: AuthorityContext, use: Callable[[AuthorityContext, str], _T]) -> _T:
+        """`use` under a fresh pin on the current evidence generation; NotFound when that cannot be had."""
         for _ in range(2):  # the pointer can move between current() and pin(): try once more
             generation = publisher.current(ctx, view="evidence")
             if generation is None:
-                return False
+                break
             pinned = replace(ctx, snapshot=generation)
             try:
                 with publisher.pin(pinned, generation, view="evidence") as token:
-                    return publisher.write_semantic(pinned, token, target, rows) == "written"
+                    return use(pinned, token)
             except NotFound:
                 continue
-        return False
+        raise NotFound
 
-    def _embed_captured(self, ctx: AuthorityContext, deadline: datetime) -> None:
-        """Best effort vectors after a capture: nothing here fails or outlasts the capture."""
+    def _embed_captured(self, ctx: AuthorityContext, source: RefV1, deadline: datetime) -> None:
+        """Best effort vectors for the source just captured; a failure never fails the capture.
+
+        The deadline is checked between steps, so the model load or one batch can overrun it.
+        """
         if (getattr(self._config, "semantic", None) is None
                 or not getattr(self._config, "semantic_capture_hook", True)
                 or _now() >= deadline - _EMBED_RESERVE):
             return
         try:
             with closing(self._open_embedder()) as embedder:
-                self._embed_missing(ctx, embedder, deadline)
+                if _now() < deadline - _EMBED_RESERVE:  # opening the model takes time
+                    self._embed_missing(ctx, embedder, deadline, source)
         except Exception:  # `kb embed` and search report what is still missing
             pass
 
@@ -447,7 +456,7 @@ class LocalEvidence:
                 if (published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid
                         or not (published.swapped or published.reason in _ACCEPTED_UNSWAPPED)):
                     raise ValueError("UNAVAILABLE")
-        self._embed_captured(ctx, deadline)
+        self._embed_captured(ctx, source, deadline)
         return _result(context["request_id"], data, status="ACCEPTED", warnings=_unsearchable(evidence.batch))
 
     @staticmethod
@@ -531,24 +540,25 @@ class LocalEvidence:
             raise ValueError("INCOMPLETE_COVERAGE")
 
     @staticmethod
-    def _lookup_report(found: PinnedLookup, query: str, warnings: list[dict]) -> tuple[dict, str]:
-        """Coverage and status of a lookup; its partition and legacy warnings join `warnings`."""
+    def _lookup_report(found: PinnedLookup, query: str, warnings: list[dict],
+                       limit: int = 100) -> tuple[dict, str]:
+        """Coverage and status of a lookup; its partition and legacy warnings join `warnings`, up to `limit`."""
         coverage = {"required": ["evidence"], "completed": ["evidence"], "missing": []}
         status = "OK"
         ids = sorted({ref["id"] for ref in found.missing})
+        legacy_ids = sorted({ref["id"] for ref in found.legacy}) if legacy_differs(query) else []
         if ids:
             items = ["evidence:source:" + source_id for source_id in ids]
             if len(items) > 127:
                 items = ["evidence:sources-unavailable"]
             coverage = {"required": ["evidence", *items], "completed": ["evidence"], "missing": items}
             status = "PARTIAL"
-            if len(warnings) + len(ids) > 100:
+            if len(warnings) + len(ids) + bool(legacy_ids) > limit:  # leave the legacy warning its place
                 warnings.append({"code": "PARTITION_UNAVAILABLE", "ref": None})
             else:
                 warnings.extend({"code": "PARTITION_UNAVAILABLE", "ref": source_id} for source_id in ids)
-        legacy_ids = sorted({ref["id"] for ref in found.legacy})
-        if legacy_ids and legacy_differs(query):
-            if len(warnings) + len(legacy_ids) > 100:
+        if legacy_ids:
+            if len(warnings) + len(legacy_ids) > limit:
                 warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None,
                                  "safe_message": f"{len(legacy_ids)} sources: " + _LEGACY_MESSAGE})
             else:
@@ -620,12 +630,13 @@ class LocalEvidence:
                                  "safe_message": _UNDERFILL_MESSAGE.format(first_partial)})
         if len(matches) > limit:
             warnings.append({"code": "RESULT_TRUNCATED", "ref": None})
-        coverage, status = self._lookup_report(found, query, warnings)
+        ids = sorted({ref["id"] for ref in absent})
+        # Room for what follows: the model warning, or at least a summary of the skipped sources.
+        coverage, status = self._lookup_report(found, query, warnings, 100 - (vector is None) - bool(ids))
         if meaning:
             coverage["routing"] = routing_label(fingerprint, settings.floor)
         if vector is None:
             warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None, "safe_message": _MODEL_MESSAGE})
-        ids = sorted({ref["id"] for ref in absent})
         if len(warnings) + len(ids) > 100:
             warnings.append({"code": "CHANNEL_UNAVAILABLE", "ref": None,
                              "safe_message": f"{len(ids)} sources: " + _SKIPPED_MESSAGE})

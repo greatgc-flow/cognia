@@ -2,7 +2,9 @@
 
 import json
 import logging
+import sqlite3
 from argparse import ArgumentParser
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -14,10 +16,11 @@ from cognia.cli import evidence as cli_evidence
 from cognia.cli.main import main
 from cognia.contracts import cks
 from cognia.contracts.lab import ErrorInfo, LabError
+from cognia.contracts.ports import NotFound, RefV1
 from cognia.retrieval.semantic import SemanticSettings, routing_label
 from cognia.storage import namespace as namespace_storage
 from cognia.storage import semantic_store
-from cognia.storage.publish import _PIN_TTL
+from cognia.storage.publish import _PIN_TTL, Publisher
 from cognia.testing.semantic import (
     CONCEPT_DIMS,
     FAKE_RECORD,
@@ -283,6 +286,158 @@ def test_embed_longer_than_pin_ttl_finishes(config, kb, monkeypatch):
     assert clock[0] - start > _PIN_TTL
     assert len(sidecars(config)) == 1
     assert embed(config) == report(skipped=[source["id"]])
+
+
+def moving_clock(monkeypatch):
+    """The evidence clock: real time plus an offset the test moves."""
+    offset = [timedelta()]
+    monkeypatch.setattr(evidence, "_now", lambda: datetime.now(UTC) + offset[0])
+    return offset
+
+
+def three_sources(kb, config):
+    config.semantic_capture_hook = False
+    return [capture(kb, config, f"{n}.txt", [f"Box {n} is on the shelf."])["id"] for n in range(3)]
+
+
+def embed_in_any_order(config):
+    """The report of `embed`; sources come in manifest order, which is not capture order."""
+    found = embed(config)
+    found["embedded"].sort()
+    return found
+
+
+def fail_for(monkeypatch, method, source_id, error):
+    real = getattr(Publisher, method)
+
+    def patched(self, ctx, token, target, *args, **kwargs):
+        if target.source_ref["id"] == source_id:
+            raise error
+        return real(self, ctx, token, target, *args, **kwargs)
+
+    monkeypatch.setattr(Publisher, method, patched)
+
+
+def test_every_read_has_its_own_pin(config, kb, monkeypatch):
+    sources = three_sources(kb, config)
+    offset = moving_clock(monkeypatch)
+    real = Publisher.read_lines
+
+    def slow(self, *args, **kwargs):
+        offset[0] += timedelta(seconds=40)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Publisher, "read_lines", slow)
+
+    assert embed_in_any_order(config) == report(embedded=sorted(sources))
+
+
+@pytest.mark.parametrize("error", [TimeoutError, NotFound])
+@pytest.mark.parametrize("method", ["read_lines", "write_semantic"])
+def test_a_lapsed_or_gone_source_is_left_over(config, kb, monkeypatch, method, error):
+    first, middle, last = three_sources(kb, config)
+    fail_for(monkeypatch, method, middle, error("UNAVAILABLE"))
+
+    assert embed_in_any_order(config) == report(embedded=sorted([first, last])) | {"remaining": 1}
+
+
+@pytest.mark.parametrize("error", [OSError, sqlite3.OperationalError])
+@pytest.mark.parametrize("method", ["read_lines", "write_semantic"])
+def test_a_storage_error_fails_only_its_source(config, kb, monkeypatch, method, error):
+    first, middle, last = three_sources(kb, config)
+    fail_for(monkeypatch, method, middle, error("broken"))
+
+    assert embed_in_any_order(config) == report(embedded=sorted([first, last])) | {
+        "failed": [{"id": middle, "code": "SEMANTIC_STORAGE"}], "remaining": 1,
+    }
+
+
+def test_capture_hook_embeds_only_the_captured_source(config, kb, monkeypatch):
+    config.semantic_capture_hook = False
+    old = capture(kb, config, "shelves.txt", [f"Shelf {n} holds a labelled box." for n in range(40)])
+    config.semantic_capture_hook = True
+    offset = moving_clock(monkeypatch)
+
+    def slow(_batch):
+        offset[0] += timedelta(seconds=20)
+
+    config.use(FakeEmbedder(LEXICON, on_batch=slow))
+
+    new = capture(kb, config, "new.txt", ["The spare key is under the mat."])
+
+    assert len(sidecars(config)) == 1
+    offset[0] = timedelta()
+    assert embed(config) == report(embedded=[old["id"]], skipped=[new["id"]])
+
+
+def test_model_opening_past_the_deadline_embeds_nothing(config, kb, monkeypatch):
+    offset = moving_clock(monkeypatch)
+    embedder = FakeEmbedder(LEXICON, on_batch=Mock(side_effect=AssertionError("Embedded past the deadline")))
+
+    def late(settings):
+        offset[0] += timedelta(minutes=1)
+        return embedder
+
+    config.semantic_opener = late
+    targets = Mock(side_effect=AssertionError("Read past the deadline"))
+    monkeypatch.setattr(Publisher, "semantic_targets", targets)
+
+    capture(kb, config, "notes.txt", NOTES)
+
+    targets.assert_not_called()
+    assert sidecars(config) == []
+
+
+def test_embed_refuses_a_scope_outside_the_identity(config, kb):
+    config.semantic_opener = Mock(side_effect=AssertionError("A refused call opened the model"))
+
+    with pytest.raises(PermissionError):
+        open_service(config).embed(["local", "other"], config.identity.namespace)
+
+
+def legacy_references(monkeypatch, count):
+    real = Publisher.search_pinned
+
+    def search_pinned(self, ctx, *args, **kwargs):
+        refs = tuple(RefV1(namespace=ctx.namespace, kind="source_version", id=f"{n:032x}", revision=1)
+                     for n in range(count))
+        return replace(real(self, ctx, *args, **kwargs), legacy=refs)
+
+    monkeypatch.setattr(Publisher, "search_pinned", search_pinned)
+
+
+def test_model_warning_fits_after_legacy_warnings(config, kb, monkeypatch):
+    config.semantic_opener = raising_opener("SEMANTIC_UNPINNED")
+    capture(kb, config, "food.txt", FOOD)
+    legacy_references(monkeypatch, 99)
+
+    result = ok(search(config, "음식"))
+
+    assert len(result["warnings"]) <= 100
+    assert UNAVAILABLE in result["warnings"]
+
+
+def test_skipped_source_warning_fits_after_legacy_warnings(config, kb, monkeypatch):
+    capture(kb, config, "food.txt", FOOD)
+    config.semantic_capture_hook = False
+    skipped = capture(kb, config, "notes.txt", NOTES)
+    legacy_references(monkeypatch, 100)
+
+    result = ok(search(config, "음식"))
+
+    assert len(result["warnings"]) <= 100
+    assert {"code": "CHANNEL_UNAVAILABLE", "ref": skipped["id"],
+            "safe_message": SKIPPED_MESSAGE} in result["warnings"]
+
+
+def test_no_skipped_warning_when_no_source_is_absent(config, kb, monkeypatch):
+    capture(kb, config, "food.txt", FOOD)
+    legacy_references(monkeypatch, 100)
+
+    result = ok(search(config, "음식"))
+
+    assert len(result["warnings"]) == 100
+    assert SKIPPED_MESSAGE not in json.dumps(result["warnings"])
 
 
 def test_nonsense_returns_nothing(config, kb):
