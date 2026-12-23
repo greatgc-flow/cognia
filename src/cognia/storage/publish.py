@@ -5,7 +5,8 @@ import os
 import sqlite3
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import file_digest, sha256
@@ -256,16 +257,19 @@ def _windows_handle(
     from ctypes import wintypes
     from _winapi import CloseHandle, CreateFile, DuplicateHandle, GetCurrentProcess
 
+    from cognia.storage import _win32
+
     open_existing, open_always = 3, 4
     open_reparse_point, backup_semantics = 0x00200000, 0x02000000
     share_read, share_write = 1, 2
     flags = open_reparse_point | (backup_semantics if directory else 0)
-    share = share_read if directory else share_read | share_write
-    # Omitting FILE_SHARE_DELETE keeps every opened pathname component in place.
-    handle = CreateFile(str(path), access, share, 0, open_always if create else open_existing, flags, 0)
+    # Omitting FILE_SHARE_DELETE keeps every opened pathname component in place. A folder
+    # shares writing too: Windows opens it for write to rename a file into it.
+    handle = CreateFile(
+        str(path), access, share_read | share_write, 0, open_always if create else open_existing, flags, 0)
     try:
         attributes = (wintypes.DWORD * 2)()
-        query = ctypes.WinDLL("kernel32", use_last_error=True).GetFileInformationByHandleEx
+        query = _win32.kernel32().GetFileInformationByHandleEx
         query.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
         query.restype = wintypes.BOOL
         file_attribute_tag_info = 9
@@ -308,9 +312,75 @@ def _directory(path: Path) -> Iterator[int | None]:
             yield fd
 
 
+class _Scope:
+    """The folder handles and privacy decisions that one public call shares (Windows handles).
+
+    Nothing is opened until the first qualified open at or below the root. The handles close
+    with `stack`.
+    """
+
+    def __init__(self, stack: ExitStack) -> None:
+        self._stack = stack
+        self.root: Path | None = None
+        self.held: set[Path] = set()
+        self.qualified: set[tuple[Path, bool, bool]] = set()
+
+    def hold(self, folder: Path, *, lock: bool = False) -> None:
+        """Keep `folder` open for the call; a reparse point or a non-folder raises `NotFound`.
+
+        `lock` is for a folder that may have nothing open below it: Windows applies the
+        missing delete sharing, which refuses a rename, only to a handle that has access.
+        """
+        access = 0x0001 if lock else 0  # FILE_LIST_DIRECTORY
+        try:
+            handle = self._stack.enter_context(_windows_handle(folder, directory=True, access=access))
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise NotFound("Publication path unavailable") from exc
+        if access:
+            from _winapi import CloseHandle
+
+            self._stack.callback(CloseHandle, handle)  # with access, the handle is a duplicate
+        self.held.add(folder)
+
+    def hold_chain(self, folder: Path) -> None:
+        """Before the first qualified open under the root, hold anchor to root and `projections`."""
+        root = self.root
+        if os.name != "nt" or root is None or root in self.held or root not in (folder, *folder.parents):
+            return
+        for path in reversed(root.parents):
+            self.hold(path)
+        self.hold(root, lock=True)
+        with suppress(FileNotFoundError):
+            self.hold(root / _PROJECTIONS, lock=True)
+
+
+_SCOPE: ContextVar[_Scope | None] = ContextVar("_SCOPE", default=None)
+
+
+@contextmanager
+def _scoped() -> Iterator[None]:
+    """Give one public call its own `_Scope`; use as a decorator."""
+    with ExitStack() as stack:
+        token = _SCOPE.set(_Scope(stack))
+        try:
+            yield
+        finally:
+            _SCOPE.reset(token)
+
+
+def _walk(folder: Path) -> ContextManager[int | None]:
+    """`_directory(folder)`, unless the current call already holds that folder."""
+    scope = _SCOPE.get()
+    if scope is not None and folder in scope.held:
+        return nullcontext()
+    return _directory(folder)
+
+
 @contextmanager
 def _file(path: Path, *, writable: bool = True, create: bool = False) -> Iterator[BinaryIO]:
-    with _directory(path.parent) as parent:
+    with _walk(path.parent) as parent:
         mode = os.O_RDWR if writable else os.O_RDONLY
         if os.name == "nt":
             from msvcrt import open_osfhandle
@@ -335,11 +405,16 @@ def _file(path: Path, *, writable: bool = True, create: bool = False) -> Iterato
 
 
 def _qualify(path: Path, *, directory: bool, ancestor: bool = False) -> None:
+    scope = _SCOPE.get()
+    if scope is not None and (path, directory, ancestor) in scope.qualified:
+        return
     try:
         if _private(path, directory=directory, ancestor=ancestor) is not True:
             raise NotFound("Publication path unavailable")
     except OSError as exc:
         raise NotFound("Publication path unavailable") from exc
+    if scope is not None:
+        scope.qualified.add((path, directory, ancestor))
 
 
 def _qualify_tree(directory: Path, *, root: Path | None = None) -> None:
@@ -362,7 +437,10 @@ def _qualified_path(
     path: Path, *, create: bool = True, root: Path | None = None,
     capture: bool = False,
 ) -> Iterator[None]:
-    with _directory(path.parent), ExitStack() as stack:
+    scope = _SCOPE.get()
+    if scope is not None:
+        scope.hold_chain(path.parent)
+    with _walk(path.parent), ExitStack() as stack:
         _qualify_tree(path.parent, root=root)
         for suffix in ("", "-wal", "-shm", "-journal"):
             candidate = path.with_name(path.name + suffix)
@@ -555,6 +633,9 @@ class Publisher:
             raise NotFound("Publication unavailable") from exc
         if not marker or len(marker) > 4096:
             raise NotFound("Publication unavailable")
+        scope = _SCOPE.get()
+        if scope is not None and scope.root is None:
+            scope.root = root
         return root
 
     @staticmethod
@@ -577,6 +658,14 @@ class Publisher:
     @staticmethod
     def _staged(root: Path, generation: str, *, create: bool = False) -> StagedGeneration:
         directory = root / _PROJECTIONS / generation
+        scope = _SCOPE.get()
+        if scope is not None and not create and directory.parent in scope.held:
+            # The held `projections` replaces the walks: hold and check this source's folder.
+            _qualify(directory.parent, directory=True)
+            with suppress(FileNotFoundError):
+                scope.hold(directory, lock=True)
+                _qualify(directory, directory=True)
+            return StagedGeneration(generation, directory / _LEXICAL)
         for path in (directory.parent, directory):
             with _directory(path.parent) as parent:
                 _managed(path, directory=True)
@@ -923,8 +1012,16 @@ class Publisher:
             if not _digest(key):
                 yield key, ref, None
                 continue
-            staged = self._staged(root, key)
-            if _verified_and_intact(staged, artifact):
+            try:
+                staged = self._staged(root, key)
+            except NotFound:
+                try:
+                    _managed_exists(root / _PROJECTIONS / key, directory=True)
+                except NotFound:
+                    staged = None  # a link or file in place of this source's folder: only it is missing
+                else:
+                    raise
+            if staged is not None and _verified_and_intact(staged, artifact):
                 with _connect(staged.lexical_path, root=root, create=False) as db:
                     yield key, ref, LexicalIndex(db, initialize_schema=False)
             else:
@@ -1062,6 +1159,7 @@ class Publisher:
                 tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched, partial_count,
             )
 
+    @_scoped()
     def search_pinned(self, ctx: AuthorityContext, token: str, query: str, *,
                       rank: Ranking | None = None) -> PinnedLookup:
         if rank is not None:
@@ -1100,6 +1198,7 @@ class Publisher:
                 False, tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched,
             )
 
+    @_scoped()
     def legacy_sources(self, ctx: AuthorityContext, token: str) -> tuple[RefV1, ...]:
         """List visible sources of the pinned generation whose lexical index is legacy (read-only).
 
