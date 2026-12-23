@@ -16,12 +16,12 @@ Now (2026-12-23, session 1222i): read `_pkg/briefs/resume-1222i.txt` (the NEXT A
 
 | Role | Start | Work and checkpoints | Close |
 |---|---|---|---|
-| Lead | Now and State above, then the resume brief | `docs/WORKING-INSTRUCTIONS.md` (delivery gate, efficient delivery, temporary rules); tracker, "Checklist per package" | Update the tracker, Now and the resume brief; record lessons; weekly archive |
-| Planner, scorer | The ask and the design files it names | `_pkg/tools/design_selfcheck.md` before finishing | Score with a reason and a fix per deduction |
-| Implementer | The lane brief, `AGENTS.md` | Red, green and focused tests that the brief names | Reply format in `AGENTS.md`; no Git writes |
-| Reviewer | The review brief, `AGENTS.md` | Scope and revision in the brief; realistic paths only | Verdict, findings with file:line, impact and fix |
+| Lead | Now and State above, then the resume brief | `docs/WORKING-INSTRUCTIONS.md` (delivery gate, efficient delivery, temporary rules); tracker, "Checklist per package" | Update the tracker, Now and the resume brief. Record lessons and measured results, prepare the PeerHub issue, and follow the clean-up rule in Efficient delivery |
+| Planner, scorer | The ask, the design files it names, the delivery gate in `docs/WORKING-INSTRUCTIONS.md` | The planner checks the package against `_pkg/tools/design_selfcheck.md`; an independent scorer applies the gate in one pass | Planner: requirements, analysis, design and plan. Scorer: the score, with a reason and a concrete fix per deduction |
+| Implementer | The lane brief, `AGENTS.md` | COMMON and the relevant cases of `docs/WORKING-INSTRUCTIONS.md`; the phase and the tests that the brief names | Reply format in `AGENTS.md`; no Git writes |
+| Reviewer | The review brief, `AGENTS.md` | COMMON and the relevant cases of `docs/WORKING-INSTRUCTIONS.md`; the exact revision and evidence in scope, realistic paths only | Reply format in `AGENTS.md`: verdict, severity, file:line, impact and fix, checks not run |
 
-Every role can propose a rule or tool change in its reply. The lead decides, changes the general rule or tool, and records it once.
+Every role can propose a rule or tool change in its reply. The lead decides within existing grants, updates the canonical rule or tool, and records it as Efficient delivery says.
 
 ## Older entries
 
