@@ -138,6 +138,9 @@
         "parser_fp": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "origin": {
+          "$ref": "urn:cks:contracts:v1:common:1.1#/$defs/OriginV1"
         }
       },
       "required": [

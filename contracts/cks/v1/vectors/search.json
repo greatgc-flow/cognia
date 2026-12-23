@@ -1707,6 +1707,916 @@
         },
         "error": null
       }
+    },
+    {
+      "id": "search.result.origin",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "a hit names its file and lines",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "회의 자료/notes.txt",
+                    "line_start": 2,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_absolute_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "no absolute path in an origin",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "C:/a.txt",
+                    "line_start": 2,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_line_zero",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "lines start at 1",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "회의 자료/notes.txt",
+                    "line_start": 0,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_extra_field",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "origin has only the four fields",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "회의 자료/notes.txt",
+                    "line_start": 2,
+                    "line_end": 2,
+                    "path": "x"
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.warning_lines_not_searchable",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "added warning code",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [
+          {
+            "code": "LINES_NOT_SEARCHABLE",
+            "ref": "S1",
+            "safe_message": "x"
+          }
+        ],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.warning_source_file_missing",
+      "schema": "search.result",
+      "expect": "VALID",
+      "oracle": "added warning code",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [
+          {
+            "code": "SOURCE_FILE_MISSING",
+            "ref": "S1",
+            "safe_message": "x"
+          }
+        ],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_parent_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "an origin path stays inside its folder",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "../a.txt",
+                    "line_start": 2,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_inner_parent_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "an origin path stays inside its folder",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "a/../b.txt",
+                    "line_start": 2,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_rooted_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "an origin path stays inside its folder",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "/etc/x",
+                    "line_start": 2,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_backslash_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "an origin path stays inside its folder",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "a\\b.txt",
+                    "line_start": 2,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_empty_path",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "an origin path stays inside its folder",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "",
+                    "line_start": 2,
+                    "line_end": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_line_end_zero",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "lines start at 1",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "회의 자료/notes.txt",
+                    "line_start": 2,
+                    "line_end": 0
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.origin_no_line_end",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "all four fields are required",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+                  "origin": {
+                    "root_id": "documents",
+                    "relative_path": "회의 자료/notes.txt",
+                    "line_start": 2
+                  }
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
+    },
+    {
+      "id": "search.result.warning_unknown_code",
+      "schema": "search.result",
+      "expect": "SCHEMA_REJECT",
+      "oracle": "warning codes are a closed list",
+      "instance": {
+        "version": "1.1",
+        "request_id": "req-1",
+        "status": "OK",
+        "snapshot": "M1",
+        "data": {
+          "hits": [
+            {
+              "unit_id": "U1",
+              "target": {
+                "namespace": "fixture",
+                "kind": "span",
+                "id": "SP1",
+                "revision": 1
+              },
+              "partition": "P1",
+              "channel": "lexical",
+              "rank": 1,
+              "anchors": [
+                {
+                  "source": {
+                    "namespace": "fixture",
+                    "kind": "source_version",
+                    "id": "S1",
+                    "revision": 1
+                  },
+                  "start_byte": 0,
+                  "end_byte": 3,
+                  "quote_hash": "64ee5293d31bc58b72d76ae9a86a902e90442428e29f24f4ecb257ba841cdd36",
+                  "parser_fp": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+                }
+              ]
+            }
+          ],
+          "coverage": {
+            "required": [
+              "P1"
+            ],
+            "completed": [
+              "P1"
+            ],
+            "missing": []
+          },
+          "next_cursor": "c2VhcmNoLTI"
+        },
+        "warnings": [
+          {
+            "code": "NOT_A_CODE",
+            "ref": "S1",
+            "safe_message": "x"
+          }
+        ],
+        "usage": {
+          "wall_ms": 12,
+          "tokens_measured": null
+        },
+        "error": null
+      },
+      "dto": []
     }
   ]
 }

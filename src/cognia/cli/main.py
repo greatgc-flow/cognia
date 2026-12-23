@@ -57,13 +57,13 @@ def _cmd_doctor(svc: LabService, args) -> int:
     d = svc.doctor()
     if args.json:
         _print_json(d)
-        return 0
+        return 0 if d.ready else 1
     _print("Cognia is ready." if d.ready else "Cognia needs attention.")
     for c in d.checks:
         _print(f"  [{'ok' if c.ok else '!!'}] {c.id}: {c.message}")
         if c.action:
             _print(f"       -> {c.action}")
-    return 0
+    return 0 if d.ready else 1
 
 
 def _cmd_inspect(svc: LabService, args) -> int:
@@ -246,8 +246,17 @@ def main(argv: list[str] | None = None) -> int:
         i = redact_info(e.info)
         print(f"error {i.code}: {i.message}" + (f"\n  -> {i.action}" if i.action else ""), file=sys.stderr)
         return 1
-    except Exception:
-        print("error INTERNAL: Unexpected internal error.", file=sys.stderr)
+    except Exception as e:
+        # Imported here only: policy_config pulls in the compiler, which a plain CLI start must not load.
+        from cognia.application.policy_config import PolicyConfigError, service_config_path
+
+        if not isinstance(e, PolicyConfigError):
+            print("error INTERNAL: Unexpected internal error.", file=sys.stderr)
+            return 1
+        action = ("Fix the TOML syntax; in Windows paths use / or doubled \\\\." if e.code == "INVALID_CONFIG_SYNTAX"
+                  else "Fix that entry; see service.example.toml next to the program.")
+        print(f"error {e.code}: service.toml ({service_config_path()}): {str(e).removeprefix(e.code + ': ')}"
+              f"\n  -> {action}", file=sys.stderr)
         return 1
 
 

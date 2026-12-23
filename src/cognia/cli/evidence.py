@@ -29,9 +29,12 @@ def register(parser: ArgumentParser) -> None:
 
     ingest = commands.add_parser("ingest")
     ingest.set_defaults(operation="capture")
-    ingest.add_argument("--root-id", required=True)
-    ingest.add_argument("--relative-path", required=True)
-    ingest.add_argument("--idempotency-key", required=True)
+    ingest.add_argument("--root-id", required=True,
+                        help="Import root id from service.toml [[evidence]] (for example documents).")
+    ingest.add_argument("--relative-path", required=True,
+                        help="File path inside that import root; / or \\ both work.")
+    ingest.add_argument("--idempotency-key", required=True,
+                        help="Any new text for each new add; reuse only to repeat the same add.")
 
     job = commands.add_parser("job")
     status = job.add_subparsers(required=True).add_parser("status")
@@ -140,26 +143,55 @@ def _failure(request_id: str, code: str, message: str, *, retryable: bool = Fals
     })
 
 
+UNCONFIGURED = ("Knowledge base not set up for data root {root}. Create {config} (copy service.example.toml; "
+                "keep the name service.toml), uncomment [[evidence]], make service_root equal this data root "
+                "or pass --data-root, or set COGNIA_SERVICE_CONFIG to use another file.{problem} "
+                "Waiting or retrying will not help until this is set up.")
+
+
+def _tail(text: str, limit: int = 700) -> str:
+    return text if len(text) <= limit else "..." + text[-(limit - 3):]
+
+
+def _config_text() -> str:
+    from cognia.application.policy_config import service_config_path
+
+    path = service_config_path()
+    return "a service.toml (no location: set COGNIA_SERVICE_CONFIG)" if path is None else str(path)
+
+
+def _unconfigured(request_id: str, root: Path, problem: str | None = None) -> dict:
+    # UNAVAILABLE must be retryable under the CKS schema; the text says waiting will not help.
+    return _failure(request_id, "UNAVAILABLE", UNCONFIGURED.format(
+        root=_tail(str(root)), config=_tail(_config_text()),
+        problem=f" Problem: {problem}." if problem else ""), retryable=True)
+
+
 class _UnconfiguredFacade:
+    def __init__(self, root: Path, problem: str | None = None) -> None:
+        self.root = root
+        self.problem = problem
+
     def init(self, request_id: str) -> dict:
-        return _failure(
-            request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
-        )
+        return _unconfigured(request_id, self.root, self.problem)
 
     def legacy_paths(self, scope_ids, namespace=None) -> None:
         return None
 
     def dispatch(self, operation: str, request: dict) -> dict:
-        return _failure(
-            request["request_id"], "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
-        )
+        return _unconfigured(request["request_id"], self.root, self.problem)
 
 
 def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
     """Resolve the configured application facade for the D6 data-root selector."""
-    from cognia.application import evidence
+    from cognia.application import evidence, evidence_config
+    from cognia.application.policy_config import PolicyConfigError
 
-    return evidence.open_evidence(root) or _UnconfiguredFacade()
+    try:
+        facade = evidence.open_evidence(root)
+    except PolicyConfigError as exc:
+        return _UnconfiguredFacade(root, str(exc))
+    return facade or _UnconfiguredFacade(root, evidence_config.diagnose(root))
 
 
 def _reindex(args: Namespace, request_id: str) -> dict:
@@ -172,9 +204,7 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     except TimeoutError:
         return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
     if pending is None:
-        return _failure(
-            request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
-        )
+        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None))
     reindexed: list[str] = []
     failed: list[dict] = []
     skipped: list[str] = []
@@ -206,9 +236,7 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     except TimeoutError:
         return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
     if after is None:
-        return _failure(
-            request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True,
-        )
+        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None))
     remaining = sum(1 for _sid, _root, rel in after if rel is not None)
     return _result(request_id, "OK", {
         "reindexed": reindexed, "failed": failed, "skipped": skipped, "remaining": remaining,
@@ -259,7 +287,8 @@ def _serve_mcp(args: Namespace) -> int:
     try:
         evidence = open_evidence(Path(args.data_root))
         if isinstance(evidence, _UnconfiguredFacade):
-            print("error UNAVAILABLE: No evidence facade is configured.", file=sys.stderr)
+            print("error UNAVAILABLE: " + _unconfigured("", evidence.root, evidence.problem)["error"]["safe_message"],
+                  file=sys.stderr)
             return 1
         anyio.run(serve_stdio, evidence, evidence.identity, READ_TOOLS)
     except KeyboardInterrupt:
@@ -276,7 +305,11 @@ def run(args: Namespace) -> int:
     request_id = uuid4().hex
     try:
         result = _dispatch(args, request_id)
-        line = json.dumps(result, allow_nan=False)
+        try:
+            line = json.dumps(result, ensure_ascii=False, allow_nan=False)
+            line.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+        except UnicodeEncodeError:
+            line = json.dumps(result, allow_nan=False)
     except Exception:
         print("error PERMANENT_FAILURE: Evidence dispatch failed.", file=sys.stderr)
         result = _failure(request_id, "PERMANENT_FAILURE", "Evidence dispatch failed.")
