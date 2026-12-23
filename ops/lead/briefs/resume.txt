@@ -1,10 +1,10 @@
 Resume brief of the Cognia lead (updated at each handover). Paths are relative to D:/Engram2/workspace/_pkg and are copied to ops/lead/ in the repository.
 NEXT ACTION: follow `docs/HANDOFF.md`. On the lead PC, `private/running.md` lists the jobs that run now: check them and restart only a missing one that still needs work.
 BASE: `dev` includes ANSWERS and STORAGE, head `3eb5841` (3,970 passed, 9 skipped, 415 s beside other load). Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
-IN PROGRESS: refresh of the wave-1241 plan for lane ROOTS, and the meaning-search measurement (step 2).
+IN PROGRESS: lane ROOTS (reviews, then merge) and the meaning-search measurement (step 2).
 ORDER RULE: dependent work is strictly serial (docs/WORKING-INSTRUCTIONS.md "Efficient delivery"): merged, handed over in writing, next plan refreshed and scored 91 or more, Ready line, start. tools/lane_ready.py refuses anything else; LANE_CHECK_ONLY=1 only checks.
 NEXT, in this order (table with states: plan/TRACKER.md "Plan for the next 24 hours"):
-1. Refresh the wave-1241 plan for ROOTS on `3eb5841` (brief briefs/wave-1241-roots-refresh.md), one independent score (91 or more), Ready line, then its block in briefs/queue.txt.
+1. ROOTS (plan wave-1241, scored 100, base `3eb5841`) runs as lane `private-folders`. Restart after a stop only with tools/lane_again.sh or tools/fix_round.sh. After both reviewers approve, the full suite waits for the merge hold file; then the hand-over table, and remove its block from the lane queue file.
 1b. Install fix: merged in 548202f. Follow-up: docs/BACKLOG.md (lease file outside the staging tree, POSIX only). PeerHub 0.47.17 is out: upgrade the venv when no ask runs, then test one ask; plain --json now prints warnings on stderr.
 2. Meaning search: the runner for the shipped search is written and its three controls pass (kb ingest, kb embed, kb search --mode meaning; docs/HANDOFF.md "Notes to the steps"; private/search/run_cognia.py is an optional starting point); run it on the practice set, compare with the simulation (plan/wave-1239/ANALYSIS.md section 10: near3-v1, floor 0.82, equal weights); freeze commit, runner and settings; record the hashes before requesting the owner-supplied scorer and access for the one sealed run; keep raw results and hashes private and publish only owner-approved aggregates. No full suite at that time.
 3. After ROOTS is merged and handed over: refresh and score FOLDER and BACKUP (together), then README, then HONEST.

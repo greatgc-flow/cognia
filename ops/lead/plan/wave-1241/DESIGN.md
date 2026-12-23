@@ -1,6 +1,6 @@
 # Wave 1241 design: keep, reach and fill your data
 
-Base: `dev` = `aa94708`. Paths are under `cognia/src/cognia/` unless they start with `cognia/`, `tests/`, `_pkg/`. Requirement ids are from `REQUIREMENTS.md`, facts from `ANALYSIS.md`.
+Base: `dev` = `3eb5841`. Paths are under `cognia/src/cognia/` unless they start with `cognia/`, `tests/`, `_pkg/`. Requirement ids are from `REQUIREMENTS.md`, facts from `ANALYSIS.md`.
 
 ## 0. Command surface and common output
 
@@ -21,98 +21,58 @@ The new commands print one JSON line: the `envelope.result` shape made by `cli/e
 | `CONFLICT` | false | the knowledge base is bound to another folder |
 | `PERMANENT_FAILURE` | false | damaged backup or an unclassified I/O failure |
 
-After wave-1243 STORAGE is merged and handed over, backup commands return retryable `UNAVAILABLE` with `STORAGE_FULL_TEXT` for a full disk or quota and `STORAGE_TEXT` for other classified storage faults.
+BACKUP reuses `classified_storage_text` for all four merged storage outcomes, each retryable `UNAVAILABLE`. PLAN records the exact text and precedence.
 
 ## 1. CLAIM
 
-### Data
-- The lab (web, `jobs`) authority moves to `<root>/lab/publication.sqlite` under namespace `"lab2:" + normcase(root)`. `BlobStore(root)` is unchanged, so models, runtimes and jobs do not move.
-- The data root is no longer locked or bound by the lab. The CLI keeps namespace `local` on `<root>/publication.sqlite`.
-- A new name (`lab2:`) is needed because the old forward record of `lab:<root>` names the old location and would refuse the new one.
-
-### Sequence: `build_service` (`wiring.py:664-692`)
-`prepare_data_root(root)` → `prepare_data_root(root/"lab")` → `open_namespace("lab2:…", authorities=[(name, root/"lab"/"publication.sqlite")], import_roots={})`. Error mapping is unchanged.
-
-### Sequence: adoption in `_claim` (`namespace.py:177-202`)
-Applies only when the namespace does not start with `lab:` or `lab2:`. Let `old = "lab:" + normcase(str(path.parent))`.
-1. After the two locks, if `<folder>/.namespace.binding` holds `sha256(old)`, treat it as absent.
-2. Run today's checks (authority rows, registry scan). The scan skips exactly one entry, `sha256(old) + ".binding"`.
-3. Record the forward binding, then replace the reverse file: write a temporary file with `_record`, then `os.replace`.
-
-No registry file is deleted. A crash between the steps leaves the old reverse file; the next run repeats the adoption.
-
-### Upgrade cases
-
-| Today's order | State | After this lane |
-|---|---|---|
-| CLI first (web refused) | reverse = `local` | web starts and claims `lab/`; nothing is rewritten |
-| Web first (CLI says "Not found.") | reverse = `lab:<root>`, no `local` rows | first `kb ingest` adopts; web claims `lab/` |
-| Web first, new web started before any CLI use | the same | web uses `lab/`; the later `kb ingest` adopts |
-
-Downgrade: an old web refuses an adopted folder (its `lab:` claim meets `local`). The README says this.
-
-### Busy (C5)
-`facade.py` gets `BUSY_TEXT = "The knowledge base is busy (another cognia command is writing). Retry when it has finished."` and, **before** `except NotFound` (`:148`), `except NamespaceBusy:` → `_failure(request, "UNAVAILABLE", BUSY_TEXT)`.
-
-### Failure cases
-
-| Case | Result |
-|---|---|
-| second `web`/`jobs` on one root | `NamespaceBusy` on `lab/` → the existing `BUSY` message, exit 1 |
-| old web still running, new `kb ingest` | it holds `<root>/.namespace.lock` → `UNAVAILABLE` busy text |
-| reverse holds any other digest, or another non-lab entry names the location | refused as today (C7) |
+Merged. The lab claims `lab2:` under `<data-root>/lab`. CLI capture uses the evidence authority and retains the narrow old-lab adoption rule.
 
 ## 2. ROOTS
 
-### The check: new `application/private_folders.py`
-`problem(folders) -> tuple[Path, str] | None`. It calls `publish._private` through the module (test patches keep working) with the same walk as `publish._qualify_tree` (`publish.py:483-495`): the folder and its parent strictly, every higher folder with the ancestor rule. For a folder that does not exist yet, it starts at the deepest existing parent. It reads only.
+### One folder diagnostic for the local operator
 
-| Reason text | Condition |
+Add `application/private_folders.py`. `problem(folder, *, allow_missing=False) -> tuple[Path, str] | None` inspects the original absolute spelling before resolution. Walk components with direct `lstat` from the anchor, stop at the first link/junction or non-directory, and never descend through it. For an existing target, use `publish._private` through its module with the exact `_qualify_tree` boundary (target and parent strict, higher ancestors with `ancestor=True`). For a planned target, check the deepest existing prefix strictly as `namespace._provision` would when creating its first child; verify the final folders again after creation. A missing configured service root may be planned. A missing configured import root still goes through the config diagnostic below. Storage-classified exceptions propagate. Ordinary access errors identify the component with unreadable permissions. Storage qualification still runs at all mutation and use sites.
+
+| What the probe sees | Reason in the message |
 |---|---|
-| `is a link or junction` | reparse point or symlink anywhere on the path |
-| `is owned by or writable by another account` | `_private` returns not `True` |
-| `has permissions that cannot be read` | `OSError` |
+| Symbolic link or reparse point | `is a link or junction` |
+| Existing non-directory | `is not a folder` |
+| Required folder disappears after config load | `no longer exists` |
+| `_private` returns false | `does not have verifiably private permissions` |
+| Unclassified access/read error | `has permissions Cognia cannot read` |
 
-`advice(folder, reason) -> str` returns `<folder> <reason>; in cmd run: cognia kb setup "%USERPROFILE%\CogniaKB"`. `%USERPROFILE%` stays literal. A folder longer than 120 characters is shown as `...` plus its last 117. No account name or SID is ever read into a message.
-
-The suggested folder is under the user profile because the parent must pass the strict rule; a new folder beside a drive-root folder would fail again.
+Name the failing component. Render one message, `Folder "<display path>" <reason>. In cmd run: cognia kb setup "%USERPROFILE%\CogniaKB"`. Append `If that folder is already in use, choose another name under %USERPROFILE%.` Use `%USERPROFILE%` literally in the command. Substitute it for the actual profile prefix in a displayed path, apply the existing secret redactor, escape control characters and bound the displayed path at 120 characters with a leading `...` when truncated. Read no account/SID strings from ACLs. `FolderNotPrivate` carries the formatted advice separately from its internal `FOLDER_NOT_PRIVATE` code. It subclasses `PolicyConfigError` so startup catches can single it out.
 
 ### Where a refusal appears
 
-| Surface | Hook | What it shows |
-|---|---|---|
-| `kb` evidence and product commands | `wiring.load_evidence_config`: after `provision` returns a config, check `service_root` and every import root; raise `PolicyConfigError("FOLDER_NOT_PRIVATE", advice)` | `UNAVAILABLE`, `safe_message` = the advice alone, exit 1. `cli/evidence.py` `open_evidence` catches every `PolicyConfigError` as "not configured"; for `exc.code == "FOLDER_NOT_PRIVATE"` the facade carries the advice instead, because the settings are fine and the setup text would mislead |
-| `kb mcp` start | same hook, through `_serve_mcp` | stderr of the local start command, exit 1; no MCP message is sent |
-| `web`, data root | `build_service`: in the `prepare_data_root` `except`, if `problem([requested])`, raise `LabError` `STORAGE_UNAVAILABLE` with `message=advice` | local stderr, exit 1 |
-| `web`, import root | `_cmd_web` → `open_evidence` raises; `main.py:249-260` prints it, with action `Run the command above, then set COGNIA_HOME as it prints.` | local stderr, exit 1; no server starts |
-| a running web or MCP server whose folder is opened later | no change | generic answers as today, no path |
+Preserve declared folder spellings on the built-in `_LocalEvidenceConfig` (one defaulted, keyword-only tuple of `Path` values filled by `_entry`). Retain the canonical paths already used to select and operate the service. Add keyword-only `check_local_folders=False` to `application.evidence.open_evidence`. Keep its existing `load_local_config(data_root)` call and storage catch. When explicitly enabled, check the selected config's declared and canonical folders after loading, deduplicated. Check service first, then imports in config order. Compatible injected configs without declared paths use their canonical service/import fields. Validate the declared path before descending and keep all point-of-use checks. The default opener and `wiring.load_evidence_config` keep their programmatic call shape and treatment of native errors.
 
-The check runs on every config that loads, so config-parsing tests that use `tmp_path` (not private on Windows) patch `private_folders.problem`; `PLAN.md` L2 lists them.
+| Surface | Integration and exact result |
+|---|---|
+| Local evidence and product commands | `cli/evidence.open_evidence` opts in alongside `preserve_storage_faults=True`. Re-raise only the typed folder error before the existing `PolicyConfigError` catch. In `run` and `product.run`, render that exception as CKS `FAILED`, `UNAVAILABLE`, retryable true, no data/warnings, advice alone, exit 1 and empty stderr. Classify native probe errors with the existing CLI mapper before the generic product fallback. The exception route also covers `reindex`, `embed` and `remove`, whose unconfigured returns otherwise diverge. Envelope/argument validation keeps its current position. |
+| `kb mcp` | Catch the typed error in `_serve_mcp` before the generic failure and before `anyio.run`. Print `error UNAVAILABLE: <advice>` on stderr, exit 1, no stdout or protocol initialization. Keep the merged native-storage branch and the existing actual-unconfigured message. |
+| `web` / `serve`, service or lab folder | Keep `wiring.build_service` and `storage_error` intact. In the CLI's startup error handler, only for the real web command and a startup `STORAGE_UNAVAILABLE` with the existing generic private-storage message, probe the requested root and then an existing `lab` child. If the probe finds the refusal, print `error STORAGE_UNAVAILABLE: <advice>` on stderr and exit 1. If there is no folder diagnosis, or the diagnostic itself fails, preserve the original error. Never re-probe busy or classified startup errors. |
+| `web` / `serve`, import folder | `_cmd_web` opts in before `open_lab_compare` and `serve`. On a typed refusal, close the already-built jobs store (releases its lab lock) and report `error STORAGE_UNAVAILABLE: <advice>` on local stderr. Route any classified fault from the new probe through `wiring.storage_error` and close the store; preserve the default app opener's existing behavior for a failed config read. A genuinely unconfigured web starts with no knowledge mount. |
+| Requests of a running web or MCP process | The probe is absent from handlers. Keep the current authority, pin, redaction and generic refusal paths. |
 
-So a path reaches only the console of the person who started the program. The existing `_UnconfiguredFacade` already prints the data root there.
+### Entries whose import folders are gone (R8)
 
-With the 120-character folder limit the message stays far within the 2048 characters of `safe_message`; a test uses long paths.
+Use one scan in `application/evidence_config.py` for `provision` and `diagnose`, retaining their current public return and exception behavior. Keep `_entry` strict for direct callers. In the scan allow `_entry` to record missing imports only when strict resolution or the directory stat raises `FileNotFoundError`. Derive the absolute normalized path for containment using the existing resolver, and confirm the missing component by `lstat` along the original spelling, rejecting a symlink/junction or a non-directory in its existing prefix. Do not use `exists()` to infer absence. An access failure, device failure or a path that merely fails its type or shape check is never a disconnected folder.
 
-### Entries whose folders are gone (`application/evidence_config.py`, R8)
-Today `_entry` needs every import root to exist (`:176`) and `provision` returns `None` when any entry raises (`:244-253`), so a moved or deleted knowledge base disables every other one, and also a candidate file that only appends a new entry.
+Validate every field, all root IDs and all remaining import paths even for a missing entry, then apply duplicate service-root and given/resolved config-location checks against all declared roots, including the missing ones. If the matching entry has a missing import, refuse as before with `INVALID_CONFIG_TYPE: evidence.import_roots`. Otherwise exclude a missing entry from the selectable map. Preserve the current policy/semantic validation, storage exception propagation, syntax refusal, field-only diagnostics and byte contents. Setup uses the same scan to validate the entire candidate.
 
-New rule, in `provision` and `diagnose`, before `_entry`: **skip** an entry when both hold: its `service_root` resolves to another folder than the requested data root, and one of its `import_roots` paths does not exist (`os.stat` raises `FileNotFoundError`; any other error is not "gone"). Every other entry is checked as today, the duplicate and protected-location rules apply to what is loaded, and the requested root's own entry is never skipped. Nothing in the file is removed or rewritten: a detached drive comes back with its entry intact.
+### `kb setup <folder>`
 
-### `kb setup <folder>`: new `application/kb_setup.py`, registered in `cli/product.py`
-`register` adds `setup` with `product_command=True`; `run` branches on the operation before `_dispatch` and imports the module lazily (keeps `tests/cli/test_evidence.py:493-525` green).
+Add a product parser with one positional folder and dispatch it before constructing a CKS request. Import `application/kb_setup.py` lazily from `cli/product.run`. Keep layout and writing in the application module. It returns setup data or raises a typed refusal. The CLI formats the existing `cli.evidence._result/_failure` envelope.
 
-Sequence:
-1. Config location = `service_config_path()`. None → `INVALID_REQUEST` "Set COGNIA_SERVICE_CONFIG to the file to write."
-2. The folder must be absent, empty, or already hold `service/` and `documents/.cognia-root`. Otherwise `INVALID_REQUEST` "Choose a new folder."
-3. `problem()` on the folder → `INVALID_REQUEST` with the advice. Nothing is created.
-4. Create with `storage.namespace.prepare_data_root`: folder, `service`, `documents`. It creates with mode 0o700 and verifies; it never changes an existing ACL. Write `.cognia-root` = `cognia\n` if absent.
-5. Config. Absent: the text of `application/service.example.toml` plus one filled `[[evidence]]` entry (values of the commented block, paths written with `json.dumps`, `/` separators). Present with this `service_root`: no write. Present otherwise: old bytes + appended entry.
-6. Before writing, the candidate must load: `tomllib`, `parse_policy_slo_config`, `provision` returns this root (gone entries skipped, R8), config outside all data roots. Any failure → `INVALID_REQUEST` "service.toml was not changed: <code and field>", old bytes kept.
-7. Write to a temporary sibling, then `os.replace`.
+1. Resolve the config choice with `service_config_path()`. If unset give `INVALID_REQUEST` and `Set COGNIA_SERVICE_CONFIG to the file to write.` Reject a setup target with parent traversal; convert relative paths to absolute paths before inspection. Check the layout target, existing children and proposed paths before changing the target. An absent or empty target qualifies. An interrupted setup may contain only empty `service` and/or `documents` before the marker exists. After a valid regular marker exists, allow existing contents only with both expected private child directories and the expected marker. Refuse a file, alias, unsafe ACL, unrelated nonempty target or invalid marker. Return nonretryable `INVALID_REQUEST` for a refused setup layout. Use `Choose a new folder.` for unrelated contents or parent traversal, the folder advice for a private-folder refusal (including an unsafe config location’s parent), and `The documents marker is invalid. Choose a new folder.` for a bad marker. No folder permissions are repaired.
+2. Check config containment for the proposed service and documents paths before creating anything. Prepare the config parent with `namespace.prepare_data_root`; guard the read/validate/replace sequence with the existing qualified nonblocking directory lock helper `namespace._lock` and a config-specific sibling `.<name>.setup.lock`. When this lock is busy return retryable `UNAVAILABLE` with `Another Cognia command is updating this config. Retry when it has finished.` The lock may remain as an empty file. Use qualified, non-following reads for an existing config (plain, single-link, private file), reject config aliases (including aliases in the parent path), and keep the supplied and resolved locations for containment. Run the same syntax and policy parser as normal startup before changing the layout.
+3. Make the base and two child directories with `prepare_data_root`. If absent, exclusively create `documents/.cognia-root` under the qualified, held import directory with bytes `b"cognia\n"`. On an existing marker, including a concurrent create, require a private, plain, single-link file and use the normal registered-root size check. Never replace the marker. Recheck target paths under the existing qualification before writing. A failed setup can leave the private layout/lock for a retry; it leaves existing documents and marker bytes alone.
+4. Form one entry from the exact shipped defaults: `namespace="local"`, `actor="service-user"`, `scopes=["local"]`, `role="owner"`, `policy_epoch=1`, `policy="local-evidence"`, `profile="builtin-local"`, `root_id="documents"`, two layout paths and no semantic overrides. Quote absolute forward-slash paths as TOML basic strings with explicit Unicode-safe escaping. For a new file start with the shipped `service.example.toml` bytes and append the entry. For an existing file append after a separating newline, preserving the complete old byte prefix. If this service already has an entry, keep it byte-for-byte when it selects `local`, permits the default owner scope, and has the same `documents` root ID/path. Require the owner role and membership of `local` in the entry scopes. Keep its actor and other settings. If the existing entry is valid but incompatible, return `INVALID_REQUEST` with `This service_root already has different settings. Choose a new folder.`
+5. Share the config writer with BACKUP via `write_entry(service_root, entry_toml, *, new_file_prefix=b"") -> bool`. Under the same config lock, use one internal read/validate/commit sequence for setup and this append API. An existing loadable selected entry is a no-write result. Setup also checks the selection rules in step 4 before returning. Validate the candidate with UTF-8 TOML, `parse_policy_slo_config`, the same given/resolved config location checks, and `provision` for the exact new root. Invalid settings give `INVALID_REQUEST` and `service.toml was not changed: <field-only diagnostic>`. Diagnose the parsed candidate through the shared scan, using the existing syntax, field, duplicate and containment messages. Do not print existing values. Write a unique, exclusive, qualified sibling temporary file, flush and fsync it, close it, then `os.replace` while holding the lock. Qualify the stage and recheck the destination before replace; clean only this operation's stage on failure. Preserve original bytes on refusal. Map classified storage failures with the merged helper and unclassified write failures to `PERMANENT_FAILURE`, `Could not write service.toml. The previous file was kept.`
+6. Return `OK` with `service_root`, `documents`, `config`, `config_written` and `next`. `next` gives PowerShell `$env:COGNIA_HOME = '<service_root>'` (double embedded single quotes), tells the operator to save the text `Check the watermark.` as UTF-8 `notes.txt` under `documents`, then gives `cognia kb ingest --root-id documents --relative-path notes.txt --idempotency-key first` and `cognia kb search watermark`. Always include the conditional note `If this account already uses another knowledge base, switching to this one requires kb rebind (supplied by BACKUP).` A previous binding can outlive its config entry. No claim or rebind in setup. The operational steps work before FOLDER lands.
 
-`data` = `{"service_root", "documents", "config", "config_written": bool, "next": [...]}`. `next` = `set COGNIA_HOME=<service_root>`, `put UTF-8 text files into <documents>`, `cognia kb ingest --root-id documents`, and, when the config already had another entry: `if you used another knowledge base before: cognia kb rebind`.
-
-Until FOLDER merges, the third step fails on argument parsing; until BACKUP merges, `rebind` does not exist. The README lands after both.
+The exhaustive Win32 API fault matrix and combined receipt/binding faults stay with STORAGE follow-ups. They repeat covered error boundaries and add no new setup action for a PC user.
 
 ## 3. BACKUP
 
@@ -127,18 +87,20 @@ Until FOLDER merges, the third step fails on argument parsing; until BACKUP merg
 ```
 Manifest: `{"format": 1, "entry": {...}, "files": [{"path", "size", "sha256", "mtime_ns"}]}`. Paths use `/` and start with `service/` or `roots/<name>/`.
 
-`entry` is every non-path field of the loaded config entry: `namespace`, `actor`, `scopes`, `role`, `policy_epoch`, `policy`, `profile`, `root_id`, `semantic_profile` and `semantic_floor` when set, and `root_names` (all import roots, also empty ones). No path is stored. The actor must survive: `job status` answers "not found" unless the receipt's actor equals the entry's (`application/evidence.py:581-585`). A root named `service` cannot be backed up (`INVALID_REQUEST`), because restore puts `service/` beside the root folders.
+`entry` is every non-path field of the loaded config entry: `namespace`, `actor`, `scopes`, `role`, `policy_epoch`, `policy`, `profile`, `root_id`, `semantic_profile` and `semantic_floor` when set, and `root_names` (all import roots, also empty ones). No path is stored. The actor must survive: `job status` answers "not found" unless the receipt's actor equals the entry's (`application/evidence.py:963-982`). A root named `service` cannot be backed up (`INVALID_REQUEST`), because restore puts `service/` beside the root folders.
 
 Excluded: `.backup-*`, `*-wal`, `*-shm`, `*-journal`, lock files, `.namespace.binding`, registry, `service.toml`, everything else in the service root (`lab/`, models, runtimes, jobs).
 
-Copy method: `capture.sqlite`, both `publication.sqlite` files and `lease.sqlite3` with `storage.backup.copy_sqlite_snapshot` over connections from `publish._connect` (no new connect site, no new database name, so `tests/storage/test_namespace.py:658-741` stays true). `_connect` refuses a folder that is not private, and the destination may be such a folder, so a snapshot is first written to `<service root>/.backup-<hex>/` (made with `prepare_data_root`) and then copied to the destination as bytes, one database at a time. Everything else, including everything under `projections/`, byte for byte.
+### Copy method
+
+Make a private per-run `.backup-<hex>` snapshot folder under the service root with `prepare_data_root`. Keep the database names and connect-site inventory in `tests/storage/test_namespace.py:test_imp7_release_db_inventory`. For each existing mutable database, open the qualified source and the private snapshot using `publish._connect` and call `storage.backup.copy_sqlite_snapshot` (`:126-131`). Close both connections, then byte-copy and hash the snapshot into the external staging folder. The external destination never needs a qualified SQLite connection. Remove the per-run snapshot folder on success and failure. A genuinely absent database is omitted and restore accepts its absence; other probe/open failures follow the normal failure mapping. Projection SQLite files are immutable artifacts and are copied byte-for-byte.
 
 ### Backup sequence
-1. Load the config of `--data-root` (`evidence_config.load`); unconfigured → the existing envelope.
+1. Load the config of `--data-root` through the ROOTS local opener so ACL advice and classified faults reach the console; unconfigured → the existing envelope.
 2. Destination: absent or an empty folder, parent exists, not inside a source root. Otherwise `INVALID_REQUEST`.
-3. Claim: `open_namespace("local", authorities=[("local", service/"publication.sqlite")], import_roots=config.registered_roots)`. Busy → `UNAVAILABLE` `BUSY_TEXT`. Held until step 6 ends. Readers (web, MCP) keep working; they do not write.
+3. Claim: `open_namespace(config.identity.namespace, authorities=[(config.identity.namespace, service/"publication.sqlite")], import_roots=config.registered_roots)`. The claim can create the service authority on an unused setup. The import databases and lease DB remain optional. Busy → `UNAVAILABLE` `BUSY_TEXT`. Held until step 6 ends. Readers (web, MCP) keep working; they do not write.
 4. A link, junction or hard-linked file in a source → `INVALID_REQUEST` "Backup refused: <relative path> is a link. Nothing was written."
-5. Remove any `.backup-*` folder that a killed backup left in the service root (the claim is held, so no other backup uses it). Copy into `<destination>.partial-<hex>`, made with plain `mkdir`: databases through the snapshot folder, the rest directly, hashing while reading; reread each copy and compare. Remove the snapshot folder, also on error. A database that does not exist yet is left out; restore accepts its absence.
+5. Copy into `<destination>.partial-<hex>`, made with plain `mkdir`: databases through the snapshot folder, the rest directly, hashing while reading; reread each copy and compare. Remove only this run's snapshot folder, also on error. A database that does not exist yet is left out; restore accepts its absence.
 6. Write the manifest last. If the destination exists, `os.rmdir` it (Windows cannot rename onto a folder; `rmdir` fails on a folder that is no longer empty → `INVALID_REQUEST`, nothing lost), then rename. Any error removes the partial folder.
 
 `data` = `{"backup", "files", "bytes", "contains"}` with `contains` = "Your documents and every captured version, also removed ones still in history. Not encrypted: anyone who can read this folder can read them."
@@ -149,14 +111,14 @@ The destination need not be private (an external drive often cannot be). Hashes 
 1. Read the manifest. Refuse before any write: unknown format; a path that is absolute, has a drive, `..`, `\`, an empty part, or an unknown prefix; a `root_id` that is not a plain folder name.
 2. Every listed file exists, is a plain file, has the listed size and hash; no unlisted file. Otherwise `PERMANENT_FAILURE` "Backup is damaged: <path>."
 3. Destination absent or an empty folder. `problem()` on its parent → the ROOTS advice.
-4. Build `<destination>.restoring-<hex>` with `prepare_data_root`: `service/` and one folder per name in `entry.root_names`. Copy, rehash every copy, set `mtime_ns` from the manifest (so `lexical_stat`, written at `publish.py:619`, still matches and search need not rehash, `:677-690`). Then write `service/kb-entry.json` = the manifest's `entry`.
+4. Build `<destination>.restoring-<hex>` with `prepare_data_root`: `service/` and one folder per name in `entry.root_names`. Copy, rehash every copy, set `mtime_ns` from the manifest (so `lexical_stat`, written at `storage/publish.py:639`, still matches and search need not rehash, `:703-719`). Then write `service/kb-entry.json` = the manifest's `entry`.
 5. `os.rmdir` an existing empty destination, then rename. Any error removes the temporary folder.
 
 It changes no registry file and no config. `data` = `{"service_root", "documents", "next": ["set COGNIA_HOME=<service_root>", "cognia kb rebind"]}`.
 
 ### Rebind
 `storage/namespace.py` gets `rebind_namespace(namespace, authority_path) -> bool` (changed or already bound):
-locks on the folder and on `<registry>/<key>.lock` (busy → `NamespaceBusy`), `.claims.lock`, `_check_authority_namespace`, no other non-lab entry names the location; then forward, then reverse, each temp + `os.replace`. A crash between them is repaired by running it again. It does not require the old reverse file to match.
+locks on the folder and on `<registry>/<key>.lock` (busy → `NamespaceBusy`), `.claims.lock`, `_check_authority_namespace`, no other non-lab entry names the location; then forward, then reverse, using the merged `namespace._record` stage and checks. A crash between them is repaired by running it again. It does not require the old reverse file to match.
 
 If `<service_root>/lab` exists, `kb rebind` also calls it for `"lab2:" + normcase(service_root)` on `lab/publication.sqlite`. A moved or copied folder carries `lab/.namespace.binding` for its old path, so without this the web page would stay refused. Before the rebind, `web` on such a folder shows its existing storage message.
 
@@ -182,7 +144,7 @@ Move = move the folder, set `COGNIA_HOME` to the new service folder, `kb rebind`
 
 | Case | Result |
 |---|---|
-| power cut during backup or restore | only a `.partial-`/`.restoring-` folder; never the destination name |
+| power cut during backup or restore | the per-run stage can remain under its temporary name, including a private snapshot stage after a killed backup. The final name is used only on commit |
 | disk full | temporary folder removed; retryable `UNAVAILABLE` + `STORAGE_FULL_TEXT` (§0) |
 | backup of a moved, not rebound folder | the claim raises `NamespaceMoved` → the same `CONFLICT` |
 | two entries share `local` on one account | one is current; `kb rebind` switches |
@@ -221,20 +183,24 @@ A new index format does not make a file "changed": `kb reindex` upgrades it, as 
 `data` = `{"files": [{"path", "status", "reason"?}], "counts": {"added","updated","unchanged","skipped","failed","missing","not_run"}}`, envelope `OK`. `reason` for `failed` is the error code. Exit 1 if `failed` or `not_run` is above 0.
 
 ### Failure cases
-- A result whose `safe_message` is `BUSY_TEXT`, `STORAGE_FULL_TEXT` or `STORAGE_TEXT` stops the run: that file and all later ones are `not_run`.
+- A result whose `safe_message` matches `BUSY_TEXT` or any of the four merged STORAGE texts in PLAN stops the run. That file and all later ones are `not_run`. Preserve the whole-command classified failure if a required pre-walk or inventory read fails; retain the existing dispatch fallback for a normal pin lapse.
 - Any other failure marks the file `failed` and the run goes on.
 - A file that changes between the walk and the capture is read again by capture; its own refusal applies.
 - Power cut: run again. Captured and published files are `unchanged` and are not dispatched; captured, unpublished ones are published and also read `unchanged`; the rest are `added`. Keys are new per run, so no `CONFLICT`.
-- A file removed with the planned `kb remove` and still on disk is added again. A removed file no longer on disk is listed `missing`. The README says both.
+- A file removed with the merged `kb remove` and still on disk is added again. A removed file no longer on disk is listed `missing`. The README says both.
+
+### Capture deadline (F10)
+
+For interactive `ingest` only, build both the single-file and each folder capture request with a 120,000 ms deadline. Reuse `_request` with an explicit capture limit and an explicit `_deadline` ceiling so the existing 30,000 ms clamp stays in force for other callers, including reindex. Start the per-file clock when building that file's request. Keep query SLO caps. On capture expiry, map `TIMEOUT` locally to `The PC is busy. Run the same command again.` and keep retryable true. A single-file result stays `FAILED`. Folder records that file as `failed` with `reason: "TIMEOUT"` and its retryable error, then continues; exit 1.
+
+Inside `LocalEvidence._capture`, translate the explicit lease `ValueError("DEADLINE")`, an expired `IncompleteReceipt`, or an unswapped publication with `reason` of `lease` or `cas` and an expired request clock to `TimeoutError("TIMEOUT")`. Keep refusal precedence, preserve valid already-completed results, and never relabel classified storage errors. The facade and remote clock guidance stay in use. No automatic retries or changes to capture identity, lease fencing or publication order.
 
 ### Publications and cost
-Publications per run = new files + changed files + files a killed run left unpublished. Unchanged files cost a read and a hash each; no receipt row. Cost: `ANALYSIS.md` §7.
+Count one publication per file that is new, changed, previously removed but still present, or left unpublished by an interrupted run. Unchanged files cost a read and a hash each; no receipt row. Cost: `ANALYSIS.md` §7.
 
 ## 5. MEASURE
-`tests/kb_user/test_measure.py`, using the `home` fixture and `cognia.cli.main.main` with single-file adds (so it does not wait for FOLDER).
-- `test_measure` skips unless `COGNIA_MEASURE=1`. `COGNIA_MEASURE_SIZES` (default `100,300,1000`), `COGNIA_MEASURE_LIMIT` seconds (default 900).
-- Invented text, 60 lines per file. Per size one line: `MEASURE commit=<sha> n=<N> add_s=<> add_cpu_s=<> again_s=<> search_s=<> mb=<>`. At the limit: `MEASURE reached n=<k> limit_s=<>` and pass.
-- `test_reopen_keeps_hits` runs in the normal suite (M4): add, search, open a new facade, same hits.
+
+Merged. The opt-in run and normal reopen control live in `tests/kb_user/test_measure.py`.
 
 ## 6. HONEST
 - In `cli/product.py` and `cli/evidence.py`, every working verb gets `help=`. `compile`, `proposal`, `approve`, `wiki`, `correct`, `audit` stay parseable (they answer `DENIED` as today) and get no help.
@@ -242,8 +208,8 @@ Publications per run = new files + changed files + files a killed run left unpub
 - `tests/kb_user/test_help.py` reads the listed names from the parser, holds one sample command per name, fails on a missing sample, and runs each on a configured home; none may answer `DENIED` or `UNSUPPORTED_CAPABILITY`. `mcp` runs as a child with `stdin=DEVNULL`.
 
 ### README outline (lane L7, after FOLDER and BACKUP, before HONEST)
-`tests/kb_user/test_quickstart.py` runs every `cognia` line of every ```console block, needs the first two to be `kb ingest` and `kb search` with one hit, every one to be a `kb` command printing a JSON success, and reads the first two console lines as the example folders. So the existing ```console block stays unchanged (titled "Manual setup, one file") and the test is not edited. All new commands (`kb setup`, the folder add, `web`, the MCP entry, backup, restore, rebind, move) go in ```bat or ```json blocks, which it does not run. HONEST parses every `cognia` line of the ```bat blocks with the real parser, so a wrong verb or option fails.
-1. Install. 2. `kb setup`, `set COGNIA_HOME`. 3. Put files in `documents`; `kb ingest --root-id documents`; what is skipped. 4. `kb search`. 5. `cognia web` (same data root). 6. Agent: MCP client entry `"command": "cognia", "args": ["--data-root", "<service_root>", "kb", "mcp"]`, read-only. 7. Backup, restore, rebind, move; what a backup holds. 8. Upgrade from the earlier layout (automatic) and no downgrade of the web page. 9. Not built: embeddings, PDF/Office, UTF-16/CP949 search, automatic or scheduled backup, **no encryption**, no background service, one knowledge base per Windows account at a time.
+`tests/kb_user/test_quickstart.py` runs every `cognia` line of every ```console block, needs the first two to be `kb ingest` and `kb search` with one hit, every one to be a `kb` command printing a JSON success, and reads the first two console lines as the example folders. So the existing ```console block stays unchanged (titled "Manual setup, one file") and the test is not edited. All new commands (`kb setup`, the folder add, `web`, the MCP entry, backup, restore, rebind, move) go in ```bat or ```json blocks, which it does not run. README lane L7 adds the parser check before its merge, including the MCP JSON args. HONEST consumes the checked README.
+1. Install. 2. `kb setup`, `set COGNIA_HOME`. 3. Put files in `documents`; `kb ingest --root-id documents`; what is skipped. 4. `kb search`. 5. `cognia web` (same data root). 6. Agent: MCP client entry `"command": "cognia", "args": ["--data-root", "<service_root>", "kb", "mcp"]`, read-only. 7. Backup, restore, rebind, move; what a backup holds. 8. Upgrade from the earlier layout (automatic) and no downgrade of the web page. 9. Document optional search by meaning with a configured and pinned model (`kb embed`, `kb search --mode meaning`), and merged `kb remove`. PDF/Office, UTF-16/CP949 search, scheduled backup and a background service remain outside the feature set. Backups are unencrypted. One knowledge base per Windows account can hold the active `local` binding at a time.
 
 ## 7. Worked example (cmd, invented files)
 
@@ -315,11 +281,11 @@ Raw output goes to `_pkg/plan/results/`, the figures to `docs/MEASUREMENTS.md`. 
 - Delete old `lab:` registry entries: unnecessary, and deletion of binding state is not reversible.
 - Let ROOTS fix the ACL: the rule says never change an existing folder.
 - A new `kb doctor` check only: people meet the refusal at first use, not in `doctor`.
-- Preflight in `cli/evidence.py`: shared with open lanes; the config loader covers the same commands.
+- A global privacy preflight on every config read would change programmatic open and remote bootstrap behavior. Check the selected entry only at local CLI/web/MCP startup.
 - Zip archive for backup: a folder can be checked file by file and needs no new code path.
 - Back up with `storage/portable.py`/`snapshot.py`: they assume one authority folder.
 - Rebind automatically when the old folder is gone: a detached drive looks the same as a moved folder.
-- Folder add in one publication: needs `publish.py`, which open lanes own.
+- Folder add in one publication: would change the publication transaction and retry boundaries.
 - Skip unchanged files on the hash alone: a file that a killed run captured would stay unpublished, so the skip also asks the published generation.
 - Dispatch every unchanged file: the whole pipeline runs before it answers "current", 0.23 CPU s per file (`ANALYSIS.md` §7).
 - A hand-kept list of working verbs: the brief forbids it.

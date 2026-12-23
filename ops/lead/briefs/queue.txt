@@ -9,7 +9,7 @@
 
 
 P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "agent-answers answer-storage" <<'E'
-ROOTS|private-folders|cx.effort|2|tests/application/test_private_folders.py tests/kb_user tests/application/test_policy_config.py tests/application/test_evidence_config.py tests/application/test_semantic_config.py tests/cli/test_product.py tests/cli/test_evidence.py tests/application/test_ingest.py tests/application/test_evidence_read.py tests/application/test_installed_read.py tests/cli/test_kb_read.py tests/web/test_knowledge_evidence.py tests/qualification/test_g1.py|feat(kb): kb setup makes a private folder and refusals name the command
+ROOTS|private-folders|cx.effort|2|tests/kb_user/test_setup.py tests/application/test_private_folders.py tests/application/test_evidence_config.py tests/application/test_policy_config.py tests/application/test_semantic_config.py tests/application/test_storage_full.py tests/application/test_agent_answers.py tests/application/test_evidence.py tests/application/test_installed_read.py tests/cli/test_product.py tests/cli/test_evidence.py tests/cli/test_first_run.py tests/cli/test_kb_read.py tests/cli/test_kb_semantic.py tests/kb_user/test_start_messages.py tests/kb_user/test_one_folder.py tests/web/test_first_run.py tests/web/test_knowledge_evidence.py tests/mcp/test_stdio_agent.py tests/qualification/test_g1.py|feat(kb): kb setup makes a private folder and refusals name the command
 E
 
 P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "agent-answers answer-storage private-folders" <<'E'
