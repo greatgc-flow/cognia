@@ -66,7 +66,9 @@ def retry_locked(operation, *args):
         except (OSError, sqlite3.OperationalError) as exc:
             # SQLite reports its own codes for locks and Windows file access errors.
             sqlite_code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
-            if getattr(exc, "winerror", None) not in {5, 32, 33} and sqlite_code not in {
+            # open() reports a refused file as PermissionError without a Windows code.
+            if not isinstance(exc, PermissionError) and getattr(
+                exc, "winerror", None) not in {5, 32, 33} and sqlite_code not in {
                 sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,
             }:
                 raise
@@ -529,6 +531,9 @@ def validate_settings(settings, *, control=False):
     if (not all(type(n) in (int, float) and isfinite(n) for n in (timeout, free))
             or timeout <= 0 or free < 0):
         raise ValueError("setup timeout must be positive and minimum free space nonnegative")
+    limits = {"build_command": BUILD_TIMEOUT_SECONDS, "search": SEARCH_TIMEOUT_SECONDS}
+    if settings.setdefault("limits_s", limits) != limits:
+        raise ValueError(f"limits_s must state this program's limits: {limits}")
 
 
 def search_hits(call, report, case, routing, search, query_id, term, text, top_k):
@@ -649,7 +654,8 @@ def index_fingerprint(work):
 
 
 def read_json(path, default=None):
-    return json.loads(path.read_bytes()) if path.exists() else default
+    # The child replaces its files while the parent reads them; Windows then refuses one side for a moment.
+    return json.loads(retry_locked(path.read_bytes)) if path.exists() else default
 
 
 def command_timeout(command):
