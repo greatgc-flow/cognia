@@ -245,7 +245,7 @@ def _field_cases():
         "cards": {"card_id": [DROP, 7731, "", None], "source_id": [DROP, [MARK], None],
                   "source_sha256": [DROP, MARK, "a" * 63, "g" * 64, 7731, None],
                   "line_start": [DROP, True, MARK, 1.5, None], "line_end": [DROP, False, MARK, None],
-                  "quote": [DROP, [MARK], "", "\n", "\r\n", None]},
+                  "quote": [DROP, [MARK], "", "\n", "\r\n", " \t\n", None]},
         "coverage": {"source_id": [DROP, [MARK], None], "pass": [DROP, True, "", [MARK], 1.5, None],
                      "subject": [DROP, [MARK], "", None], "lines_read": [DROP, [MARK], 7731, None],
                      "result": [DROP, MARK, 7731, None], "reason": [[MARK], 7731],
@@ -270,6 +270,8 @@ def _line_cases():
     yield pytest.param("sources", b"\n\n", None, "", id="no-source-record")
     yield pytest.param("sources", jl(GOOD["sources"], {"source_id": "z", "path": f"../{MARK}.txt"}), 2, "path",
                        id="path-outside")
+    yield pytest.param("sources", jl(GOOD["sources"], {"source_id": "z", "path": f"{MARK}\0.txt"}), 2, "path",
+                       id="path-nul")
     yield pytest.param("sources", "big-source", 1, "path", id="source-too-big")
 
 
@@ -297,6 +299,8 @@ def test_r5_refused_input_names_file_line_field(tmp_path, capsysbinary, file, co
     assert len(err.strip().splitlines()) == 1, err
     assert (target.name if line is None else f"{target.name}:{line}") in err
     assert field in err
+    if content in ("too-big", "big-source"):
+        assert "over 64 MiB" in err
     assert MARK not in err and "7731" not in err
 
 
@@ -390,6 +394,16 @@ def redirect_directory(link: Path, target: Path) -> None:
         _winapi.CreateJunction(str(target), str(link))
     else:
         link.symlink_to(target, target_is_directory=True)
+
+
+def test_r9_root_holds_the_sources(tmp_path, capsysbinary):
+    """--root is where source paths start; without it the folder of the sources file is used."""
+    root, work = tmp_path / "root", tmp_path / "work"
+    root.mkdir()
+    (root / "a.txt").write_bytes(b"one\n")
+    args = build(work, {"a": None}, [GOOD["cards"]], [GOOD["coverage"]])
+    assert run_json([*args, "--root", str(root)], capsysbinary)[0] == []
+    assert [f["code"] for f in run_json(args, capsysbinary)[0]] == ["SOURCE_MISSING"]
 
 
 @pytest.mark.parametrize("how", ["dotdot", "absolute", "junction"])

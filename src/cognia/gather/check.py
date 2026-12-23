@@ -72,7 +72,7 @@ def _plain_quote(quote: str) -> str:
 SOURCE_FIELDS: dict[str, Callable[[Any], bool]] = {"source_id": _is_name, "path": _is_name}
 CARD_FIELDS: dict[str, Callable[[Any], bool]] = {
     "card_id": _is_name, "source_id": _is_str, "source_sha256": _is_hash, "line_start": _is_int,
-    "line_end": _is_int, "quote": lambda v: isinstance(v, str) and _plain_quote(v) != ""}
+    "line_end": _is_int, "quote": lambda v: isinstance(v, str) and v.strip() != ""}
 COVERAGE_FIELDS: dict[str, Callable[[Any], bool]] = {
     "source_id": _is_str, "pass": lambda v: _is_int(v) or _is_name(v), "subject": _is_name,
     "lines_read": _is_str, "result": lambda v: v in ("cards", "none", "unread")}
