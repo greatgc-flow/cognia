@@ -4,9 +4,11 @@ TODO: Distinguish replay during backoff from cancellation once B5 exposes lease 
 TODO: Skip waiting-job claims once B5 reports retry readiness and terminal deadlines.
 """
 
+import errno
 import hashlib
 import os
 import sqlite3
+import stat
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -22,6 +24,7 @@ from cognia.contracts.ports import HandlerSpec, Lease, TaskSpec
 from cognia.runtime.admission import ResourceAdmission, Verdict
 from cognia.runtime.dispatch_identity import ExecutionIdentity, bind_task, execution_task_id, validate_task_identity
 from cognia.runtime.leases import LeaseStore
+from cognia.storage.faults import storage_fault
 
 
 _IPC_LIMIT = 8 * 1024 * 1024
@@ -74,16 +77,33 @@ def _digest(data: bytes) -> str:
 
 def _persist(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    staging = NamedTemporaryFile(dir=path.parent, delete=False)
+    staging = NamedTemporaryFile(dir=path.parent, delete=False, buffering=0)
     staged = Path(staging.name)
     try:
         with staging:
-            staging.write(data)
+            if staging.write(data) != len(data):
+                raise OSError(errno.EIO, "Incomplete dispatch receipt write")
             staging.flush()
             os.fsync(staging.fileno())
         staged.replace(path)
-    finally:
-        staged.unlink(missing_ok=True)
+    except BaseException as exc:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            if not storage_fault(exc):
+                raise
+        raise
+
+
+def _receipt_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+class IncompleteReceipt(BlockingIOError):
+    """The completion marker or a batch is missing."""
 
 
 @dataclass(frozen=True)
@@ -93,11 +113,11 @@ class _Receipt:
     fingerprint: bytes
 
     def has_all_batches(self) -> bool:
-        return all(path.is_file() for path in self.batch_paths.values())
+        return all(_receipt_file(path) for path in self.batch_paths.values())
 
     def complete(self) -> bool:
         return (
-            self.completion.is_file()
+            _receipt_file(self.completion)
             and self.completion.read_bytes() == self.fingerprint
             and self.has_all_batches()
         )
@@ -149,6 +169,18 @@ class Dispatcher:
         """Report marker presence for callers deciding whether to dispatch."""
         return self._completion_path(task_id).is_file()
 
+    def has_complete_receipt(
+        self,
+        task: TaskSpec,
+        contract_major: int,
+        batches: Mapping[int, bytes],
+        *,
+        identity: ExecutionIdentity | None = None,
+    ) -> bool:
+        """Check the matching marker and all expected batch files."""
+        handler = self._task_registration(task, contract_major, identity)
+        return self._receipt(task, dict(batches), handler, identity).complete()
+
     def read_completed(
         self,
         task: TaskSpec,
@@ -159,7 +191,7 @@ class Dispatcher:
     ) -> list[bytes]:
         """Read a complete receipt in batch-index order without dispatching work.
 
-        Raise BlockingIOError for a missing marker or batch and ValueError for
+        Raise IncompleteReceipt for a missing marker or batch and ValueError for
         a marker with a different fingerprint.
         """
         handler = self._task_registration(task, contract_major, identity)
@@ -168,8 +200,8 @@ class Dispatcher:
             if receipt.completion.read_bytes() != receipt.fingerprint:
                 raise ValueError("INVALID_JOIN")
             return [receipt.batch_paths[index].read_bytes() for index in sorted(receipt.batch_paths)]
-        except FileNotFoundError:
-            raise BlockingIOError("Evidence batches incomplete") from None
+        except (FileNotFoundError, NotADirectoryError):
+            raise IncompleteReceipt("Evidence batches incomplete") from None
 
     def enqueue(
         self,
@@ -204,10 +236,10 @@ class Dispatcher:
                     raise _stale()
                 return
             job = _Job(task, request, resources, deadline, foreground, self._turn, receipt)
-            if receipt.completion.is_file():
+            if _receipt_file(receipt.completion):
                 if receipt.completion.read_bytes() != receipt.fingerprint:
                     raise _stale()
-                if receipt.complete():
+                if receipt.has_all_batches():
                     return
             if not foreground:
                 pending = sum(not item.foreground for item in self._queued.values())
@@ -227,12 +259,22 @@ class Dispatcher:
             return None
         job, lease = claimed
         retry = False
+        preserve_fault = False
         try:
             retry = not self._run_batches(job, lease)
-        except sqlite3.OperationalError:
-            retry = True
+        except (OSError, sqlite3.Error) as exc:
+            kind = storage_fault(exc)
+            sqlite_lock = kind == "locked" and isinstance(exc, sqlite3.Error)
+            preserve_fault = kind is not None and not sqlite_lock
+            retry = preserve_fault or sqlite_lock or isinstance(exc, sqlite3.OperationalError)
+            if preserve_fault or not retry:
+                raise
         finally:
-            self._finish_attempt(job, lease, retry)
+            try:
+                self._finish_attempt(job, lease, retry)
+            except Exception:
+                if not preserve_fault:
+                    raise
         return job.task.id
 
     def _finish_attempt(self, job: _Job, lease: Lease, retry: bool) -> None:
@@ -242,14 +284,22 @@ class Dispatcher:
         with self._lock:
             try:
                 if retry:
+                    retry_fault = None
                     try:
                         with _lease_errors(job.batch_failure):
                             self._leases.retry(lease)
-                    except sqlite3.OperationalError:
-                        # Keep the job pending so B5 can recover its expired lease.
-                        pass
+                    except (OSError, sqlite3.Error) as exc:
+                        kind = storage_fault(exc)
+                        surface = kind is not None and not (kind == "locked" and isinstance(exc, sqlite3.Error))
+                        if not (surface or kind == "locked" or isinstance(exc, sqlite3.OperationalError)):
+                            raise
+                        if surface:
+                            retry_fault = exc
+                    # Keep the job pending so B5 can recover if the retry write failed.
                     job.waiting = True
                     self._queued[task_id] = job
+                    if retry_fault is not None:
+                        raise retry_fault
             finally:
                 self._active.pop(task_id)
                 self._admission.release(task_id)
@@ -265,7 +315,7 @@ class Dispatcher:
         receipt = job.receipt
         for index in sorted(job.batches):
             path = receipt.batch_paths[index]
-            if path.is_file():
+            if _receipt_file(path):
                 continue
             with _lease_errors():
                 lease = self._leases.heartbeat(lease)
@@ -289,7 +339,9 @@ class Dispatcher:
             try:
                 with self._guard(lease):
                     _persist(path, output)
-            except OSError:
+            except OSError as exc:
+                if storage_fault(exc):
+                    raise
                 continue
         try:
             # Hold the dispatcher lock through the guarded join so cancel and
@@ -298,7 +350,9 @@ class Dispatcher:
                 if not receipt.has_all_batches():
                     return False
                 _persist(receipt.completion, receipt.fingerprint)
-        except OSError:
+        except OSError as exc:
+            if storage_fault(exc):
+                raise
             return False
         return True
 

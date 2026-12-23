@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Mapping
 
 from cognia.contracts.ports import CaptureContext, NotFound
+from cognia.storage.faults import storage_fault
 
 
 class RegisteredRoots:
@@ -26,7 +27,7 @@ class RegisteredRoots:
                 if _reserved_windows_parts(parts):
                     raise NotFound("Source not found.")
                 resolved = path.resolve(strict=True)
-                if not resolved.is_relative_to(root) or not resolved.is_file():
+                if not resolved.is_relative_to(root) or not stat.S_ISREG(resolved.stat().st_mode):
                     raise NotFound("Source not found.")
                 with resolved.open("rb") as stream:
                     if not _windows_handle_path(stream.fileno()).is_relative_to(root):
@@ -36,7 +37,9 @@ class RegisteredRoots:
                     return stream.read(limit)
 
             return _read_posix(root, parts, limit)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
+            if storage_fault(exc):
+                raise
             raise NotFound("Source not found.") from None
 
 
@@ -58,9 +61,13 @@ def _windows_handle_path(fd: int) -> Path:
     final_path.restype = wintypes.DWORD
     handle = msvcrt.get_osfhandle(fd)
     size = final_path(handle, None, 0, 0)
+    if not size:
+        raise ctypes.WinError(ctypes.get_last_error())
     buffer = ctypes.create_unicode_buffer(size)
-    length = final_path(handle, buffer, size, 0) if size else 0
-    if not 0 < length < size:
+    length = final_path(handle, buffer, size, 0)
+    if not length:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if length >= size:
         raise OSError("Unable to resolve opened file.")
     if buffer.value.startswith("\\\\?\\UNC\\"):
         return Path("\\\\" + buffer.value[8:])

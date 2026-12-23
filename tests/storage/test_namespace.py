@@ -1,12 +1,13 @@
 """IMP-7 composition with real SQLite files in the M2 private fixture."""
 
 import ast
+import errno
 import json
 import os
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -264,6 +265,82 @@ def _forbid_sqlite(monkeypatch):
     monkeypatch.setattr(sqlite3, "connect", Mock(side_effect=AssertionError("SQLite opened")))
 
 
+@pytest.mark.parametrize(("side", "fault"), [
+    ("forward", "flush"), ("reverse", "flush"), ("forward", "short"), ("reverse", "short"),
+    ("forward", "unsafe-stage"),
+])
+def test_first_binding_full_can_retry(layout, monkeypatch, side, fault):
+    """T8/S4: a short first write leaves the binding absent and the original claim retryable."""
+    private, _ = layout
+    authority = private / "publication.sqlite"
+    forward = namespace._REGISTRY / (sha256(b"fixture").hexdigest() + ".binding")
+    reverse = private / ".namespace.binding"
+    target = forward if side == "forward" else reverse
+    stage = target.with_name(target.name + ".new")
+    forward_digest = sha256(os.path.normcase(str(authority)).encode()).digest()
+    reverse_digest = sha256(b"fixture").digest()
+    original_file = publish._file
+    writes = []
+
+    class ShortBinding:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, data):
+            assert len(data) == 32
+            writes.append(self.stream.write(data[:7]))
+            return writes[-1]
+
+        def flush(self):
+            self.stream.flush()
+            if fault == "flush":
+                raise OSError(errno.ENOSPC, "synthetic binding storage failure")
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+    @contextmanager
+    def failing_file(path, **kwargs):
+        with original_file(path, **kwargs) as stream:
+            if path in {stage, target} and kwargs.get("create"):
+                yield ShortBinding(stream)
+            else:
+                yield stream
+
+    if fault == "unsafe-stage":
+        backing = namespace._REGISTRY / "stage-backing"
+        backing.write_bytes(b"preserve this stage backing")
+        os.link(backing, stage)
+        try:
+            with pytest.raises(NotFound), _open(layout):
+                pytest.fail("unsafe fixed binding stage was accepted")
+            assert not forward.exists() and not reverse.exists()
+            assert backing.read_bytes() == stage.read_bytes() == b"preserve this stage backing"
+        finally:
+            stage.unlink()
+    else:
+        raised = None
+        with monkeypatch.context() as patch:
+            patch.setattr(publish, "_file", failing_file)
+            try:
+                with _open(layout):
+                    pass
+            except (OSError, NotFound) as error:
+                raised = error
+        assert writes == [7]
+        assert not target.exists()
+        assert isinstance(raised, OSError)
+        assert raised.errno == (errno.ENOSPC if fault == "flush" else errno.EIO)
+        if side == "reverse":
+            assert forward.read_bytes() == forward_digest
+        else:
+            assert not reverse.exists()
+    with _open(layout):
+        assert forward.read_bytes() == forward_digest
+        assert reverse.read_bytes() == reverse_digest
+        assert not stage.exists()
+
+
 @pytest.fixture
 def memory_startup(monkeypatch):
     """Exercise startup transactions without filesystem or OS lock qualification."""
@@ -298,6 +375,15 @@ def memory_startup(monkeypatch):
         return nullcontext(data)
 
     monkeypatch.setattr(publish, "_file", stream)
+    replace_file = os.replace
+
+    def replace_stage(source, destination, *args, **kwargs):
+        if source in files and source.name.endswith(".new"):
+            files[destination] = files.pop(source)
+        else:
+            replace_file(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(namespace.os, "replace", replace_stage)
     connect = sqlite3.connect
 
     def legacy_db(*args, **kwargs):

@@ -71,17 +71,26 @@ class SQLiteJobStore:
         self._local = threading.local()
         self._all: list[sqlite3.Connection] = []
         self._guard = threading.Lock()
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            SQLiteJobStore.close(self)
+            raise
 
     # -- connections ---------------------------------------------------------------------
     def _conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
         if c is None:
             c = sqlite3.connect(self._path, timeout=30, isolation_level=None, check_same_thread=False)
-            c.execute("PRAGMA trusted_schema=OFF")
-            c.execute("PRAGMA foreign_keys=ON")
-            c.execute("PRAGMA journal_mode=WAL")
-            c.execute("PRAGMA synchronous=NORMAL")
+            try:
+                c.execute("PRAGMA trusted_schema=OFF")
+                c.execute("PRAGMA foreign_keys=ON")
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("PRAGMA synchronous=NORMAL")
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    c.close()
+                raise
             c.row_factory = sqlite3.Row
             self._local.conn = c
             with self._guard:
@@ -103,7 +112,8 @@ class SQLiteJobStore:
         try:
             yield c
         except BaseException:
-            c.execute("ROLLBACK")
+            if c.in_transaction:
+                c.execute("ROLLBACK")
             raise
         else:
             c.execute("COMMIT")
