@@ -407,6 +407,15 @@ class EvidenceWorkflow:
         return publisher.publish_capture(ctx, event, store=store, parser_fp=parser_fp,
                                          unit_ids=unit_ids, views=views, claim=claim)
 
+    def unpublish_source(self, ctx: AuthorityContext, source: RefV1, *, publisher: Publisher) -> PublishResult:
+        """Publish a generation without `source`, under the same lease kind as a capture."""
+        def claim(target: str, revision: int, digest: str) -> Lease:
+            return self._claim(ExecutionIdentity(
+                ctx.namespace, "publish", target, revision=revision, input_digest=digest,
+            ))
+
+        return publisher.unpublish_source(ctx, source, claim=claim)
+
     def publish_staged(
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
         *, publisher: Publisher, expected: str | None,

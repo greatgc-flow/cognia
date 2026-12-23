@@ -9,7 +9,7 @@ import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
@@ -19,6 +19,7 @@ from cognia.application import evidence_config, ingest
 from cognia.application.dispatch import Dispatcher
 from cognia.application.facade import Facade
 from cognia.application.guard import Policy
+from cognia.application.refusal import Refused
 from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts import cks
 from cognia.contracts.lab import HostCapabilities
@@ -27,7 +28,7 @@ from cognia.domain.anchors import trace_anchor
 from cognia.retrieval.lexical import LexicalHit, legacy_differs
 from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
 from cognia.runtime.leases import LeaseStore
-from cognia.storage.capture import SQLiteCaptureStore
+from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.namespace import open_namespace
 from cognia.storage.publish import (
     Publisher,
@@ -225,6 +226,69 @@ class LocalEvidence:
             found.append((ref["id"], origin.root_id, origin.key if path else None))
         return tuple(found)
 
+    def unpublish(self, root_id: str, relative_path: str, *, scope_ids: Sequence[str] | None = None,
+                  namespace: str | None = None) -> dict:
+        """Drop the source captured from `relative_path` from search; the capture and its files stay.
+
+        Returns what was removed. `Refused` says why nothing can be; `TimeoutError` says to run it again.
+        """
+        granted = self._identity.effective_scope_ids if scope_ids is None else tuple(scope_ids)
+        if (self._identity.role != "owner" or not set(granted).issubset(self._identity.effective_scope_ids)
+                or namespace not in (None, self._identity.namespace)):
+            raise PermissionError("DENIED")
+        config = self._config
+        if root_id != config.root_id:
+            raise Refused("NOT_PUBLISHED")
+        ctx = replace(self._identity, effective_scope_ids=granted,
+                      policy_epoch=config.current_epoch(self._identity.namespace))
+        root = self._root()
+        ingest.qualify_import_root(ctx, root_id, root)
+        with open_namespace(ctx.namespace, authorities=[(ctx.namespace, self._authority)],
+                            import_roots=config.registered_roots):
+            latest, job_id = self._latest_capture(ctx, root_id, relative_path)
+            publisher = self._publisher("capture")
+            generation = publisher.current(ctx, view="evidence")
+            published = removed = None
+            if generation is not None:
+                pinned = replace(ctx, snapshot=generation)
+                with publisher.pin(pinned, generation, view="evidence") as token:
+                    published = publisher.published_in(pinned, token, latest)
+                    removed = publisher.removed_in(pinned, token, latest)
+            if published is None:
+                if removed is not None:
+                    raise Refused("NOT_PUBLISHED")
+                raise Refused("JOB_WAITING", job_id=job_id)
+            lease_path = self._service_root / "lease.sqlite3"
+            with _qualified_path(lease_path):
+                leases = LeaseStore(lease_path, _now, monotonic, lambda _: False, lambda: 0.0)
+                leases.recover()
+                workflow = ingest.EvidenceWorkflow(
+                    leases, _now() + timedelta(seconds=30),
+                    max_approval_ttl_seconds=config.max_approval_ttl_seconds,
+                )
+                result = workflow.unpublish_source(
+                    ctx, latest, publisher=self._publisher("capture", leases=leases))
+        if not (result.swapped or result.reason == "current"):
+            raise TimeoutError("UNAVAILABLE")
+        return {"removed": True, "generation": result.generation, "source_ref": latest}
+
+    def _latest_capture(self, ctx: AuthorityContext, root_id: str, relative_path: str) -> tuple[RefV1, str]:
+        """The newest captured revision of the file at `relative_path` and the job that captured it."""
+        try:
+            with _existing_database(self._root() / "capture.sqlite") as db:
+                row = db.execute("""
+                    SELECT o.source_id, o.source_revision, o.job_id FROM source s
+                    JOIN outbox o ON o.source_id=s.source_id AND o.event_type='SOURCE_CAPTURED'
+                    WHERE s.namespace=? AND s.scope_ids=? AND s.origin_kind='path'
+                      AND s.root_id=? AND s.origin_key=?
+                    ORDER BY o.source_revision DESC LIMIT 1
+                """, (*_scope(ctx), root_id, relative_path)).fetchone()
+        except NotFound:  # nothing was ever captured here
+            row = None
+        if row is None:
+            raise Refused("NOT_PUBLISHED")
+        return RefV1(namespace=ctx.namespace, kind="source_version", id=row[0], revision=row[1]), row[2]
+
     def _root(self) -> Path:
         root = self._config.registered_roots.get((self._identity.namespace, self._config.root_id))
         if root is None:
@@ -354,12 +418,40 @@ class LocalEvidence:
         snapshot = context["snapshot"]
         found, coverage, warnings, status = self._search_hits(
             ctx, snapshot, payload, min(payload["top_k"], context["budget"]["max_items"]), "search")
+        self._warn_missing_files(ctx, found, warnings)
         hits = [{"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
                  "channel": "exact" if hit.unit_id == payload["query"] else "lexical",
                  "rank": rank, "anchors": [hit.anchor]} for rank, hit in enumerate(found, 1)]
         return _result(context["request_id"], {
             "hits": hits, "coverage": coverage, "next_cursor": None,
         }, status=status, snapshot=snapshot, warnings=warnings)
+
+    def _warn_missing_files(self, ctx: AuthorityContext, hits: Sequence[LexicalHit], warnings: list[dict]) -> None:
+        """Mark each source of these hits whose file is gone from the import root."""
+        refs = tuple({hit.anchor["source"]["id"]: hit.anchor["source"] for hit in hits}.values())
+        if not refs:
+            return
+        gone = []
+        resolved = self._capture_reader().resolve_sources(ctx, refs)
+        for ref in refs:
+            found = resolved.get((ref["namespace"], ref["kind"], ref["id"], ref["revision"]))
+            if found is None or found.origin.kind != "path" or found.origin.root_id != self._config.root_id:
+                continue
+            try:
+                (self._root() / found.origin.key).lstat()
+            except FileNotFoundError:
+                gone.append((ref["id"], found.origin.key))
+            except OSError:  # only a file that is known to be absent counts
+                pass
+        root_id = self._config.root_id
+        if len(warnings) + len(gone) <= 100:
+            warnings.extend({"code": "SOURCE_FILE_MISSING", "ref": source_id, "safe_message":
+                             f"File {path} is no longer in import root {root_id}; run kb remove to drop it."}
+                            for source_id, path in gone)
+        elif len(warnings) < 100:
+            warnings.append({"code": "SOURCE_FILE_MISSING", "ref": None, "safe_message":
+                             f"{len(gone)} files are no longer in import root {root_id}; "
+                             "run kb remove to drop them."})
 
     def _search_hits(self, ctx: AuthorityContext, snapshot: str, payload: dict, limit: int,
                      action: str) -> tuple[list[LexicalHit], dict, list[dict], str]:
@@ -437,18 +529,27 @@ class LocalEvidence:
             """).fetchone():
                 raise NotFound
             if root["kind"] == "span":
-                routes = db.execute("SELECT unit_id FROM evidence_trace_route WHERE target_id=?",
-                                    (root["id"],)).fetchall()
+                routes = db.execute("""
+                    SELECT source_id, source_revision, unit_id FROM evidence_trace_route WHERE target_id=?
+                """, (root["id"],)).fetchall()
             else:
                 routes = db.execute("""
-                    SELECT unit_id FROM evidence_trace_route WHERE source_id=? AND source_revision=?
+                    SELECT source_id, source_revision, unit_id FROM evidence_trace_route
+                    WHERE source_id=? AND source_revision=?
                 """, (root["id"], root["revision"])).fetchall()
         publisher = self._publisher(action)
         with publisher.pin(ctx, snapshot, view="evidence") as token:
-            for (unit_id,) in routes:
+            for _, _, unit_id in routes:
                 for _, hit in publisher.lookup_pinned(ctx, token, unit_id):
                     source = hit.anchor["source"]
                     if hit.unit_id == unit_id and root in (source, _target(hit)):
+                        return hit
+            # A hit found before `remove` still traces; read, context and search do not see it.
+            if action == "trace":
+                for source_id, revision, unit_id in routes:
+                    source = RefV1(namespace=ctx.namespace, kind="source_version", id=source_id, revision=revision)
+                    hit = publisher.lookup_removed(ctx, token, source, unit_id)
+                    if hit is not None and root in (source, _target(hit)):
                         return hit
         raise NotFound
 
@@ -550,15 +651,18 @@ class LocalEvidence:
         # A status request pins no snapshot, so read the evidence view that is current now.
         publisher = self._publisher("status")
         generation = publisher.current(ctx, view="evidence")
-        published = None
+        published = removed = None
         if generation is not None:
             pinned = replace(ctx, snapshot=generation)
             try:
                 with publisher.pin(pinned, generation, view="evidence") as token:
                     published = publisher.published_in(pinned, token, source)
+                    if published is None:
+                        removed = publisher.removed_in(pinned, token, source)
             except NotFound:  # the pointer moved between current() and pin(): not yet
                 pass
-        done = published is not None
+        # A removed source was published: its job stays done, with nothing left to search.
+        done = published is not None or removed is not None
         succeeded = len(rows) if done else 0
         batch = parse_spans(ctx, source, authority=reader, raw_store=reader,
                             parser_fp=self._config.parser_fp, parse=self._config.parse)
@@ -567,7 +671,8 @@ class LocalEvidence:
             "stage_receipts": [],
             "counts": {"total": len(rows), "succeeded": succeeded, "failed": 0,
                        "pending": len(rows) - succeeded, "cancelled": 0},
-            "committed_revision": published, "searchable_snapshot": generation if done else None,
+            "committed_revision": removed if published is None else published,
+            "searchable_snapshot": None if published is None else generation,
         }, warnings=(*(() if done else (_PENDING,)), *_unsearchable(batch)))
 
     def _doctor(self, context: dict, payload: dict) -> dict:

@@ -1711,3 +1711,48 @@ def test_published_in_after_the_pointer_moved_is_not_found(lexical_lab: Lab) -> 
     with pytest.raises(NotFound):
         with publisher.pin(CTX, first, view="evidence") as token:
             publisher.published_in(CTX, token, source)
+
+
+def _evidence_manifest(lab: Lab, generation: str) -> str:
+    with closing(sqlite3.connect(lab.root / "publication.sqlite")) as conn:
+        return conn.execute(
+            "SELECT manifest FROM evidence_generation WHERE namespace = ? AND generation = ?",
+            (CTX.namespace, generation),
+        ).fetchone()[0]
+
+
+def test_manifest_without_removed_sources_is_unchanged(lexical_lab: Lab) -> None:
+    """With nothing removed the manifest has no `removed` key: its bytes are the artifact plus `carried`."""
+    publisher = lexical_lab.open()
+    first = _capture_source(publisher, lexical_lab, 7, "A", None)[0]
+    second = _capture_source(publisher, lexical_lab, 3, "B", first)[0]
+
+    parent = json.loads(_evidence_manifest(lexical_lab, first))
+    del parent["carried"]
+    root = publisher._root(CTX, writer=True)
+    own = publish._manifest(root, publisher._staged(root, second), inputs(3, source_id="B")[1])
+
+    assert _evidence_manifest(lexical_lab, second) == publish._json(own | {"carried": {first: parent}})
+
+
+def test_removal_generation_is_not_an_artifact(lexical_lab: Lab) -> None:
+    """A removal generation holds no source of its own, so snapshots and pins list only what it carries."""
+    publisher = lexical_lab.open()
+    first, kept = _capture_source(publisher, lexical_lab, 7, "A", None)
+    _, gone = _capture_source(publisher, lexical_lab, 3, "B", first)
+
+    def claim(target: str, number: int, digest: str) -> Lease:
+        task_id = execution_task_id(CTX.namespace, "publish", target, revision=number, input_digest=digest)
+        return lexical_lab.leases.claim(task_id, DEADLINE)
+
+    removal = publisher.unpublish_source(CTX, gone, claim=claim)
+
+    assert removal.swapped and publisher.current(CTX, view="evidence") == removal.generation
+    with closing(sqlite3.connect(lexical_lab.root / "publication.sqlite")) as conn:
+        assert list(snapshot(conn, CTX.namespace, removal.generation, evidence_view=True)) == [first]
+    with publisher.pin(CTX, removal.generation, view="evidence") as token:
+        assert list(publisher._pinned(CTX, token)[2]) == [first]
+        assert publisher.published_in(CTX, token, gone) is None
+        assert publisher.published_in(CTX, token, kept) == 3
+        assert publisher.removed_in(CTX, token, gone) == 2
+        assert publisher.removed_in(CTX, token, kept) is None
