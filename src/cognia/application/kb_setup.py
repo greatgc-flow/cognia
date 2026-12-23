@@ -47,7 +47,7 @@ def _config_error(exc: PolicyConfigError) -> SetupRefused:
     return SetupRefused("service.toml was not changed: " + redact(evidence_config.diagnostic(exc)))
 
 
-def _validate(raw: bytes, locations: tuple[Path, Path]):
+def _validate(raw: bytes, locations: tuple[Path, Path], *, local_selector: Path | None = None):
     try:
         try:
             document = tomllib.loads(raw.decode("utf-8"))
@@ -56,8 +56,10 @@ def _validate(raw: bytes, locations: tuple[Path, Path]):
         settings = parse_policy_slo_config(document)
         return evidence_config.scan(
             locations, document.get("evidence", []), settings.slo,
-            max_approval_ttl_seconds=settings.policy.approval_ttl_max_seconds,
+            max_approval_ttl_seconds=settings.policy.approval_ttl_max_seconds, local_selector=local_selector,
         )
+    except FolderNotPrivate as exc:
+        raise SetupRefused(exc.advice) from None
     except PolicyConfigError as exc:
         raise _config_error(exc) from None
 
@@ -107,8 +109,8 @@ def _configuration(service_root: Path, documents: Path | None = None):
         except NotFound:
             raise SetupRefused("service.toml was not changed: Config must be a private plain file.") from None
         locations = (given, resolved)
-        configs, disconnected = _validate(previous or b"", locations)
         requested = evidence_config.resolve_config_path(service_root)
+        configs, disconnected = _validate(previous or b"", locations, local_selector=requested)
         if requested in disconnected:
             raise _config_error(PolicyConfigError("INVALID_CONFIG_TYPE", "evidence.import_roots"))
         yield given, locations, previous, configs.get(requested)

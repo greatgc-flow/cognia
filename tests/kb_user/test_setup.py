@@ -458,6 +458,7 @@ def test_setup_appends_with_disconnected_import(home, monkeypatch, capsys):
 @pytest.mark.parametrize("transport", ["cli", "web", "mcp"])
 @pytest.mark.parametrize(("fault", "reason"), [
     ("file", "is not a folder"), ("access", "has permissions Cognia cannot read"),
+    ("resolve", "has permissions Cognia cannot read"),
 ])
 def test_selected_invalid_import_gets_local_folder_advice(home, startup, monkeypatch, capsys,
                                                        transport, fault, reason):
@@ -474,7 +475,8 @@ def test_selected_invalid_import_gets_local_folder_advice(home, startup, monkeyp
             return operation(path, *args, **kwargs)
 
         monkeypatch.setattr(Path, "resolve", lambda path, *a, **kw: unreadable(path, resolve, *a, **kw))
-        monkeypatch.setattr(Path, "lstat", lambda path, *a, **kw: unreadable(path, lstat, *a, **kw))
+        if fault == "access":
+            monkeypatch.setattr(Path, "lstat", lambda path, *a, **kw: unreadable(path, lstat, *a, **kw))
 
     assert evidence.load_local_config(home.service) is None
     message = f'Folder "%USERPROFILE%{os.sep}documents" {reason}. {REMEDY}'
@@ -541,7 +543,7 @@ def test_local_selector_refuses_junction_without_descending(home, startup, monke
     mcp.assert_called_once()
 
 
-@pytest.mark.parametrize("case", ["alias", "extra-acl"])
+@pytest.mark.parametrize("case", ["alias", "extra-acl", "file", "access"])
 def test_setup_refuses_selected_entry_with_unsafe_import_without_changes(fresh, monkeypatch, capsys, case):
     config, _ = fresh
     root = config.parent
@@ -558,18 +560,34 @@ def test_setup_refuses_selected_entry_with_unsafe_import_without_changes(fresh, 
         config.write_text(entry(service, extra, namespace="local"), encoding="utf-8")
         message = f'Folder "%USERPROFILE%{os.sep}extra" is a link or junction. {REMEDY}'
     else:
-        extra.mkdir()
+        extra.write_bytes(b"replacement file") if case == "file" else extra.mkdir()
         config.write_text(entry(service, documents, namespace="local").replace(
             " }", f", extra = {json.dumps(extra.as_posix())} }}",
         ), encoding="utf-8")
-        _reject(monkeypatch, extra)
-        message = _advice("extra")
+        if case == "extra-acl":
+            _reject(monkeypatch, extra)
+            message = _advice("extra")
+        else:
+            reason = "is not a folder" if case == "file" else "has permissions Cognia cannot read"
+            message = f'Folder "%USERPROFILE%{os.sep}extra" {reason}. {REMEDY}'
+    if case == "access":
+        resolve = Path.resolve
+
+        def unreadable(path, *args, **kwargs):
+            if path == extra:
+                raise PermissionError(errno.EACCES, "private native fault")
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", unreadable)
+    make_layout = Mock(wraps=kb_setup._make_layout)
+    monkeypatch.setattr(kb_setup, "_make_layout", make_layout)
     before = config.read_bytes(), marker.read_bytes()
     acl = _acl_snapshot(root, base, service, documents, extra, config, marker)
     code, result = _setup(base, capsys)
     assert (code, result["error"]) == (1, {
         "code": "INVALID_REQUEST", "retryable": False, "safe_message": message,
     })
+    make_layout.assert_not_called()
     assert (config.read_bytes(), marker.read_bytes()) == before
     assert _acl_snapshot(*acl) == acl
 
