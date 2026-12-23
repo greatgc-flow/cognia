@@ -267,7 +267,9 @@ def _embed(args: Namespace, request_id: str) -> dict:
     scopes = args.scope_ids or ["local"]
     try:
         report = facade.embed(scopes, args.namespace)
-    except PermissionError:
+    except PermissionError as exc:
+        if exc.errno is not None:  # a model file held open by another process, not a refused caller
+            return _failure(request_id, "UNAVAILABLE", "Embed could not finish. Run it again.", retryable=True)
         return _failure(request_id, "DENIED", "Only the owner can embed sources in its granted scopes.")
     except ValueError as exc:
         if str(exc) != "UNSUPPORTED_CAPABILITY":

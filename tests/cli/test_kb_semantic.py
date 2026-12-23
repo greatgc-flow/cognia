@@ -61,6 +61,18 @@ def test_embed_model_missing_is_unavailable_retryable(config, kb):
     assert result["error"]["retryable"] is True
 
 
+def test_embed_locked_model_file_is_unavailable_not_denied(config, kb):
+    def locked(*_args, **_kwargs):
+        raise PermissionError(13, "held open by another process")
+
+    config.semantic_opener = locked
+
+    code, result = kb(("embed",))
+
+    assert (code, result["status"], result["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
+    assert result["error"]["retryable"] is True
+
+
 def test_embed_non_owner_denied(config, kb):
     config.identity = replace(config.identity, role="reader")
 
