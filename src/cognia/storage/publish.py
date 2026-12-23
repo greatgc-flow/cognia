@@ -11,14 +11,14 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import file_digest, sha256
 from pathlib import Path
-from typing import BinaryIO, ContextManager
+from typing import BinaryIO, ContextManager, TypeVar
 from uuid import uuid4
 
 from cognia.compiler.spans import SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
 from cognia.retrieval.exact_dense import scan_exact_dense
-from cognia.retrieval.lexical import LexicalHit, LexicalIndex, normalize_compact, plan_query
+from cognia.retrieval.lexical import LexicalHit, LexicalIndex, UnitFacts, normalize_compact, plan_query
 from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, weights
 from cognia.retrieval.semantic import embed_text
 from cognia.runtime.dispatch_identity import execution_task_id
@@ -129,9 +129,49 @@ class Ranking:
 
 _PARTIAL_MAX_PARTS = 64
 
+_T = TypeVar("_T")
+_Hits = tuple[tuple[str, LexicalHit, int], ...]
+_Select = Callable[[_Hits], Iterable[tuple[str, LexicalHit, int]]]
+
 
 class _StaleRank(Exception):
     """The pinned search can no longer be served: a file changed or the pin lapsed during the scan."""
+
+
+class _Damaged(Exception):
+    """A source's lexical file is missing, not a plain file, or failed its hash check."""
+
+
+class _Restamped(_Damaged):
+    """A lexical file failed its stamp check and its bytes differ: it changed under the search."""
+
+
+_Read = TypeVar("_Read", LexicalHit, UnitFacts)
+
+
+def _typed(item: _Read) -> _Read:
+    """Check the values read from a possibly unhashed file before they can reach a sort key."""
+    if type(item.unit_id) is not str or type(item.anchor["start_byte"]) is not int:
+        raise ValueError("malformed lexical record")
+    return item
+
+
+def _numbered(ordered: list[tuple[str, LexicalHit, bool]]) -> _Hits:
+    return tuple((key, hit, n) for n, (key, hit, _) in enumerate(ordered, 1))
+
+
+def _served(hits: _Hits, select: _Select | None) -> list[str]:
+    """The source key of each hit the caller serves."""
+    return [key for key, _, _ in (hits if select is None else select(hits))]
+
+
+def _without(
+    failed: Set[str], artifacts: dict[str, Artifact], missing: list[RefV1], legacy: list[RefV1],
+) -> tuple[list[RefV1], list[RefV1]]:
+    """Return (missing, legacy) with the sources that failed confirmation counted as missing."""
+    dropped = [artifact["source"] for key, artifact in artifacts.items() if key in failed]
+    gone = {_ref_key(ref) for ref in dropped}
+    return missing + dropped, [ref for ref in legacy if _ref_key(ref) not in gone]
 
 
 def _ref_key(ref: RefV1) -> tuple:
@@ -597,6 +637,95 @@ def _verified_and_intact(staged: StagedGeneration, artifact: Artifact) -> bool:
     return True
 
 
+def _hash_matches(path: Path, digest: str) -> bool:
+    try:
+        with _file(path, writable=False) as stream:
+            return file_digest(stream, "sha256").hexdigest() == digest
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def _search_index(path: Path, artifact: Artifact, root: Path) -> Iterator[tuple[LexicalIndex, bool]]:
+    """Open one source for search; yield its index and whether the whole lexical file was hashed.
+
+    A file whose size and mtime equal the manifest's stamp is not hashed here: `_hash_served`
+    does that for the sources a result serves. After a hash here, `artifact` (this call's own
+    copy of the manifest entry) holds the current stamp, so reopening does not hash again.
+    Raises `_Damaged` for a failed file: missing, not a plain file, or one that cannot be read
+    and whose hash then differs.
+    """
+    try:
+        with _stamped_index(path, artifact, root) as opened:
+            yield opened
+    except NotFound:
+        try:
+            plain = _managed_exists(path)
+        except NotFound:
+            plain = False
+        if plain:
+            raise  # the file is in place, so the failure is not this source's
+        raise _Damaged from None
+
+
+@contextmanager
+def _stamped_index(path: Path, artifact: Artifact, root: Path) -> Iterator[tuple[LexicalIndex, bool]]:
+    if not artifact.get("lexical_hash") or artifact.get("verified_lexical_hash") != artifact["lexical_hash"]:
+        raise RuntimeError("rebuild required: re-ingest from source")
+    if artifact["files"].keys() != _VIEWS:
+        raise _Damaged
+    digest, stamp = artifact["lexical_hash"], artifact.get("lexical_stat")
+    hashed = stamp is None
+    if hashed and not _hash_matches(path, digest):
+        raise _Damaged
+    try:
+        with _connect(path, root=root, create=False) as db:
+            if not hashed:
+                info = os.lstat(path)  # the open connection's handle keeps this name on one file
+                if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and [info.st_size, info.st_mtime_ns] == stamp):
+                    if not _hash_matches(path, digest):
+                        raise _Restamped
+                    hashed = True
+                    artifact["lexical_stat"] = [info.st_size, info.st_mtime_ns]
+            else:
+                with suppress(OSError):
+                    info = os.lstat(path)
+                    artifact["lexical_stat"] = [info.st_size, info.st_mtime_ns]
+            yield LexicalIndex(db, initialize_schema=False), hashed
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+        if _hash_matches(path, digest):
+            raise  # the published bytes are intact, so this is not damage
+        raise _Damaged from None
+
+
+def _hash_served(path: Path, digest: str) -> bool:
+    """Hash a lexical file the search already opened, through one handle below its held folder."""
+    scope = _SCOPE.get()
+    try:
+        if scope is not None and path.parent in scope.held:
+            scope.hold(path.parent, lock=True)
+        with _walk(path.parent) as parent:
+            if os.name == "nt":
+                from msvcrt import open_osfhandle
+                from _winapi import CloseHandle
+
+                with _windows_handle(path, access=0x80000000) as handle:  # generic read
+                    try:
+                        fd = open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+                    except OSError:
+                        CloseHandle(handle)
+                        raise
+            else:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and file_digest(stream, "sha256").hexdigest() == digest)
+    except (FileNotFoundError, NotFound):
+        return False
+
+
 def _sidecar(root: Path, key: str, fp16: str) -> Path:
     return root / _PROJECTIONS / key / f"semantic-{fp16}.sqlite"
 
@@ -1052,10 +1181,12 @@ class Publisher:
 
     def _scan(
         self, root: Path, artifacts: dict[str, Artifact], visible: Set[tuple], hold: _Hold,
-    ) -> Iterator[tuple[str, RefV1, LexicalIndex | None]]:
-        """Yield each visible source as (key, ref, index), in manifest order; index None means missing.
+        read: Callable[[str, RefV1, LexicalIndex], _T], confirmed: set[str],
+    ) -> Iterator[tuple[str, RefV1, _T | None]]:
+        """Yield each visible source as (key, ref, read(key, ref, index)), in manifest order; None means missing.
 
-        The pin is renewed after each opened source; a lapsed pin raises `_StaleRank`.
+        `confirmed` collects the sources whose lexical file was hashed. The pin is renewed after
+        each opened source; a lapsed pin raises `_StaleRank`.
         """
         for key, artifact in artifacts.items():
             ref = artifact["source"]
@@ -1064,42 +1195,85 @@ class Publisher:
             if not _digest(key):
                 yield key, ref, None
                 continue
-            try:
-                staged = self._staged(root, key)
-            except NotFound:
-                try:
-                    _managed_exists(root / _PROJECTIONS / key, directory=True)
-                except NotFound:
-                    staged = None  # a link or file in place of this source's folder: only it is missing
-                else:
-                    raise
-            if staged is not None and _verified_and_intact(staged, artifact):
-                with _connect(staged.lexical_path, root=root, create=False) as db:
-                    yield key, ref, LexicalIndex(db, initialize_schema=False)
-            else:
-                yield key, ref, None
+            staged = self._source_folder(root, key)
+            found = None
+            if staged is not None:
+                with suppress(_Damaged), _search_index(staged.lexical_path, artifact, root) as (index, hashed):
+                    found = read(key, ref, index)
+                    if hashed:
+                        confirmed.add(key)
+            yield key, ref, found
             hold.renew()
 
+    def _source_folder(self, root: Path, key: str):
+        """`_staged`, with a link or file in place of this source's folder as None: only it is missing."""
+        try:
+            return self._staged(root, key)
+        except NotFound:
+            try:
+                _managed_exists(root / _PROJECTIONS / key, directory=True)
+            except NotFound:
+                return None
+            raise
+
     @contextmanager
-    def _reopened(self, root: Path, key: str, artifact: Artifact, hold: _Hold) -> Iterator[LexicalIndex]:
-        staged = self._staged(root, key)
-        if not _verified_and_intact(staged, artifact):
-            raise _StaleRank
-        with _connect(staged.lexical_path, root=root, create=False) as db:
-            yield LexicalIndex(db, initialize_schema=False)
+    def _reopened(
+        self, root: Path, key: str, artifact: Artifact, confirmed: set[str], hold: _Hold,
+    ) -> Iterator[LexicalIndex]:
+        """Open a source again; a failed stamp check is stale, any other damage is `_Damaged`."""
+        staged = self._source_folder(root, key)
+        if staged is None:
+            raise _Damaged
+        try:
+            with _search_index(staged.lexical_path, artifact, root) as (index, hashed):
+                if hashed:
+                    confirmed.add(key)
+                yield index
+        except _Restamped:
+            raise _StaleRank from None
+        except _Damaged:
+            hold.renew()
+            raise
         hold.renew()
+
+    def _confirm(
+        self, root: Path, artifacts: dict[str, Artifact], served: list[str],
+        confirmed: set[str], hold: _Hold,
+    ) -> set[str]:
+        """Hash the lexical file of each served source not yet hashed; return the keys that fail."""
+        failed: set[str] = set()
+        for key in dict.fromkeys(served):
+            if key in confirmed:
+                continue
+            if _hash_served(root / _PROJECTIONS / key / _LEXICAL, artifacts[key]["lexical_hash"]):
+                confirmed.add(key)
+            else:
+                failed.add(key)
+            hold.renew()
+        return failed
 
     def _partial_tier(
         self, root: Path, artifacts: dict[str, Artifact], eligible: list[str], plan, query: str,
-        rank: Ranking, free: int, excluded: dict[str, set[str]], hold: _Hold,
+        rank: Ranking, free: int, excluded: dict[str, set[str]], counted: dict[str, tuple],
+        failed: set[str], confirmed: set[str], hold: _Hold,
     ) -> list[tuple[str, float, object]]:
-        """Return the best `free + 1` partial candidates as (key, coverage, facts)."""
+        """Return the best `free + 1` partial candidates as (key, coverage, facts).
+
+        A source that turns out damaged is added to `failed`, and the caller ranks again.
+        `counted` keeps each source's part counts for that next round.
+        """
         parts = plan.parts[:_PARTIAL_MAX_PARTS]
         counts: dict[str, tuple[int, ...]] = {}
         n, dfs = 0, [0] * len(parts)
         for key in eligible:
-            with self._reopened(root, key, artifacts[key], hold) as index:
-                total, per_part = index.part_counts(key, parts)
+            if key not in counted:
+                try:
+                    with self._reopened(root, key, artifacts[key], confirmed, hold) as index:
+                        counted[key] = index.part_counts(key, parts)
+                except _Damaged:
+                    failed.add(key)
+                    continue
+            total, per_part = counted[key]
             counts[key] = per_part
             n += total
             dfs = [a + b for a, b in zip(dfs, per_part)]
@@ -1109,33 +1283,39 @@ class Publisher:
             return []
         candidates: list[tuple[str, float, object]] = []
         for key in eligible:
-            informative = [i for i, w in enumerate(ws) if w > 0 and counts[key][i] > 0]
+            informative = [i for i, w in enumerate(ws) if w > 0 and key in counts and counts[key][i] > 0]
             if not informative:
                 continue
             ref = artifacts[key]["source"]
             masks: dict[int, int] = {}
             kept: list[tuple[float, object]] = []
-            with self._reopened(root, key, artifacts[key], hold) as index:
-                for i in informative:
-                    for rowid in index.part_rowids(key, parts[i], query):
-                        masks[rowid] = masks.get(rowid, 0) | 1 << i
-                groups: dict[float, list[int]] = {}
-                for rowid, mask in masks.items():
-                    c = coverage(mask, ws)
-                    if c >= lowest:
-                        groups.setdefault(c, []).append(rowid)
-                for c in sorted(groups, reverse=True):
-                    kept.extend((c, f) for f in index.facts_for(sorted(groups[c]), parts)
-                                if f.anchor["source"] == ref and f.unit_id not in excluded[key])
-                    if len(kept) >= free + 1:
-                        break
+            try:
+                with self._reopened(root, key, artifacts[key], confirmed, hold) as index:
+                    for i in informative:
+                        for rowid in index.part_rowids(key, parts[i], query):
+                            masks[rowid] = masks.get(rowid, 0) | 1 << i
+                    groups: dict[float, list[int]] = {}
+                    for rowid, mask in masks.items():
+                        c = coverage(mask, ws)
+                        if c >= lowest:
+                            groups.setdefault(c, []).append(rowid)
+                    for c in sorted(groups, reverse=True):
+                        kept.extend((c, f) for f in map(_typed, index.facts_for(sorted(groups[c]), parts))
+                                    if f.anchor["source"] == ref and f.unit_id not in excluded[key])
+                        if len(kept) >= free + 1:
+                            break
+            except _Damaged:
+                failed.add(key)
+                continue
             order = rank.source_order(ref)
             kept.sort(key=lambda item: partial_key(item[1], item[0], order))
             candidates.extend((key, c, f) for c, f in kept[:free + 1])
         candidates.sort(key=lambda item: partial_key(item[2], item[1], rank.source_order(artifacts[item[0]]["source"])))
         return candidates[:free + 1]
 
-    def _search_ranked(self, ctx: AuthorityContext, token: str, query: str, rank: Ranking) -> PinnedLookup:
+    def _search_ranked(
+        self, ctx: AuthorityContext, token: str, query: str, rank: Ranking, select: _Select | None,
+    ) -> PinnedLookup:
         pinned = self._pinned(ctx, token)
         if pinned is None:
             return PinnedLookup((), (), True)
@@ -1149,19 +1329,28 @@ class Publisher:
         eligible: list[str] = []
         searched = 0
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        confirmed: set[str] = set()
+
+        def read(key: str, ref: RefV1, index: LexicalIndex):
+            hit = index.literal_hit(key, query)
+            if hit is not None:
+                hit = _typed(hit)
+            return (index.legacy, hit if hit is not None and hit.anchor["source"] == ref else None,
+                    [f for f in map(_typed, index.full_facts(key, query, plan)) if f.anchor["source"] == ref])
+
         try:
-            for key, ref, index in self._scan(root, artifacts, visible, hold):
-                if index is None:
+            for key, ref, found in self._scan(root, artifacts, visible, hold, read, confirmed):
+                if found is None:
                     missing.append(ref)
                     continue
-                if index.legacy:
+                is_legacy, hit, facts = found
+                if is_legacy:
                     legacy.append(ref)
                 else:
                     eligible.append(key)
-                hit = index.literal_hit(key, query)
-                if hit is not None and hit.anchor["source"] == ref:
+                if hit is not None:
                     literal.append((key, hit))
-                full.extend((key, f) for f in index.full_facts(key, query, plan) if f.anchor["source"] == ref)
+                full.extend((key, f) for f in facts)
                 searched += 1
         except _StaleRank:
             return PinnedLookup((), (), True)
@@ -1171,23 +1360,39 @@ class Publisher:
 
         literal.sort(key=lambda item: (source(item[0]), item[1].anchor["start_byte"], item[1].unit_id))
         full.sort(key=lambda item: full_key(item[1], source(item[0])))
-        free = rank.fill - len(literal) - len(full)
-        partial: list[tuple[str, float, object]] = []
-        counted = False
-        if free > 0 and plan is not None and len(plan.parts) >= 2 and eligible:
-            excluded: dict[str, set[str]] = {key: set() for key in eligible}
-            for key, hit in literal:
-                excluded.setdefault(key, set()).add(hit.unit_id)
-            for key, f in full:
-                excluded.setdefault(key, set()).add(f.unit_id)
-            try:
-                partial = self._partial_tier(root, artifacts, eligible, plan, query, rank, free, excluded, hold)
-            except _StaleRank:
-                return PinnedLookup((), (), True)
-            counted = True
-        ordered = ([(key, hit, False) for key, hit in literal]
-                   + [(key, LexicalHit(f.unit_id, f.anchor), False) for key, f in full]
-                   + [(key, LexicalHit(f.unit_id, f.anchor), True) for key, _, f in partial])
+        failed: set[str] = set()
+        part_counts: dict[str, tuple] = {}
+        try:
+            while True:  # rank the remaining sources until no new one fails
+                known = len(failed)
+                literal = [item for item in literal if item[0] not in failed]
+                full = [item for item in full if item[0] not in failed]
+                eligible = [key for key in eligible if key not in failed]
+                free = rank.fill - len(literal) - len(full)
+                partial: list[tuple[str, float, object]] = []
+                counted = False
+                if free > 0 and plan is not None and len(plan.parts) >= 2 and eligible:
+                    excluded: dict[str, set[str]] = {key: set() for key in eligible}
+                    for key, hit in literal:
+                        excluded.setdefault(key, set()).add(hit.unit_id)
+                    for key, f in full:
+                        excluded.setdefault(key, set()).add(f.unit_id)
+                    partial = self._partial_tier(root, artifacts, eligible, plan, query, rank, free, excluded,
+                                                 part_counts, failed, confirmed, hold)
+                    counted = True
+                    if len(failed) > known:
+                        continue
+                ordered = ([(key, hit, False) for key, hit in literal]
+                           + [(key, LexicalHit(f.unit_id, f.anchor), False) for key, f in full]
+                           + [(key, LexicalHit(f.unit_id, f.anchor), True) for key, _, f in partial])
+                bad = self._confirm(root, artifacts, _served(_numbered(ordered), select), confirmed, hold)
+                if not bad:
+                    break
+                failed |= bad
+        except _StaleRank:
+            return PinnedLookup((), (), True)
+        missing, legacy = _without(failed, artifacts, missing, legacy)
+        searched -= len(failed)
         with self._visibility_guard():
             if not hold.held():
                 return PinnedLookup((), (), True)
@@ -1206,6 +1411,8 @@ class Publisher:
                 if permitted(key):
                     hits.append((key, hit, len(hits) + 1))
                     partial_count += is_partial
+            if not confirmed.issuperset(_served(tuple(hits), select)):
+                return PinnedLookup((), (), True)  # a revocation moved an unhashed source into the selection
             return PinnedLookup(
                 tuple(hits), tuple(ref for ref in missing if _ref_key(ref) in allowed), False,
                 tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched, partial_count,
@@ -1213,9 +1420,14 @@ class Publisher:
 
     @_scoped()
     def search_pinned(self, ctx: AuthorityContext, token: str, query: str, *,
-                      rank: Ranking | None = None) -> PinnedLookup:
+                      rank: Ranking | None = None, select: _Select | None = None) -> PinnedLookup:
+        """Search every visible source of the pinned generation.
+
+        Each source's lexical file is stat-checked; the files of the hits `select` picks (default:
+        all hits) are also hashed, and a source that fails is reported missing instead.
+        """
         if rank is not None:
-            return self._search_ranked(ctx, token, query, rank)
+            return self._search_ranked(ctx, token, query, rank, select)
         pinned = self._pinned(ctx, token)
         if pinned is None:
             return PinnedLookup((), (), True)
@@ -1226,27 +1438,43 @@ class Publisher:
         legacy: list[RefV1] = []
         searched = 0
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        confirmed: set[str] = set()
+
+        def read(key: str, ref: RefV1, index: LexicalIndex):
+            return index.legacy, [hit for hit in map(_typed, index.lookup(key, query)) if hit.anchor["source"] == ref]
+
+        def live(failed: Set[str]) -> _Hits:
+            return tuple(item for item in hits if item[0] not in failed)
+
         try:
-            for key, ref, index in self._scan(root, artifacts, visible, hold):
-                if index is None:
+            for key, ref, found in self._scan(root, artifacts, visible, hold, read, confirmed):
+                if found is None:
                     missing.append(ref)
                     continue
-                if index.legacy:
+                is_legacy, matches = found
+                if is_legacy:
                     legacy.append(ref)
-                found = [hit for hit in index.lookup(key, query) if hit.anchor["source"] == ref]
                 searched += 1
-                hits.extend((key, hit, n) for n, hit in enumerate(found, 1))
+                hits.extend((key, hit, n) for n, hit in enumerate(matches, 1))
+            failed: set[str] = set()
+            while bad := self._confirm(root, artifacts, _served(live(failed), select), confirmed, hold):
+                failed |= bad
         except _StaleRank:
             return PinnedLookup((), (), True)
+        hits = list(live(failed))
+        missing, legacy = _without(failed, artifacts, missing, legacy)
+        searched -= len(failed)
         with self._visibility_guard():
             if not hold.held():
                 return PinnedLookup((), (), True)
             allowed = self._visible_set(
                 ctx, [*(artifacts[key]["source"] for key in dict.fromkeys(key for key, _, _ in hits)),
                       *missing, *legacy])
+            shown = tuple(item for item in hits if _ref_key(artifacts[item[0]]["source"]) in allowed)
+            if not confirmed.issuperset(_served(shown, select)):
+                return PinnedLookup((), (), True)  # a revocation moved an unhashed source into the selection
             return PinnedLookup(
-                tuple((key, hit, n) for key, hit, n in hits if _ref_key(artifacts[key]["source"]) in allowed),
-                tuple(ref for ref in missing if _ref_key(ref) in allowed),
+                shown, tuple(ref for ref in missing if _ref_key(ref) in allowed),
                 False, tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched,
             )
 
