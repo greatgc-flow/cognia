@@ -176,10 +176,11 @@ def test_web_results_render_as_list(lab, monkeypatch):
             "context": web.get("/api/knowledge/context?q=lantern&max_tokens=2000").json(),
         }
     text = answers["passage"]["data"]["text"]
-    source = ("small", f"bytes 0-{len(text.encode())}")
-    for view, clicks in (("passage", False), ("context", False), ("search", True)):
+    lines, span = "alpha.md · lines 1-1", f"bytes 0-{len(text.encode())}"
+    # Anchors of a context pack carry no file and lines, so that view shows the byte range.
+    for view, source, clicks in (("passage", lines, False), ("context", span, False), ("search", lines, True)):
         shown = _shown(answers, view, clicks)
-        assert ("pre", text) in shown and source in shown, view
+        assert ("pre", text) in shown and ("small", source) in shown, view
 
     shown = _shown(answers, "search")
     assert [tag for tag, _ in shown].count("button") == len(search["data"]["hits"])

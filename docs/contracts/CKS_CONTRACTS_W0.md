@@ -179,6 +179,7 @@ Warning codes (closed):
 - RESULT_TRUNCATED
 - LINES_NOT_SEARCHABLE (added by CONTRACT-1237: a file was stored, but some of its lines cannot be found by search)
 - SOURCE_FILE_MISSING (added by CONTRACT-1237: a hit's original file is no longer in the source folder)
+- REDACTED (added by CONTRACT-1243: secret-like values in this result were replaced)
 
 ## 5. Runtime ports (Rev.5 §7.4.3; language-neutral, FROZEN_CANDIDATE)
 

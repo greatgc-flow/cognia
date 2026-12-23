@@ -16,7 +16,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 FINDING_KEYS = ["code", "source_id", "line_start", "line_end", "card_id", "pass", "subject", "file",
                 "record_line", "field", "now_start", "now_end", "places"]
 TOTAL_KEYS = ["findings", "sources", "empty_sources", "cards", "coverage", "coverage_without_hash",
-              "first_pass_subjects", "lines", "by_code"]
+              "first_pass_subjects", "first_pass_unread", "lines", "by_code"]
 BIG = 64 * 1024 * 1024 + 1
 SEVEN = "".join(f"line {n}\n" for n in range(1, 8))
 
@@ -158,7 +158,7 @@ def test_r3_first_pass_owes_every_source(tmp_path, capsysbinary):
     args = build(tmp_path, {"a": text, "b": text, "d": text}, coverage=coverage)
     findings, totals = run_json(args, capsysbinary)
     assert findings == [unread("d", 1, 2, subject="Kim"), unread("d", 1, 2, subject="Lee")]
-    assert totals["first_pass_subjects"] == 2
+    assert (totals["first_pass_subjects"], totals["first_pass_unread"]) == (2, 2)
 
 
 def test_r3_later_pass_owes_only_written_pairs(tmp_path, capsysbinary):
@@ -168,8 +168,9 @@ def test_r3_later_pass_owes_only_written_pairs(tmp_path, capsysbinary):
     coverage = [cov(s, 1, who, "1-2") for s in ("b", "c") for who in ("Kim", "Lee")]
     coverage += [cov("b", 2, "Kim", "1"), cov("c", 2, "Lee", "", result="unread")]
     args = build(tmp_path, {"b": text, "c": text}, coverage=coverage)
-    findings, _ = run_json(args, capsysbinary)
+    findings, totals = run_json(args, capsysbinary)
     assert findings == [unread("b", 2, 2, "2", "Kim"), unread("c", 1, 2, "2", "Lee")]
+    assert (totals["first_pass_unread"], totals["by_code"]) == (0, {"UNREAD": 2})
 
 
 def test_r10_no_records_means_unread(tmp_path, capsysbinary):
@@ -245,7 +246,7 @@ def _field_cases():
         "cards": {"card_id": [DROP, 7731, "", None], "source_id": [DROP, [MARK], None],
                   "source_sha256": [DROP, MARK, "a" * 63, "g" * 64, 7731, None],
                   "line_start": [DROP, True, MARK, 1.5, None], "line_end": [DROP, False, MARK, None],
-                  "quote": [DROP, [MARK], "", "\n", "\r\n", None]},
+                  "quote": [DROP, [MARK], "", "\n", "\r\n", " \t\n", None]},
         "coverage": {"source_id": [DROP, [MARK], None], "pass": [DROP, True, "", [MARK], 1.5, None],
                      "subject": [DROP, [MARK], "", None], "lines_read": [DROP, [MARK], 7731, None],
                      "result": [DROP, MARK, 7731, None], "reason": [[MARK], 7731],
@@ -270,6 +271,8 @@ def _line_cases():
     yield pytest.param("sources", b"\n\n", None, "", id="no-source-record")
     yield pytest.param("sources", jl(GOOD["sources"], {"source_id": "z", "path": f"../{MARK}.txt"}), 2, "path",
                        id="path-outside")
+    yield pytest.param("sources", jl(GOOD["sources"], {"source_id": "z", "path": f"{MARK}\0.txt"}), 2, "path",
+                       id="path-nul")
     yield pytest.param("sources", "big-source", 1, "path", id="source-too-big")
 
 
@@ -297,6 +300,8 @@ def test_r5_refused_input_names_file_line_field(tmp_path, capsysbinary, file, co
     assert len(err.strip().splitlines()) == 1, err
     assert (target.name if line is None else f"{target.name}:{line}") in err
     assert field in err
+    if content in ("too-big", "big-source"):
+        assert "over 64 MiB" in err
     assert MARK not in err and "7731" not in err
 
 
@@ -392,6 +397,16 @@ def redirect_directory(link: Path, target: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
+def test_r9_root_holds_the_sources(tmp_path, capsysbinary):
+    """--root is where source paths start; without it the folder of the sources file is used."""
+    root, work = tmp_path / "root", tmp_path / "work"
+    root.mkdir()
+    (root / "a.txt").write_bytes(b"one\n")
+    args = build(work, {"a": None}, [GOOD["cards"]], [GOOD["coverage"]])
+    assert run_json([*args, "--root", str(root)], capsysbinary)[0] == []
+    assert [f["code"] for f in run_json(args, capsysbinary)[0]] == ["SOURCE_MISSING"]
+
+
 @pytest.mark.parametrize("how", ["dotdot", "absolute", "junction"])
 def test_r9_path_outside_root_is_refused_before_open(tmp_path, capsysbinary, monkeypatch, how):
     """A path leading outside --root is exit 2 before any source is opened."""
@@ -454,7 +469,7 @@ def test_r7_r8_output_is_bounded_stable_silent_and_read_only(tmp_path, capsysbin
     assert snapshot(tmp_path) == before
 
     total = ("TOTAL findings=60 shown={} sources=1 empty_sources=0 cards=58 coverage=3 coverage_without_hash=3 "
-             "first_pass_subjects=2 lines=3 QUOTE_MISMATCH=58 UNREAD=2")
+             "first_pass_subjects=2 first_pass_unread=2 lines=3 QUOTE_MISMATCH=58 UNREAD=2")
     short, full = runs["text"].splitlines(), runs["all"].splitlines()
     assert len(short) == 51 and short[-1] == total.format(50)
     assert len(full) == 61 and full[-1] == total.format(60)
@@ -485,7 +500,7 @@ def test_r10_r11_r12_module_run(tmp_path):
         "QUOTE_MOVED a L1-1 card=c2 at=cards:2 field=quote now=L2-2 places=1",
         "UNREAD a L3-4 pass=1 subject=김é",
         "TOTAL findings=2 shown=2 sources=1 empty_sources=0 cards=2 coverage=1 coverage_without_hash=1 "
-        "first_pass_subjects=1 lines=4 QUOTE_MOVED=1 UNREAD=1",
+        "first_pass_subjects=1 first_pass_unread=1 lines=4 QUOTE_MOVED=1 UNREAD=1",
     ]
 
     as_json = module_run([*args, "--json"])

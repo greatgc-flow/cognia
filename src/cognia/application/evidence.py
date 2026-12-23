@@ -6,11 +6,13 @@ import json
 import os
 import sqlite3
 import sys
+from bisect import bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from itertools import accumulate
 from pathlib import Path
 from time import monotonic
 from typing import Protocol
@@ -24,7 +26,7 @@ from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts import cks
 from cognia.contracts.lab import HostCapabilities
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, IdempotencyConflict, NotFound, RefV1
-from cognia.domain.anchors import trace_anchor
+from cognia.domain.anchors import Anchor, trace_anchor
 from cognia.retrieval.lexical import LexicalHit, legacy_differs
 from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
 from cognia.runtime.leases import LeaseStore
@@ -429,9 +431,11 @@ class LocalEvidence:
         found, coverage, warnings, status = self._search_hits(
             ctx, snapshot, payload, min(payload["top_k"], context["budget"]["max_items"]), "search")
         self._warn_missing_files(ctx, found, warnings)
+        anchors = self._with_origin(ctx, "search", found)
         hits = [{"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
                  "channel": "exact" if hit.unit_id == payload["query"] else "lexical",
-                 "rank": rank, "anchors": [hit.anchor]} for rank, hit in enumerate(found, 1)]
+                 "rank": rank, "anchors": [anchor]}
+                for rank, (hit, anchor) in enumerate(zip(found, anchors, strict=True), 1)]
         return _result(context["request_id"], {
             "hits": hits, "coverage": coverage, "next_cursor": None,
         }, status=status, snapshot=snapshot, warnings=warnings)
@@ -575,6 +579,41 @@ class LocalEvidence:
         store = self._capture_reader()
         return trace_anchor(ctx, hit.anchor, self._config.parser_fp, store, store)
 
+    def _with_origin(self, ctx: AuthorityContext, action: str, hits: Sequence[LexicalHit]) -> list[Anchor]:
+        """A copy of each verified hit's anchor that names the imported file and lines of its bytes.
+
+        A source that was not imported from a path, or a ref the actor may not use, gets no origin.
+        """
+        reader = self._capture_reader()
+        files: dict[tuple[str, int], tuple[str, str, list[int]] | None] = {}
+        anchors: list[Anchor] = []
+        for hit in hits:
+            anchor, source = hit.anchor, hit.anchor["source"]
+            # The facade authorizes result refs after the handler, so check before any byte is read.
+            if not all(self._allowed(ctx, action, ref) for ref in (_target(hit), source)):
+                anchors.append(anchor)
+                continue
+            key = (source["id"], source["revision"])
+            if key not in files:
+                version = reader.resolve_source(ctx, source)
+                files[key] = None
+                if version.origin.kind == "path":
+                    raw = reader.get(ctx, version.raw_ref, None)
+                    # The byte offset where each line starts, then the length of the file.
+                    starts = list(accumulate(map(len, raw.splitlines(keepends=True)), initial=0))
+                    files[key] = (version.origin.root_id, version.origin.key, starts)
+            found = files[key]
+            if found is None:
+                anchors.append(anchor)
+                continue
+            root_id, relative_path, starts = found
+            anchors.append({**anchor, "origin": {
+                "root_id": root_id, "relative_path": relative_path,
+                "line_start": bisect_right(starts, anchor["start_byte"]),
+                "line_end": bisect_right(starts, anchor["end_byte"] - 1),
+            }})
+        return anchors
+
     def _read(self, context: dict, payload: dict) -> dict:
         ctx = self._context(context)
         ref = payload["ref"]
@@ -583,7 +622,8 @@ class LocalEvidence:
         if len(passage) > context["budget"]["max_bytes"]:
             raise ValueError("BUDGET_EXHAUSTED")
         return _result(context["request_id"], {
-            "ref": ref, "text": passage.decode("utf-8"), "ir": None, "anchors": [hit.anchor],
+            "ref": ref, "text": passage.decode("utf-8"), "ir": None,
+            "anchors": self._with_origin(ctx, "read", [hit]),
             "epistemic": None, "dispute": None, "valid_from": None, "valid_to": None, "report": None,
         }, snapshot=context["snapshot"], warnings=({"code": "EVIDENCE_ONLY", "ref": None},))
 
@@ -638,8 +678,12 @@ class LocalEvidence:
             nodes.append(source)
             edges.append({"edge_id": span["id"], "space": "lineage", "relation": "parsed_from",
                           "from": span, "to": source})
-        return _result(context["request_id"], {"root": root, "nodes": nodes, "edges": edges, "next_cursor": None},
-                       snapshot=context["snapshot"])
+        data: dict = {"root": root, "nodes": nodes, "edges": edges, "next_cursor": None}
+        if root == span:
+            origin = self._with_origin(ctx, "trace", [hit])[0].get("origin")
+            if origin is not None:
+                data["origin"] = origin
+        return _result(context["request_id"], data, snapshot=context["snapshot"])
 
     def _status(self, context: dict, payload: dict) -> dict:
         ctx = self._context(context)
