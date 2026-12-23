@@ -13,6 +13,7 @@ import pytest
 from cognia.application import wiring
 from cognia.application.models import PlanSelection
 from cognia.contracts.lab import DownloadPlan, GpuInfo, HostCapabilities, JobState, LabError, ModelProfile, RepoRef, canonical_digest
+from cognia.lab.artifacts._safety import error
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.engines import llamacpp
 from cognia.lab.engines.llamacpp import LlamaCppEngine
@@ -219,20 +220,13 @@ def test_qw2_competing_install_returns_retryable_busy_during_publication(wired_f
     publishing = Event()
     release_publication = Event()
     publish = store.publish
-    connect = store.connect
 
     def hold_publication(part, file):
         publishing.set()
         assert release_publication.wait(10)
         return publish(part, file)
 
-    def connect_without_registry_wait(path, *, timeout=30):
-        if path.name == "artifacts.sqlite3" and publishing.is_set():
-            timeout = 0
-        return connect(path, timeout=timeout)
-
     monkeypatch.setattr(store, "publish", hold_publication)
-    monkeypatch.setattr(store, "connect", connect_without_registry_wait)
     first = service.install(plan, plan.plan_digest, "first")
     try:
         assert publishing.wait(10)
@@ -246,6 +240,62 @@ def test_qw2_competing_install_returns_retryable_busy_during_publication(wired_f
     assert second.state == JobState.FAILED
     assert second.error is not None and second.error.code == "BUSY", second.error
     assert second.error.retryable
+
+
+def test_qw2_distinct_revisions_reuse_shared_blob_without_second_fetch(wired_fix1, monkeypatch):
+    service, _, catalog, transport, _ = wired_fix1
+    first_plan = service.plan(QW1)
+    content = catalog.content(first_plan.repo)
+    catalog.revisions[QW1] = "f" * 40
+    second_plan = service.plan(QW1)
+    assert first_plan.repo.commit != second_plan.repo.commit
+    assert first_plan.plan_digest != second_plan.plan_digest
+    assert first_plan.files == second_plan.files
+    [shared_file] = first_plan.files
+    assert shared_file.sha256
+    monkeypatch.setattr(catalog, "content", lambda repo: content)
+
+    first_publishing = Event()
+    second_ready = Event()
+    release_first = Event()
+    store = service.registry.store
+    publish_blob = store.publish
+    publish_artifact = wiring._Publication.publish
+    fetch = transport.fetch
+
+    def hold_first_blob(part, file):
+        if first_plan.plan_digest in part.parts:
+            first_publishing.set()
+            assert release_first.wait(10)
+        return publish_blob(part, file)
+
+    def observe_publication(publication, artifact_id, materialize):
+        if artifact_id == second_plan.plan_digest:
+            second_ready.set()
+        return publish_artifact(publication, artifact_id, materialize)
+
+    def fetch_first_only(repo, path, dest, expected, cancel):
+        if repo == second_plan.repo:
+            second_ready.set()
+            raise error("OFFLINE", "acquire", "Fetching is disabled for the second revision.")
+        fetch(repo, path, dest, expected, cancel)
+
+    monkeypatch.setattr(store, "publish", hold_first_blob)
+    monkeypatch.setattr(wiring._Publication, "publish", observe_publication)
+    monkeypatch.setattr(transport, "fetch", fetch_first_only)
+    first = service.install(first_plan, first_plan.plan_digest, "first")
+    try:
+        assert first_publishing.wait(10)
+        second = service.install(second_plan, second_plan.plan_digest, "second")
+        assert second_ready.wait(5)
+    finally:
+        release_first.set()
+
+    assert service.wait(first.job_id).state == JobState.SUCCEEDED
+    second = service.wait(second.job_id)
+    assert second.state == JobState.SUCCEEDED, second.error
+    assert second.result_ref == second_plan.plan_digest
+    assert transport.transfers == [(first_plan.repo, shared_file.path)]
 
 
 def test_qw2_embedding_plan_rejects_insufficient_cpu_ram(wired_fix1, monkeypatch):

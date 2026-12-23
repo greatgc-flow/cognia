@@ -218,9 +218,10 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
     def existing_only() -> InstalledArtifact:
         raise error("NOT_FOUND", "registry", "This plan has no installed artifact yet.")
 
-    def reuse_registered() -> InstalledArtifact | None:
+    def reuse_registered(*, wait_for_writers: bool) -> InstalledArtifact | None:
         try:
-            registry.get(digest)
+            if not wait_for_writers:
+                registry.get(digest)
             artifact = registry.publish(digest, existing_only)
         except LabError as exc:
             if exc.info.code != "NOT_FOUND":
@@ -231,13 +232,15 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
         return artifact
 
     # A registered artifact does not use staging, which another job may still be cleaning.
-    artifact = reuse_registered()
+    # An install still in progress must answer from the lease below, so do not wait for it here.
+    artifact = reuse_registered(wait_for_writers=False)
     if artifact is not None:
         return artifact
 
     with store.job_lock(job_id):
-        # A competing worker may have registered the artifact before we took the lease.
-        artifact = reuse_registered()
+        # A competing worker may have registered the artifact before we took the lease. Waiting for
+        # writers also lets a plan that shares files find their blobs instead of fetching them again.
+        artifact = reuse_registered(wait_for_writers=True)
         if artifact is not None:
             return artifact
 
