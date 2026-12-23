@@ -21,10 +21,12 @@ from cognia.retrieval.exact_dense import scan_exact_dense
 from cognia.retrieval.lexical import LexicalHit, LexicalIndex, UnitFacts, normalize_compact, plan_query
 from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, weights
 from cognia.retrieval.semantic import with_neighbours
+from cognia.runtime.dispatch import IncompleteReceipt
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage import catalogue, semantic_store
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
+from cognia.storage.faults import QualifiedCaptureIOError, storage_fault
 from cognia.storage.generation import Artifact, snapshot, suppressed, suppressed_many
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publication_intent import (
@@ -406,6 +408,8 @@ class _Scope:
         except FileNotFoundError:
             raise
         except OSError as exc:
+            if storage_fault(exc):
+                raise
             raise NotFound("Publication path unavailable") from exc
         if access:
             from _winapi import CloseHandle
@@ -481,6 +485,8 @@ def _qualify(path: Path, *, directory: bool, ancestor: bool = False) -> None:
         if _private(path, directory=directory, ancestor=ancestor) is not True:
             raise NotFound("Publication path unavailable")
     except OSError as exc:
+        if storage_fault(exc):
+            raise
         raise NotFound("Publication path unavailable") from exc
     if scope is not None:
         scope.qualified.add((path, directory, ancestor))
@@ -538,10 +544,18 @@ def _qualified_path(
 @contextmanager
 def qualified_capture_store(path: Path) -> Iterator[SQLiteCaptureStore]:
     """Keep the qualified directory and database pinned through all capture opens."""
+    qualified = False
     try:
         with _qualified_path(path, capture=True):
+            qualified = True
             yield SQLiteCaptureStore(path)
+    except IncompleteReceipt:
+        raise
     except OSError as exc:
+        if storage_fault(exc):
+            raise
+        if qualified and not isinstance(exc, (FileNotFoundError, NotADirectoryError, PermissionError, TimeoutError)):
+            raise QualifiedCaptureIOError("Qualified capture storage is unavailable") from exc
         raise NotFound("Source not found.") from exc
 
 
@@ -704,7 +718,9 @@ def _stamped_index(path: Path, artifact: Artifact, root: Path) -> Iterator[tuple
                     info = os.lstat(path)
                     artifact["lexical_stat"] = [info.st_size, info.st_mtime_ns]
             yield LexicalIndex(db, initialize_schema=False), hashed
-    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError) as exc:
+        if storage_fault(exc) in ("full", "io", "locked"):
+            raise
         if _hash_matches(path, digest):
             raise  # the published bytes are intact, so this is not damage
         raise _Damaged from None
@@ -788,6 +804,25 @@ def _sidecar_valid(root: Path, key: str, artifact: Artifact, fp16: str, fp: str)
             and semantic_store.is_valid(meta, expected, int(meta["stored"])))
 
 
+class VectorReadUnavailable(Exception):
+    """The optional vector sidecar could not be read."""
+
+
+@contextmanager
+def _vector_read(fallback: bool) -> Iterator[None]:
+    try:
+        yield
+    except (OSError, sqlite3.Error) as exc:
+        if fallback:
+            raise VectorReadUnavailable from exc
+        raise
+
+
+def _vector_batches(path: Path, root: Path, fallback: bool) -> Iterator[dict[str, memoryview]]:
+    with _vector_read(fallback):
+        yield from semantic_store.read_batches(_connect, path, root=root)
+
+
 def _active(conn: sqlite3.Connection, namespace: str, evidence_view: bool = False) -> tuple[str, int] | None:
     if evidence_view:
         return conn.execute("""
@@ -844,6 +879,8 @@ class Publisher:
             with _file(marker_path, writable=False) as marker_file:
                 marker = marker_file.read(4097)
         except OSError as exc:
+            if storage_fault(exc):
+                raise
             raise NotFound("Publication unavailable") from exc
         if not marker or len(marker) > 4096:
             raise NotFound("Publication unavailable")
@@ -921,7 +958,7 @@ class Publisher:
         if view not in {"canonical", "evidence"}:
             raise ValueError("Unknown publication view")
         root = self._root(ctx)
-        if ctx.policy_epoch != self._epoch() or not _managed(root / _STATE).is_file():
+        if ctx.policy_epoch != self._epoch() or not _managed_exists(root / _STATE):
             return None
         with _connect(root / _STATE, create=False) as conn:
             table = "evidence_pointer" if view == "evidence" else "publication_pointer"
@@ -1158,7 +1195,7 @@ class Publisher:
         if ctx.policy_epoch != self._epoch():
             return PublishResult(generation, reason="epoch")
         staged = self._staged(root, generation)
-        if not _managed(staged.lexical_path).is_file():
+        if not _managed_exists(staged.lexical_path):
             return PublishResult(generation, reason="unstaged")
         if self._published(root, ctx.namespace, request):
             return PublishResult(generation, reason="published")
@@ -1204,7 +1241,7 @@ class Publisher:
             try:
                 self._fill_catalogue(root, staged, generation, lexical_hash, carried)
             except sqlite3.DatabaseError as exc:
-                if exc.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                if storage_fault(exc) != "damaged":
                     raise
                 (root / _PROJECTIONS / catalogue.NAME).unlink()
                 self._fill_catalogue(root, staged, generation, lexical_hash, carried)
@@ -1908,6 +1945,7 @@ class Publisher:
     @_scoped()
     def search_semantic(
         self, ctx: AuthorityContext, token: str, qvec: Sequence[float], fp: str, k: int,
+        *, fallback_on_vector_error: bool = False,
     ) -> SemanticLookup:
         """Return the `k` nearest units of the visible sources (read-only, no pin renewal)."""
         pinned = self._pinned(ctx, token)
@@ -1931,17 +1969,20 @@ class Publisher:
             ref = artifact["source"]
             if _ref_key(ref) not in visible or not self._servable(root, key, artifact):
                 continue
-            if not _sidecar_valid(root, key, artifact, fp16, fp):
+            with _vector_read(fallback_on_vector_error):
+                valid = _sidecar_valid(root, key, artifact, fp16, fp)
+            if not valid:
                 absent.append(ref)
                 continue
-            for batch in semantic_store.read_batches(_connect, _sidecar(root, key, fp16), root=root):
-                rows = {f"{key}|{unit_id}": vector for unit_id, vector in batch.items()}
-                # Rescore both sides together: a lone row and a tied row can differ by one ulp
-                # between scans, so merging by score alone would break the unit-id tie order.
-                # Copies let the batch buffer go.
-                pool = best | {row_id: memoryview(bytes(rows[row_id])).cast("f") for row_id, _ in nearest(rows)}
-                ranked = nearest(pool)
-                best = {row_id: pool[row_id] for row_id, _ in ranked}
+            with closing(_vector_batches(_sidecar(root, key, fp16), root, fallback_on_vector_error)) as batches:
+                for batch in batches:
+                    rows = {f"{key}|{unit_id}": vector for unit_id, vector in batch.items()}
+                    # Rescore both sides together: a lone row and a tied row can differ by one ulp
+                    # between scans, so merging by score alone would break the unit-id tie order.
+                    # Copies let the batch buffer go.
+                    pool = best | {row_id: memoryview(bytes(rows[row_id])).cast("f") for row_id, _ in nearest(rows)}
+                    ranked = nearest(pool)
+                    best = {row_id: pool[row_id] for row_id, _ in ranked}
             mine = [row_id for row_id in best if row_id.startswith(f"{key}|")]
             if not mine:
                 continue

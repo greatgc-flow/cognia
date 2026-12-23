@@ -5,6 +5,8 @@ import stat
 from collections.abc import Iterable
 from pathlib import Path
 
+from cognia.storage.faults import storage_fault
+
 
 def _trusted_acl(
     owner: str, trusted: set[str], entries: Iterable[tuple[int, int, int, str]],
@@ -60,10 +62,14 @@ def _windows_private(path: Path, *, ancestor: bool) -> bool:
     }
     owner, acl, descriptor = ptr(), ptr(), ptr()
     # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
-    if adv.GetNamedSecurityInfoW(str(path), 1, 5, c.byref(owner), None, c.byref(acl),
-                                None, c.byref(descriptor)):
-        return False
+    status = adv.GetNamedSecurityInfoW(str(path), 1, 5, c.byref(owner), None, c.byref(acl),
+                                      None, c.byref(descriptor))
     try:
+        if status:
+            error = c.WinError(status)
+            if storage_fault(error):
+                raise error
+            return False
         if not acl.value or not adv.IsValidAcl(acl):
             return False
         entries = []
@@ -79,7 +85,8 @@ def _windows_private(path: Path, *, ancestor: bool) -> bool:
             entries.append((kind, flags, mask, sid_string(ace.value + 8)))
         return _trusted_acl(sid_string(owner.value), trusted, entries, ancestor=ancestor)
     finally:
-        kernel.LocalFree(descriptor)
+        if descriptor.value:
+            kernel.LocalFree(descriptor)
 
 
 def _private(path: Path, *, directory: bool, ancestor: bool = False) -> bool:

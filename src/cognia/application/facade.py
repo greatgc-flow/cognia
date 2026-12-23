@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 import struct
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -23,10 +24,35 @@ from cognia.application.refusal import REASONS, Refused, explain
 from cognia.application.warnings import bound_message, make_room
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
+from cognia.runtime.dispatch import IncompleteReceipt
+from cognia.storage.faults import QualifiedCaptureIOError, storage_fault
 from cognia.storage.namespace import NamespaceBusy
 
 
 BUSY_TEXT = "The knowledge base is busy (another cognia command is writing). Retry when it has finished."
+STORAGE_FULL_TEXT = (
+    "A drive used by the knowledge base is full or over its quota. Free space, then retry the same request."
+)
+STORAGE_TEXT = (
+    "Reading or writing storage failed. Check the knowledge base and import drives, then retry the same request."
+)
+STORAGE_LOCKED_TEXT = (
+    "A knowledge base or import file is locked. Close the program using it, then retry the same request."
+)
+STORAGE_DAMAGED_TEXT = (
+    "A knowledge base database could not be read. Ask the operator to check or restore it, "
+    "then retry the same request."
+)
+UNFINISHED_TEXT = (
+    "Processing did not finish. Retry the same request. If it repeats, check free space on the drive "
+    "that holds the knowledge base."
+)
+_STORAGE_MESSAGES = {
+    "full": STORAGE_FULL_TEXT,
+    "io": STORAGE_TEXT,
+    "locked": STORAGE_LOCKED_TEXT,
+    "damaged": STORAGE_DAMAGED_TEXT,
+}
 _DENIED_TEXT = "Access denied. Use only the actions, namespace, scope_ids, snapshots and refs granted by this server."
 _CAPABILITIES_SELECTOR = 'Invalid request. Check: snapshot (capabilities takes "latest" only).'
 _HANDLER_BUDGET_TEXT = {
@@ -46,6 +72,11 @@ _TOKEN_HEADER = struct.Struct(f"!16sQ{_TAG_SIZE}s")
 _TOKEN_BYTES = _TOKEN_HEADER.size + _TAG_SIZE
 _TOKEN_LENGTH = (4 * _TOKEN_BYTES + 2) // 3
 _REF_FIELDS = frozenset(RefV1.__required_keys__)
+
+
+def classified_storage_text(exc: BaseException) -> str | None:
+    kind = storage_fault(exc)
+    return _STORAGE_MESSAGES[kind] if kind is not None else None
 
 
 class _Rejection(Exception):
@@ -194,8 +225,8 @@ class Facade:
             return _failure(request, "UNAVAILABLE", BUSY_TEXT)
         except NotFound:
             return _failure(request, "NOT_FOUND")
-        except PermissionError:
-            return _failure(request, "DENIED")
+        except IncompleteReceipt:
+            return _failure(request, "UNAVAILABLE", UNFINISHED_TEXT)
         except IdempotencyConflict:
             reused = REASONS["KEY_REUSED"][1] if operation == "capture" else None
             return _failure(request, "CONFLICT", reused)
@@ -204,6 +235,15 @@ class Facade:
             if code not in self._codes:
                 code = "TIMEOUT"
             return _failure(request, code, self._recovery_text(code, operation, identity, lease))
+        except (OSError, sqlite3.Error) as exc:
+            message = classified_storage_text(exc)
+            if message is not None:
+                return _failure(request, "UNAVAILABLE", message)
+            if isinstance(exc, QualifiedCaptureIOError):
+                return _failure(request, "UNAVAILABLE", STORAGE_TEXT)
+            if isinstance(exc, PermissionError):
+                return _failure(request, "DENIED")
+            raise
         except ValueError as exc:
             code = str(exc)
             if code not in self._codes:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from argparse import ArgumentParser, Namespace
 from datetime import UTC, datetime, timedelta
@@ -205,7 +206,7 @@ def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
     from cognia.application.policy_config import PolicyConfigError
 
     try:
-        facade = evidence.open_evidence(root)
+        facade = evidence.open_evidence(root, preserve_storage_faults=True)
     except PolicyConfigError as exc:
         return _UnconfiguredFacade(root, str(exc))
     return facade or _UnconfiguredFacade(root, evidence_config.diagnose(root))
@@ -216,7 +217,9 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     scopes = args.scope_ids or ["local"]
     try:
         pending = facade.legacy_paths(scopes, args.namespace)
-    except PermissionError:
+    except PermissionError as exc:
+        if getattr(exc, "winerror", None) in (32, 33):
+            raise
         return _failure(request_id, "DENIED", "Only the owner can reindex sources in its granted scopes.")
     except TimeoutError:
         return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
@@ -268,6 +271,8 @@ def _embed(args: Namespace, request_id: str) -> dict:
     try:
         report = facade.embed(scopes, args.namespace)
     except PermissionError as exc:
+        if getattr(exc, "winerror", None) in (32, 33):
+            raise
         if exc.errno is not None:  # a model file held open by another process, not a refused caller
             return _failure(request_id, "UNAVAILABLE", "Embed could not finish. Run it again.", retryable=True)
         return _failure(request_id, "DENIED", "Only the owner can embed sources in its granted scopes.")
@@ -301,11 +306,12 @@ def _remove(args: Namespace, request_id: str) -> dict:
         return again()
     except NotFound:
         return _failure(request_id, "NOT_FOUND", "Source not found.")
-    except PermissionError as exc:
-        if exc.errno is not None:  # a file held open by another process, not a refused caller
-            return again()
-        return _failure(request_id, "DENIED", "Only the owner can remove sources in its granted scopes.")
-    except OSError:  # includes TimeoutError
+    except OSError as exc:  # includes TimeoutError
+        message = _dispatch_storage_text(exc)
+        if message is not None:
+            return _failure(request_id, "UNAVAILABLE", message, retryable=True)
+        if isinstance(exc, PermissionError) and exc.errno is None:
+            return _failure(request_id, "DENIED", "Only the owner can remove sources in its granted scopes.")
         return again()
     except ValueError as exc:
         if str(exc) not in {"STALE_FENCE", "COMMITTED", "DEADLINE"}:  # a lost lease
@@ -370,7 +376,14 @@ def _serve_mcp(args: Namespace) -> int:
     from cognia.mcp.stdio import READ_TOOLS, serve_stdio
 
     try:
-        evidence = open_evidence(Path(args.data_root))
+        try:
+            evidence = open_evidence(Path(args.data_root))
+        except OSError as exc:
+            message = _dispatch_storage_text(exc)
+            if message is None:
+                raise
+            print(f"error UNAVAILABLE: {message}", file=sys.stderr)
+            return 1
         if isinstance(evidence, _UnconfiguredFacade):
             print("error UNAVAILABLE: " + _unconfigured("", evidence.root, evidence.problem)["error"]["safe_message"],
                   file=sys.stderr)
@@ -384,6 +397,14 @@ def _serve_mcp(args: Namespace) -> int:
     return 0
 
 
+def _dispatch_storage_text(exc: Exception) -> str | None:
+    if isinstance(exc, (OSError, sqlite3.Error)):
+        from cognia.application.facade import classified_storage_text
+
+        return classified_storage_text(exc)
+    return None
+
+
 def run(args: Namespace) -> int:
     if args.operation == "mcp":
         return _serve_mcp(args)
@@ -395,9 +416,13 @@ def run(args: Namespace) -> int:
             line.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
         except UnicodeEncodeError:
             line = json.dumps(result, allow_nan=False)
-    except Exception:
-        print("error PERMANENT_FAILURE: Evidence dispatch failed.", file=sys.stderr)
-        result = _failure(request_id, "PERMANENT_FAILURE", "Evidence dispatch failed.")
+    except Exception as exc:
+        message = _dispatch_storage_text(exc)
+        if message is not None:
+            result = _failure(request_id, "UNAVAILABLE", message, retryable=True)
+        else:
+            print("error PERMANENT_FAILURE: Evidence dispatch failed.", file=sys.stderr)
+            result = _failure(request_id, "PERMANENT_FAILURE", "Evidence dispatch failed.")
         line = json.dumps(result)
 
     print(line)

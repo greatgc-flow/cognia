@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -15,6 +16,7 @@ from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
 from cognia.domain.review import validate_review
 from cognia.retrieval.semantic import DEFAULT_FLOOR, SemanticSettings
+from cognia.storage.faults import storage_fault
 
 
 _FIELDS = {
@@ -98,12 +100,21 @@ class _LocalEvidenceConfig:
         return units, {"wiki.md": b"".join(text), "dense.bin": b""}
 
 
+def resolve_config_path(path: Path, *, strict: bool = False) -> Path:
+    try:
+        return path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if strict or storage_fault(exc):
+            raise
+    return path.resolve()
+
+
 def _absolute_path(value: str, *, existing_directory: bool = False) -> Path:
     path = Path(value)
     if not path.is_absolute():
         raise ValueError
-    canonical = path.resolve(strict=existing_directory)
-    if existing_directory and not canonical.is_dir():
+    canonical = resolve_config_path(path, strict=existing_directory)
+    if existing_directory and not stat.S_ISDIR(canonical.stat().st_mode):
         raise ValueError
     return canonical
 
@@ -124,7 +135,9 @@ def _folder(value: object, field_name: str, *, existing_directory: bool = False)
         if not isinstance(value, str):
             raise ValueError
         return _absolute_path(value, existing_directory=existing_directory)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as exc:
+        if storage_fault(exc):
+            raise
         raise _bad(field_name) from None
 
 
@@ -206,14 +219,14 @@ def diagnose(data_root: Path) -> str | None:
     if location is None:
         return None
     try:
-        document = read_service_document(Path(location).resolve())
+        document = read_service_document(resolve_config_path(Path(location)))
         settings = parse_policy_slo_config(document)
         entries = document.get("evidence", [])
         if not entries:
             return None
         if not isinstance(entries, list):
             return "INVALID_CONFIG_TYPE: evidence"
-        requested = data_root.resolve()
+        requested = resolve_config_path(data_root)
         locations = _service_config_locations(location, data_root)
         configs: dict[Path, _LocalEvidenceConfig] = {}
         for fields in entries:
@@ -228,7 +241,9 @@ def diagnose(data_root: Path) -> str | None:
             configs[root] = config
     except PolicyConfigError as exc:
         return str(exc)
-    except (OSError, RuntimeError, TypeError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        if storage_fault(exc):
+            raise
         return None
     return None if requested in configs else "no [[evidence]] entry has service_root = this data root"
 
@@ -249,5 +264,7 @@ def provision(
                 return None
             configs[root] = config
         return configs.get(requested)
-    except (OSError, RuntimeError, TypeError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        if storage_fault(exc):
+            raise
         return None

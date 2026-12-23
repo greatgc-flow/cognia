@@ -14,6 +14,7 @@ from types import MappingProxyType
 from cognia.contracts.ports import NotFound
 from cognia.storage import capture, publish
 from cognia.storage.capture import SQLiteCaptureStore, initialize_capture
+from cognia.storage.faults import storage_fault
 from cognia.storage.migrations import MIGRATIONS, migrate
 
 
@@ -152,11 +153,20 @@ def _binding(path: Path, value: str) -> bool:
 
 
 def _record(path: Path, value: str) -> None:
-    with publish._file(path, create=True) as stream:
-        publish._qualify(path, directory=False)
-        stream.write(sha256(value.encode()).digest())
+    stage = path.with_name(path.name + ".new")
+    if publish._managed_exists(stage):
+        publish._qualify(stage, directory=False)
+    with publish._file(stage, create=True) as stream:
+        publish._qualify(stage, directory=False)
+        stream.seek(0)
+        stream.truncate()
+        digest = sha256(value.encode()).digest()
+        written = stream.write(digest)
         stream.flush()
+        if written != len(digest) or stream.seek(0, os.SEEK_END) != len(digest):
+            raise OSError(errno.EIO, "Incomplete namespace binding write")
         fsync(stream.fileno())
+    os.replace(stage, path)
     publish._sync_directory(path.parent)
 
 
@@ -205,13 +215,7 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
                         raise NotFound(_UNAVAILABLE)
             if not registered:
                 _record(forward, location)
-    if adopting:
-        # Replace, never rewrite in place: a torn binding would refuse the folder for good.
-        staged = reverse.with_name(reverse.name + ".new")
-        _record(staged, namespace)
-        os.replace(staged, reverse)
-        publish._sync_directory(reverse.parent)
-    elif not bound:
+    if not bound:
         _record(reverse, namespace)
 
 
@@ -350,6 +354,8 @@ def open_namespace(
                 elif publish._managed_exists(intent):
                     raise NotFound(_UNAVAILABLE)
         except OSError as exc:
+            if storage_fault(exc):
+                raise
             raise NotFound(_UNAVAILABLE) from exc
         owner = _Namespace(namespace, path, stack.pop_all())
     try:
