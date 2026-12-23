@@ -121,7 +121,7 @@ Owner approved the lead's recommendation (session prompt 2026-12-15) after E2 fi
 
 Source: owner answers in the lead session 2026-12-17, choosing the recommended option in each case from the decision memo `_pkg/briefs/dec-gates-1217.out.md` (cx.effort, read-only, dev `408045d`).
 
-- X-MCP-PIN: adopt the official Python `mcp` SDK for local stdio. The lead verifies host compatibility and the lock, then adds one exact stable version and an explicit protocol pin as a runtime dependency before D9. Landed 2026-12-17: `mcp==2.3.0` (requires Python >=3.10; latest stable on PyPI), `uv.lock` regenerated. Protocol pin is set in D9.
+- X-MCP-PIN: adopt the official Python `mcp` SDK for local stdio. The lead verifies host compatibility and the lock, then adds one exact stable version and an explicit protocol pin as a runtime dependency before D9. Landed 2026-12-17: `mcp==2.3.0` (requires Python >=3.10; latest stable on PyPI), `uv.lock` regenerated. Protocol pin is set in D9. Refreshed 2026-12-23: `mcp==2.4.1`, still one exact stable version; the protocol pin is unchanged.
 - QW2 / D5 dataset: freeze the C1 20-case synthetic set for the first four-arm offline comparison (lexical, multilingual-e5-small, BGE-M3, QW1 extraction). A public MIRACL ko/en run needs separate owner approval after license and pin checks. The owner personally performs the browser walkthrough (inspect arms, follow evidence, export, rerun offline, annotate).
 - X-PROFILE candidate: GPU0 llama.cpp b13171 Windows CUDA + Qwen3-1.7B Q4_K_M on 127.0.0.1 with a frozen non-thinking extraction prompt, plus CPU `intfloat/multilingual-e5-small` (safetensors, bundled tokenizer, mean pooling, `query:`/`passage:`, normalized 384-d). This is the preferred candidate for QW2; exact pins (revisions, hashes, device limits) need owner approval after QW2 results. Any missing asset download or `torch` extra install needs separate authorization.
 - X-LABELS: two fresh, independent cx sessions with no implementation authorship each draft the 40 Rev.5 §24.1 starter oracles (S3's six semantic cases first) before live product probes; the owner adjudicates only disagreements. Labels stay separate from held-out gold.
@@ -210,3 +210,15 @@ The owner's standing order to take the recommended option covers the questions b
 - Cognia measures free RAM, disk and GPU memory again before a job when no job holds any, so "free memory, then try again" works without a restart. Totals and the GPU list stay as first measured, so one slow `nvidia-smi` cannot make a GPU job impossible. A reject for free RAM, free GPU memory or free disk is retryable.
 - `cognia kb reindex` rebuilds the search index of local sources that were captured before the Korean search change. The old-index warning names it. Sources it cannot read again are reported as skipped.
 - Publications of a source are ordered by when they were published, per source, not by event number. An older revision that finishes late is recorded as `superseded` and never replaces a newer one.
+
+## Approved recommendations (OWNER DECISION, 2026-12-23)
+
+- Canon writing stays outside Cognia: the requirements R08 and C17 to C22 are STOPPED under the external-canon decision. The code that exists stays; no new work starts on them.
+- The real knowledge base is not connected, and real private documents are not added (M-O03), until the one measurement of the meaning search is done and reported.
+- Knowledge-base documents of the class `personal` are on hold until the owner answers whether a local model may read them; the lanes N, C, C2 and C3 of wave-1231 wait for that answer.
+- Working files in `_pkg/briefs` that are older than 7 days and that no current text names go into a checked archive and are then removed. `_pkg/downloads` stays.
+
+## Search by meaning: what a vector covers (lead, 2026-12-23; measured)
+
+- `multilingual-e5-small` makes one 384-value vector per non-blank line, on CPU, offline and opt-in. `near3-v1` keeps the centre line and tries the nearest non-blank line before it, then the one after it; each is added only if the total stays at or below 600 characters, joining line feeds not counted. The citation stays on the centre line. The cosine floor is 0.82. Word and meaning hits are joined by reciprocal-rank fusion with k=60 and equal weights.
+- Misses on the open practice set (97 expected places), question alone / up to five search terms plus the question: words only 37 / 15, one-line vectors 24 / 22, vectors with neighbours 21 / 12. Fusion was simulated. Repeat it on the built code, then freeze the commit, script and settings before the one report-only run on the sealed set. Keep the sealed questions, corpus and totals out of tuning.
