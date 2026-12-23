@@ -21,7 +21,7 @@ from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, wei
 from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
-from cognia.storage.generation import Artifact, snapshot, suppressed
+from cognia.storage.generation import Artifact, snapshot, suppressed_many
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publication_intent import (
     CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
@@ -442,12 +442,14 @@ def _manifest(root: Path, staged: StagedGeneration, evidence: EvidenceReceipt) -
             if _hash_file(staged.lexical_path.with_name(name)) != digest:
                 return None
         lexical_hash = _hash_file(staged.lexical_path)
+        info = os.stat(staged.lexical_path)
     except FileNotFoundError:
         return None
     _sync_stage(root, staged)
     files = {name: (digest, len(evidence.files[name])) for name, digest in evidence.hashes.items()}
     return {"source": evidence.batch.source, "lexical_hash": lexical_hash,
-            "verified_lexical_hash": lexical_hash, "files": files}
+            "verified_lexical_hash": lexical_hash, "files": files,
+            "lexical_stat": [info.st_size, info.st_mtime_ns]}
 
 
 def _verified_and_intact(staged: StagedGeneration, artifact: Artifact) -> bool:
@@ -777,16 +779,20 @@ class Publisher:
             parent = snapshot(conn, ctx.namespace, expected, evidence_view=request.evidence_view)
             if parent is None:
                 return PublishResult(request.generation, reason="carry")
+            others = [artifact["source"] for artifact in parent.values() if artifact["source"]["id"] != source["id"]]
+            hidden = suppressed_many(conn, ctx.namespace, others)
             for key, artifact in parent.items():
                 ref = artifact["source"]
                 if request.evidence_view and ref["id"] == source["id"] and ref["revision"] > source["revision"]:
                     return PublishResult(request.generation, reason="superseded")
-                if ref["id"] == source["id"] or suppressed(conn, ctx.namespace, ref):
+                if ref["id"] == source["id"] or (ref["kind"], ref["id"], ref["revision"]) in hidden:
                     continue
                 if not _digest(key) or ref["namespace"] != ctx.namespace:
                     return PublishResult(request.generation, reason="carry")
-                staged = self._staged(root, key)
-                if not _verified_and_intact(staged, artifact):
+                # D1: metadata only; search checks the carried files when it serves them.
+                if not artifact.get("lexical_hash") or artifact.get("verified_lexical_hash") != artifact["lexical_hash"]:
+                    raise RuntimeError("rebuild required: re-ingest from source")
+                if artifact["files"].keys() != _VIEWS:
                     return PublishResult(request.generation, reason="carry")
                 carried[key] = artifact
         return carried
