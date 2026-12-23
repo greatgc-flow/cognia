@@ -1,12 +1,4 @@
-"""Repro M2: one damaged carried generation empties every search, reported as OK/complete.
-
-NOT RUN by the auditor (pytest is unavailable in the audit session).
-Needs the E2 harness, so copy this file into cognia/tests/application/ and run:
-    .venv/Scripts/python -m pytest tests/application/test_r_search_silent_empty.py -q
-Expected today: FAIL. lookup_pinned returns [] for the whole query when any
-carried generation fails _verified_and_intact, and _search reports status OK,
-coverage completed=["evidence"], missing=[].
-"""
+"""A damaged carried generation never empties a search that still reports OK and complete (M2)."""
 
 from tests.application.test_evidence import (  # noqa: F401  (fixtures)
     _publication_run, config, ingest_args, kb, publication_root, success,
