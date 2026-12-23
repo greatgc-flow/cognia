@@ -8,9 +8,9 @@ Order counts, not the clock: a step starts only when the step before it is finis
 | # | Step | Waits for | Expected (KST) | Finished when | State |
 |---|---|---|---|---|---|
 | 1 | SEMCLI: full suite, merge, hand-over | - | 18:25-19:15 | hand-over table filled | done 18:30: dev bc6b723, 3,782 passed in 301 s; open point (agents not told of `hybrid`) carried into ANSWERS as A7 |
-| 2 | ANSWERS: package rewritten on the new `dev`, scored | 1 | 19:15-21:00 | 91 or more, Ready line | rewritten on bc6b723; score 4 = 77 (18:38), not ready: points and fixes at the end of plan/wave-1243/PLAN.md; split if needed, score again; paused 18:40, goes on after the hand-over document is pushed |
-| 3 | Frozen meaning-search measurement, once, report only | 1 | 21:00-22:00 (no suite then) | raw result file and freeze hashes kept private; only owner-approved aggregates reported (docs/HANDOFF.md "Notes to the steps") | - |
-| 4 | ANSWERS: red, green, 2 reviews, suite, merge, hand-over | 2 | 21:00-01:00 | hand-over table filled | - |
+| 2 | ANSWERS: package rewritten on the new `dev`, scored | 1 | 19:15-21:00 | 91 or more, Ready line | rewritten on bc6b723; score 4 = 77 (18:38), not ready: points and fixes at the end of plan/wave-1243/PLAN.md; all points reported closed 20:11, one lane kept; fifth score 20:20: ag 100, cx 84, the lower one counts, not ready; split into two lanes 20:38; sixth score 20:49: ANSWERS 90, STORAGE 85, not ready; ANSWERS now goes first, STORAGE second and smaller; rewritten 21:05; score 7 of ANSWERS alone 21:14: 90, not ready, five text-only deductions closed; score 8: 90, five new text-only deductions closed; score 9: 91, ready; lane started 22:00, merge waits for a quiet PC |
+| 3 | Frozen meaning-search measurement, once, report only | 1 | 21:00-22:00 (no suite then) | raw result file and freeze hashes kept private; only owner-approved aggregates reported (docs/HANDOFF.md "Notes to the steps") | runner for the shipped search in work since 22:20 (briefs/meaning-runner.md, tmp/rev/meaning) |
+| 4 | ANSWERS: red, green, 2 reviews, suite, merge, hand-over | 2 | 21:00-01:00 | hand-over table filled | lane runs since 22:00; stopped once on a wrong time format in one test, fixed, resumed 22:08; suite when the PC is quiet |
 | 5 | wave-1241: package refreshed on the new `dev`, scored | 4 | 01:00-02:30 | 91 or more, Ready lines | 81 at the last score |
 | 6 | ROOTS, then hand-over | 5 | 02:30-06:00 | hand-over table filled | - |
 | 7 | FOLDER and BACKUP together (no common file), then hand-over | 6 | 06:00-10:00 | both merged | - |

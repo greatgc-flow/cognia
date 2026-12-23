@@ -1,6 +1,6 @@
 # Cognia handoff (canonical progress record)
 
-Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough to continue from a clone. When texts disagree: Git first, then `ops/lead/plan/TRACKER.md`, then this file, then the lead's briefs, which are a little older.
+Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough to continue from a clone. Check Git for merged work and use "Now" and "To do" for current steps. The copied tracker and briefs may be older.
 
 ## Start from a clone
 
@@ -12,9 +12,9 @@ Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough
 
 ## Now
 
-- Code: `dev` at `bc6b723`, full non-live suite 3,782 passed, 9 skipped, 28 deselected (live). Later commits up to this text change documents and `ops/lead/` only. Not released.
-- No code lane, code review or code merge is running. Every code branch is merged and removed; there is no stash and no code that exists only on the lead's PC.
-- Next: the work package `wave-1243`, lane ANSWERS. Its plan scored 77 on `bc6b723`; the gate is 91, so the lane may not start yet.
+- Code: `dev` includes the install fix at `548202f`. The full non-live suite had 3,789 passed and 9 skipped in 283 s. Not released.
+- Wave 1243 was split. ANSWERS scored 91 on `b6ab506` and is in implementation on `lane/agent-answers`. The merge waits for a quiet PC.
+- STORAGE follows ANSWERS. After the merge and handover, refresh STORAGE on the new `dev` and get its own score of at least 91 before starting it. The step 2 runner is being written.
 
 ## Done
 
@@ -31,6 +31,7 @@ One line per theme; lanes, scores, commits and test counts are in the tracker, m
 | Search by meaning (opt-in, CPU, offline) | 1239 | Built and merged, with its commands. The one report-only measurement is still to do |
 | Speed with 1,000 files | 1240 | Rare word 0.72 s (target 1 s met); a word in every file 4.89 s on a busy PC (missed) |
 | Agent answers, first part | 1243 SURFACE, PYRANGE | Merged; lane ANSWERS is open |
+| Lab install | install-lease | A second install waits for cleanup instead of returning `BUSY`. If cleanup removes the lease folder between creation and opening, the installer retries |
 | One data folder, comparable numbers | 1241 CLAIM, MEASURE | Merged; five lanes are open |
 | External canon reader and its gold set | 1231 CSNAP `828c27e`, GOLD31 `cb1e104` | Merged, synthetic snapshots only; the other lanes are on hold |
 | Checker for staged gathering | 1242 | Merged |
@@ -49,12 +50,11 @@ One line per theme; lanes, scores, commits and test counts are in the tracker, m
 
 ## Open issues
 
-1. **ANSWERS plan at 77.** Every deduction is listed in `ops/lead/plan/wave-1243/PLAN.md`, "Open points of score 4". The largest are storage faults that are hidden or wrongly classified, receipts after a failed lease, and the MCP test set-up.
-2. **Agents are not told of `hybrid`.** The MCP tool list never offers this search mode, although the service answers it when a model is configured. It is requirement A7 of ANSWERS. On the command line the mode is called `meaning`.
-3. **wave-1241 plan at 81.** Nine deductions in `ops/lead/plan/wave-1241-score/wave-1241-rescore.md`; the largest: `kb backup` as designed fails on an ordinary external drive. The lead changed the plan for them, but no scorer has checked it.
-4. **Common-word search misses its target** (4.89 s at 1,000 files, `docs/BACKLOG.md` 44).
-5. **`README.md` is behind the code**, for example it says "Not yet: embeddings". Lane README of wave-1241 rewrites it.
-6. Smaller reviewer follow-ups: `docs/BACKLOG.md`. Not measured yet: `docs/MEASUREMENTS.md` section 8.
+1. **Agents are not told of `hybrid`.** The MCP tool list never offers this search mode, although the service answers it when a model is configured. It is requirement A7 of ANSWERS. On the command line the mode is called `meaning`.
+2. **wave-1241 plan at 81.** Nine deductions in `ops/lead/plan/wave-1241-score/wave-1241-rescore.md`; the largest: `kb backup` as designed fails on an ordinary external drive. The lead changed the plan for them, but no scorer has checked it.
+3. **Common-word search misses its target** (4.89 s at 1,000 files, `docs/BACKLOG.md` 44).
+4. **`README.md` is behind the code**, for example it says "Not yet: embeddings". Lane README of wave-1241 rewrites it.
+5. Smaller reviewer follow-ups: `docs/BACKLOG.md`. Not measured yet: `docs/MEASUREMENTS.md` section 8.
 
 Waiting for the owner; nothing in "To do" needs these answers:
 
@@ -69,9 +69,9 @@ Strict order: a step starts when the step it waits for is merged and handed over
 
 | # | Step | Waits for | Done when |
 |---|---|---|---|
-| 1 | wave-1243 ANSWERS: weigh a split into two serial lanes (storage faults S1 to S4; answers P1 to P7, A2, A4 to A7, L5), close every point of `PLAN.md` "Open points of score 4", score again | - | 91 or more, `Ready` line in `PLAN.md`, the queue block passes as a check (after a split: for the first lane; the second gets its own score later) |
+| 1 | Finish wave-1243 ANSWERS on `lane/agent-answers`, complete two reviews, run the full suite on a quiet PC, and merge | - | Merged, pushed and handed over |
 | 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time; needs inputs from the owner (note below) | Raw results kept, freeze hashes recorded before the sealed run, report to the owner and record only approved aggregates in `docs/MEASUREMENTS.md` |
-| 3 | ANSWERS: failing tests, code, two reviews, suite, merge, hand-over | 1 | Merged, pushed and handed over; after a split, both lanes |
+| 3 | Refresh wave-1243 STORAGE on the ANSWERS merge, get an independent score of at least 91 and its own `Ready` line, then implement and review | 1 | Merged, pushed and handed over |
 | 4 | wave-1241: refresh the plan on that `dev`, close the nine deductions, score | 3 | 91 or more, `Ready` lines |
 | 5 | Lanes ROOTS, then FOLDER and BACKUP together, then README, then HONEST | 4 | Each merged and handed over |
 | 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Every row of its pass table met; raw result kept, figures in `docs/MEASUREMENTS.md`. Without an external drive that one row is `NOT_RUN`: the step is done, and "backup on an external drive: not checked" stays in State as an open check |
@@ -80,14 +80,7 @@ Beside this chain, whenever the PC is free: the idle-PC timing of the 1,000-file
 
 ### Notes to the steps
 
-**Step 1, how to get a score.** The full text of the last scorer's reply is only on the lead's PC; its points are in `PLAN.md`.
-1. Edit the four package files `REQUIREMENTS.md`, `ANALYSIS.md`, `DESIGN.md`, `PLAN.md` in `_pkg/plan/wave-1243/`.
-2. Write `_pkg/briefs/wave-1243-score5.md` on the pattern of `ops/lead/briefs/wave-1243-score4.md`: the four files, the current `dev` commit, the gate of 91. That pattern names two files that are not in the clone (the design request and the reply of score 3), so replace them: the scope is `REQUIREMENTS.md`, the deductions are `PLAN.md` "Open points of score 4", kept in the file until the score is in. The scorer marks each of the ten deductions `closed` (with the section that closes it) or `open` (with what is missing). The scorer must not have written the package.
-3. In Git Bash: `bash D:/Engram2/workspace/_pkg/tools/ask_doc.sh wave-1243-score5 D:/Engram2/workspace/_pkg/plan/wave-1243-score cx.effort` (create that folder first). The reply is `_pkg/briefs/wave-1243-score5.cx.effort.out.md`, last line `SCORE: N`.
-4. At 91 or more add the line `Ready LANE: score N, base SHA, carried search-index-ranked semantic-cli` to `PLAN.md`, and run the first block of `_pkg/briefs/queue.txt` in Git Bash after `export LANE_CHECK_ONLY=1`. Without the variable the same block starts the lane.
-5. After a split write two blocks, never two lanes in one block: `lane_after.sh` starts all lanes of a block together. The second block names the first lane's suffix in its list of predecessors. When the first lane is merged and handed over, refresh the second plan to that `dev`, score it again and give it its own `Ready` line; only then run its block. Replace the old suffix `agent-answers` everywhere behind it: in the ROOTS block and in the FOLDER block of `queue.txt` (both suffixes instead), and in the tables of `_pkg/plan/wave-1241/PLAN.md`. The `carried` list of each `Ready` line is the predecessor list of its block. A block that still names the old suffix waits for a lane that never merges.
-
-**Step 2, what is missing.** No runner for the shipped meaning search exists yet, so write it first. `semantic_bench.py` only imitates the search (it joins word hits and vectors itself); keep it for sweeps on practice data. The runner takes a set folder, an output folder and a settings file, and uses only shipped commands in a new, empty service: `cognia kb ingest` for each document, `cognia kb embed`, `cognia kb search --mode meaning` for each question; it writes the hits and a file with commit, hashes of script, settings and inputs, warnings and times, and stops at any status that is not complete.
+**Step 2, runner in progress.** Keep `semantic_bench.py` for sweeps on practice data. The runner takes a set folder, an output folder and a settings file, and uses only shipped commands in a new, empty service: `cognia kb ingest` for each document, `cognia kb embed`, `cognia kb search --mode meaning` for each question; it writes the hits and a file with commit, hashes of script, settings and inputs, warnings and times, and stops at any status that is not complete.
 A complete status is not enough: without a model or vectors the search answers with word hits only. So the run counts only if
 - `kb embed` reports `failed` empty and `remaining` 0 before the first question; `skipped` is recorded and explained;
 - every answer has `coverage.routing` = `sem.<first 12 characters of the model fingerprint>.f820` (the 820 is the floor 0.82) and an empty `coverage.missing`;
@@ -99,7 +92,7 @@ Start with the open practice set and pinned model files. The existing word-searc
 
 ## State (max 5 lines)
 
-- Source of truth: `git status` and merge receipts. Each merge receipt names the last full non-live run; the numbers are in the tracker.
+- Source of truth for merges: Git and merge receipts. Suite counts and times are in `docs/MEASUREMENTS.md`.
 - The browser walkthrough time is pending. X-REVIEWER: peers substitute provisionally (DECISIONS.md 2026-12-21).
 - Flow: `_pkg/tools/lane.conf`, `lane_go.sh`, `fix_round.sh`, `lane_reseat.sh`; tests run through `pt_shards.py` (parallel shards). Do not run a full suite while a reviewer starts: a CPU at 100% fails its start check. R=1 for tests and documents; R=2 for product code, stored data, security or data loss.
 - Grants: reviewed lane merges to `dev` and push are approved; `main`, releases, real data and every transfer to the outside (also measurement results, beyond a scope already approved) need owner approval. PROVISIONAL safety decisions stay synthetic-only.

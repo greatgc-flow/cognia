@@ -138,6 +138,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `138e84a` (wave 1239 SEMWIN) | 3,761 | 9 | 497.74 s with other work on the PC; 28 deselected | merge receipt |
 | `0159783` (RANKIDX) | 3,774 | 9 | 750.73 s with other work on the PC; 28 deselected | merge receipt |
 | `bc6b723` (wave 1239 SEMCLI) | 3,782 | 9 | 301.17 s, 4 shards; 28 deselected | merge receipt |
+| `548202f` (install-lease) | 3,789 | 9 | 283 s | merge receipt |
 
 ## 5. Delivery (scores, review rounds, quota)
 

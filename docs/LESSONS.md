@@ -31,6 +31,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 |---|---|
 | A result log of an earlier run was read as the result of the new run (2026-12-23) | Write each result to a file that names the commit, and check the commit and the time before quoting a number |
 | A red run on an old commit used the new source by accident | Export the complete old tree and give it its own `--rootdir` and `PYTHONPATH` |
+| A regression test failed for a reason unrelated to the bug | Read the traceback and confirm that the expected assertion or error caused the failure |
 | One full suite per merge took most of the waiting time | One suite for all lanes that are ready (merge train); tests run in parallel shards (`pt_shards.py`) |
 | A lane passed its own tests and failed the import rule only in the full suite (wave 1237, REMOVE) | Name the layering test in the lane's test list when a lane adds an import |
 | A review looked at the main checkout, not at the worktree with the change (2026-12-23) | Review and score briefs name the full path of the worktree and the commit |
