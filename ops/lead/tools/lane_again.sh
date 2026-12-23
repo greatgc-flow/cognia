@@ -4,7 +4,7 @@
 P=D:/Engram2/workspace/_pkg; T=$P/tools; B=$P/briefs
 from=$1; export WAVE_P2_NOTE=$2; shift 2; suffix=$2
 case $from in green) export LANE_FROM=green;; red) unset LANE_FROM;; *) echo "red|green expected"; exit 2;; esac
-export LANE_RESUME=1 FIX_PROFILE=${FIX_PROFILE:-cc.effort} REV_PROFILES=${REV_PROFILES:-"cc.effort cc.standard"} REV_FALLBACK=${REV_FALLBACK:-cc.standard}
+export LANE_RESUME=1 FIX_PROFILE=${FIX_PROFILE:-cx.effort} REV_PROFILES=${REV_PROFILES:-"cx.deepthink ag.deepthink"} REV_FALLBACK=${REV_FALLBACK:-cx.standard}
 log=$B/go-$suffix.log
 [[ -f $log ]] && mv "$log" "$P/tmp/old/go-$suffix.$(date +%m%d%H%M%S).log"
 while ps -ef | grep -qE "[l]ane_(review|ci|reci)\.sh"; do sleep 15; done

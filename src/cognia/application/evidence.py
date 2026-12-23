@@ -37,6 +37,7 @@ from cognia.retrieval.semantic import apply_floor, chunks, embed_text, fuse_chan
 from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore, _scope
+from cognia.storage.faults import storage_fault
 from cognia.storage.namespace import NamespaceBusy as NamespaceBusy  # for the CLI, which may not import storage
 from cognia.storage.namespace import open_namespace
 from cognia.storage.publish import (
@@ -44,6 +45,7 @@ from cognia.storage.publish import (
     Publisher,
     Ranking,
     SemanticTarget,
+    VectorReadUnavailable,
     _connect,
     _directory,
     _managed,
@@ -102,9 +104,14 @@ def load_local_config(data_root: Path) -> LocalConfig | None:
     return evidence_config.load(data_root)
 
 
-def open_evidence(data_root: Path) -> LocalEvidence | None:
-    config = load_local_config(data_root)
-    if config is None or config.service_root != data_root.resolve():
+def open_evidence(data_root: Path, *, preserve_storage_faults: bool = False) -> LocalEvidence | None:
+    try:
+        config = load_local_config(data_root)
+        if config is None or config.service_root != evidence_config.resolve_config_path(data_root):
+            return None
+    except OSError as exc:
+        if preserve_storage_faults or not storage_fault(exc):
+            raise
         return None
     return LocalEvidence(config)
 
@@ -735,9 +742,15 @@ class LocalEvidence:
                 near = None
                 if vector is not None:
                     try:
-                        near = publisher.search_semantic(ctx, token, vector, fingerprint, min(2 * limit, 200),
-                                                         source_order=rank.source_order)
-                    except (OSError, sqlite3.Error):  # unreadable vectors leave the literal search
+                        near = publisher.search_semantic(
+                            ctx, token, vector, fingerprint, min(2 * limit, 200), fallback_on_vector_error=True,
+                            source_order=rank.source_order,
+                        )
+                    except VectorReadUnavailable:
+                        vector, meaning = None, False
+                    except (OSError, sqlite3.Error) as exc:
+                        if storage_fault(exc):
+                            raise
                         vector, meaning = None, False
             self._lookup_check(found, payload["strict"])
             if near is not None:

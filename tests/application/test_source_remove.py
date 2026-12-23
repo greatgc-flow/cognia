@@ -1,5 +1,6 @@
 """Removing a published source hides it from the next generation and nothing else."""
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -314,19 +315,26 @@ def _file_error(error):
     return install
 
 
-@pytest.mark.parametrize("fault", [
-    _busy, _lost_lease, _moved_pointer, _file_error(OSError(28, "full")), _file_error(PermissionError(13, "in use")),
+@pytest.mark.parametrize(("fault", "message"), [
+    (_busy, "Remove could not finish. Run it again."),
+    (_lost_lease, "Remove could not finish. Run it again."),
+    (_moved_pointer, "Remove could not finish. Run it again."),
+    (_file_error(OSError(28, "full")),
+     "A drive used by the knowledge base is full or over its quota. Free space, then retry the same request."),
+    (_file_error(PermissionError(13, "in use")), "Remove could not finish. Run it again."),
 ], ids=["busy", "lease", "pointer", "file", "sharing"])
-def test_remove_that_can_be_run_again_says_so(config, kb, monkeypatch, fault):
+def test_remove_that_can_be_run_again_says_so(config, kb, monkeypatch, fault, message):
     import_notes(kb)
     state = evidence_state(config)
     with monkeypatch.context() as patch:
         fault(patch)
         code, result = kb(REMOVE)
 
-    assert (code, result["status"]) == (1, "FAILED")
-    assert result["error"] == {"code": "UNAVAILABLE", "retryable": True,
-                               "safe_message": "Remove could not finish. Run it again."}
+    assert (code, result["status"], result["snapshot"], result["data"], result["warnings"]) == (
+        1, "FAILED", None, None, [],
+    )
+    assert result["error"] == {"code": "UNAVAILABLE", "retryable": True, "safe_message": message}
+    assert str(config.import_root) not in json.dumps(result, ensure_ascii=False).replace("\\\\", "\\")
     assert evidence_state(config) == state
     success(kb(REMOVE))
 

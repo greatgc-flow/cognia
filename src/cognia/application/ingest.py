@@ -38,6 +38,7 @@ from cognia.runtime.leases import LeaseStore
 from cognia.runtime.workflow import compile_plan
 from cognia.storage.capture import SQLiteCaptureStore
 from cognia.storage.commit import apply_commit
+from cognia.storage.faults import storage_fault
 from cognia.storage.publish import EvidenceReceipt, OutboxEvent, Publisher, PublishResult, qualified_capture_store
 from cognia.storage.registered_roots import RegisteredRoots
 
@@ -105,7 +106,9 @@ def qualify_import_root(
             raise Refused("ROOT_UNMARKED", root_id=root_id) from None
         if not 0 < len(marker) <= 4096:
             raise Refused("ROOT_UNMARKED", root_id=root_id)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as exc:
+        if storage_fault(exc):
+            raise
         raise NotFound("Source not found.") from None
     return root, reader
 
@@ -132,7 +135,9 @@ def capture_registered_file(
         _check_source(root, relative_path)
     except FileNotFoundError:
         raise Refused("FILE_MISSING", root_id=root_id) from None
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as exc:
+        if storage_fault(exc):
+            raise
         raise NotFound("Source not found.") from None
 
     raw = reader.read(ctx, root_id, relative_path, _MAX_CAPTURE_BYTES + 1)
@@ -378,17 +383,16 @@ class EvidenceWorkflow:
             dispatcher.enqueue(task, registration[1], inputs, ResourceRequest(), self.deadline, identity=identity)
             captures.retain(key, prepared)
 
-        try:
-            if not dispatcher.has_completion_marker(task.id):
-                dispatcher.dispatch_next()
-        finally:
-            with captures.lock:
-                # A shared queue poll may have completed a different capture.
-                for pending_key, pending in tuple(captures.preparations.items()):
-                    if dispatcher.has_completion_marker(pending.task.id):
-                        captures.discard(pending_key)
+        if not dispatcher.has_complete_receipt(task, registration[1], inputs, identity=identity):
+            dispatcher.dispatch_next()
 
         with captures.lock:
+            # A shared queue poll may have completed a different capture.
+            for pending_key, pending in tuple(captures.preparations.items()):
+                if dispatcher.has_complete_receipt(
+                    pending.task, registration[1], pending.inputs, identity=pending.identity,
+                ):
+                    captures.discard(pending_key)
             pieces = dispatcher.read_completed(task, registration[1], inputs, identity=identity)
             unit_ids, views = render(prepared.batch, pieces)
             return _receipt(prepared.batch, prepared.raw, unit_ids, views)

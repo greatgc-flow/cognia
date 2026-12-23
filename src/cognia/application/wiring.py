@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import time
 import tomllib
@@ -19,6 +20,7 @@ from uuid import uuid4
 from huggingface_hub import constants
 
 from cognia.application import evidence_config
+from cognia.application.facade import classified_storage_text
 from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
 from cognia.application.models import DoctorCheck, DoctorReport, InspectResult, PlanSelection, VariantInfo
 from cognia.application.policy_config import (
@@ -49,6 +51,7 @@ from cognia.lab.engines.runtime_bundle import RuntimeSource, read_bundles, selec
 from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.runtime.admission import ResourceAdmission, Verdict
 from cognia.runtime.jobs import SQLiteJobStore
+from cognia.storage.faults import storage_fault
 from cognia.storage.namespace import NamespaceBusy, open_namespace, prepare_data_root
 from cognia.system.host import SystemHostProbe
 
@@ -588,13 +591,28 @@ def _sweep_staging(blobs: BlobStore, jobs: _Jobs) -> None:
         log.warning("staging sweep skipped: %s", type(exc).__name__)
 
 
-def storage_error(exc: NotFound | OSError) -> LabError:
+_STORAGE_STARTUP_ACTIONS = {
+    "full": "Free space on the drive, then start again.",
+    "io": "Check the drive, then start again.",
+    "locked": "Close the program using the file, then start again.",
+    "damaged": "Check or restore the database, then start again.",
+}
+
+
+def storage_error(exc: NotFound | OSError | sqlite3.Error) -> LabError:
     if isinstance(exc, NamespaceBusy):
         return LabError(ErrorInfo(
             code="BUSY", stage="request", retryable=True,
             message=("Cognia is already running on this data root "
                      "(another cognia command or cognia web). Close it, then retry."),
             action="Close the other cognia window, or use a different --data-root.",
+        ))
+    kind = storage_fault(exc)
+    message = classified_storage_text(exc)
+    if kind is not None and message is not None:
+        return LabError(ErrorInfo(
+            code="STORAGE_UNAVAILABLE", stage="startup", retryable=True,
+            message=message, action=_STORAGE_STARTUP_ACTIONS[kind],
         ))
     return LabError(ErrorInfo(
         code="STORAGE_UNAVAILABLE", stage="startup", retryable=False,
@@ -631,8 +649,8 @@ def _bind_policy(service: evidence_config._LocalEvidenceConfig | _WiredLabServic
 
 
 def _service_config_locations(location: Path, data_root: Path) -> tuple[Path, Path]:
-    given, resolved = Path(os.path.abspath(location)), location.resolve()
-    roots = (Path(os.path.abspath(data_root)), data_root.resolve())
+    given, resolved = Path(os.path.abspath(location)), evidence_config.resolve_config_path(location)
+    roots = (Path(os.path.abspath(data_root)), evidence_config.resolve_config_path(data_root))
     if any(path.is_relative_to(root) for path in (given, resolved) for root in roots):
         raise PolicyConfigError("CONFIG_LOCATION", "Service TOML must be outside the data root")
     return given, resolved
@@ -643,13 +661,17 @@ def load_evidence_config(data_root: Path) -> evidence_config._LocalEvidenceConfi
     if location is None:
         return None
     try:
-        requested = data_root.resolve()
+        requested = evidence_config.resolve_config_path(data_root)
         locations = _service_config_locations(location, data_root)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as exc:
+        if storage_fault(exc):
+            raise
         return None
     try:
         document = read_service_document(locations[1])
-    except OSError:
+    except OSError as exc:
+        if storage_fault(exc):
+            raise
         return None
     settings = parse_policy_slo_config(document)
     config = evidence_config.provision(
@@ -665,10 +687,16 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
                   runtime_archives: Path | None = None) -> _WiredLabService:
     """Build the local service. Runtime acquisition requires an explicit install request."""
     requested = Path(data_root)
-    location = service_config_path()
-    if location is not None:
-        _, location = _service_config_locations(location, requested)
-    settings = parse_policy_slo_config(read_service_document(location))
+    try:
+        location = service_config_path()
+        if location is not None:
+            _, location = _service_config_locations(location, requested)
+        document = read_service_document(location)
+    except OSError as exc:
+        if storage_fault(exc):
+            raise storage_error(exc) from None
+        raise
+    settings = parse_policy_slo_config(document)
     with ExitStack() as ownership:
         try:
             root = prepare_data_root(requested.absolute())
@@ -689,6 +717,10 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
             raise
         except NotFound as exc:
             raise storage_error(exc) from None
+        except (OSError, sqlite3.Error) as exc:
+            if storage_fault(exc):
+                raise storage_error(exc) from None
+            raise
         # Keep the namespace claimed until the service closes its job connections.
         service.store._ownership = ownership.pop_all()
         return service
