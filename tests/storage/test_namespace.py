@@ -662,12 +662,18 @@ def _db_inventory(sources):
         tree = ast.parse(source, filename=module)
         modules = set()
         functions = set()
+        # A name built at run time is listed as its template, e.g. "semantic-{}.sqlite".
+        parts = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
         for node in ast.walk(tree):
+            if isinstance(node, ast.JoinedStr):
+                name = "".join(part.value if isinstance(part, ast.Constant) else "{}" for part in node.values)
+                if name.lower().endswith((".sqlite", ".sqlite3", ".db")):
+                    filenames.add(name)
             if isinstance(node, ast.Import):
                 modules.update(a.asname or a.name for a in node.names if a.name == "sqlite3")
             if isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
                 functions.update(a.asname or a.name for a in node.names if a.name == "connect")
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in parts:
                 if node.value.lower().endswith((".sqlite", ".sqlite3", ".db")):
                     filenames.add(node.value)
 
@@ -711,7 +717,9 @@ def _check_db_inventory(sources):
         "application.installcheck._open_read_only": set(),
     }
     assert sorted(sites) == sorted(producers), "unclassified or missing SQLite producer"
-    assert filenames | set().union(*producers.values()) == set(namespace._Namespace.purposes)
+    # Projections of one generation, named by model fingerprint; only publish._connect opens them.
+    projections = {"semantic-{}.sqlite"}
+    assert filenames | set().union(*producers.values()) == set(namespace._Namespace.purposes) | projections
 
 
 def _release_sources():
@@ -723,6 +731,12 @@ def _release_sources():
 def test_imp7_inventory_rejects_unclassified_producer():
     extra = ("other.writer", b"from sqlite3 import connect as db\ndb(path)")
     with pytest.raises(AssertionError, match="unclassified or missing SQLite producer"):
+        _check_db_inventory([*_release_sources(), extra])
+
+
+def test_imp7_inventory_rejects_unclassified_dynamic_name():
+    extra = ("other.writer", b'def path(key):\n    return f"other-{key}.sqlite"\n')
+    with pytest.raises(AssertionError, match="other-"):
         _check_db_inventory([*_release_sources(), extra])
 
 
