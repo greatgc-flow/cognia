@@ -317,11 +317,14 @@ class LocalEvidence:
                         [(embed_text(body) or "").removeprefix("passage: ") for _, body in batch])
                     rows.extend((unit_id, array("f", vector).tobytes())
                                 for (unit_id, _), vector in zip(batch, vectors, strict=True))
-                if late():  # the last batch can use up the time: start no write
+                # The last batch or the wait for the pin can use up the time: start no write then.
+                outcome = "late" if late() else self._under_pin(
+                    publisher, ctx, lambda pinned, token: "late" if late() else publisher.write_semantic(
+                        pinned, token, target=target, rows=rows))
+                if outcome == "late":
                     report["remaining"] += len(todo) - done
                     return report
-                written = self._under_pin(
-                    publisher, ctx, partial(publisher.write_semantic, target=target, rows=rows)) == "written"
+                written = outcome == "written"
             except SemanticUnavailable as error:
                 report["failed"].append({"id": source_id, "code": error.code})
                 report["remaining"] += 1
