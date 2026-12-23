@@ -263,10 +263,8 @@ class Dispatcher:
         try:
             retry = not self._run_batches(job, lease)
         except (OSError, sqlite3.Error) as exc:
-            kind = storage_fault(exc)
-            sqlite_lock = kind == "locked" and isinstance(exc, sqlite3.Error)
-            preserve_fault = kind is not None and not sqlite_lock
-            retry = preserve_fault or sqlite_lock or isinstance(exc, sqlite3.OperationalError)
+            preserve_fault = storage_fault(exc) is not None
+            retry = preserve_fault or isinstance(exc, sqlite3.OperationalError)
             if preserve_fault or not retry:
                 raise
         finally:
@@ -289,12 +287,10 @@ class Dispatcher:
                         with _lease_errors(job.batch_failure):
                             self._leases.retry(lease)
                     except (OSError, sqlite3.Error) as exc:
-                        kind = storage_fault(exc)
-                        surface = kind is not None and not (kind == "locked" and isinstance(exc, sqlite3.Error))
-                        if not (surface or kind == "locked" or isinstance(exc, sqlite3.OperationalError)):
-                            raise
-                        if surface:
+                        if storage_fault(exc) is not None:
                             retry_fault = exc
+                        elif not isinstance(exc, sqlite3.OperationalError):
+                            raise
                     # Keep the job pending so B5 can recover if the retry write failed.
                     job.waiting = True
                     self._queued[task_id] = job

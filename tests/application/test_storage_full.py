@@ -229,7 +229,7 @@ def fresh_lab(publication_root, monkeypatch):
     return SimpleNamespace(root=root, documents=documents)
 
 
-@pytest.mark.parametrize("site", ["source-read", "source-sharing", "source-stat", "marker-read",
+@pytest.mark.parametrize("site", ["source-read", "source-denied", "source-stat", "marker-read", "marker-native-open",
                                   "handle-size", "handle-fill", "acl"])
 def test_capture_qualification_reports_device_fault(fresh_lab, monkeypatch, capsys, site):
     """T2/S1/S3: surface device failures from actual source and publication qualification."""
@@ -253,15 +253,21 @@ def test_capture_qualification_reports_device_fault(fresh_lab, monkeypatch, caps
                 return read_posix(root, parts, limit)
 
             patch.setattr(registered_roots, "_read_posix", read)
-        elif site in {"source-read", "source-sharing"}:
-            open_path = Path.open
+        elif site in {"source-read", "source-denied", "marker-native-open"}:
+            import _winapi
 
-            def open_source(path, mode="r", *args, **kwargs):
-                if path == source and mode == "rb":
-                    fail(_win_error(32, errno.EACCES) if site == "source-sharing" else _win_error(23))
-                return open_path(path, mode, *args, **kwargs)
+            create_file = _winapi.CreateFile
 
-            patch.setattr(Path, "open", open_source)
+            def open_file(path, access, share, security, disposition, flags, template):
+                if site == "marker-native-open":
+                    # Publication opens the marker with FILE_FLAG_OPEN_REPARSE_POINT.
+                    if Path(path) == marker and access and flags & 0x00200000:
+                        fail(_win_error(1117))
+                elif Path(path) == source:
+                    fail(_win_error(5, errno.EACCES) if site == "source-denied" else _win_error(23))
+                return create_file(path, access, share, security, disposition, flags, template)
+
+            patch.setattr(_winapi, "CreateFile", open_file)
         elif site == "source-stat":
             reader = registered_roots.RegisteredRoots.read
             path_stat, is_file = Path.stat, Path.is_file
@@ -360,8 +366,49 @@ def test_capture_qualification_reports_device_fault(fresh_lab, monkeypatch, caps
         exit_code, result = _capture(fresh_lab, capsys)
         assert reached.called
         assert exit_code == 1
-        _failed("capture", result, LOCKED if site == "source-sharing" else IO, source, marker)
+        if site == "source-denied":
+            _failed("capture", result, "Not found.", source, marker, code="NOT_FOUND", retryable=False)
+        else:
+            _failed("capture", result, IO, source, marker)
     assert _accepted(_capture(fresh_lab, capsys)) == _durable_capture(fresh_lab)
+
+
+@contextmanager
+def _exclusive_source(path):
+    from _winapi import CloseHandle, CreateFile, GENERIC_READ, OPEN_EXISTING
+
+    handle = CreateFile(str(path), GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0)
+    try:
+        yield
+    finally:
+        CloseHandle(handle)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows share-mode handle")
+def test_registered_reader_preserves_real_sharing_violation(tmp_path):
+    from cognia.contracts.ports import CaptureContext
+
+    source = tmp_path / NAME
+    source.write_bytes(RAW)
+    root = ("notes", "documents")
+    reader = registered_roots.RegisteredRoots({root: tmp_path})
+    ctx = CaptureContext("actor-1", root[0], ("fixture",), "M1")
+    with _exclusive_source(source), pytest.raises(PermissionError) as caught:
+        reader.read(ctx, root[1], NAME, len(RAW))
+    assert caught.value.winerror == 32
+    assert reader.read(ctx, root[1], NAME, len(RAW)) == RAW
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows share-mode handle")
+def test_capture_reports_real_sharing_violation_and_retries_same_key(lab, capsys):
+    source = lab.documents / NAME
+    source.write_bytes(RAW)
+    before = _pointer(lab)
+    with _exclusive_source(source):
+        _capture_failure(lab, capsys, LOCKED)
+        assert _pointer(lab) == before
+    assert _accepted(_capture(lab, capsys)) == _durable_capture(lab)
+    assert _pointer(lab) != before
 
 
 @pytest.mark.parametrize("error", [OSError(PRIVATE), BlockingIOError(PRIVATE)])
@@ -492,6 +539,7 @@ def _receipt_groups(lab):
 
 @pytest.mark.parametrize(("site", "message"), [
     ("batch", FULL), ("complete", IO), ("incomplete-worker", UNFINISHED), ("marker-stat", IO),
+    ("heartbeat-lock", LOCKED), ("retry-lock", LOCKED),
 ])
 def test_capture_receipt_fault_keeps_key_retryable(lab, monkeypatch, capsys, site, message):
     """T4/S1–S3: retain the capture identity across receipt failures and recover with the same key."""
@@ -532,6 +580,12 @@ def test_capture_receipt_fault_keeps_key_retryable(lab, monkeypatch, capsys, sit
         elif site == "incomplete-worker":
             worker = Mock(return_value=None)
             patch.setattr(evidence_config._LocalEvidenceConfig, "run_batch", staticmethod(worker))
+        elif site in {"heartbeat-lock", "retry-lock"}:
+            retry_write = site == "retry-lock"
+            if retry_write:
+                patch.setattr(evidence_config._LocalEvidenceConfig, "run_batch", staticmethod(Mock(return_value=None)))
+            lock = Mock(side_effect=_sql_error(sqlite3.SQLITE_LOCKED if retry_write else sqlite3.SQLITE_BUSY))
+            patch.setattr(dispatch.LeaseStore, "retry" if retry_write else "heartbeat", lock)
         else:
             patch.setattr(dispatch, "_persist", fail_persist)
         requests = 4 if site in {"batch", "complete"} else 1
@@ -544,6 +598,8 @@ def test_capture_receipt_fault_keeps_key_retryable(lab, monkeypatch, capsys, sit
             assert _pointer(lab) == before
         if site == "incomplete-worker":
             worker.assert_called()
+        elif site in {"heartbeat-lock", "retry-lock"}:
+            lock.assert_called()
         else:
             assert len(attempts) >= requests
     assert _accepted(_capture(lab, capsys)) == committed == _durable_capture(lab)

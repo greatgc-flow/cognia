@@ -2,8 +2,9 @@
 
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Mapping
+from typing import BinaryIO, Iterator, Mapping
 
 from cognia.contracts.ports import CaptureContext, NotFound
 from cognia.storage.faults import storage_fault
@@ -29,7 +30,7 @@ class RegisteredRoots:
                 resolved = path.resolve(strict=True)
                 if not resolved.is_relative_to(root) or not stat.S_ISREG(resolved.stat().st_mode):
                     raise NotFound("Source not found.")
-                with resolved.open("rb") as stream:
+                with _open_windows(resolved) as stream:
                     if not _windows_handle_path(stream.fileno()).is_relative_to(root):
                         raise NotFound("Source not found.")
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -49,6 +50,26 @@ def _reserved_windows_parts(parts: list[str]) -> bool:
 
     from pathlib import PureWindowsPath
     return any(part.endswith((".", " ")) or PureWindowsPath(part).is_reserved() for part in parts)
+
+
+@contextmanager
+def _open_windows(path: Path) -> Iterator[BinaryIO]:
+    import msvcrt
+    from _winapi import CloseHandle, CreateFile, GENERIC_READ, OPEN_EXISTING
+
+    # CreateFile preserves winerror and uses the same read/write sharing as the CRT.
+    share_read_write = 1 | 2
+    handle = CreateFile(str(path), GENERIC_READ, share_read_write, 0, OPEN_EXISTING, 0, 0)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+    except BaseException:
+        CloseHandle(handle)
+        raise
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
 
 
 def _windows_handle_path(fd: int) -> Path:

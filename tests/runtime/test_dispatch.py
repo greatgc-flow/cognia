@@ -367,6 +367,51 @@ def test_dispatch_recovers_after_lease_store_error(tmp_path, monkeypatch, failed
     assert (before_retry, resumed, _receipts(tmp_path)) == (([], 0), "recover", ([b"recover"], 1))
 
 
+@pytest.mark.parametrize(("site", "advance"), [("heartbeat", 1), ("guard", 1), ("retry", 61), ("both", 61)])
+def test_dispatch_surfaces_first_sqlite_lock_and_releases_admission(tmp_path, monkeypatch, site, advance):
+    clock = Clock()
+    attempt_fault = sqlite3.OperationalError("synthetic lease operation failure")
+    attempt_fault.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    retry_fault = sqlite3.OperationalError("synthetic retry write failure")
+    retry_fault.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+    worker_fails = site == "retry"
+
+    def worker(_handler, payload):
+        if worker_fails:
+            raise RuntimeError("synthetic worker failure")
+        return payload
+
+    def fail_attempt(self, lease):
+        raise attempt_fault
+
+    retry_calls = []
+
+    def fail_retry(self, lease):
+        retry_calls.append(lease)
+        raise retry_fault
+
+    dispatcher = _dispatcher(tmp_path, worker, clock=clock, workers=1)
+    _enqueue(dispatcher, "recover")
+    with monkeypatch.context() as patch:
+        if site != "retry":
+            patch.setattr(LeaseStore, "guard" if site == "guard" else "heartbeat", fail_attempt)
+        if site in {"retry", "both"}:
+            patch.setattr(LeaseStore, "retry", fail_retry)
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            dispatcher.dispatch_next()
+        assert caught.value is (retry_fault if site == "retry" else attempt_fault)
+
+    assert len(retry_calls) == int(site in {"retry", "both"})
+    assert dispatcher._queued["recover"].waiting
+    assert dispatcher._active == {}
+    assert dispatcher._admission.active_leases() == {}
+    assert _receipts(tmp_path) == ([], 0)
+    worker_fails = False
+    clock.elapsed += advance
+    assert dispatcher.dispatch_next() == "recover"
+    assert _receipts(tmp_path) == ([b"recover"], 1)
+
+
 @pytest.mark.parametrize(("site", "advance"), [
     ("batch", 1), ("complete", 1), ("retry-write", 61), ("retry-deadline", None),
 ])
