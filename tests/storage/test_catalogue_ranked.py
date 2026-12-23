@@ -55,6 +55,20 @@ def test_index_ranked_equals_per_source(
     assert indexed_keys == {key for key, _, _ in indexed.hits}
 
 
+def test_index_ranked_finds_source_holding_only_the_last_part(lexical_lab: Lab) -> None:
+    """R11a ranked keeps a source whose only match is the last query part, with per-source weights."""
+    generations = publish_sources(lexical_lab, {**PARTIAL_PARTS, 3: _NO_MATCH, 4: (("s4a", "돌고래\n".encode()),)})
+    reader = lexical_lab.open(trusted=False)
+    rank = publish.Ranking(10)
+    with reader.pin(CTX, generations[-1]) as token:
+        indexed = reader.search_pinned(CTX, token, "alpha gamma 돌고래", rank=rank)
+        _drop_catalogue(lexical_lab.root)
+        per_source = reader.search_pinned(CTX, token, "alpha gamma 돌고래", rank=rank)
+
+    assert indexed == per_source
+    assert "s4a" in {hit.unit_id for _, hit, _ in indexed.hits}
+
+
 def test_index_ranked_reports_missing_nonmatch(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     """R11a ranked excludes a missing lexical file from the report and partial-tier weights."""
     _, _, nonmatch = publish_sources(lexical_lab, {**PARTIAL_PARTS, 3: _NO_MATCH})
