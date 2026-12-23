@@ -72,7 +72,7 @@ def _plain_quote(quote: str) -> str:
 SOURCE_FIELDS: dict[str, Callable[[Any], bool]] = {"source_id": _is_name, "path": _is_name}
 CARD_FIELDS: dict[str, Callable[[Any], bool]] = {
     "card_id": _is_name, "source_id": _is_str, "source_sha256": _is_hash, "line_start": _is_int,
-    "line_end": _is_int, "quote": lambda v: isinstance(v, str) and _plain_quote(v) != ""}
+    "line_end": _is_int, "quote": lambda v: isinstance(v, str) and v.strip() != ""}
 COVERAGE_FIELDS: dict[str, Callable[[Any], bool]] = {
     "source_id": _is_str, "pass": lambda v: _is_int(v) or _is_name(v), "subject": _is_name,
     "lines_read": _is_str, "result": lambda v: v in ("cards", "none", "unread")}
@@ -308,6 +308,7 @@ def check(cards_file: Path, coverage_file: Path, sources_file: Path,
     totals = {"findings": len(findings), "sources": len(listed), "empty_sources": empty,
               "cards": sum(map(len, cards.values())), "coverage": records,
               "coverage_without_hash": without_hash, "first_pass_subjects": len(subjects),
+              "first_pass_unread": sum(f["code"] == "UNREAD" and f["pass"] == FIRST_PASS for f in findings),
               "lines": line_total, "by_code": dict(sorted(Counter(f["code"] for f in findings).items()))}
     return findings, totals
 
