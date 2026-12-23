@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cognia.storage import publish
+from cognia.storage import catalogue, publish
 from tests.storage.test_publish import CTX, Lab, _claim_publish, inputs, lab, legacy_capture, lexical_lab  # noqa: F401
 from tests.storage.test_publish_rank import publish_sources
 from tests.storage.test_visibility_batch import hit_keys, publish_many, search
@@ -131,15 +131,23 @@ def test_search_handles(lab: Lab, monkeypatch: pytest.MonkeyPatch, size: int) ->
     assert len(calls["handles"]) == 2 * len(Path(os.path.abspath(lab.root)).parts) + 12, calls["handles"]
 
 
-# Source 2 matches neither query. "a1" is a unit ID in source 1 and a body word in source 3.
+# Source 2 matches no query. "a1" is a unit ID in source 1 and a body word in source 3.
 _ORDER_PARTS = {
-    1: (("a1", b"needle alpha\n"), ("a2", b"filler\n"), ("a3", b"needle needle beta\n")),
+    1: (("a1", b"needle alpha\n"), ("a2", b"filler\n"), ("a3", b"needle needle beta\n"),
+        ("a4", "검토 보고서를 확인했다\n".encode()), ("a5", b"API-Server restarted\n")),
     2: (("b1", b"filler only\n"),),
-    3: (("c1", b"gamma a1 needle\n"), ("c2", b"needle\n")),
+    3: (("c1", b"gamma a1 needle\n"), ("c2", b"needle\n"), ("c3", "검토보고 완료\n".encode()),
+        ("c4", "apiserver 점검\n".encode())),
+}
+_ORDER_QUERIES = {
+    "fts": "needle", "exact": "a1", "mixed-case": "NeEdLe", "punctuation": "needle, alpha!",
+    "upper-unit-id": "A1", "word-unit-id": "c3", "korean-particle": "보고서를", "korean-spaced": "검토 보고",
+    "korean-compact": "검토보고", "one-char": "검", "two-chars": "검토", "hyphenated": "API-Server",
+    "compact-latin": "apiserver",
 }
 
 
-@pytest.mark.parametrize("query", ["needle", "a1"], ids=["fts", "exact"])
+@pytest.mark.parametrize("query", list(_ORDER_QUERIES.values()), ids=list(_ORDER_QUERIES))
 def test_index_order_equals_per_source(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, query: str) -> None:
     import cognia.storage.catalogue  # noqa: F401
 
@@ -233,6 +241,63 @@ def test_index_missing_falls_back(lexical_lab: Lab) -> None:
     assert_served()
     _drop_catalogue(lexical_lab.root)
     assert_served()
+
+
+@pytest.mark.parametrize("fault", ["needs-rebuild", "no-lexical-hash"])
+def test_bad_carried_member_does_not_stop_publication(
+        lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    writer = _writer(lexical_lab, 3)
+    first = _add(lexical_lab, writer, 1, None)
+    second = _add(lexical_lab, writer, 2, first)
+    _drop_catalogue(lexical_lab.root)
+    real_add, real_carry = catalogue.add, publish.Publisher._carry
+
+    def add(db, gen, *args):
+        if gen == first:
+            raise RuntimeError("rebuild required: re-ingest from source")
+        real_add(db, gen, *args)
+
+    def carry(*args):
+        carried = real_carry(*args)
+        del carried[first]["lexical_hash"]
+        return carried
+
+    if fault == "needs-rebuild":
+        monkeypatch.setattr(catalogue, "add", add)
+    else:
+        monkeypatch.setattr(publish.Publisher, "_carry", carry)
+
+    third = _add(lexical_lab, writer, 3, second)
+
+    assert set(_members(lexical_lab.root)) == {second, third}
+
+
+def test_catalogue_runtime_error_falls_back(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    generations = publish_many(lexical_lab, 3, hits={1, 2})
+
+    def refuse(*args):
+        raise RuntimeError("rebuild required: re-ingest from source")
+
+    monkeypatch.setattr(catalogue, "unrouted", refuse)
+    monkeypatch.setattr(catalogue, "drifted", refuse)
+    reader = lexical_lab.open(trusted=False)
+    with reader.pin(CTX, generations[-1]) as token:
+        found = search(reader, token, "needle", "rank")
+
+    assert not found.stale and not found.missing and found.searched == 3
+    assert hit_keys(found) == sorted(generations[:2])
+    assert publish._drifted(lexical_lab.root, {generations[0]: ("0" * 64, 1)}) == {generations[0]}
+
+
+def test_busy_catalogue_is_not_replaced(lexical_lab: Lab) -> None:
+    writer = _writer(lexical_lab, 2)
+    first = _add(lexical_lab, writer, 1, None)
+    with closing(sqlite3.connect(_catalogue_file(lexical_lab.root), isolation_level=None)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        _add(lexical_lab, writer, 2, first)
+        db.execute("ROLLBACK")
+
+    assert set(_members(lexical_lab.root)) == {first}
 
 
 def test_legacy_member_uses_per_source_path(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:

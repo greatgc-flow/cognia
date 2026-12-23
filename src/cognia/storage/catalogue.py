@@ -75,7 +75,8 @@ def add(db: sqlite3.Connection, gen: str, lexical_hash: str, source: sqlite3.Con
 def unrouted(db: sqlite3.Connection, hashes: Mapping[str, str], query: str) -> set[str]:
     """Return the keys of `hashes` (key to lexical hash) whose rows show that `query` cannot hit them.
 
-    Each statement reads only the sources it names and computes no statistic across sources.
+    The word match reads the whole catalogue, then the named sources are kept. No statistic is
+    computed across sources.
     """
     catalogued = [gen for gen, (digest, _, legacy) in members(db, list(hashes)).items()
                   if digest == hashes[gen] and not legacy]
@@ -95,19 +96,22 @@ def unrouted(db: sqlite3.Connection, hashes: Mapping[str, str], query: str) -> s
     return set(catalogued) - routed
 
 
+def incomplete(db: sqlite3.Connection, hashes: Mapping[str, str]) -> set[str]:
+    """Return the keys of `hashes` (key to lexical hash) lacking a member row of that hash or some of its rows.
+
+    It opens no source file, so a publication uses it to choose what to write again.
+    """
+    held = members(db, list(hashes))
+    counts: dict[str, int] = {}
+    for chunk, marks in _chunks(list(hashes)):
+        counts.update(db.execute(
+            f"SELECT gen, count(*) FROM catalogue_units WHERE gen IN ({marks}) GROUP BY gen", chunk))
+    return {gen for gen, digest in hashes.items()
+            if gen not in held or held[gen][:2] != (digest, counts.get(gen, 0))}
+
+
 def drifted(db: sqlite3.Connection, expected: Mapping[str, tuple[str, int]]) -> set[str]:
     """Return the keys of `expected` (key to lexical hash and unit count of its file) whose rows differ."""
     held = members(db, list(expected))
-    counts: dict[str, int] = {}
-    for chunk, marks in _chunks(list(expected)):
-        counts.update(db.execute(
-            f"SELECT gen, count(*) FROM catalogue_units WHERE gen IN ({marks}) GROUP BY gen", chunk))
-    wrong: set[str] = set()
-    for gen, (lexical_hash, units) in expected.items():
-        if gen not in held:
-            wrong.add(gen)
-            continue
-        digest, rows, legacy = held[gen]
-        if digest != lexical_hash or rows != counts.get(gen, 0) or (not legacy and rows != units):
-            wrong.add(gen)
-    return wrong
+    return incomplete(db, {gen: digest for gen, (digest, _) in expected.items()}) | {
+        gen for gen, (_, rows, legacy) in held.items() if not legacy and rows != expected[gen][1]}

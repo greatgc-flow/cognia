@@ -7,13 +7,14 @@ from contextlib import closing
 
 import pytest
 
+from cognia.storage import publish
 from tests.application.test_doctor_projections import check, doctor, failed, first_key, integrity, projections
 from tests.application.test_evidence import (
-    EXACT, FTS, config as config, import_notes, kb as kb, success, two_sources,
+    EXACT, FTS, config as config, import_notes, kb as kb, legacy_capture, success, two_sources,
 )
 from tests.application.test_source_remove import hits, unpublish
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
-from tests.storage.test_catalogue import _catalogue_file, _lexical_opens, _members
+from tests.storage.test_catalogue import _catalogue_file, _drop_catalogue, _lexical_opens, _members
 
 
 def shown(result):
@@ -72,6 +73,96 @@ def test_added_again_source_is_found_from_catalogue(config, kb):
     assert hit["anchors"][0]["source"] == again
     added = pointer_key(config)
     assert added != removed and added in _members(config.import_root)
+
+
+@pytest.mark.parametrize("command", [FTS, EXACT], ids=["fts", "exact"])
+def test_hidden_source_file_not_opened(config, kb, monkeypatch, command):
+    import_notes(kb)
+    shown_key = pointer_key(config)
+    hidden = import_notes(kb, "review-copy.txt", "k-hidden")["source_ref"]
+    hidden_key = pointer_key(config)
+    config.policy.denied_ref = hidden
+    opened: list[str] = []
+
+    def watch(module, name):
+        real = getattr(module, name)
+
+        def wrapper(path, *args, **kwargs):
+            if "lexical.sqlite" in str(path):
+                opened.append(str(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(module, name, wrapper)
+
+    watch(sqlite3, "connect")
+    watch(publish, "_file")
+    watch(publish, "_windows_handle")
+
+    assert hits(kb, command)
+
+    assert any(shown_key in path for path in opened), opened
+    assert not any(hidden_key in path for path in opened), opened
+
+
+def test_doctor_passes_store_published_before_catalogue(config, kb):
+    two_sources(kb)
+    _drop_catalogue(config.import_root)
+
+    result = doctor(kb)
+
+    assert integrity(result) == [check("PASS")]
+    assert projections(result) == []
+
+
+def test_doctor_passes_with_legacy_member(config, kb, monkeypatch):
+    with legacy_capture(monkeypatch):
+        import_notes(kb)
+    old = first_key(config)
+    import_notes(kb, "repair-notes.txt", "other")
+    assert _members(config.import_root)[old][2] == 1
+
+    result = doctor(kb)
+
+    assert integrity(result) == [check("PASS")]
+    assert projections(result) == []
+
+
+def sources_hit(kb):
+    return {hit["anchors"][0]["source"]["id"] for hit in hits(kb, EXACT)}
+
+
+def assert_repaired(config, kb, old, before):
+    """The next publication leaves a catalogue that doctor accepts and search finds the hit in."""
+    import_notes(kb, "repair-notes.txt", "other")
+    result = doctor(kb)
+    assert integrity(result) == [check("PASS")]
+    assert projections(result) == []
+    assert old in _members(config.import_root)
+    assert before <= sources_hit(kb)
+
+
+def test_publication_rewrites_lost_catalogue_rows(config, kb):
+    import_notes(kb)
+    old = first_key(config)
+    before = sources_hit(kb)
+    assert before
+    with closing(sqlite3.connect(_catalogue_file(config.import_root))) as db, db:
+        assert db.execute("DELETE FROM catalogue_units WHERE gen = ?", (old,)).rowcount >= 1
+    assert sources_hit(kb) == set()
+    assert projections(doctor(kb)) == [failed(f"catalogue:{old}")]
+
+    assert_repaired(config, kb, old, before)
+
+
+def test_publication_replaces_junk_catalogue(config, kb):
+    import_notes(kb)
+    old = first_key(config)
+    before = sources_hit(kb)
+    assert before
+    _catalogue_file(config.import_root).write_bytes(b"not a database\n" * 100)
+    assert projections(doctor(kb)) == [failed(f"catalogue:{old}")]
+
+    assert_repaired(config, kb, old, before)
 
 
 def member_gone(db, key):

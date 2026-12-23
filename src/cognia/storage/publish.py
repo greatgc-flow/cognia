@@ -750,16 +750,21 @@ def _unrouted(root: Path, artifacts: Mapping[str, Artifact], visible: Set[tuple]
     try:
         with _catalogue_db(root) as db:
             return catalogue.unrouted(db, hashes, query)
-    except (sqlite3.Error, OSError, NotFound):
+    except (sqlite3.Error, OSError, NotFound, RuntimeError):
         return set()
 
 
 def _drifted(root: Path, expected: Mapping[str, tuple[str, int]]) -> set[str]:
-    """The sources whose catalogue rows differ from their files; all of them if it cannot be read."""
+    """The sources whose catalogue rows differ from their files; all of them if it cannot be read.
+
+    An absent catalogue is not built yet, so it differs from none.
+    """
     try:
+        if not _managed_exists(root / _PROJECTIONS / catalogue.NAME):
+            return set()
         with _catalogue_db(root) as db:
             return catalogue.drifted(db, expected)
-    except (sqlite3.Error, OSError, NotFound):
+    except (sqlite3.Error, OSError, NotFound, RuntimeError):
         return set(expected)
 
 
@@ -1183,22 +1188,31 @@ class Publisher:
         """Add this publication's source to the routing catalogue, and each carried source it lacks.
 
         The catalogue only chooses the files a search opens, so a failure here does not stop the
-        publication: a source without rows is searched from its own file and is tried again next time.
+        publication; what is still missing is written at the next one. A catalogue file that is not a
+        database is replaced. A busy one is left as it is.
         """
         with suppress(sqlite3.Error, OSError, NotFound):
-            with _catalogue_db(root, create=True) as db:
-                catalogue.initialize(db)
-                catalogue.add(db, generation, lexical_hash, staged)
-                held = catalogue.members(db, list(carried))
-                for key, artifact in carried.items():
-                    digest = artifact["lexical_hash"]
-                    if key in held and held[key][0] == digest:
-                        continue
-                    with suppress(sqlite3.Error, OSError, NotFound):  # search reports a damaged file
-                        path = self._staged(root, key).lexical_path
-                        with _connect(path, root=root, create=False) as source:
-                            if _hash_matches(path, digest):
-                                catalogue.add(db, key, digest, source)
+            try:
+                self._fill_catalogue(root, staged, generation, lexical_hash, carried)
+            except sqlite3.DatabaseError as exc:
+                if exc.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                    raise
+                (root / _PROJECTIONS / catalogue.NAME).unlink()
+                self._fill_catalogue(root, staged, generation, lexical_hash, carried)
+
+    def _fill_catalogue(self, root: Path, staged: sqlite3.Connection, generation: str, lexical_hash: str,
+                        carried: Mapping[str, Artifact]) -> None:
+        hashes = {key: artifact["lexical_hash"] for key, artifact in carried.items() if artifact.get("lexical_hash")}
+        with _catalogue_db(root, create=True) as db:
+            catalogue.initialize(db)
+            catalogue.add(db, generation, lexical_hash, staged)
+            for key in catalogue.incomplete(db, hashes):
+                # One bad member is skipped, not fatal; search reports a damaged file.
+                with suppress(sqlite3.Error, OSError, NotFound, RuntimeError):
+                    path = self._staged(root, key).lexical_path
+                    with _connect(path, root=root, create=False) as source:
+                        if _hash_matches(path, hashes[key]):
+                            catalogue.add(db, key, hashes[key], source)
 
     def _carry(self, root: Path, ctx: AuthorityContext, request: _Publication,
                expected: str | None, source: RefV1) -> dict[str, Artifact] | PublishResult:
