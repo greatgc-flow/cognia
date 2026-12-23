@@ -27,6 +27,8 @@ def register(parser: ArgumentParser) -> None:
     commands.add_parser("doctor").set_defaults(operation="doctor")
     commands.add_parser("reindex", help="re-capture sources indexed before Korean matching").set_defaults(
         operation="reindex")
+    commands.add_parser("embed", help="prepare captured sources for search by meaning").set_defaults(
+        operation="embed")
 
     ingest = commands.add_parser("ingest")
     ingest.set_defaults(operation="capture")
@@ -52,7 +54,7 @@ def register(parser: ArgumentParser) -> None:
     search = commands.add_parser("search")
     search.set_defaults(operation="search")
     search.add_argument("query")
-    search.add_argument("--mode", choices=("exact", "fts"), default="fts")
+    search.add_argument("--mode", choices=("exact", "fts", "meaning"), default="fts")
     search.add_argument("--strict", action="store_true")
     search.add_argument("--top-k", type=int, choices=range(1, 101), metavar="N", default=20)
 
@@ -87,8 +89,9 @@ def _payload(args: Namespace) -> dict:
     if args.operation == "status":
         return {"job_id": args.job_id}
     if args.operation == "search":
+        mode = {"exact": "exact", "fts": "lexical", "meaning": "hybrid"}[args.mode]
         return {
-            "query": args.query, "mode": "lexical" if args.mode == "fts" else "exact",
+            "query": args.query, "mode": mode,
             "strict": args.strict, "views": ["evidence"], "top_k": args.top_k,
         }
     if args.operation == "trace":
@@ -186,6 +189,9 @@ class _UnconfiguredFacade:
     def legacy_paths(self, scope_ids, namespace=None) -> None:
         return None
 
+    def embed(self, scope_ids, namespace=None) -> None:
+        return None
+
     def unpublish(self, root_id, relative_path, *, scope_ids=None, namespace=None) -> None:
         return None
 
@@ -254,6 +260,31 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     }, None)
 
 
+def _embed(args: Namespace, request_id: str) -> dict:
+    from cognia.application.semantic_model import SemanticUnavailable
+
+    facade = open_evidence(Path(args.data_root))
+    scopes = args.scope_ids or ["local"]
+    try:
+        report = facade.embed(scopes, args.namespace)
+    except PermissionError as exc:
+        if exc.errno is not None:  # a model file held open by another process, not a refused caller
+            return _failure(request_id, "UNAVAILABLE", "Embed could not finish. Run it again.", retryable=True)
+        return _failure(request_id, "DENIED", "Only the owner can embed sources in its granted scopes.")
+    except ValueError as exc:
+        if str(exc) != "UNSUPPORTED_CAPABILITY":
+            raise
+        return _failure(request_id, "UNSUPPORTED_CAPABILITY", "Search by meaning is not enabled for this service.")
+    except SemanticUnavailable:
+        return _failure(request_id, "UNAVAILABLE",
+                        "The model is not available. Install and pin it, then run again.", retryable=True)
+    except TimeoutError:
+        return _failure(request_id, "UNAVAILABLE", "Embed could not finish. Run it again.", retryable=True)
+    if report is None:
+        return _failure(request_id, "UNAVAILABLE", "No evidence facade is configured.", retryable=True)
+    return _result(request_id, "OK", report, None)
+
+
 def _remove(args: Namespace, request_id: str) -> dict:
     from cognia.application.evidence import NamespaceBusy
 
@@ -294,6 +325,10 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
     root = Path(args.data_root)
     if operation == "reindex":
         result = _reindex(args, request_id)
+        cks.validate("envelope.result", result)
+        return result
+    if operation == "embed":
+        result = _embed(args, request_id)
         cks.validate("envelope.result", result)
         return result
     if operation == "remove":
@@ -366,7 +401,7 @@ def run(args: Namespace) -> int:
         line = json.dumps(result)
 
     print(line)
-    if args.operation == "reindex" and result["status"] == "OK" and (
+    if args.operation in ("reindex", "embed") and result["status"] == "OK" and (
             result["data"]["failed"] or result["data"]["remaining"]):
         return 1
     return 1 if result["status"] in ("FAILED", "CANCELLED") else 0
