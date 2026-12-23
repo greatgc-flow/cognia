@@ -322,13 +322,18 @@ def test_cli_init_preserves_request_id(cli, monkeypatch, tmp_path, capsys):
 
 
 def test_cli_unconfigured_facade_is_unavailable(cli, contracts, tmp_path, capsys):
+    from cognia.application.policy_config import service_config_path
+    from cognia.cli.evidence import UNCONFIGURED
+
     code = cli.main(_kb_args(tmp_path, ROUTES["doctor"]))
     output = capsys.readouterr()
     result = json.loads(output.out)
+    config = service_config_path()
+    text = UNCONFIGURED.format(
+        root=str(tmp_path), problem="",
+        config=str(config) if config else "a service.toml (no location: set COGNIA_SERVICE_CONFIG)")
     assert (code, result["status"], result["error"], _result_errors(contracts, "doctor", result)) == (
-        1, "FAILED",
-        {"code": "UNAVAILABLE", "retryable": True, "safe_message": "No evidence facade is configured."},
-        [],
+        1, "FAILED", {"code": "UNAVAILABLE", "retryable": True, "safe_message": text}, [],
     )
 
 
