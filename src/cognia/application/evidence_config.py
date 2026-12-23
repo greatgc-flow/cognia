@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -67,6 +68,7 @@ class _LocalEvidenceConfig:
     plan_wiki_maintenance: Callable[..., WikiMaintenancePlan] = plan_wiki_maintenance
     max_approval_ttl_seconds: int | None = field(kw_only=True)
     semantic: SemanticSettings | None = field(default=None, kw_only=True)
+    declared_folders: tuple[Path, ...] = field(default=(), kw_only=True)
 
     def current_epoch(self, namespace: str) -> int:
         return self.identity.policy_epoch if namespace == self.identity.namespace else 0
@@ -157,7 +159,10 @@ def _semantic(fields: Mapping[str, object]) -> SemanticSettings | None:
     return SemanticSettings(profile, floor)
 
 
-def _entry(fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None) -> _LocalEvidenceConfig:
+def _entry(
+    fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None,
+    missing_imports: set[Path] | None = None,
+) -> _LocalEvidenceConfig:
     """Build one entry; a refusal names the field path (never a value) in a PolicyConfigError."""
     if not isinstance(fields, dict):
         raise PolicyConfigError("INVALID_CONFIG_TYPE", "evidence")
@@ -186,14 +191,71 @@ def _entry(fields: object, slo: SloConfig, *, max_approval_ttl_seconds: int | No
     registered = {}
     for name, directory in imports.items():
         _checked("common#OpaqueId", name, "import_roots")
-        registered[namespace, name] = _folder(directory, "import_roots", existing_directory=True)
+        registered[namespace, name] = _import_folder(directory, missing_imports)
     identity = AuthorityContext(
         fields["actor"], namespace, tuple(fields["scopes"]), None, fields["role"], fields["policy_epoch"],
     )
+    service_root = _folder(fields["service_root"], "service_root")
     return _LocalEvidenceConfig(
-        _folder(fields["service_root"], "service_root"), identity, _LocalEvidencePolicy(identity, slo), root_id,
+        service_root, identity, _LocalEvidencePolicy(identity, slo), root_id,
         registered, max_approval_ttl_seconds=max_approval_ttl_seconds, semantic=_semantic(fields),
+        declared_folders=(Path(fields["service_root"]), *(Path(directory) for directory in imports.values())),
     )
+
+
+def _import_folder(value: object, missing_imports: set[Path] | None) -> Path:
+    if missing_imports is None:
+        return _folder(value, "import_roots", existing_directory=True)
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        try:
+            return _absolute_path(value, existing_directory=True)
+        except FileNotFoundError:
+            from cognia.application.private_folders import directory_prefix
+
+            declared = Path(value)
+            _, missing = directory_prefix(declared)
+            if missing is None or missing == Path(declared.anchor) or ".." in declared.parts:
+                raise ValueError
+            canonical = resolve_config_path(declared)
+            missing_imports.add(canonical)
+            return canonical
+    except (OSError, RuntimeError, ValueError) as exc:
+        if storage_fault(exc):
+            raise
+        raise _bad("import_roots") from None
+
+
+def scan(
+    locations: tuple[Path, Path], entries: object, slo: SloConfig, *, max_approval_ttl_seconds: int | None,
+) -> tuple[dict[Path, _LocalEvidenceConfig], set[Path]]:
+    """Validate all entries, tracking disconnected roots separately from selectable roots."""
+    if not isinstance(entries, list):
+        raise PolicyConfigError("INVALID_CONFIG_TYPE", "evidence")
+    configs: dict[Path, _LocalEvidenceConfig] = {}
+    disconnected: set[Path] = set()
+    for fields in entries:
+        missing: set[Path] = set()
+        config = _entry(fields, slo, max_approval_ttl_seconds=max_approval_ttl_seconds, missing_imports=missing)
+        root = config.service_root
+        if root in configs or root in disconnected:
+            raise PolicyConfigError("DUPLICATE_SERVICE_ROOT", "two [[evidence]] entries share one service_root")
+        protected = (root, *config.registered_roots.values(),
+                     *(Path(os.path.abspath(path)) for path in config.declared_folders))
+        if any(path.is_relative_to(base) for path in locations for base in protected):
+            raise PolicyConfigError("EVIDENCE_CONFIG_LOCATION", "a data path lies inside a service_root or import root")
+        if missing:
+            disconnected.add(root)
+        else:
+            configs[root] = config
+    return configs, disconnected
+
+
+def diagnostic(exc: PolicyConfigError) -> str:
+    if exc.code in {"DUPLICATE_SERVICE_ROOT", "EVIDENCE_CONFIG_LOCATION"}:
+        return str(exc).removeprefix(exc.code + ": ")
+    return str(exc)
 
 
 def load(data_root: Path) -> _LocalEvidenceConfig | None:
@@ -224,27 +286,19 @@ def diagnose(data_root: Path) -> str | None:
         entries = document.get("evidence", [])
         if not entries:
             return None
-        if not isinstance(entries, list):
-            return "INVALID_CONFIG_TYPE: evidence"
         requested = resolve_config_path(data_root)
         locations = _service_config_locations(location, data_root)
-        configs: dict[Path, _LocalEvidenceConfig] = {}
-        for fields in entries:
-            config = _entry(fields, settings.slo,
-                            max_approval_ttl_seconds=settings.policy.approval_ttl_max_seconds)
-            root = config.service_root
-            if root in configs:
-                return "two [[evidence]] entries share one service_root"
-            if any(path.is_relative_to(base) for path in locations
-                   for base in (root, *config.registered_roots.values())):
-                return "a data path lies inside a service_root or import root"
-            configs[root] = config
+        configs, disconnected = scan(
+            locations, entries, settings.slo, max_approval_ttl_seconds=settings.policy.approval_ttl_max_seconds,
+        )
     except PolicyConfigError as exc:
-        return str(exc)
+        return diagnostic(exc)
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         if storage_fault(exc):
             raise
         return None
+    if requested in disconnected:
+        return str(_bad("import_roots"))
     return None if requested in configs else "no [[evidence]] entry has service_root = this data root"
 
 
@@ -252,17 +306,8 @@ def provision(
     requested: Path, locations: tuple[Path, Path], entries: object, slo: SloConfig,
     *, max_approval_ttl_seconds: int | None,
 ) -> _LocalEvidenceConfig | None:
-    if not isinstance(entries, list):
-        return None
     try:
-        configs = {}
-        for fields in entries:  # a refusal here is explained by `diagnose`
-            config = _entry(fields, slo, max_approval_ttl_seconds=max_approval_ttl_seconds)
-            root = config.service_root
-            protected_roots = (root, *config.registered_roots.values())
-            if root in configs or any(path.is_relative_to(base) for path in locations for base in protected_roots):
-                return None
-            configs[root] = config
+        configs, _ = scan(locations, entries, slo, max_approval_ttl_seconds=max_approval_ttl_seconds)
         return configs.get(requested)
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         if storage_fault(exc):

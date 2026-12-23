@@ -204,9 +204,12 @@ def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
     """Resolve the configured application facade for the D6 data-root selector."""
     from cognia.application import evidence, evidence_config
     from cognia.application.policy_config import PolicyConfigError
+    from cognia.application.private_folders import FolderNotPrivate
 
     try:
-        facade = evidence.open_evidence(root, preserve_storage_faults=True)
+        facade = evidence.open_evidence(root, preserve_storage_faults=True, check_local_folders=True)
+    except FolderNotPrivate:
+        raise
     except PolicyConfigError as exc:
         return _UnconfiguredFacade(root, str(exc))
     return facade or _UnconfiguredFacade(root, evidence_config.diagnose(root))
@@ -373,11 +376,15 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
 def _serve_mcp(args: Namespace) -> int:
     import anyio
 
+    from cognia.application.private_folders import FolderNotPrivate
     from cognia.mcp.stdio import READ_TOOLS, serve_stdio
 
     try:
         try:
             evidence = open_evidence(Path(args.data_root))
+        except FolderNotPrivate as exc:
+            print(f"error UNAVAILABLE: {exc.advice}", file=sys.stderr)
+            return 1
         except OSError as exc:
             message = _dispatch_storage_text(exc)
             if message is None:
@@ -405,6 +412,13 @@ def _dispatch_storage_text(exc: Exception) -> str | None:
     return None
 
 
+def _local_failure(request_id: str, exc: Exception) -> dict | None:
+    from cognia.application.private_folders import FolderNotPrivate
+
+    message = exc.advice if isinstance(exc, FolderNotPrivate) else _dispatch_storage_text(exc)
+    return None if message is None else _failure(request_id, "UNAVAILABLE", message, retryable=True)
+
+
 def run(args: Namespace) -> int:
     if args.operation == "mcp":
         return _serve_mcp(args)
@@ -417,10 +431,8 @@ def run(args: Namespace) -> int:
         except UnicodeEncodeError:
             line = json.dumps(result, allow_nan=False)
     except Exception as exc:
-        message = _dispatch_storage_text(exc)
-        if message is not None:
-            result = _failure(request_id, "UNAVAILABLE", message, retryable=True)
-        else:
+        result = _local_failure(request_id, exc)
+        if result is None:
             print("error PERMANENT_FAILURE: Evidence dispatch failed.", file=sys.stderr)
             result = _failure(request_id, "PERMANENT_FAILURE", "Evidence dispatch failed.")
         line = json.dumps(result)

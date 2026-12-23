@@ -104,7 +104,9 @@ def load_local_config(data_root: Path) -> LocalConfig | None:
     return evidence_config.load(data_root)
 
 
-def open_evidence(data_root: Path, *, preserve_storage_faults: bool = False) -> LocalEvidence | None:
+def open_evidence(
+    data_root: Path, *, preserve_storage_faults: bool = False, check_local_folders: bool = False,
+) -> LocalEvidence | None:
     try:
         config = load_local_config(data_root)
         if config is None or config.service_root != evidence_config.resolve_config_path(data_root):
@@ -113,6 +115,20 @@ def open_evidence(data_root: Path, *, preserve_storage_faults: bool = False) -> 
         if preserve_storage_faults or not storage_fault(exc):
             raise
         return None
+    if check_local_folders:
+        from cognia.application.private_folders import FolderNotPrivate, problem
+
+        roots = (config.service_root, *config.registered_roots.values())
+        declared = getattr(config, "declared_folders", ()) or roots
+        checked = set()
+        for index, (original, canonical) in enumerate(zip(declared, roots, strict=True)):
+            for folder in (original, canonical):
+                if folder in checked:
+                    continue
+                refusal = problem(folder, allow_missing=index == 0)
+                if refusal is not None:
+                    raise FolderNotPrivate(*refusal)
+                checked.add(folder)
     return LocalEvidence(config)
 
 

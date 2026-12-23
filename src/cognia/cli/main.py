@@ -94,12 +94,28 @@ def _cmd_web(svc: LabService, args) -> int:
     if args.fake:
         serve(svc, port=args.port, open_browser=not args.no_browser)
     else:
-        host = getattr(svc, "host", None)
-        lab = open_lab_compare(Path(args.data_root), jobs=getattr(svc, "store", None),
-                               probe=host.probe if host is not None else None)
         from cognia.application.evidence import open_evidence
+        from cognia.application.facade import classified_storage_text
+        from cognia.application.private_folders import FolderNotPrivate
+        from cognia.application.wiring import storage_error
 
-        evidence = open_evidence(Path(args.data_root))
+        root = Path(args.data_root)
+        jobs = getattr(svc, "store", None)
+        try:
+            evidence = open_evidence(root, check_local_folders=True)
+        except FolderNotPrivate as exc:
+            if jobs is not None:
+                jobs.close()
+            print(f"error STORAGE_UNAVAILABLE: {exc.advice}", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            if classified_storage_text(exc) is None:
+                raise
+            if jobs is not None:
+                jobs.close()
+            raise storage_error(exc) from None
+        host = getattr(svc, "host", None)
+        lab = open_lab_compare(root, jobs=jobs, probe=host.probe if host is not None else None)
         extra = {} if evidence is None else {"knowledge": evidence, "identity": evidence.identity}
         serve(svc, port=args.port, open_browser=not args.no_browser, compare=lab.web_comparison(), **extra)
     return 0
@@ -236,7 +252,30 @@ def main(argv: list[str] | None = None) -> int:
                 globals()[name] = __getattr__(name)
         if args.cmd == "lab":
             return args.fn(open_lab_compare(Path(args.data_root)), args)
-        svc = _service(args)
+        try:
+            svc = _service(args)
+        except LabError as exc:
+            if (args.fn is _cmd_web and not args.fake and exc.info.code == "STORAGE_UNAVAILABLE"
+                    and exc.info.stage == "startup" and exc.info.message == "Private storage is unavailable."):
+                from cognia.application.private_folders import FolderNotPrivate, problem
+
+                root = Path(args.data_root).absolute()
+                try:
+                    refusal = problem(root, allow_missing=True)
+                    if refusal is None:
+                        try:
+                            (root / "lab").lstat()
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            refusal = problem(root / "lab")
+                    advice = FolderNotPrivate(*refusal).advice if refusal is not None else None
+                except (OSError, RuntimeError, ValueError):
+                    advice = None
+                if advice is not None:
+                    print(f"error STORAGE_UNAVAILABLE: {advice}", file=sys.stderr)
+                    return 1
+            raise
         return args.fn(svc, args)
     except (LabError, NotFound) as e:
         if isinstance(e, NotFound):

@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from cognia.application import evidence
+from cognia.application import evidence, private_folders
 from cognia.cli import evidence as cli_evidence
 from cognia.cli.main import main
 from cognia.contracts import cks
@@ -195,6 +195,8 @@ def marker_capture_boundaries(tmp_path, monkeypatch):
     service.service_root.mkdir()
     service.import_root.mkdir()
     (service.import_root / "review-notes.txt").write_bytes(RAW)
+    # These folders are not private; test_private_folders.py covers the folder probe.
+    monkeypatch.setattr(private_folders, "problem", lambda *args, **kwargs: None)
     namespace_open = Mock(return_value=nullcontext())
     reader = Mock(spec=evidence.ingest.RegisteredRoots)
     store_open = Mock(side_effect=AssertionError("Unexpected capture store open"))
@@ -282,6 +284,7 @@ def test_e2_denied_source_ingest_leaves_capture_state_unchanged(monkeypatch, cap
     monkeypatch.setattr(evidence, "load_local_config", service.load)
     monkeypatch.setattr(evidence, "open_namespace", lambda *args, **kwargs: nullcontext())
     # Exercise the real ingest and SQLite capture transactions without NTFS qualification.
+    monkeypatch.setattr(private_folders, "problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(evidence.ingest, "_check_component", Mock())
     monkeypatch.setattr(evidence.ingest, "_check_source", Mock())
     reader = Mock()
