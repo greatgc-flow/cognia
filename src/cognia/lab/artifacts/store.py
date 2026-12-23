@@ -62,11 +62,11 @@ class BlobStore:
         return self.child(self.root / "staging", job_id)
 
     @contextmanager
-    def job_lock(self, job_id: str) -> Iterator[None]:
-        """Serialize retries of the same staging job across processes."""
+    def job_lock(self, job_id: str, *, timeout: float = 0) -> Iterator[None]:
+        """Serialize retries of the same staging job across processes; BUSY after `timeout` seconds."""
         db = self.checked(self._job_path(job_id) / "lease.sqlite3")
         db.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self.connect(db, timeout=0)) as conn:
+        with closing(self.connect(db, timeout=timeout)) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:

@@ -195,6 +195,10 @@ def _validate_files(plan: DownloadPlan) -> None:
         raise error("MISSING_ARTIFACT", "acquire", "The plan does not contain artifact files.")
 
 
+# How long an installed plan waits for the staging cleanup of the job that installed it.
+_CLEANUP_WAIT_SECONDS = 10
+
+
 def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry: SQLiteArtifactRegistry,
             fetcher: Fetcher, cancel: CancelToken, *, job_id: str,
             progress: Progress | None = None) -> InstalledArtifact:
@@ -218,30 +222,21 @@ def install(plan: DownloadPlan, consent_digest: str, store: BlobStore, registry:
     def existing_only() -> InstalledArtifact:
         raise error("NOT_FOUND", "registry", "This plan has no installed artifact yet.")
 
-    def reuse_registered(*, wait_for_writers: bool) -> InstalledArtifact | None:
+    try:
+        registry.get(digest)
+        lease_wait = _CLEANUP_WAIT_SECONDS
+    except LabError:  # not installed; the transaction below reports any other problem
+        lease_wait = 0
+
+    with store.job_lock(job_id, timeout=lease_wait):
         try:
-            if not wait_for_writers:
-                registry.get(digest)
             artifact = registry.publish(digest, existing_only)
         except LabError as exc:
             if exc.info.code != "NOT_FOUND":
                 raise
-            return None
-        check_cancelled(cancel)
-        report("registered", plan.total_bytes)
-        return artifact
-
-    # A registered artifact does not use staging, which another job may still be cleaning.
-    # An install still in progress must answer from the lease below, so do not wait for it here.
-    artifact = reuse_registered(wait_for_writers=False)
-    if artifact is not None:
-        return artifact
-
-    with store.job_lock(job_id):
-        # A competing worker may have registered the artifact before we took the lease. Waiting for
-        # writers also lets a plan that shares files find their blobs instead of fetching them again.
-        artifact = reuse_registered(wait_for_writers=True)
-        if artifact is not None:
+        else:
+            check_cancelled(cancel)
+            report("registered", plan.total_bytes)
             return artifact
 
         parts = []

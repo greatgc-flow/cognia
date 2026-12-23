@@ -13,6 +13,7 @@ import pytest
 from cognia.application import wiring
 from cognia.application.models import PlanSelection
 from cognia.contracts.lab import DownloadPlan, GpuInfo, HostCapabilities, JobState, LabError, ModelProfile, RepoRef, canonical_digest
+from cognia.lab.artifacts import install as install_module
 from cognia.lab.artifacts._safety import error
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
 from cognia.lab.engines import llamacpp
@@ -201,12 +202,14 @@ def test_qw2_pin_publication_replays_legacy_receipt_and_pins_on_fresh_request(
     assert not pin.exists()
 
     service.wait_idle()
-    lease = nullcontext()
-    if staging_busy:
-        # Model cleanup holding the staging lease after success is visible.
-        lease = service.registry.store.job_lock(plan.plan_digest)
+    # Cleanup can still hold the staging lease after success is visible.
+    lease = service.registry.store.job_lock(plan.plan_digest) if staging_busy else nullcontext()
     with lease:
-        fresh = install(service, plan, "pin-legacy-install")
+        fresh = service.install_confirmed(plan.plan_digest, plan.plan_digest, "pin-legacy-install")
+        if staging_busy:
+            with pytest.raises(TimeoutError):  # it waits for the cleanup instead of failing
+                service.wait(fresh.job_id, timeout=0.5)
+    fresh = service.wait(fresh.job_id)
     assert fresh.state == JobState.SUCCEEDED, fresh.error
     assert fresh.job_id != old.job_id
     assert fresh.result_ref == old.result_ref and len(transport.transfers) == transfer_count
@@ -234,6 +237,38 @@ def test_qw2_competing_install_returns_retryable_busy_during_publication(wired_f
         second = service.wait(second.job_id, timeout=5)
     finally:
         release_publication.set()
+
+    assert service.wait(first.job_id).state == JobState.SUCCEEDED
+    assert len(transport.transfers) == 1
+    assert second.state == JobState.FAILED
+    assert second.error is not None and second.error.code == "BUSY", second.error
+    assert second.error.retryable
+
+
+def test_qw2_overlapping_reuse_of_an_installed_plan_returns_retryable_busy(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    assert install(service, plan, "seed").state == JobState.SUCCEEDED
+    service.wait_idle()
+    monkeypatch.setattr(install_module, "_CLEANUP_WAIT_SECONDS", 0.2)
+    store = service.registry.store
+    validating = Event()
+    release_validation = Event()
+    cached = store.cached
+
+    def hold_validation(*args, **kwargs):
+        validating.set()
+        assert release_validation.wait(10)
+        return cached(*args, **kwargs)
+
+    monkeypatch.setattr(store, "cached", hold_validation)
+    first = service.install_confirmed(plan.plan_digest, plan.plan_digest, "reuse-first")
+    try:
+        assert validating.wait(10)
+        second = service.install_confirmed(plan.plan_digest, plan.plan_digest, "reuse-second")
+        second = service.wait(second.job_id, timeout=5)
+    finally:
+        release_validation.set()
 
     assert service.wait(first.job_id).state == JobState.SUCCEEDED
     assert len(transport.transfers) == 1
