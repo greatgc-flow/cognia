@@ -1,0 +1,8 @@
+lane tip 2d6b22e, 2026-12-23 00:38, host busy: full test suite running
+python 3.12.16 numpy 2.5.5 dim 384
+rows=200 current=2.8ms
+rows=1000 current=9.5ms
+rows=3000 current=33.8ms
+units=5000 cold=124ms warm_same_query=4.9ms new_query=125ms
+  profiled share: hybrid.search 103%, hybrid._rank 100%, exact_dense.scan_exact_dense 74%, exact_dense._vector_scan 65%, exact_dense.flush 20%, exact_dense.add 18%, materialize.read_dense_placement 11%, fusion.fuse_ranked 10%, exact_dense._scaled_norm 8%
+  D8b target: authorized set 1.77ms + digest 1.72ms per search

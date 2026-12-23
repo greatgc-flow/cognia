@@ -1,0 +1,71 @@
+# Lessons
+
+What went wrong or cost time while building Cognia, and what to do instead. Rules that everyone must follow are in `docs/WORKING-INSTRUCTIONS.md`; this file gives the reason and the number behind them, and the smaller habits. Figures of the product are in `docs/MEASUREMENTS.md`. Add a row on the day the lesson appears.
+
+## Reviews and peers (PeerHub)
+
+| What happened | Do this |
+|---|---|
+| Read-only asks failed before they started (`time_limit`, 30 s snapshot limit) while a full suite used all CPU cores (3 cases, 2026-12-22) | Do not start a review while a full suite runs. If Git has many loose objects, run `git repack -d` |
+| With PeerHub 0.47.13 any file change in the target folder, also `__pycache__`, made a finished review come back as `FAILED`; a commit in the main checkout did the same to every running review | Review a Git-free export (`lane_review.sh` does this). Run tests with `-B` and `-p no:cacheprovider`. Commit only while no review or lane check runs. Read the reason before calling a review failed |
+| Resending on the same stream after a failed start ran the old prompt again (peerhub #1308) | Use a new stream name after a failed start |
+| Codex 0.179.0 on Windows: elevated mode blocks outside network, unelevated mode leaves TCP open; local addresses are open in both | Do not assume that a cx run is offline |
+| The cc sandbox refuses pytest, and ag read-only reviews were refused (peerhub #1218) | The host runs the tests (`lane_run.sh`); an ag review runs writable with a check of HEAD and status afterwards |
+| `tmp_path` tests cannot run in some cx sandboxes on Windows | The peer reports them as `NOT_RUN`; the lead runs them |
+| A review was coloured by the verdict of an earlier reviewer | The first review brief does not mention other verdicts |
+| The lead wanted to merge over a "changes" verdict by calling it a follow-up | Fix it and have the change checked, or ask the owner |
+| Reviews asked for proof that existed but was not in the packet (5 lanes) | Put the raw red run, the names of the control tests and the open follow-ups in the packet before the review starts |
+
+## Design and scoring
+
+| What happened | Do this |
+|---|---|
+| First scores of waves 1229 to 1237 were 79 to 89. Seven causes took most points: old file and line references, missed callers and test doubles, files missing in `Owned`, waiting for lanes that are not needed, one reviewer where safety needs two, cost claims without a measurement, guards without a negative control | Check these seven against the current `dev` before the first score (`ops/lead/tools/design_selfcheck.md`) |
+| A score without reasons did not help the planner | The scorer gives per point: reason, evidence, fix, test that proves it, points regained, and the five most useful changes |
+| The number of points still moved after two scores although only small points were open | Below 91 after the second score, make the plan smaller and score it again before starting |
+| Follow-up numbers were used twice (`FU-1` in two packages) | Put the wave in front of the number |
+
+## Tests and evidence
+
+| What happened | Do this |
+|---|---|
+| A result log of an earlier run was read as the result of the new run (2026-12-23) | Write each result to a file that names the commit, and check the commit and the time before quoting a number |
+| A red run on an old commit used the new source by accident | Export the complete old tree and give it its own `--rootdir` and `PYTHONPATH` |
+| One full suite per merge took most of the waiting time | One suite for all lanes that are ready (merge train); tests run in parallel shards (`pt_shards.py`) |
+| A lane passed its own tests and failed the import rule only in the full suite (wave 1237, REMOVE) | Name the layering test in the lane's test list when a lane adds an import |
+| A review looked at the main checkout, not at the worktree with the change (2026-12-23) | Review and score briefs name the full path of the worktree and the commit |
+| Two product lanes ran with one reviewer; the second reviewer, asked later, found a blocking error while the lane already waited for its merge (2026-12-23) | Two reviewers for product code from the start; ask both before the lane enters the merge train |
+
+## Tools and work flow
+
+| What happened | Do this |
+|---|---|
+| 250 scripts, each for one wave with fixed names and limits, drifted apart (removed 2026-12-21) | Extend the general tool or `lane.conf` |
+| A hand-over document changed while lanes ran, and their checks stopped with "Stale base" | Documents go in one lead lane; recover a stopped lane with `lane_rejoin.sh` |
+| Concurrent lane starts can exhaust a shared allowance | Use `cx_admit.sh` to space new cx starts by 20 minutes and apply the configured pacing limit |
+| `cx.standard` fixes often did not solve defects that were not trivial (2026-12-20) | `cx.effort` for core code and real fixes; `cx.standard` for tests and mechanical work |
+| Concurrent jobs compete for shared resources | Coordinate heavy Cognia jobs before starting |
+| A plan was scored, then its predecessors were merged; all its old points were closed and it still scored 75 (wave 1243, 2026-12-23) | After every merge refresh the plans that build on it, score again, and start only through the gate `lane_ready.py` (score 91 or more, base, carried lanes) |
+| Lanes and plans were started early, on commits that were still under test, to save time; the rework cost more than the wait | Strict order: merged, handed over in writing, next plan refreshed and scored, then start. Only independent work runs in parallel |
+| A lane had to leave a merge train that was already running | Stop the train, remove the lane's request and the candidate, start the train again for the others |
+| After an update with npm 12 the tool did not start: npm skips install scripts now | `npm i -g PACKAGE --allow-scripts=PACKAGE`, then start the tool once before going on |
+| Long command output can consume the review context | Limit every output; search for the marker line |
+| Asking for the same file again and again was blocked by a guard | One background wait for the marker (`waitfor.py`), then read once |
+
+## Files, hand-over and privacy
+
+| What happened | Do this |
+|---|---|
+| Plans, briefs and tools lived only in a folder on one PC; losing it would have stopped the work | `git_copy.py` copies what is needed to `ops/lead/`; refresh it in every lead docs lane and at session close |
+| The hand-over brief contained a sentence about another project's private matter and was one step away from this public repository | `git_copy.py` stops on private data, and the lead reads the brief and the tracker before each commit. Matters of other projects stay out of both files |
+| Names of other projects stood in files that are copied to the public repository | `private/git_copy.names` replaces them during the copy, and without it nothing is copied; search the copy for names before the commit |
+| Files were archived before their lessons were taken out | Digest first, then archive, then delete |
+| Documents still pointed to archived files | Run `link_check.py` after every clean-up |
+| A clean-up that deleted every empty folder also deleted the lock folders of two running lanes, and one lane stopped (2026-12-23) | Remove only folders that the clean-up itself emptied (`archive_plan.py` does this); an empty folder can be a lock |
+| Transcripts are removed after 30 days and temporary files after 7 | Results and decisions go to these documents on the same day |
+
+## GPU
+
+| What happened | Do this |
+|---|---|
+| A second model on the same GPU breaks the job that is already running | Look at free memory first, run one live job at a time, and start only when the GPU is free |

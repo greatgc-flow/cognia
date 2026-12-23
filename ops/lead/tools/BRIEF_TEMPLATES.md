@@ -1,0 +1,48 @@
+# Lane brief templates
+
+## Planner ask
+
+Read the supplied current Now record and the named decision sections. Use the lead-supplied live tier and capability allowlist for this wave. Plan disjoint lanes within the supplied WIP limit. Keep repository access read-only, leave Git writes to the lead and write only under the assigned output directory. Give each lane one focused non-live command, the expected red cause, and the authorized red and green runners. Record missing runner authorization as NOT_RUN with a reason. Use COMMON §§6–7 for status and finding class. Reply in at most 12 lines.
+
+## Dispatch block
+
+```text
+<wave>-<WP> block: lane/<suffix> in <ABS_WORKTREE_PATH> (R=<count>, <profile>). Base dev <DEV_SHA>.
+Work package: <plan reference and prerequisites>
+Owned: <one exact file per line>
+Tier: <approved profile>
+
+=== Review scope and acceptance ===
+<Current scope, named oracles with numeric acceptance, behavior to preserve, parked items and changed gates.>
+=== End review scope ===
+
+Focused non-live command: <exact command with named pytest node>
+Expected red: <specific cause>
+Red runner: <assigned runner and any host grant, or NOT_RUN with reason>
+Green runner: <assigned runner and any host grant, or NOT_RUN with reason>
+Launcher report: record base, command, runner, red cause, counts, test corrections, integration gaps and review state.
+```
+
+## Fix or p2b ask
+
+```text
+Candidate: <absolute worktree and revision>
+Owned: <one exact file per line>
+=== Review scope and acceptance ===
+<Current delta or closure criteria, relevant prior findings and unchanged acceptance constraints.>
+=== End review scope ===
+Test correction and retained p2 oracles: <precise correction and still-valid tasks, when applicable>
+Focused non-live command: <exact command with named pytest node>
+Expected red: <specific cause>
+Red and green runners: <authorized assignments, or NOT_RUN with reason>
+```
+
+## Static review dispatch
+
+Set `REV_PROFILES` for the wave. Pass runner-labelled focused evidence and NOT_RUN reasons in the existing evidence argument. For closure, start that argument with the marked scope section above and place evidence after the closing marker. Use it to identify current closure criteria and unchanged constraints. `REV_PRIOR` carries validated prior coverage and reports. Use `REV_EXTRA` only for authorized evidence. Initial extras must be free of other reviewers’ verdicts. Scoped extras should address the cited findings.
+
+## Mechanical peer ask
+
+```text
+Target: <absolute worktree and revision>. Run git status and only these authorized commands: <exact command list and named pytest node, if assigned>. No Git writes. Save the report at <assigned writable path>. Reply in at most 10 lines with target, runner, command, counts and PASS, FAIL or NOT_RUN for each check. Give the reason for NOT_RUN, retain actual failures and omit a semantic verdict. If Windows cx scratch is unavailable, report affected tmp_path checks as NOT_RUN and hand them back to the lead.
+```

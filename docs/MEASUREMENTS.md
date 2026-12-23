@@ -1,0 +1,220 @@
+# Cognia measurements
+
+Every measured result and the decision it drove, so that nobody pays for the same run twice. Decisions are in `docs/DECISIONS.md`, state in `docs/HANDOFF.md`, rules in `docs/WORKING-INSTRUCTIONS.md`.
+
+- Data: invented text or public benchmarks only. No real knowledge-base text, answer keys or private records.
+- Sources: `wave-N/...`, `results/...` and `TRACKER.md` are under `ops/lead/plan/`, scripts under `ops/lead/tools/`. A source that is not there is in the checked archive on the lead's PC (`_pkg/archive/`); the figure here is then the record.
+- Add a row on the day of the measurement: setting, commit, host load, result, decision. Never overwrite an old figure; say what replaced it.
+
+Sources: `docs/...` and the files in `ops/lead/plan/` are in Git. These sources are only on the lead's PC: `kb-fit/PLAN.md`, `PLAN_DETAILED.md`, `PACKET.md`, `HOST-*`, `private/...` and the merge receipts; the tracker repeats their main figures.
+
+## 1. Search quality
+
+### 1.1 Meaning search on the open practice set (`near3-v1` selection)
+- Setting: 48 invented docs, 2,434 lines, 72 questions, 97 expected places. Tuned on P01–P04, checked once on P05–P06. Model: `intfloat/multilingual-e5-small` @ `614241f622f53c4eeff9890bdc4f31cfecc418b3`, CPU, RRF `k=60`, equal weights, floor `0.82`. Host at 100% CPU during build timings.
+- Scoring: missed places out of 97 (lower is better). `line-v1`, `near3-v1`, and words-only match hits by the same line; multi-line piece rows allow a piece to support any word hit inside it (`near3-v1` would score 20 / 10 under that rule).
+
+| Question / unit | Setting | Missed (q alone / terms+q) | Vectors / build time | Decision | Source |
+|---|---|---|---|---|---|
+| Words only | `kb search`, lexical | 37 / 15 | 0 / — | Baseline | `wave-1239/ANALYSIS.md` §10 |
+| One line (`line-v1`) | floor 0.82 | 24 / **22** | 2,434 / 39 s | Rejected (worse than words only with terms) | `wave-1239/ANALYSIS.md` §10 |
+| **Line + 1 neighbour each side (`near3-v1`)** | floor 0.82, max 600 chars | **21 / 12** | 2,434 / 105 s | **Chosen** (`docs/DECISIONS.md`, "Search by meaning") | `wave-1239/ANALYSIS.md` §10 |
+| Line + 2 neighbours each side | floor 0.82 | 18 / 11 | 2,434 / not kept | Deferred (higher build cost) | `wave-1239/ANALYSIS.md` §10 |
+| 5 lines, every 2nd line | floor 0.82 | 17 / 13 | 1,229 / 58 s | Next option if build is too slow | `wave-1239/ANALYSIS.md` §10 |
+| 5 lines, every 3rd line | floor 0.82 | 19 / 15 | 826 / 38 s | Not chosen | `wave-1239/ANALYSIS.md` §10 |
+| 5 lines, no overlap | floor 0.82 | 23 / 15 | 507 / 26 s | Not chosen | `wave-1239/ANALYSIS.md` §10 |
+| Blocks of 300 chars | floor 0.82 | 26 / 30 | 467 / — | Rejected (noise with terms) | `wave-1239/ANALYSIS.md` §10 |
+
+Key observations (`wave-1239/ANALYSIS.md` §10):
+- Without a cosine floor: 21 to 89 missed across units (far worse). Floor `0.84` lost more on question-alone than `0.82`.
+- No-answer detection: best cosine for no-answer was `0.826–0.898` vs answerable `0.813–0.952`. A floor cannot detect "no answer".
+- Fusion weight: half weight for meaning was never clearly better than equal weight (`1.0`).
+- Paraphrase with search terms: words only 8 missed, `near3-v1` 9 missed; gain is mainly on sentence questions.
+- Neighbour cap `400` vs `600` chars: identical on this set (longest line 149 bytes); `600` kept to protect long lines.
+- Note: fusion was simulated over shipped `kb search` word hits; must be repeated on built code (`SEMSVC`+`SEMWIN`+`SEMCLI`) before freezing the sealed run.
+
+### 1.2 Other quality and parity checks
+| Question | Setting (data, host, commit) | Result | Decision | Source |
+|---|---|---|---|---|
+| C2 lexical search comparison (existing lexical baseline vs Cognia) | Synthetic corpus on `dev` `337dc6d`; reported breakdown covers 100 questions | Missed: 28 -> 23 of 185; 7 better, 4 worse, 89 equal; `p = 0.55` | Lexical gate met. Keep the existing baseline. The meaning-search run is report-only. | `TRACKER.md` (C2 row) |
+| Citation reader (`wave-1236`) | `dev` `06add1c`, plus an independent randomized check | 21 strings: 0 wrong; 60,000 random texts: 0 diffs | Accepted, pushed `06add1c` | `TRACKER.md` (wave-1236 row) |
+| Korean FTS5 matching & rank (`wave-1229`) | Prototype (sqlite 3.54.1, Python 3.12.16, 5,000 rows, 1.72 MB raw) | Default: 5.57 MB, build 0.68 s; 2-syl 0 hits, compound-5 0 hits. Bigram 4-col: 13.25 MB (2.38x), build 2.38 s; all 5 query types 102–125 hits (0.38–0.76 ms), frequent 17.91 ms. Trigram: 4.71 MB, 2-syl/two-word unanswerable | Bigram 4-col implemented | `wave-1229/evidence/FTS-BENCH.txt` |
+| Korean FTS5 real `LexicalIndex` (`wave-1229` R17) | 5,000 synthetic rows, host busy, sqlite 3.54.1; legacy `8a9ecbc` vs KLEX `ca40954` | Size: 7.29 -> 15.01 MB (2.06x, limit 4x PASS). Stage: 0.89 -> 2.66 s. `검색`: 0 -> 125 hits (1.99 ms). `한국어`: 125 hits (1.73 -> 2.62 ms). `한국어검색`: 0 -> 125 (3.30 ms). `한국어 검색`: 0 -> 125 (3.48 ms). `oauth`: 2 -> 102 (1.57 ms). Frequent Hangul (~50%): 2,172 -> 2,500 hits (24.53 -> 44.08 ms, limit 50 ms PASS). `ach` (83% rows): 4,158 hits (48.19 -> 55.64 ms, **ABOVE 50 ms**) | Accepted by lead (83%-match outlier, +15% on busy host); reopen if index > 20k rows or normal query > 50 ms | `wave-1229/evidence/REAL-BENCH.txt` |
+
+## 2. Search and ingest speed
+
+### 2.1 Scale by file count (`kb_scale.py`, synthetic 60 lines/file)
+| Question | Setting | Result | Decision | Source |
+|---|---|---|---|---|
+| Search baseline at 80 files | Pre-wave-1240 `dev` | 8.5 CPU s per search | Triggered wave-1240 | `TRACKER.md` (wave-1240 row) |
+| Pre-INDEX linear estimates | Lead slopes prior to `46043d2` | Ingest ~0.0117 CPU s/carried source (~12 s at 1,000); search ~0.105 CPU s / ~0.44 s wall per source (60 s TTL cuts scan near 130–140 sources) | Superseded by actual `kb_scale.py` run below | `wave-1240/ANALYSIS.md` §9 |
+| 100 files | `dev` `46043d2` (after 1240 L1–L6), busy host, 60 lines/file | First add 76 s (0.75 s/file); search **0.33 s**; disk 2 MB | Baseline post-STAMP | `wave-1241/ANALYSIS.md` §7; `TRACKER.md` |
+| 300 files | Same | First add 257 s (0.90 s/file); search **0.93 s**; disk 6 MB | Linear ingest confirmed | `wave-1241/ANALYSIS.md` §7 |
+| 500 files | Same | Add 1.0–1.1 s/file (400–800 range); search **2.34 s**; disk 10 MB | Approaching 3 s gate | `wave-1241/ANALYSIS.md` §7; `TRACKER.md` |
+| 1,000 files | Same (raw output `results/scale-46043d2.txt`) | First add 1,056 s (~17.6 min, 0.89 s/file); search **3.19 s**; disk 19 MB | **Gate >= 3 s met**: triggered INDEX + RANKIDX (target < 1 s) | `wave-1241/ANALYSIS.md` §7; `TRACKER.md` |
+| Re-add 300 unchanged files | Single-file path, `46043d2`, 100% CPU | 0.23 CPU s/file (1.11 s wall) | Folder add skips unchanged hashes (`wave-1241` L4) | `wave-1241/ANALYSIS.md` §7 |
+
+Raw output: `ops/lead/plan/results/scale-46043d2.txt`.
+
+Repeat on the ranked index (`a322330`, busy host, `ops/lead/plan/results/scale-a322330.txt`; ingest 1.6-1.7 s per file, 19 MB on disk and 1,743 s in total at 1,000 files):
+
+| Files | Search, word in every file | Search, rare word |
+|---|---|---|
+| 250 | 1.11 s | 0.27 s |
+| 500 | 3.04 s (CPU 2.11 s) | 0.47 s |
+| 750 | 3.47 s (CPU 2.75 s) | 0.48 s |
+| 1,000 | 4.89 s (CPU 3.81 s) | 0.72 s |
+
+The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; compare both commits on an idle PC before any speed work.
+
+### 2.2 Dense scan (`wave-1227` D8a, `numpy` matmul)
+- Setting: `D8A-BENCH.txt`, lane tip `2d6b22e`, 2026-12-23 00:38, host busy (full suite running), Python 3.12.16, `numpy 2.5.5`, dim 384.
+
+| Question | Result | Decision | Source |
+|---|---|---|---|
+| `scan_exact_dense`, 200 / 1,000 / 3,000 rows | 2.8 ms / 9.5 ms / **33.8 ms** (target <= 115 ms; `DECISIONS.md` rounds to 34 ms) | Accepted, merged `7aa49b6` | `wave-1227/evidence/D8A-BENCH.txt` |
+| Hybrid search, 5,000 units | Before: 1,369 ms. After: **124 ms** cold, **4.9 ms** warm same query, **125 ms** new query (~11x speedup) | Accepted | `wave-1227/evidence/D8A-BENCH.txt`; `TRACKER.md` |
+| Profile share (5,000 units) | `hybrid.search` 103%, `hybrid._rank` 100%, `exact_dense.scan_exact_dense` 74%, `_vector_scan` 65%, `flush` 20%, `add` 18%, `read_dense_placement` 11%, `fuse_ranked` 10%, `_scaled_norm` 8% | Scan dominates | `wave-1227/evidence/D8A-BENCH.txt` |
+| D8b auth-set cache target | Authorized set **1.77 ms** + digest **1.72 ms** = **3.49 ms** per search (note: earlier `kb-fit/PLAN.md` gave 4.17 ms = 0.3% of 1,369 ms; `DECISIONS.md` D8 rounds to ~3 ms of 125 ms) | Deferred (low return vs revocation-key complexity) | `wave-1227/evidence/D8A-BENCH.txt` |
+| NumPy numerical & scoring microbench | Max error `1.7e-16` at d=384 (bound `6.5e-14`), 20 repeats identical, `getsizeof(memoryview)` = 184 B, scoring gain **28x** (d=384) and **37–42x** (d=1024) | Accepted | `wave-1227/PLAN.md` §7 (quoting `wave-1227/evidence/ASSUMPTIONS.txt`, not read directly) |
+
+### 2.3 Pin verification & structural counts
+| Question | Setting | Result | Decision | Source |
+|---|---|---|---|---|
+| `read_arm_pins` SHA-256 cost | In-memory hash of ~470 MiB `e5-small` weights (lead measurement) | ~0.34 s + one file read (cold read not measured) | Run once per `hybrid` / `embed` / semantic `doctor`; never cached | `wave-1239/ANALYSIS.md` §5 |
+| Ingest `_carry` handles / ACL / SQL (`S=3 / 30`, `d=6`, `w=3`) | Counted from code (`wave-1240`), verified by tests | Handles `132 / 1,806 -> 8 / 8`; ACL under `projections/` `4 / 58 -> 0 / 0`; `suppressed` SQL `2 / 29 -> 1 / 1` | Implemented (`CARRY`) | `wave-1240/DESIGN.md` §10 |
+| Search handles / ACL / hashes (`S=3 / 30`, `d=6`, `w=3`) | Counted from code (`wave-1240`) | Handles `232 / 2,176 -> 32 / 167` (SCOPE) `-> 27 / 81` (STAMP) `-> 26 / 26` (INDEX); ACL `54 / 378 -> 18 / 72 -> 17 / 17`; `file_digest` `9 / 90 -> 2 / 2`; `capture.sqlite` opens `5 / 32 -> 2 / 2` (VISBATCH) | L1–L6, INDEX (`e500028`) and RANKIDX (`0159783`) merged | `wave-1240/DESIGN.md` §10 |
+
+## 3. Models and GPU
+
+Reference host (`docs/DECISIONS.md`, M-O01): Windows 11 Pro for Workstations, RTX 3060 12 GiB (driver 610.88), 32 GiB RAM, 12 logical cores, D: NTFS, Python 3.12.16, `torch 2.11+cu128`.
+
+| Model / profile | Setting | Recorded figures | Decision / status | Source |
+|---|---|---|---|---|
+| `Qwen3-1.7B Q4_K_M` (`llama.cpp b13171` cuda13) | GPU0, 127.0.0.1, ctx 4096, temp 0, seed 7 | VRAM cap **8 GiB** (est. `~1.1 + 0.25 + 4 = ~5.4 GiB` under old 1 MiB/tok formula); RAM cap **12 GiB**. Target `>= 20 tok/s` (QW1 live run 3 passed on GPU). Ready 120 s / req 60 s / run 300 s. | Approved X-PROFILE (2026-12-20); fail closed, no CPU/cloud fallback | `x-profile-packet/PACKET.md`; `PLAN_DETAILED.md` L0 |
+| Local model question latency | Hermes trial estimate | ~111 s per one-line question (30 questions ~1 h) | Known limit for Hermes trial | `hermes-trial/PLAN.md` |
+| `intfloat/multilingual-e5-small` | Rev `614241f622f53c4eeff9890bdc4f31cfecc418b3`, CPU, safetensors, mean pooling, 384-d, max 512 tok, batch 16 | ~470 MiB on disk; SHA-256 ~0.34 s in memory; disk est. 1.7 MB / 1k lines, 167 MB / 100k lines (computed) | Approved X-PROFILE embedder | `docs/DECISIONS.md`; `wave-1239/ANALYSIS.md` §5 |
+| `intfloat/multilingual-e5-large` | 1024-d, CPU, safetensors | Est. ~3x slower and larger RAM than e5-small (not directly measured here) | QW2 comparison arm only (replaced `bge-m3`, which ships pickle) | `docs/DECISIONS.md` (2026-12-18); `PACKET.md` §3 |
+| Acceptance / repro suites | `audit-1222` H1 (`490150b` vs `95aab15`); `audit-1222b` (9 tests); `audit-1222c` (4 tests); `audit-1223` (`8c2a697`, 9 tests); `audit-1225` (`7abb388`, 38 tests); `v1-gap` (`7abb388`, 6 tests) | H1 rerun: 33 passed (6 re-captures + 31 s real deadline ACCEPTED). `1222b`: 7 failed (HOST-a, 3.99 s) + 2 failed (HOST-b, 11.94 s). `1222c`: 4 failed (8.75 s). `1223`: 9 failed (27 s). `1225`: 11 failed / 27 passed (40 s). `v1-gap`: 6 failed (7.74 s). | All bugs reproduced on host before fix | Respective `HOST-RESULT.txt` / `HOST-*.log`; `TRACKER.md` |
+
+Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, and measured tok/s numbers (see Section 8).
+
+## 4. Test suite
+
+### 4.1 Speedups and tooling
+| Change | Before | After | Source |
+|---|---|---|---|
+| `at27-orders`: run each revocation order once (`test_publish.py`, merged `4ca7957`) | 494 s | **61 s** (~8.1x) | `TRACKER.md` |
+| `merge_lane.sh` shared merge train (`.worktrees/merge-train`) | 1 full suite (8–17 min) per lane | 1 shared suite for all waiting lanes | `TRACKER.md` |
+| `merge_lane.sh` failure isolation (estimate, 6 lanes) | ~27 min (full suite per lane) | ~10 min (failed files per lane + shared rerun; estimate) | `TRACKER.md` |
+| `pt_shards.py` parallel shards | Single process | Default 3 shards (`PT_SHARDS=3`), balanced by `pt_durations.json` (fallback: file size) | `ops/lead/tools/pt_shards.py` |
+| `lane_review.sh` Git-free export | Shared `.git` dropped reviews | Per-review export in `_pkg/tmp/rev/`, removed at end | `TRACKER.md` |
+| `mcp` 2.4.1 upgrade trial | `mcp==2.3.0` | `tests/mcp`: 36 passed in 10 s (Python 3.12.16, isolated env; landed per `DECISIONS.md` 2026-12-23) | `TRACKER.md` |
+| Import of 30 files, access checks | 74 | **19** | `TRACKER.md` |
+
+### 4.2 Full non-live suite count progression (selected checkpoints)
+| Commit / wave | Passed | Skipped | Time / notes | Source |
+|---|---|---|---|---|
+| `9d5eecd` (W0/W1 baseline) | 890 | 2 | 4 live deselected | `PLAN_DETAILED.md` L0 |
+| `9f25747` (wave 5) | 1,220 | — | cx run | `HANDOFF.md` |
+| `08472b1` (D5) | 1,245 | 2 | 0 failed | `HANDOFF.md` |
+| `25916b0` (wave 6) | 1,282 | 2 | 12 live deselected | `HANDOFF.md` |
+| `7aa49b6` (wave 1227) | 3,718 | — | | `TRACKER.md` |
+| `95aab15` (wave 1226) | 3,744 | 7 | | `TRACKER.md` |
+| `2052a70` (wave 1230) | 3,820 | 7 | | `TRACKER.md` |
+| `5052f72` (wave 1228) | 3,838 | 8 | TRUNC `8ebbdb0`: 3,880 passed | `TRACKER.md` |
+| `828c27e` (wave 1231 CSNAP) | 4,010 | 8 | | `TRACKER.md` |
+| `ee694f8` (wave 1233 GGUFVAR) | 4,021 | 8 | FAKEPAR `64011a4`: 4,115 passed, 8 skipped | `TRACKER.md` |
+| `06add1c` (wave 1236) | 4,103 | 8 | | `TRACKER.md` |
+| `9f5792d` (wave 1234 RHAND) | 3,188 | 8 | 544 s (parallel branch subset) | `TRACKER.md` |
+| `2a3d045` (wave 1238) | 3,228 | 8 | 223 s | `TRACKER.md` |
+| `1675146` (wave 1235 LEADDOC) | 3,347 | 8 | 493.71 s | `TRACKER.md` |
+| `d2cd38c` (wave 1240 DOCTOR) | 3,384 | 8 | SCOPE `7abb388`: 3,395 passed, 8 skipped | `TRACKER.md` |
+| `4556981` (wave 1242) | 3,522 | 8 | | `TRACKER.md` |
+| `aa94708` (wave 1237 ORIGIN) | 3,584 | 8 | 220 s | `TRACKER.md` |
+| `8aa7389` (wave 1237 REMOVE, the tested fix; merged as `6e9d9bc`) | 3,619 | 8 | 600.74 s | `TRACKER.md` |
+| `bc1b94e` (2026-12-23) | 3,713 | 9 | 269 s | merge receipt |
+| `1b295f9` (wave 1239 SEMSVC) | 3,751 | 9 | 393 s; 28 deselected | merge receipt |
+| `138e84a` (wave 1239 SEMWIN) | 3,761 | 9 | 497.74 s with other work on the PC; 28 deselected | merge receipt |
+| `0159783` (RANKIDX) | 3,774 | 9 | 750.73 s with other work on the PC; 28 deselected | merge receipt |
+| `bc6b723` (wave 1239 SEMCLI) | 3,782 | 9 | 301.17 s, 4 shards; 28 deselected | merge receipt |
+
+## 5. Delivery (scores, review rounds, quota)
+
+### 5.1 Design gate scores (gate = 91)
+| Package | Scores | Outcome | Source |
+|---|---|---|---|
+| wave-1223 (D7) | 69, 74 | STOPPED (external canon) | `TRACKER.md` |
+| wave-1224 (K5) | 81, 89 | STOPPED (external canon) | `TRACKER.md` |
+| wave-1225 (I2a/I2) | 81, 85 | STOPPED (external canon) | `TRACKER.md` |
+| wave-1226 | 88, 89 | 5 small fixes applied directly; merged | `TRACKER.md` |
+| wave-1227 | **93** | PASS; merged | `TRACKER.md` |
+| wave-1228 | **92** | PASS; merged | `TRACKER.md` |
+| wave-1229 | 88, **91** | PASS; merged | `TRACKER.md` |
+| wave-1230 | 86, **91** | PASS; merged | `TRACKER.md` |
+| wave-1231 | 81, **91** | PASS; A+D merged, B/N/C on hold | `TRACKER.md` |
+| wave-1232 | 85, 90 | Small fixes applied directly; merged | `TRACKER.md` |
+| wave-1233 | 80, 88 | Merged | `TRACKER.md` |
+| wave-1234 | 81, 85, **97** | PASS; merged | `TRACKER.md` |
+| wave-1235 | 89, 87 | Merged | `TRACKER.md` |
+| wave-1236 | 87, **97** | PASS; merged | `TRACKER.md` |
+| wave-1237 | 79, 78 | 9 points closed directly | `TRACKER.md` |
+| wave-1238 | 90, **91** | PASS; merged | `TRACKER.md` |
+| wave-1239 | **93** | PASS; all lanes merged (`bc6b723`) | `TRACKER.md` |
+| wave-1240 | 84, 82, 89 | 6 points closed directly | `TRACKER.md` |
+| wave-1241 | 75, 81 | Below the gate; the lead's edits wait for an independent score. CLAIM, MEASURE merged | `TRACKER.md` |
+| wave-1242 | 60, 90 | 6 points closed directly; merged | `TRACKER.md` |
+| wave-1243 | 83, 84, 75, 77 | ANSWERS below the gate; SURFACE, PYRANGE merged | `TRACKER.md` |
+| kb-fit | 82, 83, **93** | PASS (option A ratified) | `TRACKER.md`; `kb-fit/PLAN.md` |
+
+### 5.2 Quota and pacing (`ops/lead/tools/lane.conf`, `docs/DECISIONS.md`, `docs/WORKING-INSTRUCTIONS.md`)
+- `CX_ADMIT_GAP`: `1,200 s` (20 min) between new `cx` lane starts.
+- Clean-up archive (2026-12-23): `2,231` files and `71` merged branches archived; `_pkg/briefs`: `2,050` files archived, `21` kept (`TRACKER.md`).
+- Per-lane dollar or token cost: **not recorded** in any read source.
+- Second archive run the same day: `36` one-off files, all checked against their checksums before removal.
+
+## 6. Rejected options (with the number that rejected them)
+
+| Option | Number that rejected it | Why / alternative chosen | Source |
+|---|---|---|---|
+| One-line vectors (`line-v1`) for meaning search | 24 / **22** missed of 97 (worse than words-only 15 with terms) | Short terms add noise on single lines -> `near3-v1` (21 / 12) | `wave-1239/ANALYSIS.md` §10 |
+| No cosine floor (0.0) | 21 to 89 missed across units | Unfiltered dense hits swamp word hits -> floor `0.82` | `wave-1239/ANALYSIS.md` §10 |
+| Cosine floor `0.84` | Loses more question-alone hits than `0.82` | Kept `0.82` | `wave-1239/ANALYSIS.md` §10 |
+| 300-char blocks for meaning search | 26 / **30** missed of 97 (worse than words-only 15) | Too coarse -> `near3-v1` | `wave-1239/ANALYSIS.md` §10 |
+| Half weight (0.5) for meaning in RRF | Never clearly better than 1.0 | Kept equal weight `1.0` | `wave-1239/ANALYSIS.md` §10 |
+| SQLite FTS5 trigram on `body` | 2-syllable & 2-word queries unanswerable (`< 3` chars); compound-5 = 0 hits | Bigram 4-column FTS5 | `wave-1229/evidence/FTS-BENCH.txt` |
+| D8b epoch-keyed authorized-set cache | Saves `1.77 + 1.72 = 3.49 ms` of 125 ms (~2.8%; 0.3% pre-D8a) | Deferred; breaks revocation without epoch bump | `wave-1227/evidence/D8A-BENCH.txt`; `kb-fit/PLAN.md` |
+| `BAAI/bge-m3` @ `5617a9f` | Ships `pytorch_model.bin` (pickle) / ONNX only | Product forbids pickle -> `intfloat/multilingual-e5-large` | `docs/DECISIONS.md` (2026-12-18) |
+| Legacy 384-cell V2 benchmark matrix | 384 Cartesian cells | Cut to 16 targeted corner cells (D3, later stopped) | `PLAN_DETAILED.md` changelog |
+| `POSIX` held-fd scope (`SCOPE-POSIX`) | No measurable gain on Windows (only supported host) | Dropped | `wave-1240/DESIGN.md` §1 |
+| Running 10,000-file scale bench before INDEX | 1,000 files already hit 3.19 s (gate >= 3 s) and 1,056 s ingest | Skipped; INDEX/RANKIDX started | `TRACKER.md` (wave-1240) |
+| Re-adding unchanged files via single-file path | 0.23 CPU s/file (1.11 s wall at 100% CPU) | Folder add skips matching hashes | `wave-1241/ANALYSIS.md` §7 |
+
+## 7. How to repeat
+
+Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) using `D:/Engram2/workspace/cognia/.venv/Scripts/python.exe`.
+
+| Measurement | Command / script | Inputs |
+|---|---|---|
+| Meaning search unit/floor/weight sweep | `ops/lead/tools/semantic_bench.py SET_DIR RUNNER_PY MODEL_DIR CACHE_DIR [--threads 4] [--units ...] [--floors 0,.82,.84] [--weights 1,.5]` | Open synthetic set (`corpus/*.md`, `questions.jsonl`, `terms.json`, `lengths.json`, `answers.jsonl`, `compare.py`), `run_cognia.py`, pinned `e5-small` dir. Never point at the sealed set. |
+| Scale ingest & search (80–1,000 files) | `PYTHONPATH=<WT>/src <PY> ops/lead/tools/bench/kb_scale.py N STEP [profile] [again] [LINES]` | Synthetic generated text (seed 7, default 60 lines/file). Writes under `%LOCALAPPDATA%\cognia-search-run\<uuid>` and cleans up. |
+| Full non-live suite (sharded) | `<PY> ops/lead/tools/pt_shards.py --root <WT> --log <LOG> --shards 3 tests` | Test tree + `ops/lead/tools/pt_durations.json` for balancing. |
+| Dense scan (`D8a`) | Copy `ops/lead/plan/wave-1227/evidence/bench_dense.py` / `bench_hybrid.py` (3,000 x 384; 5,000 units) | `numpy` float32, dim 384. |
+| Semantic sidecar scan (manual, 1k & 100k rows) | `PYTHONPATH=<WT>/src <PY> tests/storage/bench_semantic_scan.py` | No model needed; CPU only; synthetic unit-norm 384-d vectors. |
+| Real `e5-small` live check | `PYTHONPATH=<WT>/src <PY> -m pytest -q -p no:cacheprovider -m live --rootdir <WT> tests/application/test_semantic_live.py -s` | Pinned local `e5-small` at `<data_root>/qw2/pins/e5-small.json`. |
+| Korean FTS5 real index bench | `ops/lead/plan/wave-1229/evidence/bench_real.py` | 5,000 synthetic rows, legacy vs 4-col schema. |
+| Host repro checks | `pytest -q -p no:cacheprovider <audit>/repro` | Private folder `AUDIT_PRIVATE_ROOT` under `%LOCALAPPDATA%\cognia-tests` where needed. |
+
+## 8. Not measured yet
+
+- **Meaning search on built product code** (`SEMSVC` + `SEMWIN` + `SEMCLI`): practice-set figures above used simulated fusion. Must be repeated before the sealed run.
+- **Sealed C2 semantic search run**: after the practice run and freeze, use the owner-supplied scorer once. Keep raw results private and report only approved aggregates.
+- **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` on an idle PC (busy PC, section 2.1: a rare word meets it with 0.72 s, a word in every file does not with 4.89 s).
+- **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.
+- **Cold disk read of `e5-small` weights** (~470 MiB) in `read_arm_pins` (`wave-1239` PLAN M6): only in-memory SHA-256 (~0.34 s) was measured.
+- **Real `e5-small` throughput, RAM peak, and cosine gap** on `tests/application/semantic_calibration.json` (live test).
+- **QW1/QW2 raw per-model VRAM peak, load time, and measured tok/s**: not present in the readable files (may be in archived briefs or outside allowed workspaces).
+- **KURE-v3 and `e5-base`**: not downloaded or measured.
+- **Hermes trial (H1–H6)** on invented text: `check_note.py` done; model run not executed.
+- **100k-unit SLOs (M-O06 / V2)**: FTS p95 <= 300 ms, hybrid p95 <= 1.5 s (V2 stopped under external-canon decision).
+- **Per-lane dollar / token cost** and **real power cut / truly full disk / Linux portability run (`wave-1231` FU8)**.

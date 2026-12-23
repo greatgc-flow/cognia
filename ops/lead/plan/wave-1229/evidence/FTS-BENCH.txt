@@ -1,0 +1,25 @@
+sqlite 3.54.1, python 3.12.16, rows 5000, raw text 1.72 MB
+
+default (body, compact): 5.57 MB (1.00x default, 3.24x raw), build 0.68 s
+  2 syllables: median 0.07 ms, 0 hits
+  3 syllables: median 0.35 ms, 125 hits
+  compound 5: median 0.07 ms, 0 hits
+  two words: median 0.08 ms, 0 hits
+  Latin: median 0.09 ms, 2 hits
+  frequent word: median 4.29 ms, 2172 hits
+
+bigram (4 columns): 13.25 MB (2.38x default, 7.72x raw), build 2.38 s
+  2 syllables: median 0.48 ms, 125 hits
+  3 syllables: median 0.60 ms, 125 hits
+  compound 5: median 0.56 ms, 125 hits
+  two words: median 0.76 ms, 125 hits
+  Latin: median 0.38 ms, 102 hits
+  frequent word: median 17.91 ms, 2500 hits
+
+trigram (body): 4.71 MB (0.85x default, 2.75x raw), build 0.55 s
+  2 syllables: not answerable (< 3 characters)
+  3 syllables: median 0.29 ms, 125 hits
+  compound 5: median 0.07 ms, 0 hits
+  two words: not answerable (< 3 characters)
+  Latin: median 0.35 ms, 102 hits
+  frequent word: not answerable (< 3 characters)

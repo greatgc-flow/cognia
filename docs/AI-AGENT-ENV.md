@@ -1,8 +1,6 @@
 # AI_Agent environment (Hermes, OpenClaw, local LLM) — test bed guide
 
-Owner decision 2026-12-22: `AI_Agent` lives in the Engram workspace (`<Engram>\workspace\AI_Agent`) and runs through the
-existing `engram open` feature, so every program gets the Engram environment (PATH, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`peerhub`, dev tools). It is a **test bed**; section 5 lists the seams for the later Cognia integration.
+Set up the test bed under `<Engram>\workspace\AI_Agent` and start it through `engram open`. See section 5 for the Cognia integration points.
 Source of all files: `ops/ai-agent/` in this repo. Secrets stay outside the repo and outside `AI_Agent`'s JSON files.
 
 ## 1. Build or rebuild
@@ -43,8 +41,7 @@ ai.cmd model use small
 `add` copies the server flags of the `--from` model; adjust them with `model set` or in `localai/llm-profiles.json`.
 From `qwen4`, drop the flags that fit only that model (`--n-cpu-moe`, `-ot per_layer_token_embd=CPU`) and set `min_free_mib`.
 Check a new model against "Choosing a model" in section 6 first.
-llama-server is on demand (owner decision). GPU jobs take GPU0 with `localai\llm-serve.ps1 -Yield` / `-Resume`
-(used by `_pkg/tools/live_nl1.ps1`; a Telegram notice is sent).
+Start llama-server on demand. Use `localai\llm-serve.ps1 -Yield` and `-Resume` to share GPU0. Configured notifications can report these transitions.
 
 Channels: each agent needs **its own bot**; one token cannot serve two gateways, and `connect` refuses it.
 Key files: `Keys/telegram.env` (Hermes Telegram bot + owner user id), `Keys/hermes.env` (Hermes Slack),
@@ -86,7 +83,7 @@ Tests: `python -m pytest ops/ai-agent/test_ai.py` (throwaway copy, no network, n
   600-token run gave 8 tok/s in the first 10 s, then 16-18. One-line question end to end: Hermes 111 s, OpenClaw 139 s
   (10-12k prompt tokens). About 13 GB of free RAM is needed; with less, generation drops below 1 tok/s.
 - Run `localai.cmd start` unpiped: llama-server inherits the pipe, so a piped start returns only when the server stops.
-- No cloud fallback (owner has no OpenRouter account).
+- No cloud fallback.
 
 ### Choosing a model: limits (2026-12-22)
 
@@ -106,12 +103,4 @@ Tests: `python -m pytest ops/ai-agent/test_ai.py` (throwaway copy, no network, n
 
 ## 7. History
 
-- 2026-12-21: Hermes v1.0.6 under `%LOCALAPPDATA%\hermes` + `workspace\localai-runtime` (log: `localai\docs\HERMES-LOCAL-MODEL.md` 4.1-4.9).
-- 2026-12-21 23:30: moved to `D:\AI_Agent` inside the Engram env. Fresh Hermes v1.0.8 install; config/.env/SOUL/USER memory/peerhub skill migrated;
-  `localai-runtime` moved (same volume) to `D:\AI_Agent\localai`; old gateway service and login item removed; gateway and
-  Telegram verified (start, restart, status); `setup.ps1` rerun on the live install was a no-op. The old install in
-  `%LOCALAPPDATA%\hermes` (and its user PATH entry) was deleted on owner request, without backup; its sessions/state.db were not migrated.
-- 2026-12-22: moved to `<Engram>\workspace\AI_Agent`, started through `engram open`; `_env.cmd`, `engram_env.py` and
-  `ai_agent.env.json` replaced by `ai.py` + `agents.json`; OpenClaw, Slack, desktop apps, model management and effort added.
-  Hermes sessions, memories and Telegram pairing were migrated (every file hash-checked).
-- 2026-12-22 (evening): old folder deleted (`D:\AI_Agent`, by the owner, after the lead confirmed that no process used it).
+See section 1 for setup and rebuild instructions.

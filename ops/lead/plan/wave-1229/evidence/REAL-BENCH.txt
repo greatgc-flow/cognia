@@ -1,0 +1,18 @@
+wave-1229 R17, real LexicalIndex, 5,000 synthetic rows, 2026-12-23, host busy (full test suite running), sqlite 3.54.1
+command: evidence/bench_real.py on dev 8a9ecbc (legacy) and lane/korean-lexical ca40954 (KLEX)
+
+                         legacy                 KLEX
+file size                7.29 MB                15.01 MB   (2.06x, limit 4x: pass)
+stage time               0.89 s                 2.66 s     (no limit set)
+검색                     0 hits    0.29 ms      125 hits   1.99 ms
+한국어                   125 hits  1.73 ms      125 hits   2.62 ms
+한국어검색               0 hits                 125 hits   3.30 ms
+한국어 검색              0 hits                 125 hits   3.48 ms
+oauth                    2 hits                 102 hits   1.57 ms
+frequent Hangul word     2172 hits 24.53 ms     2500 hits  44.08 ms  (about half of the rows, limit 50 ms: pass)
+ach (83% of the rows)    4158 hits 48.19 ms     4158 hits  55.64 ms  (limit 50 ms: ABOVE)
+
+LEAD DECISION (R17 "above either threshold the lead decides"): accept and merge after review.
+Why: the one query above the limit matches 83% of all rows, already took 48 ms before the change, and is 15% slower now
+on a busy host. The case R17 names (a word in about half of the rows) passes. No redesign.
+Re-open if a real index passes 20,000 rows per namespace or a normal query is measured above 50 ms.
