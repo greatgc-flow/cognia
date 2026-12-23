@@ -1467,16 +1467,17 @@ class Publisher:
     def _partial_tier(
         self, root: Path, artifacts: dict[str, Artifact], eligible: list[str], plan, query: str,
         rank: Ranking, free: int, excluded: dict[str, set[str]], counted: dict[str, tuple],
-        failed: set[str], confirmed: set[str], hold: _Hold,
+        failed: set[str], confirmed: set[str], hold: _Hold, nonmatching_rows: int,
     ) -> list[tuple[str, float, object]]:
         """Return the best `free + 1` partial candidates as (key, coverage, facts).
 
         A source that turns out damaged is added to `failed`, and the caller ranks again.
         `counted` keeps each source's part counts for that next round.
+        Skipped catalogue members contribute `nonmatching_rows` units and zero matches per part.
         """
         parts = plan.parts[:_PARTIAL_MAX_PARTS]
         counts: dict[str, tuple[int, ...]] = {}
-        n, dfs = 0, [0] * len(parts)
+        n, dfs = nonmatching_rows, [0] * len(parts)
         for key in eligible:
             if key not in counted:
                 try:
@@ -1539,9 +1540,25 @@ class Publisher:
         missing: list[RefV1] = []
         legacy: list[RefV1] = []
         eligible: list[str] = []
-        searched = 0
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
         confirmed: set[str] = set()
+        hashes = {
+            key: artifact["lexical_hash"] for key, artifact in artifacts.items()
+            if _digest(key) and _ref_key(artifact["source"]) in visible and artifact.get("lexical_hash")
+            and artifact.get("verified_lexical_hash") == artifact["lexical_hash"] and artifact["files"].keys() == _VIEWS
+        }
+        partial_plan = plan if plan is not None and len(plan.parts) >= 2 else None
+        expression = None if plan is None else plan.full
+        if partial_plan is not None:
+            expression = " OR ".join((f"({partial_plan.full})", *partial_plan.clauses[:_PARTIAL_MAX_PARTS]))
+        try:
+            with _catalogue_db(root) as db:
+                nonmatches = catalogue.nonmatches(db, hashes, query, expression)
+        except (sqlite3.Error, OSError, NotFound, RuntimeError):
+            nonmatches = {}
+        nonmatching_rows = sum(nonmatches.values())
+        searched = len(nonmatches)
+        routed = {key: artifact for key, artifact in artifacts.items() if key not in nonmatches}
 
         def read(key: str, ref: RefV1, index: LexicalIndex):
             hit = index.literal_hit(key, query)
@@ -1551,7 +1568,7 @@ class Publisher:
                     [f for f in map(_typed, index.full_facts(key, query, plan)) if f.anchor["source"] == ref])
 
         try:
-            for key, ref, found in self._scan(root, artifacts, visible, hold, read, confirmed):
+            for key, ref, found in self._scan(root, routed, visible, hold, read, confirmed):
                 if found is None:
                     missing.append(ref)
                     continue
@@ -1583,14 +1600,14 @@ class Publisher:
                 free = rank.fill - len(literal) - len(full)
                 partial: list[tuple[str, float, object]] = []
                 counted = False
-                if free > 0 and plan is not None and len(plan.parts) >= 2 and eligible:
+                if free > 0 and partial_plan is not None and (eligible or nonmatches):
                     excluded: dict[str, set[str]] = {key: set() for key in eligible}
                     for key, hit in literal:
                         excluded.setdefault(key, set()).add(hit.unit_id)
                     for key, f in full:
                         excluded.setdefault(key, set()).add(f.unit_id)
-                    partial = self._partial_tier(root, artifacts, eligible, plan, query, rank, free, excluded,
-                                                 part_counts, failed, confirmed, hold)
+                    partial = self._partial_tier(root, artifacts, eligible, partial_plan, query, rank, free,
+                                                 excluded, part_counts, failed, confirmed, hold, nonmatching_rows)
                     counted = True
                     if len(failed) > known:
                         continue
@@ -1608,14 +1625,15 @@ class Publisher:
         with self._visibility_guard():
             if not hold.held():
                 return PinnedLookup((), (), True)
-            keys = {key for key, _, _ in ordered} | (set(eligible) if counted else set())
+            stats_keys = set(eligible).union(nonmatches) if counted else set()
+            keys = {key for key, _, _ in ordered} | stats_keys
             allowed = self._visible_set(
                 ctx, [*(artifacts[key]["source"] for key in keys), *missing, *legacy])
 
             def permitted(key: str) -> bool:
                 return _ref_key(artifacts[key]["source"]) in allowed
 
-            if counted and not all(permitted(key) for key in eligible):
+            if not all(permitted(key) for key in stats_keys):
                 return PinnedLookup((), (), True)
             hits: list[tuple[str, LexicalHit, int]] = []
             partial_count = 0
