@@ -212,6 +212,16 @@ def test_embed_then_hybrid_finds_paraphrase_as_dense(config, kb):
     assert result["data"]["coverage"]["routing"] == routing_label(config.embedder.fingerprint, FLOOR)
 
 
+@pytest.mark.parametrize("model", [True, False])
+def test_empty_index_says_so_in_hybrid(config, kb, model):
+    if not model:
+        config.semantic_opener = raising_opener("SEMANTIC_INTEGRITY")
+    lexical, hybrid = search(config, PARAPHRASE, "lexical"), search(config, PARAPHRASE)
+    assert hits(hybrid) == []
+    assert hybrid["warnings"] == lexical["warnings"] + ([] if model else [UNAVAILABLE])
+    assert lexical["warnings"][0]["safe_message"] == "No evidence is indexed for these scope_ids yet."
+
+
 def test_literal_hits_keep_citations_in_hybrid(config, kb):
     capture(kb, config, "notes.txt", NOTES)
     embed(config)

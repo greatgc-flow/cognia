@@ -24,6 +24,7 @@ from cognia.application.dispatch import Dispatcher
 from cognia.application.facade import Facade
 from cognia.application.guard import Policy
 from cognia.application.refusal import Refused
+from cognia.application.served import SERVED
 from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts import cks
 from cognia.contracts.lab import HostCapabilities, LabError
@@ -55,7 +56,7 @@ if TYPE_CHECKING:
 
 
 _T = TypeVar("_T")
-_ACCEPTED_UNSWAPPED =frozenset({"current", "published"})
+_ACCEPTED_UNSWAPPED = frozenset({"current", "published"})
 _EMPTY_SNAPSHOT = "evidence-empty"
 _GROUP_TEXT_MAX = 65_536
 # dependency_status holds 256 items: 2 dependencies, these, and "projection:more".
@@ -65,6 +66,7 @@ _LEGACY_MESSAGE = (
     "This source was indexed before Korean matching, so some Korean matches may be missing. "
     "Run `kb reindex` to update it."
 )
+_EMPTY_MESSAGE = "No evidence is indexed for these scope_ids yet."
 _UNDERFILL_MESSAGE = "Hits from rank {} on match only part of the query."
 _UNSEARCHABLE_MESSAGE = (
     "{} of {} lines ({} bytes) are not valid UTF-8 and are not searchable; save the file as UTF-8."
@@ -177,6 +179,11 @@ class LocalEvidence:
         """The configured query deadline cap in milliseconds, or None when unset."""
         return self._config.policy.slo.query_hard_deadline_ms
 
+    @property
+    def fanout_cap(self) -> int | None:
+        """The configured query fan-out cap, or None when unset."""
+        return self._config.policy.slo.query_fanout_cap
+
     def dispatch(self, operation: str, request: dict) -> dict:
         return self.execute(operation, request, client="cli")[1]
 
@@ -192,7 +199,9 @@ class LocalEvidence:
         if identity is not None and identity != bound:
             bound = replace(bound, effective_scope_ids=())
         identity = bound
-        scopes = tuple(request["scope_ids"])
+        # A missing or malformed value is left to the facade's request validation.
+        value = request.get("scope_ids")
+        scopes = tuple(value) if isinstance(value, list) else ()
 
         def resolve_pin(namespace: str, selector: str) -> str | None:
             generation = _EMPTY_SNAPSHOT
@@ -549,8 +558,9 @@ class LocalEvidence:
                            (target["id"], batch.source["id"], batch.source["revision"], unit_id))
 
     def _search(self, context: dict, payload: dict) -> dict:
+        served = SERVED["search"]
         hybrid = payload["mode"] == "hybrid" and getattr(self._config, "semantic", None) is not None
-        if payload["views"] != ["evidence"] or not (hybrid or payload["mode"] in {"exact", "lexical"}):
+        if tuple(payload["views"]) != served["views"] or not (hybrid or payload["mode"] in served["mode"]):
             raise ValueError("UNSUPPORTED_CAPABILITY")
         ctx = self._context(context)
         snapshot = context["snapshot"]
@@ -609,7 +619,9 @@ class LocalEvidence:
         warnings: list[dict] = [{"code": "LEXICAL_ONLY", "ref": None}]
         coverage = {"required": ["evidence"], "completed": ["evidence"], "missing": []}
         status = "OK"
-        if snapshot != _EMPTY_SNAPSHOT:
+        if snapshot == _EMPTY_SNAPSHOT:
+            warnings[0]["safe_message"] = _EMPTY_MESSAGE
+        else:
             origins: dict = {}
             publisher = self._publisher(action, origins=origins)
             query = payload["query"]
@@ -627,6 +639,8 @@ class LocalEvidence:
                 found = publisher.search_pinned(
                     ctx, token, query, rank=rank, select=lambda candidates: ordered(candidates)[:limit])
             self._lookup_check(found, payload["strict"])
+            if not found.searched and not found.missing:
+                warnings[0]["safe_message"] = _EMPTY_MESSAGE  # sources exist, but none in these scopes
             matches = ordered(found.hits)
             hits = [hit for _, hit, _ in matches[:limit]]
             first_partial = len(matches) - found.partial + 1
@@ -719,6 +733,9 @@ class LocalEvidence:
                 meaning = bool(near.hits) or not near.absent
 
         warnings: list[dict] = [] if meaning else [{"code": "LEXICAL_ONLY", "ref": None}]
+        if not found.searched and not found.missing:  # nothing in these scopes: say it as word search does
+            meaning = False
+            warnings = [{"code": "LEXICAL_ONLY", "ref": None, "safe_message": _EMPTY_MESSAGE}]
         lexical = [(f"{key}|{hit.unit_id}", hit) for key, hit, _ in found.hits]
         lexical_keys = {row_id for row_id, _ in lexical}
         if meaning:
@@ -758,7 +775,7 @@ class LocalEvidence:
 
     def _trace(self, context: dict, payload: dict) -> dict:
         ctx = self._context(context)
-        if payload["direction"] != "ancestors":
+        if payload["direction"] not in SERVED["trace"]["direction"]:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         hit = self._locate(ctx, context["snapshot"], payload["ref"], "trace",
                            {"span", "source_version"})
@@ -855,7 +872,7 @@ class LocalEvidence:
         }, snapshot=context["snapshot"], warnings=({"code": "EVIDENCE_ONLY", "ref": None},))
 
     def _pack(self, context: dict, payload: dict) -> dict:
-        if payload["views"] != ["evidence"]:
+        if tuple(payload["views"]) != SERVED["context"]["views"]:
             raise ValueError("UNSUPPORTED_CAPABILITY")
         ctx = self._context(context)
         snapshot = context["snapshot"]

@@ -672,12 +672,14 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
     with ExitStack() as ownership:
         try:
             root = prepare_data_root(requested.absolute())
+            # The lab claims its own folder, so the data root stays free for CLI commands.
+            lab = prepare_data_root(root / "lab")
         except (NotFound, OSError) as exc:
             raise storage_error(exc) from None
-        name = "lab:" + os.path.normcase(str(root))
+        name = "lab2:" + os.path.normcase(str(root))
         try:
             ownership.enter_context(open_namespace(
-                name, authorities=[(name, root / "publication.sqlite")], import_roots={},
+                name, authorities=[(name, lab / "publication.sqlite")], import_roots={},
             ))
             disk_floor = settings.slo.disk_free_floor_bytes
             disk_options = {"disk_free_floor_bytes": disk_floor} if disk_floor else {}

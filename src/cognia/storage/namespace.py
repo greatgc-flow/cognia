@@ -182,7 +182,12 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
     reverse = path.parent / ".namespace.binding"
     location = os.path.normcase(str(path))
     registered = _binding(forward, location)
-    bound = _binding(reverse, namespace)
+    # The web used to claim the data root itself; any other namespace takes that folder over.
+    old = None
+    if not namespace.startswith(("lab:", "lab2:")):
+        old = sha256(("lab:" + os.path.normcase(str(path.parent))).encode())
+    adopting = old is not None and publish._managed_exists(reverse) and _digest(reverse) == old.digest()
+    bound = not adopting and _binding(reverse, namespace)
     if not registered or not bound:
         if publish._managed_exists(path):
             with publish._connect(path, create=False) as existing:
@@ -193,12 +198,20 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
             _lock(claims, _REGISTRY, ".claims.lock")
             target = sha256(location.encode()).digest()
             for entry in _REGISTRY.iterdir():
+                if old is not None and entry.name == old.hexdigest() + ".binding":
+                    continue
                 if entry != forward and entry.suffix == ".binding":
                     if _digest(publish._managed(entry)) == target:
                         raise NotFound(_UNAVAILABLE)
             if not registered:
                 _record(forward, location)
-    if not bound:
+    if adopting:
+        # Replace, never rewrite in place: a torn binding would refuse the folder for good.
+        staged = reverse.with_name(reverse.name + ".new")
+        _record(staged, namespace)
+        os.replace(staged, reverse)
+        publish._sync_directory(reverse.parent)
+    elif not bound:
         _record(reverse, namespace)
 
 

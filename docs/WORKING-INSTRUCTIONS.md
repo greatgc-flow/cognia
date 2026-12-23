@@ -49,6 +49,10 @@ Report the target version, actual changes, checks performed, meaningful results,
 - Reconcile approved decisions into canonical records before generating the candidate. Verify the actual text, tables, figures, citations, attachments and output locations on that candidate. A design score or generated preview does not establish source accuracy, readability or submission readiness.
 - Apply current authorizations and waivers item by item. Escalate genuinely unresolved material facts or strategy decisions once, with supported options. Preserve final signing, sharing and submission boundaries.
 
+### When the sources do not fit in one context (owner, 2026-12-23)
+
+Work in planned passes: collect per subject from the sources (bottom-up) and list the points to prove from the task's stated goal (top-down), then join both and search again for each gap. Every source gets a recorded outcome. The method is the page `Wiki/Rules/Staged-Gathering.md` of the external knowledge base, kept by its own session; do not define a second one here. Reading that rule page is allowed; this rule gives no permission to read any other knowledge-base file.
+
 ## CASE C — Data, Search, Synchronization and External Operations
 
 - Record source snapshots, index freshness, scope and relevant concurrent writers. Supplement stale indexes with canonical lookups; absence from search is not proof of absence.
@@ -73,10 +77,27 @@ Can the next operator continue from the canonical record without reconstructing 
 - If the owner does not answer, take the recommended option, report it and continue with other ready work. Collect decisions that need the owner in one list, each with a short explanation and a recommendation.
 - Tell other active sessions about shared limits (quota, CPU, RAM, GPU) before heavy work.
 
-## Temporary rules (owner, 2026-12-22; they end 2026-12-25 16:59 KST)
+## Efficient delivery (owner, 2026-12-23; no end date)
 
-- Run all peer work on cc, in parallel. A cross-check or a score may come from another cc session with a different profile; no second model family is needed.
-- Do the demanding work first: analysis, design, planning, then implementation, tests, documentation and cleanup.
-- The owner is away. Take the recommended option, continue, and collect owner decisions in one list. The limits on `main`, releases, real data and external transfers stay.
+- Order tasks by real need: a task waits only for a task whose result it uses. Two lanes may edit different functions of one file at the same time, each in its own worktree and only in the functions that its brief names. The lead brings the current `dev` into each lane before its CI; a lane makes no Git writes. The lane table in `AGENTS.md` keeps one lane per path; a file that two briefs name is merged by the lead.
+- Prepare the next tasks while the full suite of the previous ones runs. Code writing for a task starts when the suite of the tasks whose results it uses has passed and `dev` holds it.
+- Run one full suite for all lanes that are ready to merge, not one per fix. Batch small fixes into the next lane that touches the same path.
+- After a run shows new tests failing, and again after the code, run only the test files that the lane names; the full suite before the merge covers the rest.
+- Score a plan at most twice. If only small points keep the second score below 91, the lead closes each of them, records the change in the plan and starts the work without a third score; this is the one exception to the 91-point start gate above. A real design gap makes the plan smaller, and the smaller plan is scored again.
+- Use two reviewers for product code and for changes to stored data, security or data loss, and one for changes that touch only tests or documents.
+- Start speed or capacity work only when a measurement misses its stated target.
+- Repair the general tool or rule. Do not add exceptions, hardcoded names or scripts for one task; the 91-point exception above is a general rule.
+- Before a large change, state the expected time and quota before and after it. List work of very low value separately, with an opinion.
+- Use the model and effort that the task needs. The top tier (`cc.deepthink`) is for stored data and its layout, security and design; most code, fixes and reviews use the middle tiers (`cc.effort`, `cc.standard`).
+- If a running task depends on a result that changes, stop it, finish the earlier task, check the plan again, then resume.
+- Before a question goes to the owner, search the decisions and project documents first, and the knowledge base only where the current state in `docs/HANDOFF.md` allows it; then ask with a recommendation.
+- Weekly and at session close, list with `_pkg/tools/archive_age.py` the entries of `_pkg/briefs`, `_pkg/plan`, `_pkg/tmp` and `_pkg/tools` that are older than 7 days and that no current text names (a subfolder counts as one entry). Leave out `_pkg/downloads`, `_pkg/private` and protected records. Check unsaved or unsynced work, references, active tasks and retention under `AGENTS.md`. `_pkg/tools/archive_plan.py` verifies the archive and removes the verified originals; remove empty directories separately. The lead removes a merged worktree after the same checks and first saves unique work in a verified archive.
+- Record every lesson and measured result on the day it appears, once, in its canonical document: rules here, decisions and measured figures in `docs/DECISIONS.md`, package outcomes in the tracker. Prepare one `lesson` issue per day for the PeerHub repository with the lessons and measured results that suit public sharing. The owner approved these issues on 2026-12-23; the repository is public, so leave out private data, names and case material.
+
+## Temporary rules (owner, 2026-12-22 and 2026-12-23; they end 2026-12-25 16:59 KST)
+
+- The five lead sessions share the cc quota, about 1% per hour in total, until 2026-12-25 00:00 KST. Start new lanes on cx, one after the other, and use at most one cc review seat. An independent score or cross-check may come from one other session with a different profile, except where `docs/DECISIONS.md` asks for different model families.
+- Prepare first what other work waits for: analysis, design and planning, then implementation, tests, documentation and cleanup.
+- Do not wait for the owner on work that needs no approval: take the recommended option, continue, and collect owner decisions in one list. `main`, releases, real data and external transfers still need the owner's approval.
 - When the context is about 60% full, write the complete end-of-session handoff first, then let it compact and continue from the handoff.
 - After the end date the normal routing applies again; delete this section.

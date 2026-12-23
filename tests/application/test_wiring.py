@@ -133,7 +133,7 @@ def test_imp13_second_client_cannot_interrupt_namespace_owner(startup_root, monk
     recoveries = []
 
     def observe_recovery(store):
-        assert claims == [startup_root.resolve()]
+        assert claims == [startup_root.resolve() / "lab"]
         recoveries.append(store)
         return reconcile(store)
 
@@ -152,7 +152,7 @@ def test_imp13_second_client_cannot_interrupt_namespace_owner(startup_root, monk
         assert owner.job(job.job_id) == active
         done = store.transition(job.job_id, active.fence, JobState.SUCCEEDED, result_ref="installed")
         assert done.state == JobState.SUCCEEDED
-        assert claims == [startup_root.resolve()]
+        assert claims == [startup_root.resolve() / "lab"]
         assert recoveries == [store]
 
 

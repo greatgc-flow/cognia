@@ -38,7 +38,7 @@ def test_imp7_first_run_default_layout_with_simulated_acl(tmp_path, monkeypatch,
     mkdir = Path.mkdir
 
     def simulated_mkdir(path, mode=0o777, **kwargs):
-        if path in (root, registry) and not path.exists():
+        if path in (root, root / "lab", registry) and not path.exists():
             assert mode == 0o700
             mode = 0o777
         mkdir(path, mode=mode, **kwargs)
@@ -48,6 +48,7 @@ def test_imp7_first_run_default_layout_with_simulated_acl(tmp_path, monkeypatch,
     if private:
         for _ in range(2):
             with wiring.build_service(root).store._ownership:
+                assert (root / "lab" / "publication.sqlite").is_file()
                 assert len(list(registry.glob("*.binding"))) == 1
     else:
         with pytest.raises(wiring.LabError) as caught:
@@ -72,12 +73,15 @@ def test_imp7_registry_mkdir_race_requires_private_storage(tmp_path, monkeypatch
     def racing_mkdir(path, mode=0o777, **kwargs):
         if path == registry:
             mkdir(registry)
+        if path == root / "lab":
+            # Simulate private creation without excluding the Windows sandbox token.
+            mode = 0o777
         mkdir(path, mode=mode, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", racing_mkdir)
     if private:
         with wiring.build_service(root).store._ownership:
-            assert (root / "publication.sqlite").is_file()
+            assert (root / "lab" / "publication.sqlite").is_file()
             assert len(list(registry.glob("*.binding"))) == 1
     else:
         with pytest.raises(wiring.LabError) as caught:
@@ -85,7 +89,8 @@ def test_imp7_registry_mkdir_race_requires_private_storage(tmp_path, monkeypatch
         assert caught.value.info.code == "STORAGE_UNAVAILABLE"
         assert "--data-root" in caught.value.info.action
         assert not list(registry.iterdir())
-        assert not list(root.iterdir())
+        # At most the empty lab folder, made before the registry is checked.
+        assert [path.relative_to(root).as_posix() for path in root.rglob("*")] in ([], ["lab"])
         wiring._build_owned_service.assert_not_called()
     assert any(call.args == (registry,) for call in qualify.call_args_list)
 
@@ -111,7 +116,7 @@ def _race_data_root(tmp_path, monkeypatch, *, position, entry):
     mkdir = Path.mkdir
 
     def racing_mkdir(path, mode=0o777, **kwargs):
-        if path in (root.parent, root) and not path.exists():
+        if path in (root.parent, root, root / "lab") and not path.exists():
             assert mode == 0o700
             # Simulate private creation without excluding the Windows sandbox token.
             mode = 0o777
@@ -143,8 +148,8 @@ def test_imp7_data_root_mkdir_race(tmp_path, monkeypatch, position):
 
     monkeypatch.setattr(wiring, "prepare_data_root", prepare)
     with wiring.build_service(root).store._ownership:
-        assert prepared == [root.resolve(strict=True)]
-        assert (root / "publication.sqlite").is_file()
+        assert prepared == [root.resolve(strict=True), root.resolve(strict=True) / "lab"]
+        assert (root / "lab" / "publication.sqlite").is_file()
         assert len(list(registry.glob("*.binding"))) == 1
 
 
@@ -206,7 +211,7 @@ def test_imp7_first_run_private_storage(publication_root, monkeypatch, existing)
     for _ in range(2):
         service = wiring.build_service(root)
         with service.store._ownership:
-            assert (root / "publication.sqlite").is_file()
+            assert (root / "lab" / "publication.sqlite").is_file()
             assert len(list(registry.glob("*.binding"))) == 1
 
 
@@ -717,8 +722,8 @@ def _check_db_inventory(sources):
         "application.installcheck._open_read_only": set(),
     }
     assert sorted(sites) == sorted(producers), "unclassified or missing SQLite producer"
-    # Projections of one generation, named by model fingerprint; only publish._connect opens them.
-    projections = {"semantic-{}.sqlite"}
+    # Projections that only publish._connect opens: vectors of one generation, and the catalogue over all of them.
+    projections = {"semantic-{}.sqlite", "lexical-catalogue.sqlite"}
     assert filenames | set().union(*producers.values()) == set(namespace._Namespace.purposes) | projections
 
 

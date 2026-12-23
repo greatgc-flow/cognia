@@ -22,7 +22,7 @@ from cognia.retrieval.lexical import LexicalHit, LexicalIndex, UnitFacts, normal
 from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, weights
 from cognia.retrieval.semantic import embed_text
 from cognia.runtime.dispatch_identity import execution_task_id
-from cognia.storage import semantic_store
+from cognia.storage import catalogue, semantic_store
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.generation import Artifact, snapshot, suppressed, suppressed_many
@@ -732,6 +732,42 @@ def _hash_served(path: Path, digest: str) -> bool:
         return False
 
 
+def _catalogue_db(root: Path, *, create: bool = False) -> ContextManager[sqlite3.Connection]:
+    return _connect(root / _PROJECTIONS / catalogue.NAME, root=root, create=create)
+
+
+def _unrouted(root: Path, artifacts: Mapping[str, Artifact], visible: Set[tuple], query: str) -> set[str]:
+    """The visible sources the routing catalogue rules out for `query`.
+
+    A missing or unreadable catalogue rules out none, and neither does a source whose manifest
+    entry search would refuse.
+    """
+    hashes = {
+        key: artifact["lexical_hash"] for key, artifact in artifacts.items()
+        if _digest(key) and _ref_key(artifact["source"]) in visible and artifact.get("lexical_hash")
+        and artifact.get("verified_lexical_hash") == artifact["lexical_hash"] and artifact["files"].keys() == _VIEWS
+    }
+    try:
+        with _catalogue_db(root) as db:
+            return catalogue.unrouted(db, hashes, query)
+    except (sqlite3.Error, OSError, NotFound, RuntimeError):
+        return set()
+
+
+def _drifted(root: Path, hashes: Mapping[str, str]) -> set[str]:
+    """The sources (key to lexical hash) whose catalogue rows are not complete; all of them if it cannot be read.
+
+    An absent catalogue is not built yet, so it differs from none.
+    """
+    try:
+        if not _managed_exists(root / _PROJECTIONS / catalogue.NAME):
+            return set()
+        with _catalogue_db(root) as db:
+            return catalogue.incomplete(db, hashes)
+    except (sqlite3.Error, OSError, NotFound, RuntimeError):
+        return set(hashes)
+
+
 def _sidecar(root: Path, key: str, fp16: str) -> Path:
     return root / _PROJECTIONS / key / f"semantic-{fp16}.sqlite"
 
@@ -1139,12 +1175,44 @@ class Publisher:
             entry = removed.pop(source["id"], None)
             if entry is not None and entry["source"]["revision"] > source["revision"]:
                 return PublishResult(generation, reason="superseded")
+            self._catalogue(root, db, generation, manifest["lexical_hash"], carried)
             if before_cas is not None:
                 before_cas()
             # No `removed` key when nothing is removed, so those manifests keep their bytes.
             payload = _json({**manifest, "carried": carried} | ({"removed": removed} if removed else {}))
             swapped = self._swap(root, ctx, request, (source,), payload, expected, lease)
         return PublishResult(generation, swapped=swapped, reason="" if swapped else "cas")
+
+    def _catalogue(self, root: Path, staged: sqlite3.Connection, generation: str, lexical_hash: str,
+                   carried: Mapping[str, Artifact]) -> None:
+        """Add this publication's source to the routing catalogue, and each carried source it lacks.
+
+        The catalogue only chooses the files a search opens, so a failure here does not stop the
+        publication; what is still missing is written at the next one. A catalogue file that is not a
+        database is replaced. A busy one is left as it is.
+        """
+        with suppress(sqlite3.Error, OSError, NotFound):
+            try:
+                self._fill_catalogue(root, staged, generation, lexical_hash, carried)
+            except sqlite3.DatabaseError as exc:
+                if exc.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                    raise
+                (root / _PROJECTIONS / catalogue.NAME).unlink()
+                self._fill_catalogue(root, staged, generation, lexical_hash, carried)
+
+    def _fill_catalogue(self, root: Path, staged: sqlite3.Connection, generation: str, lexical_hash: str,
+                        carried: Mapping[str, Artifact]) -> None:
+        hashes = {key: artifact["lexical_hash"] for key, artifact in carried.items() if artifact.get("lexical_hash")}
+        with _catalogue_db(root, create=True) as db:
+            catalogue.initialize(db)
+            catalogue.add(db, generation, lexical_hash, staged)
+            for key in catalogue.incomplete(db, hashes):
+                # One bad member is skipped, not fatal; search reports a damaged file.
+                with suppress(sqlite3.Error, OSError, NotFound, RuntimeError):
+                    path = self._staged(root, key).lexical_path
+                    with _connect(path, root=root, create=False) as source:
+                        if _hash_matches(path, hashes[key]):
+                            catalogue.add(db, key, hashes[key], source)
 
     def _carry(self, root: Path, ctx: AuthorityContext, request: _Publication,
                expected: str | None, source: RefV1) -> dict[str, Artifact] | PublishResult:
@@ -1567,8 +1635,9 @@ class Publisher:
                       rank: Ranking | None = None, select: _Select | None = None) -> PinnedLookup:
         """Search every visible source of the pinned generation.
 
-        Each source's lexical file is stat-checked; the files of the hits `select` picks (default:
-        all hits) are also hashed, and a source that fails is reported missing instead.
+        Without `rank`, the routing catalogue picks the sources that can hit and only those are
+        opened. Each opened lexical file is stat-checked; the files of the hits `select` picks
+        (default: all hits) are also hashed, and a source that fails is reported missing instead.
         """
         if rank is not None:
             return self._search_ranked(ctx, token, query, rank, select)
@@ -1580,9 +1649,11 @@ class Publisher:
         hits: list[tuple[str, LexicalHit, int]] = []
         missing: list[RefV1] = []
         legacy: list[RefV1] = []
-        searched = 0
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
         confirmed: set[str] = set()
+        unrouted = _unrouted(root, artifacts, visible, query)
+        searched = len(unrouted)  # the catalogue answered for these: no unit of theirs can hit
+        routed = {key: artifact for key, artifact in artifacts.items() if key not in unrouted}
 
         def read(key: str, ref: RefV1, index: LexicalIndex):
             return index.legacy, [hit for hit in map(_typed, index.lookup(key, query)) if hit.anchor["source"] == ref]
@@ -1591,7 +1662,7 @@ class Publisher:
             return tuple(item for item in hits if item[0] not in failed)
 
         try:
-            for key, ref, found in self._scan(root, artifacts, visible, hold, read, confirmed):
+            for key, ref, found in self._scan(root, routed, visible, hold, read, confirmed):
                 if found is None:
                     missing.append(ref)
                     continue
@@ -1656,6 +1727,7 @@ class Publisher:
     def damaged_pinned(self, ctx: AuthorityContext, token: str) -> tuple[str, ...]:
         """Name (`projection:<key>`) each visible source of the pinned generation with damaged files (read-only).
 
+        A source with intact files and wrong routing-catalogue rows is named `catalogue:<key>`.
         Every file is hashed; hidden sources are never opened or named. A pin that is gone, changed or
         expired raises `TimeoutError`. The pin is renewed after each source so a long sweep can finish.
         """
@@ -1666,25 +1738,29 @@ class Publisher:
         hold = _Hold(self, token, pin)
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
         damaged: list[str] = []
+        intact: dict[str, str] = {}  # key -> lexical hash
         try:
             for key, artifact in artifacts.items():
                 if _ref_key(artifact["source"]) not in visible:
                     continue
                 try:
-                    intact = _digest(key) and _verified_and_intact(self._staged(root, key), artifact)
+                    if _digest(key) and _verified_and_intact(self._staged(root, key), artifact):
+                        intact[key] = artifact["lexical_hash"]
                 except (NotFound, OSError, RuntimeError):  # refused, unreadable or needs a rebuild
-                    intact = False
-                if not intact:
+                    pass
+                if key not in intact:
                     damaged.append(key)
                 hold.renew()
         except _StaleRank:
             raise TimeoutError("UNAVAILABLE") from None
+        drifted = _drifted(root, intact) if intact else set()
         with self._visibility_guard():
             # An epoch change hides every source, which must not read as "nothing is damaged".
             if not hold.held() or ctx.policy_epoch != self._epoch():
                 raise TimeoutError("UNAVAILABLE")
-            allowed = self._visible_set(ctx, (artifacts[key]["source"] for key in damaged))
-            return tuple(f"projection:{key}" for key in damaged if _ref_key(artifacts[key]["source"]) in allowed)
+            found = [("projection", key) for key in damaged] + [("catalogue", key) for key in intact if key in drifted]
+            allowed = self._visible_set(ctx, (artifacts[key]["source"] for _, key in found))
+            return tuple(f"{kind}:{key}" for kind, key in found if _ref_key(artifacts[key]["source"]) in allowed)
 
     def _servable(self, root: Path, key: str, artifact: Artifact) -> bool:
         """True when this source's folder and published files are intact."""

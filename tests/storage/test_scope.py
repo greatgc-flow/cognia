@@ -15,7 +15,7 @@ import pytest
 
 from cognia.contracts.ports import NotFound
 from cognia.retrieval.lexical import LexicalIndex
-from cognia.storage import publish
+from cognia.storage import catalogue, publish
 from cognia.storage.migrations import MIGRATIONS, migrate
 from tests.storage.test_publish import CTX, Lab, inputs, lab  # noqa: F401
 from tests.storage.test_visibility_batch import hit_keys, publish_many, search
@@ -45,11 +45,16 @@ def test_search_qualifies_shared_folders_once(lab: Lab, monkeypatch: pytest.Monk
     root = lab.root
     state = root / publish._STATE
     projections = root / publish._PROJECTIONS
-    once = [root, *root.parents, root / publish._MARKER, projections,
-            state, state.with_name(state.name + "-wal"), state.with_name(state.name + "-shm")]
-    for key in generations:
-        once += [projections / key, projections / key / publish._LEXICAL]
-    total = _depth(root) + 3 + 3 + 2 * size
+    shared = [root, *root.parents, root / publish._MARKER, projections,
+              state, state.with_name(state.name + "-wal"), state.with_name(state.name + "-shm")]
+
+    def files(keys):
+        return [path for key in keys for path in (projections / key, projections / key / publish._LEXICAL)]
+
+    # The catalogue answers "rank": only the two sources with a hit are opened, whatever the size.
+    expected = {"rank": [*shared, projections / catalogue.NAME, *files(generations[:2])],
+                "ranked": [*shared, *files(generations)]}
+    totals = {"rank": _depth(root) + 3 + 3 + 1 + 2 * 2, "ranked": _depth(root) + 3 + 3 + 2 * size}
     real_private, real_staged = publish._private, reader._staged
     qualified: list[Path] = []
     staged: list[str] = []
@@ -69,6 +74,7 @@ def test_search_qualifies_shared_folders_once(lab: Lab, monkeypatch: pytest.Monk
         keeper.execute("SELECT count(*) FROM sqlite_schema").fetchall()
         # The two-part query matches nothing in full, so the partial tier reopens every source.
         for query, path in (("needle", "rank"), ("needle", "ranked"), ("needle absent", "ranked")):
+            once, total = expected[path], totals[path]
             with reader.pin(CTX, generations[-1]) as token:
                 assert all(item.exists() for item in once)
                 qualified.clear()
@@ -88,7 +94,9 @@ def test_search_qualifies_shared_folders_once(lab: Lab, monkeypatch: pytest.Monk
 def test_search_handles(lab: Lab, monkeypatch: pytest.MonkeyPatch, size: int) -> None:
     generations = publish_many(lab, size, hits={1, 2})
     reader = lab.open(trusted=False)
-    total = 2 * _depth(lab.root) + 5 + 2 * size + 2 * 2  # two handles per source, two per confirmed source
+    shared = 2 * _depth(lab.root) + 5
+    # "rank" opens the catalogue, then four handles per confirmed source; "ranked" two per source, two more if confirmed.
+    totals = {"rank": shared + 1 + 4 * 2, "ranked": shared + 2 * size + 2 * 2}
     real = publish._windows_handle
     opened: list[Path] = []
 
@@ -102,7 +110,7 @@ def test_search_handles(lab: Lab, monkeypatch: pytest.MonkeyPatch, size: int) ->
             opened.clear()
             found = search(reader, token, "needle", path)
         assert not found.stale and found.searched == size
-        assert len(opened) == total, f"{path}: {len(opened)} handles, expected {total}"
+        assert len(opened) == totals[path], f"{path}: {len(opened)} handles, expected {totals[path]}"
 
 
 @windows_only
