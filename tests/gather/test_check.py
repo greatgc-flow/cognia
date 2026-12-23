@@ -16,7 +16,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 FINDING_KEYS = ["code", "source_id", "line_start", "line_end", "card_id", "pass", "subject", "file",
                 "record_line", "field", "now_start", "now_end", "places"]
 TOTAL_KEYS = ["findings", "sources", "empty_sources", "cards", "coverage", "coverage_without_hash",
-              "first_pass_subjects", "lines", "by_code"]
+              "first_pass_subjects", "first_pass_unread", "lines", "by_code"]
 BIG = 64 * 1024 * 1024 + 1
 SEVEN = "".join(f"line {n}\n" for n in range(1, 8))
 
@@ -158,7 +158,7 @@ def test_r3_first_pass_owes_every_source(tmp_path, capsysbinary):
     args = build(tmp_path, {"a": text, "b": text, "d": text}, coverage=coverage)
     findings, totals = run_json(args, capsysbinary)
     assert findings == [unread("d", 1, 2, subject="Kim"), unread("d", 1, 2, subject="Lee")]
-    assert totals["first_pass_subjects"] == 2
+    assert (totals["first_pass_subjects"], totals["first_pass_unread"]) == (2, 2)
 
 
 def test_r3_later_pass_owes_only_written_pairs(tmp_path, capsysbinary):
@@ -168,8 +168,9 @@ def test_r3_later_pass_owes_only_written_pairs(tmp_path, capsysbinary):
     coverage = [cov(s, 1, who, "1-2") for s in ("b", "c") for who in ("Kim", "Lee")]
     coverage += [cov("b", 2, "Kim", "1"), cov("c", 2, "Lee", "", result="unread")]
     args = build(tmp_path, {"b": text, "c": text}, coverage=coverage)
-    findings, _ = run_json(args, capsysbinary)
+    findings, totals = run_json(args, capsysbinary)
     assert findings == [unread("b", 2, 2, "2", "Kim"), unread("c", 1, 2, "2", "Lee")]
+    assert (totals["first_pass_unread"], totals["by_code"]) == (0, {"UNREAD": 2})
 
 
 def test_r10_no_records_means_unread(tmp_path, capsysbinary):
@@ -468,7 +469,7 @@ def test_r7_r8_output_is_bounded_stable_silent_and_read_only(tmp_path, capsysbin
     assert snapshot(tmp_path) == before
 
     total = ("TOTAL findings=60 shown={} sources=1 empty_sources=0 cards=58 coverage=3 coverage_without_hash=3 "
-             "first_pass_subjects=2 lines=3 QUOTE_MISMATCH=58 UNREAD=2")
+             "first_pass_subjects=2 first_pass_unread=2 lines=3 QUOTE_MISMATCH=58 UNREAD=2")
     short, full = runs["text"].splitlines(), runs["all"].splitlines()
     assert len(short) == 51 and short[-1] == total.format(50)
     assert len(full) == 61 and full[-1] == total.format(60)
@@ -499,7 +500,7 @@ def test_r10_r11_r12_module_run(tmp_path):
         "QUOTE_MOVED a L1-1 card=c2 at=cards:2 field=quote now=L2-2 places=1",
         "UNREAD a L3-4 pass=1 subject=김é",
         "TOTAL findings=2 shown=2 sources=1 empty_sources=0 cards=2 coverage=1 coverage_without_hash=1 "
-        "first_pass_subjects=1 lines=4 QUOTE_MOVED=1 UNREAD=1",
+        "first_pass_subjects=1 first_pass_unread=1 lines=4 QUOTE_MOVED=1 UNREAD=1",
     ]
 
     as_json = module_run([*args, "--json"])

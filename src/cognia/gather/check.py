@@ -308,6 +308,7 @@ def check(cards_file: Path, coverage_file: Path, sources_file: Path,
     totals = {"findings": len(findings), "sources": len(listed), "empty_sources": empty,
               "cards": sum(map(len, cards.values())), "coverage": records,
               "coverage_without_hash": without_hash, "first_pass_subjects": len(subjects),
+              "first_pass_unread": sum(f["code"] == "UNREAD" and f["pass"] == FIRST_PASS for f in findings),
               "lines": line_total, "by_code": dict(sorted(Counter(f["code"] for f in findings).items()))}
     return findings, totals
 
