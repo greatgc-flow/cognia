@@ -138,6 +138,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `138e84a` (wave 1239 SEMWIN) | 3,761 | 9 | 497.74 s with other work on the PC; 28 deselected | merge receipt |
 | `0159783` (RANKIDX) | 3,774 | 9 | 750.73 s with other work on the PC; 28 deselected | merge receipt |
 | `bc6b723` (wave 1239 SEMCLI) | 3,782 | 9 | 301.17 s, 4 shards; 28 deselected | merge receipt |
+| `548202f` (install-lease) | 3,789 | 9 | 283 s | merge receipt |
 
 ## 5. Delivery (scores, review rounds, quota)
 
@@ -164,11 +165,11 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | wave-1240 | 84, 82, 89 | 6 points closed directly | `TRACKER.md` |
 | wave-1241 | 75, 81 | Below the gate; the lead's edits wait for an independent score. CLAIM, MEASURE merged | `TRACKER.md` |
 | wave-1242 | 60, 90 | 6 points closed directly; merged | `TRACKER.md` |
-| wave-1243 | 83, 84, 75, 77 | ANSWERS below the gate; SURFACE, PYRANGE merged | `TRACKER.md` |
+| wave-1243 | 83, 84, 75, 77 before the split. ANSWERS 91 on `b6ab506` | SURFACE and PYRANGE merged. ANSWERS is in implementation. STORAGE waits for its handover, a refresh and an independent score. | `TRACKER.md` |
 | kb-fit | 82, 83, **93** | PASS (option A ratified) | `TRACKER.md`; `kb-fit/PLAN.md` |
 
 ### 5.2 Quota and pacing (`ops/lead/tools/lane.conf`, `docs/DECISIONS.md`, `docs/WORKING-INSTRUCTIONS.md`)
-- `CX_ADMIT_GAP`: `1,200 s` (20 min) between new `cx` lane starts.
+- `CX_ADMIT_GAP` sets the configured interval between new `cx` lane starts.
 - Clean-up archive (2026-12-23): `2,231` files and `71` merged branches archived; `_pkg/briefs`: `2,050` files archived, `21` kept (`TRACKER.md`).
 - Per-lane dollar or token cost: **not recorded** in any read source.
 - Second archive run the same day: `36` one-off files, all checked against their checksums before removal.

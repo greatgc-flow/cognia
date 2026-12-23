@@ -1,82 +1,70 @@
 # Wave 1243 analysis
 
-Base: `dev` = `bc6b723` (every predecessor merged, also `semantic-cli`); the lane branches from it. `capture-truth`, `source-remove`, `CLAIM`, SURFACE, PYRANGE, `semantic-service`, `search-index-ranked` and `semantic-cli` are merged. Paths are under `src/cognia/` unless they start with `tests/`. Code is cited by function name; line numbers move.
+Base is clean cognia `dev` at `b6ab506`. Product source, tests and Python range are unchanged from `bc6b723`. Paths below are relative to cognia. PLAN gives ownership, handover and gates.
 
-## Path of a request
+## ANSWERS — L1
 
-1. `mcp/stdio.py` builds the tool list: description, grant text, `_DATA_NOTE` with a `tools` allow-list; `_input_schema` narrows the served values. With `tools=None` the contract schemas are served as they are.
-2. `stdio.call_tool` fills an omitted or null read deadline before `LocalEvidence.execute`; any exception from there becomes MCP `INTERNAL_ERROR`.
-3. `LocalEvidence.execute` binds the identity (`snapshot="latest"`), extracts the scopes safely, builds the current-generation resolver (`resolve_pin`: the current generation or `latest`, else `None`) and a `Facade`.
-4. `Facade.execute` maps exceptions to envelopes; `_failure` makes the default text from the code name. Clause order: `Refused`, `NamespaceBusy` (`UNAVAILABLE`, `BUSY_TEXT`), `NotFound`, `PermissionError`, `IdempotencyConflict`, `TimeoutError`, `ValueError`, `_Rejection`.
-5. `Facade._execute`: `snapshot = identity.snapshot`; `guard.forward`; cursor (`_resume`); policy epoch; pin (`_resolve_pin`); dispatch; `redact_json`; result checks (`guard.validate_result`, `_authorize_result`); cursor issue.
-6. `guard.forward`, in this order: request validation, fan-out and deadline caps, content bytes, expiry, then `_authorize`: the request snapshot must equal the identity snapshot, namespace and scopes must be granted.
-7. `LocalEvidence._capture`: `ingest.qualify_import_root`, `open_namespace`, `ingest.capture_registered_file`, receipts and `LeaseStore`, `EvidenceWorkflow` with the batch dispatcher (`ingest.prepare_capture`), `qualified_capture_store` around prepare and `publish_capture`, then `_embed_captured`.
+`LocalEvidence.execute` builds its current-generation resolver and supplies the existing policy directly to `Facade` (`src/cognia/application/evidence.py:193–220`). MCP reads this service's grants and caps directly (`src/cognia/mcp/stdio.py:69–99,117–138`). Named selection, errors, schema and warning work can all use these interfaces on `dev`. They require no storage helper, error text, receipt change or fixture from L2. `tests/application/test_evidence_read.py:63–86` already publishes both inputs for the real-service tests.
 
-The CLI maps `kb search --mode meaning` to the facade's search, so it gets the facade's texts. `kb embed` and `kb remove` have their own handlers.
+### Request path
 
-## Causes
+1. The texts apply to requests that reach `Facade.execute`. CLI `_dispatch` validates before opening evidence and routes reindex, embed and remove separately (`src/cognia/cli/evidence.py:214–352`). Web `mount_knowledge.run` validates before `knowledge.execute` and returns HTTP 400 on failure (`src/cognia/web/knowledge.py:60–67`). SDK `Client.call` checks its inputs, passes through facade warnings and errors, and retries a retryable failure with the original request and key (`src/cognia/application/sdk.py:52–83`).
+2. MCP assembles the CKS schemas and narrows served values only for an allow-list (`src/cognia/mcp/stdio.py:44–66,117–138`). The handler keeps tool, staging and content-capture prechecks, fills an omitted or null allow-listed read deadline, and calls the service. An uncaught service exception becomes generic MCP `INTERNAL_ERROR` (`stdio.py:140–170`). `default_scopes` advertises `["local"]` when granted, including in the two-scope `lab` (`src/cognia/application/served.py:15–22`).
+3. `src/cognia/application/evidence.py:163–220` binds the configured identity, strips scopes on a supplied mismatch, and supplies policy and pin resolution. The pointer is per namespace (`src/cognia/storage/publish.py:920–931`). For the four query operations the resolver returns it for `latest` or a matching ID. Capture supplies a fixed revision precondition.
+4. The facade validates and admits through `guard.forward`, checks continuation and epoch, then resolves the pin (`src/cognia/application/facade.py:185–217,276–303`). The guard checks the schema, fan-out, deadline cap, UTF-8 bytes and expiry before authorization. It compares selectors, then checks namespace, scopes, action and typed refs (`src/cognia/application/guard.py:70–137`). A named request under a `latest` identity fails selector equality on base. The unit helper mirrors the selector, so P3 needs an explicit identity and one facade to keep its cursor (`tests/application/test_facade.py:60–120`). Local search and trace return null cursors (`evidence.py:590–592,936`).
+5. The dispatcher uses the resolved selector and admitted scopes, repeats admission and validates raw results and correlation (`src/cognia/application/dispatch.py:29–72`). The facade redacts, validates public results and authorizes raw refs. Search and trace with response data recheck the pin and epoch (`facade.py:218–273`). A token-like `OpaqueId` that redacts to `[REDACTED]` fails public validation before authorization. T9 puts the secret in a schema-valid warning message and spies on the raw input instead (`contracts/cks/v1/common.schema.json:7–12,122–145`).
+6. The facade uses code-name defaults for raised errors and preserves handler error text after public validation, except for canonical denial and not found (`facade.py:89–104,148–177`). Redaction can grow a valid 2048-character handler error past its schema bound before that mapping (`facade.py:228–236`, `contracts/cks/v1/common.schema.json:189`). Guard admission separately checks configured caps, content bytes and expiry. Content capture requires both `content_utf8` and `origin_key`. Its character limit permits more bytes than the guard cap (`guard.py:84–113`, `contracts/cks/v1/capture.request.schema.json:65–114`). LocalEvidence requires a registered path and returns `NOT_FOUND` for in-budget content-only requests. Shipped MCP exposes only `READ_TOOLS` (`evidence.py:486–492`, `src/cognia/cli/evidence.py:367–378`). Read tests passage bytes. Strict context uses the minimum of the payload token limit and both envelope limits plus a fixed group cap. A5 sets the envelope token ceiling explicitly because the helper defaults it to the payload limit (`evidence.py:872–917`, `tests/application/test_evidence_read.py:51–53,184–189`).
 
-| Finding | Cause |
+Shipped MCP opens the service once at startup. The bound identity and epoch come from that loaded config (`cli/evidence.py:367–378`, `application/evidence.py:163–220`, `application/evidence_config.py:69–70`). An open session keeps its startup grants after a file change. P6 checks the new service, as specified in DESIGN §1. Named queries use the same current generation and scope checks as `latest`.
+
+### Warning paths
+
+The sweep for warning creation, mutation, forwarding and redaction covered CKS producers and consumers. CKS validates the raw list before the facade and again after redaction.
+
+| File:line | Current operation and bound | Oracle |
+|---|---|---|
+| `application/evidence.py:116,125,137,553,990` | Result copies warnings. Capture adds at most one line notice. Status can add the pending notice too. | T9 preserves both codes, order and zero-count output |
+| `domain/capture.py:48,121` | Separate domain capture starts with an empty list and adds one replay notice to the stored result. Local evidence uses ingest directly. | `tests/storage/test_capture.py:164,193` |
+| `application/evidence.py:630,634,654,659,662,675,688,693` | Lexical seed and empty-index message, underfill/truncation, partition and legacy notices. Lookup budgets for both groups, using one summary when a group overflows. | T9 context raw budget and existing empty/partial controls |
+| `application/evidence.py:746,749,768,771,774,778,779` | Hybrid composes the same lexical notices, reserves a slot for model failure or skipped sources, and appends the corresponding instructions. Korean legacy can accompany either. | T9 real hybrid and existing legacy/skip checks |
+| `application/evidence.py:584,594,612,621` | Missing-file scan appends individual path notices or drops entry 100 for its summary. The dropped notice can be the sole model instruction. | T9 real hybrid and full per-file input |
+| `application/evidence.py:883,893,912` | Read emits evidence-only. Context appends it and the count estimate after lookup. Raw list can reach 102 entries. | T9 read count and context control |
+| `application/facade.py:89,97,168,228,236,255`, `application/dispatch.py:67`, `application/redact.py:17,48` | Failure envelopes start empty. Successful or handler-error list passes through existing redaction and public validation. Redaction of a 512-character warning can grow it. Raw refs still authorize. | T9 count, bounded text, absent message, distinct instructions and raw-ref control |
+| `application/sdk.py:80`, `mcp/stdio.py:166`, `web/static/knowledge.js:64`, `cli/evidence.py:143,394` | SDK, MCP and CLI carry the list. Web UI displays codes. Direct CLI records start empty. | Existing transport tests plus MCP integration |
+| `application/redact.py:23,41`, `application/reports.py:46,56`, `cli/main.py:53,112`, `web/app.py:102,106,324,418,434`, `web/compare.py:63`, `application/lab_service.py:570` | Other redaction, streaming, reports and lab results use their existing interfaces. Lab artifact and dataset warnings are separate tuples. | Existing CLI/API secrecy controls |
+
+On base, context can append two notices to 100 lookup warnings. The proposed lookup limit of 98 leaves room. Hybrid already reserves a channel slot. A full product list at missing-file insertion has a repeated partition, legacy or skipped-warning group. Facade grouping also handles valid handler lists. A present warning message must contain 1–512 characters (`contracts/cks/v1/common.schema.json:122`).
+
+### Existing tests and cost
+
+- `tests/application/test_semantic_search.py:175–195` puts hybrid in `SERVED` without configuring it. Keep its refusal and zero model opens. The configured dense-only test at `:198–213` supplies the A7 fake. Existing warning-limit tests at `:495–525` use clean results and present import files.
+- `tests/application/test_source_remove.py:247–259` supplies 100 identical messages. Grouping them gives two warnings after missing-file insertion. ANSWERS owns the assertion change. The per-file action, removal and absence controls in that suite and `tests/kb_user/test_kb_remove.py` still apply. L2 later owns the classified remove message in the same file.
+- `tests/mcp/test_stdio_grants.py:92–105,121–138,155–225,391–403` checks grant fragments, pinned and capabilities descriptions, and exact unfiltered listing. The builder still reads the first selector. MCP builds the list once per session. On base, injecting `hybrid` before session start advertises it for both configured and unconfigured services, although unconfigured search refuses it (`mcp/stdio.py:55–62,124–138`, `evidence.py:570–575`).
+- `tests/application/test_facade.py:37–120,376,409` supplies policy, pin, cursor and epoch doubles. Its constructor has no SLO and its wrapper mirrors the selector and supplies the mutation revision. A5 passes caps and revision explicitly. P7 proves Bob's scope with capabilities. A4 repeats the grant cases with search. Scope membership is checked before pin lookup (`guard.py:116–137`). Exact CLI and web denial strings come from doubles (`tests/cli/test_evidence.py:468–476`, `tests/web/test_knowledge.py:52`). Existing redaction assertions check text or secrecy (`tests/application/test_evidence_read.py:107–127`, `tests/cli/test_cli.py:72`, `tests/web/test_api.py:197–200`).
+- Keep the CLI read, web knowledge-evidence and SDK caller tests in the focused run. Keep `test_large_file_names_the_limit` and the `TOO_LARGE` ingest reason case for the facade `Refused` exception, which carries its own size and recovery (`tests/application/test_add_file_messages.py:34`, `tests/application/test_ingest_reasons.py:29,52`). The sole existing assertion changed by ANSWERS is the full-list test above.
+- Compared with an equivalent `latest` query, a named query does the same pin and source work. It resolves once before dispatch and again for search or trace with response data. Base rejects the named query before either lookup. Named capabilities adds one schema pass and reaches no pin. Other schema failures add one pass and report up to five paths. Rejected content adds one UTF-8 size calculation. Listing reads configuration in memory.
+- For S candidate source IDs per request, `_lookup_report` deduplicates and sorts missing and applicable legacy IDs in O(S log(S + 1)) time and O(S) space, even when it emits one summary. Hybrid also sorts distinct skipped IDs under the same bound. `_warn_missing_files` resolves distinct hit sources in one batch and probes each eligible import path once, at most 100 per valid search. Redaction uses one traversal and each warning compaction examines at most 100 entries and 4,950 pairs. These costs repeat per request (`evidence.py:578,594–606,675–698,772–784`, `src/cognia/storage/capture.py:104,255–281`).
+
+## STORAGE — L2
+
+STORAGE takes the ANSWERS merge to extend `Facade.execute` error handling and the `LocalEvidence` storage paths. It uses the new facade result handling and preserves named admission and the hybrid and warning controls.
+
+### Shared boundaries
+
+| Boundary | What can go wrong today |
 |---|---|
-| M2 | `storage/publish.py::qualified_capture_store` turns every `OSError`, also one raised by the body, into `NotFound`; the publish runs inside it. `storage/namespace.py::open_namespace` does the same while opening. SQLite errors are not `OSError`; they pass `Facade.execute` and reach the CLI catch-all in `cli/evidence.py::run` (`PERMANENT_FAILURE`) |
-| M2, reads | A full disk or EIO on a source or import-root read is `NOT_FOUND` today, from `application/ingest.py::qualify_import_root` (root and marker), `capture_registered_file` (source preflight), `storage/registered_roots.py::RegisteredRoots.read` (bytes of marker and source) and `storage/publish.py::Publisher._root` (the publication-side marker read, after the ingest checks passed) |
-| M2, receipts | `runtime/dispatch.py::_run_batches` swallows an `OSError` from `_persist` of a batch (`continue`) and of the completion marker (`return False`); `dispatch_next` swallows `sqlite3.OperationalError`. `read_completed` then raises `BlockingIOError("Evidence batches incomplete")`, so a full disk looks like unfinished work |
-| M2, retry | `namespace._record` writes a new binding in place. A write that stops part-way leaves a file of fewer than 32 bytes; `_digest` refuses it for good, so the retry after freeing space is `NOT_FOUND` |
-| M3 | The identity says `latest`, so the guard refuses the id the server itself returned (`DENIED`) |
-| M4 | `ContractViolation` is re-raised by `_execute` without its path; `DENIED`, `TIMEOUT`, `BUDGET_EXHAUSTED` and `SNAPSHOT_EXPIRED` carry only the code name |
-| L5 | `application/redact.py::redact_json` replaces silently |
+| File, native and SQLite adapters | Predicates and non-strict resolution can hide failures. In Python 3.14 the path predicates suppress all OS errors. Required catches can turn native ACL, import, marker and qualified DB faults into refusal. See `src/cognia/storage/_ownership.py:53–95`, `storage/registered_roots.py:28–39,61–81`, `storage/publish.py:309–320,397–409,476–485,539–546`, and `application/ingest.py:89–108,129–144`. |
+| Required vs optional inside search | The hybrid catch covers an entire call that includes the pin, visibility, artifact and lexical checks as well as vector reads. Move the typed distinction to sidecar I/O. An error in the required pin or anchor lookup can otherwise produce a normal lexical answer. See `application/evidence.py:725–739`, `storage/publish.py:684–710,1909–1961`. |
+| Receipt and publication | The enqueue path checks all batches. The prepare gate and sweep look only at the marker. A missing batch stays missing even on resend. Receipt writes and lease retry have catches that can hide faults. See `runtime/dispatch.py:75–103,152–172,195–255,264–303` and `application/ingest.py:376–393`. Capture prepares before route recording and again in the trusted publication callback (`application/evidence.py:528–545`, `storage/publish.py:1009`). A failed first preparation blocks the second. After a complete first preparation, the callback reuses the same receipts without dispatching more work. |
+| Outward mapping | Search and trace alone can reach the final paginated pin check. Read and context fault at initial pin or handler I/O. Status reaches its own current lookup after job resolution. CLI capture opens config before facade dispatch, and unconfigured rendering can look for config again. Both reindex enumerations and embed's initial lookup are command-wide. See `application/facade.py:214–241`, `application/evidence.py:281–295,943–976`, `cli/evidence.py:167–209,214–281,323–363`. |
+| Startup, bindings and construction | `open_namespace` catches startup OS errors before yielding, and legacy preflight catches SQLite errors. A short record can become a final binding. Required startup includes data-root and config qualification, required disk-space, engines, registry and jobs. Engines resolve the root again. See `storage/namespace.py:154–160,208–213,248–263,320–355`, `application/wiring.py:633–694,710–741`, `lab/engines/llamacpp.py:183–191`, `lab/engines/transformers_engine.py:175–185`, `system/host.py:66–70`. |
 
-## Callers a change reaches
+A shared rule can propagate any classified fault still visible to the adapter. DESIGN §6 Follow-ups names the remaining bootstrap gap and an opaque driver cleanup case. Optional reads keep their documented outcomes. PLAN's fault sweep discovers injection sites on real operation paths, including repeated probes below a single API call.
 
-| Changed | Callers and effect |
-|---|---|
-| `LocalEvidence.search_modes` (new), `_input_schema`, `_grant` | `_search` and `mcp/stdio.py::serve`; the CLI builds its own request and only meets `_search`. Fakes without the property keep today's list |
-| `Facade.execute` | `LocalEvidence.execute`, `application/sdk.py`, `web/knowledge.py`; built directly in `tests/application/test_facade.py`, `test_policy_config.py` |
-| `qualified_capture_store` | `LocalEvidence._capture`, `ingest.capture_registered_file` |
-| `qualify_import_root` | `LocalEvidence._capture`, `LocalEvidence.unpublish`, `capture_registered_file`, `application/installcheck.py` (catches `OSError`, answer unchanged) |
-| `open_namespace` | `LocalEvidence._capture`, `LocalEvidence.unpublish`, `application/wiring.py::build_service` |
-| `Publisher._root` | publish and remove. In a remove a storage fault now leaves as `OSError` |
-| `LocalEvidence.unpublish` | CLI `_remove` maps its errors outside the facade: an `OSError` is `UNAVAILABLE` "Remove could not finish. Run it again." Today the same fault is `NOT_FOUND` "Source not found." So `kb remove` gets better with no edit there. A SQLite disk-full error still reaches `run`'s catch-all (limit, recorded as a follow-up) |
-| CLI `_reindex` | collects the error code of each capture: `UNAVAILABLE` instead of `NOT_FOUND` for a storage fault |
-| CLI `_embed` | uses none of the changed functions |
-| `RegisteredRoots.read` | `ingest`, `publish.read_pinned` (no caller in `src`: raises on a storage fault instead of returning `None`) |
-| `BatchDispatcher.dispatch_next` | `ingest.prepare_capture` only; its `finally` still discards finished preparations |
-| `namespace._record` | `_claim` (forward and reverse binding), `open_namespace` (`.capture-import` intent) |
-| `wiring.storage_error` | `build_service` twice; `cli/main.py` and `web/app.py`, both with a `NotFound` only, so unchanged |
+### Existing tests and cost
 
-`build_service` provisions the data root and `lab/` in its first `try` (`except (NotFound, OSError)`) and claims `lab2:` in its second, which re-raises `NamespaceBusy` first. `web/knowledge.py` sends `identity.snapshot` (`latest`), so P1 does not change it.
-
-## Existing tests checked against the change
-
-One needs an edit: the `memory_startup` fixture of `tests/storage/test_namespace.py` keeps files in a dictionary, so it must also replace `namespace.replace` with a move inside that dictionary. No assertion changes. The others stay green:
-
-| Test | Why |
-|---|---|
-| `tests/storage/test_namespace.py` `test_imp7_memory_binding_exit` | interrupts after a completed `_record`; the order forward, reverse is kept |
-| same file, the tests that wrap `_record` with a `Mock` | they check the first argument, which stays the final path |
-| same file, `OSError("probe")` from `_build_owned_service` | no storage fault, so the widened `try` re-raises it |
-| same file, the list of `sqlite3.connect` sites | the wave adds none |
-| `tests/kb_user/test_one_folder.py` | reads the final `.namespace.binding`; same bytes |
-| `tests/storage/test_carry_counts.py`, `test_catalogue.py` | count `publish._file` calls of the publisher, not of `_record` |
-| `tests/runtime/test_dispatch.py` | `test_mfx32_join` has worker failures only; `test_dispatch_recovers_after_lease_store_error` raises `OperationalError("database is locked")`, unclassified, still swallowed |
-| `tests/application/test_facade.py`, `test_guard.py`, `test_policy_config.py` | identity snapshot equals the request snapshot; guard unchanged; `prepare_data_root` fails there with other errors |
-| `tests/application/test_served.py`, `tests/mcp/test_stdio_grants.py` | their services have no semantic configuration: `hybrid` stays refused and unlisted |
-| `tests/application/test_evidence.py`, `tests/storage/test_registered_roots.py` | their read failures are not storage faults; the injected crash is a `RuntimeError` |
-| `tests/application/test_ingest.py` "synthetic batch failure" | a `BlockingIOError` raised and asserted below the facade |
-| `tests/application/test_qw2_wiring.py` | its `ENOSPC` is in a lab install job |
-| `STORAGE_UNAVAILABLE` tests (`tests/cli/test_first_run.py`, `tests/web/test_first_run.py`) | non-disk causes, today's text |
-| `tests/mcp/test_stdio*.py`, `tests/application/test_semantic_search.py`, `tests/cli/test_kb_semantic.py` | assert codes, not default texts, for facade failures |
-| `tests/qualification/test_g1.py` | forbids lower layers to import `application` and the surfaces; `runtime` importing `storage` is allowed |
-
-This is from reading; no test was run.
-
-## Facts that bound the design
-
-- `NotFound` is a `LookupError`, not an `OSError`; `NamespaceBusy` and `Refused` are not touched by the `OSError` rules.
-- A worker exception is caught in `_run_batches` before persistence, by its own clause. An `OSError` a worker raises is therefore never taken for a storage fault.
-- There is no dead end after repeated failures, although `_MAX_ATTEMPTS` is 3: each capture request builds its own `LeaseStore` (a new epoch), `recover()` adopts older rows with 0 attempts, and `claim()` restarts older `deadline` and `exhausted` rows. One request makes one `dispatch_next()`.
-- `capture_registered_file` also opens a store in the import root, so the full drive can be that one.
-- `_embed_missing` puts storage errors into its report; the capture stays `ACCEPTED` (limit: that is an embedding report, not a capture failure).
-- A wrong clock never gets past admission: beyond the cap it is `BUDGET_EXHAUSTED`, in the past it is `TIMEOUT`. Hence the server time in both texts. MCP read tools can also leave `deadline_at` out.
-- Warnings: the contract allows 100 and has 16 codes, so a full list always repeats a code. `LocalEvidence` can fill the list with one entry per source (`SOURCE_FILE_MISSING`, `PARTITION_UNAVAILABLE`, `CHANNEL_UNAVAILABLE`).
-- The evidence service issues no search cursor.
+- Keep `tests/runtime/test_dispatch.py:338–384` for ordinary lock recovery and add the ordinary persistence retry control there. `tests/application/test_ingest.py:801,840,903` already exercise incomplete receipts via the `BlockingIOError` base type. `tests/storage/test_namespace.py:268–368` needs its in-memory replace and cleanup doubles extended for stages.
+- The capture CLI opener in `tests/cli/test_evidence.py:149–170` and `tests/application/test_evidence.py:86,128,344` need the opt-in keyword. The latter fake is reused by semantic search and search-order tests. The separate default-only doubles keep their call shape. Both files spawn a child using a fixed Python path today (`tests/cli/test_evidence.py:13,217`, `tests/application/test_evidence.py:33,335`). Switch those helpers to the invoking interpreter.
+- `tests/application/test_source_remove.py:312–328` injects a disk-full error in remove and expects its generic retry text. STORAGE updates only the classified case to the shared full text. The other retry cases and the unchanged-state assertion stay.
+- The required startup engine doubles in `tests/application/test_policy_config.py:420–435` accept the added keyword. Direct engine callers and the ARM resolver keep the default. Busy startup fixtures in `tests/cli/test_first_run.py:23–60` and `tests/application/test_wiring.py:120–155` keep their claim and message controls.
+- Explicit stats replace predicates. Strict resolution adds work proportional to path depth. Completeness checks are linear in the retained batch counts, with no new worker run on a complete join. Each binding writes 32 bytes and adds one replacement. Reindex and embed retain their source and row work.

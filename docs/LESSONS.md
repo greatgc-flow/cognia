@@ -31,6 +31,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 |---|---|
 | A result log of an earlier run was read as the result of the new run (2026-12-23) | Write each result to a file that names the commit, and check the commit and the time before quoting a number |
 | A red run on an old commit used the new source by accident | Export the complete old tree and give it its own `--rootdir` and `PYTHONPATH` |
+| A regression test failed for a reason unrelated to the bug | Read the traceback and confirm that the expected assertion or error caused the failure |
 | One full suite per merge took most of the waiting time | One suite for all lanes that are ready (merge train); tests run in parallel shards (`pt_shards.py`) |
 | A lane passed its own tests and failed the import rule only in the full suite (wave 1237, REMOVE) | Name the layering test in the lane's test list when a lane adds an import |
 | A review looked at the main checkout, not at the worktree with the change (2026-12-23) | Review and score briefs name the full path of the worktree and the commit |
@@ -42,7 +43,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 |---|---|
 | 250 scripts, each for one wave with fixed names and limits, drifted apart (removed 2026-12-21) | Extend the general tool or `lane.conf` |
 | A hand-over document changed while lanes ran, and their checks stopped with "Stale base" | Documents go in one lead lane; recover a stopped lane with `lane_rejoin.sh` |
-| Concurrent lane starts can exhaust a shared allowance | Use `cx_admit.sh` to space new cx starts by 20 minutes and apply the configured pacing limit |
+| Concurrent lane starts can exhaust a shared allowance | Use `cx_admit.sh` to space new cx starts by the configured interval and apply the configured pacing limit |
 | `cx.standard` fixes often did not solve defects that were not trivial (2026-12-20) | `cx.effort` for core code and real fixes; `cx.standard` for tests and mechanical work |
 | Concurrent jobs compete for shared resources | Coordinate heavy Cognia jobs before starting |
 | A plan was scored, then its predecessors were merged; all its old points were closed and it still scored 75 (wave 1243, 2026-12-23) | After every merge refresh the plans that build on it, score again, and start only through the gate `lane_ready.py` (score 91 or more, base, carried lanes) |
