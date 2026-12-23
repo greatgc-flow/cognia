@@ -374,16 +374,22 @@ class LocalEvidence:
             query = payload["query"]
             exact = payload["mode"] == "exact"
             rank = None if exact else Ranking(limit, lambda ref: origins.get(ref["id"], ()))
+
+            def ordered(candidates) -> list:
+                matches = list(candidates)
+                if exact:
+                    matches = [match for match in matches if match[1].unit_id == query]
+                    matches.sort(key=lambda item: (item[1].unit_id != query, item[2], item[0], item[1].unit_id))
+                return matches
+
             with publisher.pin(ctx, snapshot, view="evidence") as token:
-                found = publisher.search_pinned(ctx, token, query, rank=rank)
+                found = publisher.search_pinned(
+                    ctx, token, query, rank=rank, select=lambda candidates: ordered(candidates)[:limit])
             if found.stale or (found.missing and not found.searched):
                 raise ValueError("UNAVAILABLE")
             if found.missing and payload["strict"]:
                 raise ValueError("INCOMPLETE_COVERAGE")
-            matches = list(found.hits)
-            if exact:
-                matches = [match for match in matches if match[1].unit_id == query]
-                matches.sort(key=lambda item: (item[1].unit_id != query, item[2], item[0], item[1].unit_id))
+            matches = ordered(found.hits)
             hits = [hit for _, hit, _ in matches[:limit]]
             first_partial = len(matches) - found.partial + 1
             if found.partial and first_partial <= limit:

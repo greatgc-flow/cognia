@@ -88,7 +88,7 @@ def test_search_qualifies_shared_folders_once(lab: Lab, monkeypatch: pytest.Monk
 def test_search_handles(lab: Lab, monkeypatch: pytest.MonkeyPatch, size: int) -> None:
     generations = publish_many(lab, size, hits={1, 2})
     reader = lab.open(trusted=False)
-    total = 2 * _depth(lab.root) + 5 + 5 * size
+    total = 2 * _depth(lab.root) + 5 + 2 * size + 2 * 2  # two handles per source, two per confirmed source
     real = publish._windows_handle
     opened: list[Path] = []
 

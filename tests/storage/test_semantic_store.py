@@ -125,3 +125,73 @@ def test_read_batches_chunk_size(tmp_path: Path) -> None:
 
     assert [len(batch) for batch in batches] == [2, 2, 1]
     assert [key for batch in batches for key in batch] == [f"u{i}" for i in range(5)]
+
+
+@pytest.mark.parametrize("failure", ["rows", "replace"])
+def test_failed_write_removes_its_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    def rows() -> Iterator[tuple[str, bytes]]:
+        yield ROWS[0]
+        if failure == "rows":
+            raise OSError("write failed")
+
+    def refuse(*args: object) -> None:
+        raise OSError("replace failed")
+
+    if failure == "replace":
+        monkeypatch.setattr(store.os, "replace", refuse)
+
+    with pytest.raises(OSError, match=f"{'write' if failure == 'rows' else 'replace'} failed"):
+        store.write_sidecar(connect, tmp_path / "semantic-abc.sqlite", META, rows())
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_remove_stale_tmp_removes_companions_past_an_open_file(tmp_path: Path) -> None:
+    stale = [f"semantic-abc.{n}.tmp{suffix}" for n in (1, 2) for suffix in ("", "-journal", "-wal", "-shm")]
+    kept = {"semantic-abc.sqlite", "semantic-xyz.1.tmp", "semantic-xyz.1.tmp-journal"}
+    for name in (*stale, *kept):
+        (tmp_path / name).touch()
+
+    # Windows refuses to unlink an open file; elsewhere the unlink simply succeeds.
+    with (tmp_path / stale[0]).open("rb"):
+        store.remove_stale_tmp(tmp_path, "abc")
+        left = {path.name for path in tmp_path.iterdir()}
+
+    assert left - {stale[0]} == kept
+
+
+def test_read_meta_of_damaged_file_is_none(tmp_path: Path) -> None:
+    for name, content in (("garbage.sqlite", b"not a database " * 100), ("empty.sqlite", b"")):
+        path = tmp_path / name
+        path.write_bytes(content)
+
+        assert store.read_meta(connect, path) is None
+
+
+def test_missing_expected_key_is_invalid() -> None:
+    meta = {**META, "stored": "3", "bad_blobs": "0"}
+    assert store.is_valid(meta, EXPECTED, 3) is True
+    for missing in EXPECTED:
+        without = {key: value for key, value in meta.items() if key != missing}
+        expected = {key: value for key, value in EXPECTED.items() if key != missing}
+        assert store.is_valid(without, EXPECTED, 3) is False
+        assert store.is_valid(without, expected, 3) is False
+
+
+def test_sidecar_rows_are_written_in_one_transaction(tmp_path: Path) -> None:
+    statements: list[str] = []
+
+    @contextmanager
+    def autocommit(path: Path, *, create: bool = False, root: Path | None = None) -> Iterator[sqlite3.Connection]:
+        # Same isolation as publish._connect: nothing is grouped unless the writer says BEGIN.
+        with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+            connection.set_trace_callback(statements.append)
+            yield connection
+
+    store.write_sidecar(autocommit, tmp_path / "semantic-abc.sqlite", META, iter(ROWS))
+
+    verbs = [statement.split()[0].upper() for statement in statements]
+    assert (verbs.count("BEGIN"), verbs.count("COMMIT")) == (1, 1)
+    inserts = [index for index, verb in enumerate(verbs) if verb == "INSERT"]
+    assert len(inserts) == len(META) + len(ROWS)
+    assert verbs.index("BEGIN") < inserts[0] and inserts[-1] < verbs.index("COMMIT")
