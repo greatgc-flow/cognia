@@ -87,18 +87,18 @@ def nonmatches(db: sqlite3.Connection, hashes: Mapping[str, str], query: str,
     """Return unit counts for current nonlegacy members with neither a literal nor a MATCH hit."""
     catalogued = {gen: rows for gen, (digest, rows, legacy) in members(db, list(hashes)).items()
                   if digest == hashes[gen] and not legacy}
+    if not catalogued:
+        return {}
     routed: set[str] = set()
+    if expression is not None:
+        routed.update(gen for gen, in db.execute("""
+            SELECT DISTINCT u.gen FROM catalogue_fts
+            CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid
+            WHERE catalogue_fts MATCH ?
+        """, (expression,)) if gen in catalogued)
     for chunk, marks in _chunks(list(catalogued)):
-        sql = f"SELECT gen FROM catalogue_units WHERE unit_id = ? AND gen IN ({marks})"
-        values = [query, *chunk]
-        if expression is not None:
-            sql = f"""
-                SELECT u.gen FROM catalogue_fts CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid
-                WHERE catalogue_fts MATCH ? AND u.gen IN ({marks})
-                UNION {sql}
-            """
-            values = [expression, *chunk, *values]
-        routed.update(gen for gen, in db.execute(sql, values))
+        routed.update(gen for gen, in db.execute(
+            f"SELECT gen FROM catalogue_units WHERE unit_id = ? AND gen IN ({marks})", (query, *chunk)))
     return {gen: rows for gen, rows in catalogued.items() if gen not in routed}
 
 

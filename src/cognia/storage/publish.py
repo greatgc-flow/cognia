@@ -736,17 +736,21 @@ def _catalogue_db(root: Path, *, create: bool = False) -> ContextManager[sqlite3
     return _connect(root / _PROJECTIONS / catalogue.NAME, root=root, create=create)
 
 
+def _catalogued_hashes(artifacts: Mapping[str, Artifact], visible: Set[tuple]) -> dict[str, str]:
+    return {
+        key: artifact["lexical_hash"] for key, artifact in artifacts.items()
+        if _digest(key) and _ref_key(artifact["source"]) in visible and artifact.get("lexical_hash")
+        and artifact.get("verified_lexical_hash") == artifact["lexical_hash"] and artifact["files"].keys() == _VIEWS
+    }
+
+
 def _unrouted(root: Path, artifacts: Mapping[str, Artifact], visible: Set[tuple], query: str) -> set[str]:
     """The visible sources the routing catalogue rules out for `query`.
 
     A missing or unreadable catalogue rules out none, and neither does a source whose manifest
     entry search would refuse.
     """
-    hashes = {
-        key: artifact["lexical_hash"] for key, artifact in artifacts.items()
-        if _digest(key) and _ref_key(artifact["source"]) in visible and artifact.get("lexical_hash")
-        and artifact.get("verified_lexical_hash") == artifact["lexical_hash"] and artifact["files"].keys() == _VIEWS
-    }
+    hashes = _catalogued_hashes(artifacts, visible)
     try:
         with _catalogue_db(root) as db:
             return catalogue.unrouted(db, hashes, query)
@@ -1542,20 +1546,22 @@ class Publisher:
         eligible: list[str] = []
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
         confirmed: set[str] = set()
-        hashes = {
-            key: artifact["lexical_hash"] for key, artifact in artifacts.items()
-            if _digest(key) and _ref_key(artifact["source"]) in visible and artifact.get("lexical_hash")
-            and artifact.get("verified_lexical_hash") == artifact["lexical_hash"] and artifact["files"].keys() == _VIEWS
-        }
+        hashes = _catalogued_hashes(artifacts, visible)
         partial_plan = plan if plan is not None and len(plan.parts) >= 2 else None
         expression = None if plan is None else plan.full
         if partial_plan is not None:
             expression = " OR ".join((f"({partial_plan.full})", *partial_plan.clauses[:_PARTIAL_MAX_PARTS]))
+        nonmatches: dict[str, int] = {}
         try:
             with _catalogue_db(root) as db:
-                nonmatches = catalogue.nonmatches(db, hashes, query, expression)
+                candidates = catalogue.nonmatches(db, hashes, query, expression)
         except (sqlite3.Error, OSError, NotFound, RuntimeError):
-            nonmatches = {}
+            candidates = {}
+        # Leave unavailable files to _scan so they get the usual missing-source report.
+        for key, rows in candidates.items():
+            with suppress(OSError, NotFound):
+                if _managed_exists(root / _PROJECTIONS / key / _LEXICAL):
+                    nonmatches[key] = rows
         nonmatching_rows = sum(nonmatches.values())
         searched = len(nonmatches)
         routed = {key: artifact for key, artifact in artifacts.items() if key not in nonmatches}
