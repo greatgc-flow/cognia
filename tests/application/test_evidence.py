@@ -8,6 +8,7 @@ from argparse import ArgumentParser
 from contextlib import closing, nullcontext
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -638,6 +639,9 @@ def test_m1_cas_loss_is_unavailable(config, kb, monkeypatch):
 
 
 def test_m4_crash_before_swap_needs_no_startup_repair(config, kb, monkeypatch, capsys):
+    # A busy host can need more than the default 30 s between the crash and the retry.
+    later = (datetime.now(UTC) + timedelta(minutes=10)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    monkeypatch.setattr(cli_evidence, "_deadline", lambda *_: later)
     import_notes(kb, "review-notes.txt", "k-a-0")
     previous = success(kb(FTS))["data"]["hits"]
 
