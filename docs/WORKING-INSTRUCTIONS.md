@@ -49,6 +49,10 @@ Report the target version, actual changes, checks performed, meaningful results,
 - Reconcile approved decisions into canonical records before generating the candidate. Verify the actual text, tables, figures, citations, attachments and output locations on that candidate. A design score or generated preview does not establish source accuracy, readability or submission readiness.
 - Apply current authorizations and waivers item by item. Escalate genuinely unresolved material facts or strategy decisions once, with supported options. Preserve final signing, sharing and submission boundaries.
 
+### When the sources do not fit in one context (owner, 2026-12-23)
+
+Work in planned passes: collect per subject from the sources (bottom-up) and list the points to prove from the aim (top-down), then join both and search again for each gap. Every source gets a recorded outcome. The method is the page `Wiki/Rules/Staged-Gathering.md` of the external knowledge base; do not define a second one here.
+
 ## CASE C — Data, Search, Synchronization and External Operations
 
 - Record source snapshots, index freshness, scope and relevant concurrent writers. Supplement stale indexes with canonical lookups; absence from search is not proof of absence.
@@ -73,10 +77,25 @@ Can the next operator continue from the canonical record without reconstructing 
 - If the owner does not answer, take the recommended option, report it and continue with other ready work. Collect decisions that need the owner in one list, each with a short explanation and a recommendation.
 - Tell other active sessions about shared limits (quota, CPU, RAM, GPU) before heavy work.
 
+## Efficient delivery (owner, 2026-12-23)
+
+- Order tasks by real need: a task waits only for a task whose result it uses. Two tasks that edit different functions of one file run in parallel; each lane takes the current `dev` in before its CI and changes only the functions it names.
+- Prepare the next tasks while the full suite of the previous ones runs. Code writing starts when that suite has passed and `dev` holds it.
+- Run one full suite for all lanes that are ready to merge, not one per fix. Put small fixes into the next lane.
+- A red run covers the test files that the lane changed. The full suite before the merge covers the rest.
+- Score a plan at most twice. The lead then closes small points; a real design gap makes the plan smaller.
+- Use two reviewers for core, safety and data-loss changes and one for the rest.
+- Start speed or capacity work only when a measurement misses its stated target.
+- Repair the general tool or rule. Do not add exceptions, hardcoded names or scripts for one task.
+- Before a large change, state the expected time and quota before and after it. List work of very low value separately, with an opinion.
+- Use the model and effort that the task needs. The top tier is for core storage, security and design; most code, fixes and reviews use the middle tiers.
+- If a running task depends on a result that changes, stop it, finish the earlier task, check the plan again, then resume.
+- Before a question goes to the owner, search the knowledge base and the decisions first; then ask with a recommendation.
+
 ## Temporary rules (owner, 2026-12-22; they end 2026-12-25 16:59 KST)
 
 - Run all peer work on cc, in parallel. A cross-check or a score may come from another cc session with a different profile; no second model family is needed.
-- Do the demanding work first: analysis, design, planning, then implementation, tests, documentation and cleanup.
-- The owner is away. Take the recommended option, continue, and collect owner decisions in one list. The limits on `main`, releases, real data and external transfers stay.
+- Prepare first what other work waits for: analysis, design and planning, then implementation, tests, documentation and cleanup.
+- Do not wait for the owner. Take the recommended option, continue, and collect owner decisions in one list. The limits on `main`, releases, real data and external transfers stay.
 - When the context is about 60% full, write the complete end-of-session handoff first, then let it compact and continue from the handoff.
 - After the end date the normal routing applies again; delete this section.
