@@ -25,7 +25,7 @@ from cognia.runtime.dispatch_identity import execution_task_id
 from cognia.storage import semantic_store
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
-from cognia.storage.generation import Artifact, snapshot, suppressed_many
+from cognia.storage.generation import Artifact, snapshot, suppressed, suppressed_many
 from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.publication_intent import (
     CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
@@ -218,6 +218,12 @@ def _snapshot_manifest(
         f"SELECT generation, manifest FROM {table} WHERE namespace = ? AND generation = ?",
         (namespace, generation),
     ).fetchone()
+
+
+def _removed(conn: sqlite3.Connection, namespace: str, generation: str) -> dict[str, dict]:
+    """The sources `remove` dropped, by source id, as this evidence generation records them."""
+    row = _snapshot_manifest(conn, namespace, generation, evidence_view=True)
+    return {} if row is None else json.loads(row[1]).get("removed", {})
 
 
 def _json(value: object) -> str:
@@ -859,6 +865,13 @@ class Publisher:
                 (namespace, request.generation),
             ).fetchone() is not None
 
+    @staticmethod
+    def _removed_entry(root: Path, namespace: str, generation: str, source_id: str) -> dict | None:
+        if not _managed_exists(root / _STATE):
+            return None
+        with _connect(root / _STATE, create=False) as conn:
+            return _removed(conn, namespace, generation).get(source_id)
+
     def current(self, ctx: AuthorityContext, *, view: str = "canonical") -> str | None:
         if view not in {"canonical", "evidence"}:
             raise ValueError("Unknown publication view")
@@ -913,9 +926,12 @@ class Publisher:
     def publish_capture(
         self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, parser_fp: str,
         unit_ids: Mapping[int, str], views: Mapping[str, bytes], claim: Callable[[str, int, str], Lease],
-        batch: SpanBatch | None = None,
+        batch: SpanBatch | None = None, receipt: RefV1 | None = None,
     ) -> PublishResult:
-        """Bind the trusted parser's inventory to a scoped, durable capture before staging."""
+        """Bind the trusted parser's inventory to a scoped, durable capture before staging.
+
+        `receipt` is the capture receipt of this request: one a removal has already seen cannot publish.
+        """
         root = self._root(ctx, writer=True)
         path = root / "capture.sqlite"
         source = event.source_ref.copy()
@@ -937,6 +953,10 @@ class Publisher:
             if row is None:
                 raise NotFound("Capture unavailable")
             event_id, raw_hash, raw = row
+            accepted = None if receipt is None else db.execute(
+                "SELECT rowid FROM capture_receipt WHERE receipt_id=? AND namespace=? AND source_id=?",
+                (receipt["id"], ctx.namespace, source["id"]),
+            ).fetchone()
             pipeline = self._capture_pipelines.get(parser_fp)
             if pipeline is None or sha256(raw).hexdigest() != raw_hash:
                 raise _InvalidEvidence("Capture mismatch")
@@ -951,13 +971,76 @@ class Publisher:
         digest = sha256(_json(identity).encode()).hexdigest()
         request = _Publication(digest, event_id, event.job_id, digest, evidence_view=True)
         expected = self.current(ctx, view="evidence")
+        entry = None if expected is None else self._removed_entry(root, ctx.namespace, expected, source["id"])
+        if entry is not None and accepted is not None and accepted[0] <= entry["receipts"]:
+            return PublishResult(digest, reason="removed")
         if expected == digest:
             return PublishResult(digest, reason="current")
         if expected is not None and self._published(root, ctx.namespace, request):
-            return PublishResult(digest, reason="published")
-        lease =claim(event.job_id, event_id, digest)
+            if entry is None or entry["source"]["revision"] != source["revision"]:
+                return PublishResult(digest, reason="published")
+            # Re-add after `remove`: these bytes publish again, under an identity that names the removal.
+            identity = (*identity, ("REPUBLISHED_AFTER", entry["removed_by"]))
+            digest = sha256(_json(identity).encode()).hexdigest()
+            request = _Publication(digest, event_id, event.job_id, digest, evidence_view=True)
+            if expected == digest:
+                return PublishResult(digest, reason="current")
+            if self._published(root, ctx.namespace, request):
+                return PublishResult(digest, reason="published")
+        lease = claim(event.job_id, event_id, digest)
         self._stage(root, ctx, request, evidence)
         return self._publish(root, ctx, request, evidence, expected, lease)
+
+    def unpublish_source(
+        self, ctx: AuthorityContext, source: RefV1, *, claim: Callable[[str, int, str], Lease],
+    ) -> PublishResult:
+        """Publish an evidence generation that no longer holds `source`; its capture and files stay."""
+        root = self._root(ctx, writer=True)
+        if (source["namespace"] != ctx.namespace or source["kind"] != "source_version"
+                or not self._allowed(ctx, (source,))):
+            raise NotFound("Publication unavailable")
+        expected = self.current(ctx, view="evidence")
+        if expected is None:
+            raise NotFound("Publication unavailable")
+        with _connect(root / _STATE, create=False) as conn:
+            parent = snapshot(conn, ctx.namespace, expected, evidence_view=True) or {}
+            key = next((key for key, artifact in parent.items()
+                        if artifact["source"]["id"] == source["id"]
+                        and artifact["source"]["revision"] == source["revision"]), None)
+            if key is None:
+                raise NotFound("Publication unavailable")
+            published_order = conn.execute(
+                "SELECT event_id FROM evidence_generation WHERE namespace = ? AND generation = ?",
+                (ctx.namespace, key),
+            ).fetchone()[0]
+            parent_removed = _removed(conn, ctx.namespace, expected)
+            order = _active(conn, ctx.namespace, evidence_view=True)[1]
+        digest = sha256(_json(("SOURCE_REMOVED", expected, source, _LEXICAL_INDEX_VERSION)).encode()).hexdigest()
+        request = _Publication(digest, order, f"remove-{source['id']}-{source['revision']}", digest,
+                               evidence_view=True)
+        if self._published(root, ctx.namespace, request):
+            return PublishResult(digest, reason="published")
+        lease = claim(request.target, order, digest)
+        if not _matches_event_lease(ctx, request, lease, "publish"):
+            return PublishResult(digest, reason="lease")
+        if ctx.policy_epoch != self._epoch():
+            return PublishResult(digest, reason="epoch")
+        carried = self._carry(root, ctx, request, expected, source)
+        if isinstance(carried, PublishResult):
+            return carried
+        # Receipt rows are never deleted, so the highest rowid marks every request accepted so far.
+        receipts = 0
+        if _managed_exists(root / "capture.sqlite"):
+            with _connect(root / "capture.sqlite", create=False) as conn:
+                receipts = conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM capture_receipt WHERE namespace = ? AND source_id = ?",
+                    (ctx.namespace, source["id"]),
+                ).fetchone()[0]
+        entry = {"source": source, "generation": key, "published_order": published_order, "removed_by": digest,
+                 "receipts": receipts}
+        payload = _json({"removed": {**parent_removed, source["id"]: entry}, "carried": carried})
+        swapped = self._swap(root, ctx, request, (source,), payload, expected, lease)
+        return PublishResult(digest, swapped=swapped, reason="" if swapped else "cas")
 
     def stage(
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,
@@ -1049,9 +1132,17 @@ class Publisher:
             carried = self._carry(root, ctx, request, expected, source)
             if isinstance(carried, PublishResult):
                 return carried
+            removed: dict[str, dict] = {}
+            if request.evidence_view and expected is not None:
+                with _connect(root / _STATE, create=False) as conn:
+                    removed = _removed(conn, ctx.namespace, expected)
+            entry = removed.pop(source["id"], None)
+            if entry is not None and entry["source"]["revision"] > source["revision"]:
+                return PublishResult(generation, reason="superseded")
             if before_cas is not None:
                 before_cas()
-            payload = _json({**manifest, "carried": carried})
+            # No `removed` key when nothing is removed, so those manifests keep their bytes.
+            payload = _json({**manifest, "carried": carried} | ({"removed": removed} if removed else {}))
             swapped = self._swap(root, ctx, request, (source,), payload, expected, lease)
         return PublishResult(generation, swapped=swapped, reason="" if swapped else "cas")
 
@@ -1162,6 +1253,57 @@ class Publisher:
                 (ctx.namespace, pin.generation),
             ).fetchone()[0]
 
+    def hidden(self, ctx: AuthorityContext, source: RefV1) -> bool:
+        """True when this caller may not be told about `source`: denied by policy, or suppressed."""
+        if not self._allowed(ctx, (source,)):
+            return True
+        state = self._root(ctx) / _STATE
+        if not _managed_exists(state):
+            return False
+        with _connect(state, create=False) as conn:
+            return suppressed(conn, ctx.namespace, source)
+
+    def removed_in(self, ctx: AuthorityContext, token: str, source: RefV1) -> int | None:
+        """The publication order `source` or a newer revision had before the pinned generation removed it.
+
+        The caller has already authorized `source`. A pin that is gone, changed or expired raises `TimeoutError`.
+        """
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, _ = pinned
+        with _connect(root / _STATE, create=False) as conn:
+            entry = _removed(conn, ctx.namespace, pin.generation).get(source["id"])
+        if entry is None or entry["source"]["revision"] < source["revision"]:
+            return None
+        return entry["published_order"]
+
+    @_scoped()
+    def lookup_removed(self, ctx: AuthorityContext, token: str, source: RefV1, unit_id: str) -> LexicalHit | None:
+        """For trace only: a unit of a source the pinned generation removed, from the files that served it."""
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, _ = pinned
+        with _connect(root / _STATE, create=False) as conn:
+            entry = _removed(conn, ctx.namespace, pin.generation).get(source["id"])
+            if entry is None or entry["source"] != source or suppressed(conn, ctx.namespace, source):
+                return None
+            row = _snapshot_manifest(conn, ctx.namespace, entry["generation"], evidence_view=True)
+        if row is None or not self._allowed(ctx, (source,)):
+            return None
+        key, artifact = row[0], json.loads(row[1])
+        if artifact.get("source") != source or not self._servable(root, key, artifact):
+            return None
+        with _connect(root / _PROJECTIONS / key / _LEXICAL, root=root, create=False) as db:
+            found = LexicalIndex(db, initialize_schema=False).lookup(key, unit_id)
+        hit = next((hit for hit in map(_typed, found)
+                    if hit.unit_id == unit_id and hit.anchor["source"] == source), None)
+        with self._visibility_guard():
+            if not _Hold(self, token, pin).held() or not self._allowed(ctx, (source,)):
+                return None
+        return hit
+
     def _pinned(self, ctx: AuthorityContext, token: str) -> tuple[Path, _Pin, dict[str, Artifact]] | None:
         pin = self._pins.get(token)
         if pin is None or pin.ctx != ctx or self._now() >= pin.expires or ctx.policy_epoch != self._epoch():
@@ -1176,7 +1318,9 @@ class Publisher:
             return None
         current = json.loads(manifest)
         artifacts: dict[str, Artifact] = current.pop("carried", {})
-        artifacts[generation] = current
+        current.pop("removed", None)
+        if "source" in current:  # a removal generation has no artifact of its own
+            artifacts[generation] = current
         return root, pin, artifacts
 
     def _scan(
@@ -1719,7 +1863,9 @@ class Publisher:
         if pinned is None:
             return None
         root, pin, artifacts = pinned
-        verified = artifacts[pin.generation]
+        verified = artifacts.get(pin.generation)
+        if verified is None:
+            return None
         refs = (verified["source"],)
         if not self._allowed(ctx, refs):
             return None

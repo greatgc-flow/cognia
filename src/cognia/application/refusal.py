@@ -30,8 +30,12 @@ REASONS: dict[str, tuple[str, str]] = {
                   "Split the file."),
     "KEY_REUSED": ("CONFLICT", "This --idempotency-key was already used for different content. "
                    "Use a new --idempotency-key."),
-    "JOB_WAITING": ("CONFLICT", "A capture job for that file is still waiting ({job_id}). "
-                    "Run `kb job status {job_id}` until it shows SUCCEEDED, then remove."),
+    "REMOVED_SINCE": ("CONFLICT", "That idempotency key was used before the file was removed. "
+                      "Run `kb ingest` with a new key to add the file again."),
+    "REBUILD_REQUIRED": ("CONFLICT", "The search index was built by an older version and needs a rebuild. "
+                         "Run `kb ingest` with a new key for each added file, then remove."),
+    "JOB_WAITING": ("CONFLICT", "The capture job for that file ({job_id}) is not published yet. "
+                    "Run the same `kb ingest` command again (same key), then remove."),
     "NOT_PUBLISHED": ("NOT_FOUND", "That path has no published source."),
 }
 

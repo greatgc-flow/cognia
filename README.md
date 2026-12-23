@@ -11,6 +11,7 @@ Status: in development on `dev`; not released. See `docs/HANDOFF.md` for current
 
 - Add UTF-8 text files up to 1 MiB (Korean and English), search them, and trace a hit back to its source.
 - Read the same evidence from the command line, the local web page, or an agent (`cognia kb mcp`, read-only).
+- Remove an added file from search (`cognia kb remove`), and add it again later. The captured copy stays.
 - Not yet: embeddings, PDF/Office files, UTF-16/CP949 text (lines that are not UTF-8 are not searchable).
 
 ## Quickstart (Windows)
@@ -31,9 +32,15 @@ cognia kb ingest --root-id documents --relative-path "회의 자료/notes.txt" -
 cognia kb search watermark --mode fts
 cognia kb job status <job_id>
 cognia kb trace <source_id> --kind source_version --revision <revision>
+cognia kb remove --root-id documents --relative-path "회의 자료/notes.txt"
 ```
 
 Use a new `--idempotency-key` for each new add.
+
+The last command drops `notes.txt` from search. It deletes neither your file nor the captured copy, and a hit you
+already have still traces. Run `kb ingest` with a new key to add the file again. A search hit from a file that is
+gone from the import folder carries a `SOURCE_FILE_MISSING` warning. A renamed file that you add under its new name
+is found under both names, the old one with that warning, until you run `kb remove` with the old path.
 
 ## Documents
 

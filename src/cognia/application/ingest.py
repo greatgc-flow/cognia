@@ -396,7 +396,7 @@ class EvidenceWorkflow:
     def publish_capture(
         self, ctx: AuthorityContext, event: CaptureEvent, *, store: SQLiteCaptureStore, publisher: Publisher,
         parser_fp: str, parse: Callable[[bytes], Sequence[tuple[int, int]]],
-        unit_ids: Mapping[int, str], views: Mapping[str, bytes],
+        unit_ids: Mapping[int, str], views: Mapping[str, bytes], receipt: RefV1 | None = None,
     ) -> PublishResult:
         def claim(target: str, revision: int, digest: str) -> Lease:
             return self._claim(ExecutionIdentity(
@@ -405,7 +405,16 @@ class EvidenceWorkflow:
 
         # Keep parse for call compatibility. Only the registered pipeline may parse a capture.
         return publisher.publish_capture(ctx, event, store=store, parser_fp=parser_fp,
-                                         unit_ids=unit_ids, views=views, claim=claim)
+                                         unit_ids=unit_ids, views=views, claim=claim, receipt=receipt)
+
+    def unpublish_source(self, ctx: AuthorityContext, source: RefV1, *, publisher: Publisher) -> PublishResult:
+        """Publish a generation without `source`, under the same lease kind as a capture."""
+        def claim(target: str, revision: int, digest: str) -> Lease:
+            return self._claim(ExecutionIdentity(
+                ctx.namespace, "publish", target, revision=revision, input_digest=digest,
+            ))
+
+        return publisher.unpublish_source(ctx, source, claim=claim)
 
     def publish_staged(
         self, ctx: AuthorityContext, event: OutboxEvent, evidence: EvidenceReceipt,

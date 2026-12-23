@@ -67,5 +67,7 @@ def snapshot(
     # readers. Strip the inherited inventory so it never nests on republication.
     current = json.loads(row[0])
     artifacts = current.pop("carried", {})
-    artifacts[generation] = current
+    current.pop("removed", None)
+    if "source" in current:  # a removal generation has no artifact of its own
+        artifacts[generation] = current
     return artifacts
