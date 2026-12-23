@@ -22,8 +22,10 @@ from cognia.application.redact import redact, redact_json
 from cognia.application.refusal import REASONS, Refused, explain
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
+from cognia.storage.namespace import NamespaceBusy
 
 
+BUSY_TEXT = "The knowledge base is busy (another cognia command is writing). Retry when it has finished."
 _PAGINATED = frozenset({"search", "trace"})
 _CURSOR_TTL = timedelta(seconds=300)
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -145,6 +147,8 @@ class Facade:
             )
         except Refused as exc:
             return _failure(request, *explain(exc))
+        except NamespaceBusy:  # before NotFound, its base class
+            return _failure(request, "UNAVAILABLE", BUSY_TEXT)
         except NotFound:
             return _failure(request, "NOT_FOUND")
         except PermissionError:

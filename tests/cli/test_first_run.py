@@ -43,12 +43,13 @@ def test_second_start_says_already_running(publication_root, monkeypatch):
     base.mkdir(mode=0o700)
     monkeypatch.setattr(namespace, "_REGISTRY", registry)
     root = namespace.prepare_data_root(base.absolute())
-    name = "lab:" + os.path.normcase(str(root))
+    lab = namespace.prepare_data_root(root / "lab")
+    name = "lab2:" + os.path.normcase(str(root))
     # The same claim build_service takes; the child must find the same registry through its home folder.
     env = {**os.environ, "USERPROFILE": str(home), "HOME": str(home)}
     with ExitStack() as first:
         first.enter_context(namespace.open_namespace(
-            name, authorities=[(name, root / "publication.sqlite")], import_roots={}))
+            name, authorities=[(name, lab / "publication.sqlite")], import_roots={}))
         done = subprocess.run(
             [sys.executable, "-c", "import sys; from cognia.cli.main import main; sys.exit(main(sys.argv[1:]))",
              "--data-root", str(base), "jobs"],
