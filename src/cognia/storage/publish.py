@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Callable, Iterable, Iterator, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -17,9 +17,12 @@ from uuid import uuid4
 from cognia.compiler.spans import SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
+from cognia.retrieval.exact_dense import scan_exact_dense
 from cognia.retrieval.lexical import LexicalHit, LexicalIndex, UnitFacts, normalize_compact, plan_query
 from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, weights
+from cognia.retrieval.semantic import embed_text
 from cognia.runtime.dispatch_identity import execution_task_id
+from cognia.storage import semantic_store
 from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.generation import Artifact, snapshot, suppressed_many
@@ -36,6 +39,7 @@ _PROJECTIONS = "projections"
 _LEXICAL = "lexical.sqlite"
 _VIEWS = frozenset({"wiki.md", "dense.bin"})
 _PIN_TTL = timedelta(minutes=1)
+_SEMANTIC_DIMENSION = 384  # the pinned e5-small vector length
 # Part of the capture identity: bump when the lexical index format changes so each source republishes once.
 _LEXICAL_INDEX_VERSION = 2
 _LEASE_REJECTIONS = frozenset({"STALE_FENCE", "COMMITTED", "DEADLINE"})
@@ -94,6 +98,25 @@ class PinnedLookup:
     legacy: tuple[RefV1, ...] = ()  # allowed sources served from a legacy lexical file
     searched: int = 0  # allowed generations actually searched (lets callers tell "all missing" from "no hits")
     partial: int = 0  # the last `partial` hits match only part of the query (ranked path only)
+
+
+@dataclass(frozen=True)
+class SemanticTarget:
+    """One visible, verified artifact of a pinned generation and the state of its vector sidecar."""
+
+    key: str
+    source_ref: RefV1
+    lexical_hash: str
+    path: Path  # the artifact's lexical file
+    has_valid_sidecar: bool
+    fingerprint: str
+
+
+@dataclass(frozen=True)
+class SemanticLookup:
+    hits: tuple[tuple[str, LexicalHit, float], ...]  # (generation key, hit, score), best first
+    absent: tuple[RefV1, ...]  # allowed sources with no usable vectors for this fingerprint
+    stale: bool  # pin invalid at start or at the end; all other fields empty
 
 
 @dataclass(frozen=True)
@@ -703,6 +726,17 @@ def _hash_served(path: Path, digest: str) -> bool:
         return False
 
 
+def _sidecar(root: Path, key: str, fp16: str) -> Path:
+    return root / _PROJECTIONS / key / f"semantic-{fp16}.sqlite"
+
+
+def _sidecar_valid(root: Path, key: str, artifact: Artifact, fp16: str, fp: str) -> bool:
+    meta = semantic_store.read_meta(_connect, _sidecar(root, key, fp16), root=root)
+    expected = {"fingerprint": fp, "generation_key": key, "lexical_hash": artifact["lexical_hash"]}
+    return (meta is not None and meta.get("dimension") == str(_SEMANTIC_DIMENSION)
+            and semantic_store.is_valid(meta, expected, int(meta["stored"])))
+
+
 def _active(conn: sqlite3.Connection, namespace: str, evidence_view: bool = False) -> tuple[str, int] | None:
     if evidence_view:
         return conn.execute("""
@@ -1110,6 +1144,24 @@ class Publisher:
         finally:
             self._pins.pop(token, None)
 
+    def published_in(self, ctx: AuthorityContext, token: str, source: RefV1) -> int | None:
+        """The publication order of the pinned evidence generation if it holds `source` or a newer revision.
+
+        The caller has already authorized `source`. A pin that is gone, changed or expired raises `TimeoutError`.
+        """
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, artifacts = pinned
+        if not any(artifact["source"]["id"] == source["id"] and artifact["source"]["revision"] >= source["revision"]
+                   for artifact in artifacts.values()):
+            return None
+        with _connect(root / _STATE, create=False) as conn:
+            return conn.execute(
+                "SELECT event_id FROM evidence_generation WHERE namespace = ? AND generation = ?",
+                (ctx.namespace, pin.generation),
+            ).fetchone()[0]
+
     def _pinned(self, ctx: AuthorityContext, token: str) -> tuple[Path, _Pin, dict[str, Artifact]] | None:
         pin = self._pins.get(token)
         if pin is None or pin.ctx != ctx or self._now() >= pin.expires or ctx.policy_epoch != self._epoch():
@@ -1489,6 +1541,172 @@ class Publisher:
                 raise TimeoutError("UNAVAILABLE")
             allowed = self._visible_set(ctx, (artifacts[key]["source"] for key in damaged))
             return tuple(f"projection:{key}" for key in damaged if _ref_key(artifacts[key]["source"]) in allowed)
+
+    def _servable(self, root: Path, key: str, artifact: Artifact) -> bool:
+        """True when this source's folder and published files are intact."""
+        if not _digest(key):
+            return False
+        try:
+            staged = self._staged(root, key)
+        except NotFound:
+            try:
+                _managed_exists(root / _PROJECTIONS / key, directory=True)
+            except NotFound:
+                return False  # a link or file in place of this source's folder
+            raise
+        return _verified_and_intact(staged, artifact)
+
+    def _unchanged(
+        self, ctx: AuthorityContext, root: Path, artifacts: dict[str, Artifact], target: SemanticTarget,
+    ) -> Artifact | None:
+        """The target's artifact, if it is still pinned, allowed, intact and has the same lexical file."""
+        artifact = artifacts.get(target.key)
+        if (artifact is None or not self._allowed(ctx, (artifact["source"],))
+                or not self._servable(root, target.key, artifact)
+                or artifact["lexical_hash"] != target.lexical_hash):
+            return None
+        return artifact
+
+    @_scoped()
+    def semantic_targets(
+        self, ctx: AuthorityContext, token: str, fp16: str, full_fp: str,
+    ) -> tuple[SemanticTarget, ...]:
+        """List the visible, verified artifacts of the pinned generation (read-only, no pin renewal).
+
+        A pin that is gone, changed or expired raises `TimeoutError`.
+        """
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, artifacts = pinned
+        visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        targets = [
+            SemanticTarget(
+                key, artifact["source"], artifact["lexical_hash"], root / _PROJECTIONS / key / _LEXICAL,
+                _sidecar_valid(root, key, artifact, fp16, full_fp), full_fp,
+            )
+            for key, artifact in artifacts.items()
+            if _ref_key(artifact["source"]) in visible and self._servable(root, key, artifact)
+        ]
+        with self._visibility_guard():
+            # An epoch change hides every source, which must not read as "nothing to embed".
+            if not _Hold(self, token, pin).held() or ctx.policy_epoch != self._epoch():
+                raise TimeoutError("UNAVAILABLE")
+            allowed = self._visible_set(ctx, (target.source_ref for target in targets))
+            return tuple(target for target in targets if _ref_key(target.source_ref) in allowed)
+
+    @_scoped()
+    def read_lines(
+        self, ctx: AuthorityContext, token: str, target: SemanticTarget,
+    ) -> tuple[tuple[str, str], ...]:
+        """Return the target's embeddable lines as `(unit_id, body)` in row order (read-only).
+
+        A lapsed pin raises `TimeoutError`; a target that can no longer be read raises `NotFound`.
+        """
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, artifacts = pinned
+        artifact = self._unchanged(ctx, root, artifacts, target)
+        if artifact is None:
+            raise NotFound("Publication unavailable")
+        with _connect(root / _PROJECTIONS / target.key / _LEXICAL, root=root, create=False) as db:
+            lines = semantic_store.lines_of(db, target.key)
+        with self._visibility_guard():
+            if not _Hold(self, token, pin).held():
+                raise TimeoutError("UNAVAILABLE")
+            if not self._allowed(ctx, (artifact["source"],)):
+                raise NotFound("Publication unavailable")
+        return tuple((unit_id, body) for unit_id, body in lines if embed_text(body) is not None)
+
+    @_scoped()
+    def write_semantic(
+        self, ctx: AuthorityContext, token: str, target: SemanticTarget, rows: Iterable[tuple[str, bytes]],
+    ) -> str:
+        """Replace the target's vector sidecar: "written", or "skipped" when the target has changed."""
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            raise TimeoutError("UNAVAILABLE")
+        root, pin, artifacts = pinned
+        artifact = self._unchanged(ctx, root, artifacts, target)
+        if artifact is None:
+            return "skipped"
+        rows = list(rows)
+        if any(len(vec) != 4 * _SEMANTIC_DIMENSION for _, vec in rows):
+            raise ValueError("INVALID_REQUEST")
+        fp16 = target.fingerprint[:16]
+        final = _sidecar(root, target.key, fp16)
+        meta = {
+            "schema": "1", "fingerprint": target.fingerprint, "generation_key": target.key,
+            "lexical_hash": artifact["lexical_hash"], "dimension": str(_SEMANTIC_DIMENSION),
+            "count": str(len(rows)), "complete": "1",
+        }
+        semantic_store.remove_stale_tmp(final.parent, fp16)
+        semantic_store.write_sidecar(_connect, final, meta, rows, root=root)
+        with self._visibility_guard():
+            if not _Hold(self, token, pin).held():
+                raise TimeoutError("UNAVAILABLE")
+        return "written"
+
+    @_scoped()
+    def search_semantic(
+        self, ctx: AuthorityContext, token: str, qvec: Sequence[float], fp: str, k: int,
+    ) -> SemanticLookup:
+        """Return the `k` nearest units of the visible sources (read-only, no pin renewal)."""
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            return SemanticLookup((), (), True)
+        root, pin, artifacts = pinned
+        visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        fp16 = fp[:16]
+        best: dict[str, memoryview] = {}  # "<key>|<unit_id>" -> vector, the top k of the batches so far
+        ranked: tuple[tuple[str, float], ...] = ()
+        found: dict[str, tuple[str, LexicalHit]] = {}  # "<key>|<unit_id>" -> (key, hit)
+        absent: list[RefV1] = []
+
+        def nearest(rows: Mapping[str, memoryview]) -> tuple[tuple[str, float], ...]:
+            return scan_exact_dense(
+                qvec, profile_id=fp16, dimension=_SEMANTIC_DIMENSION, authorized_ids=rows.keys(),
+                read_batches=lambda *_: (rows,), limit=k,
+            )
+
+        for key, artifact in artifacts.items():
+            ref = artifact["source"]
+            if _ref_key(ref) not in visible or not self._servable(root, key, artifact):
+                continue
+            if not _sidecar_valid(root, key, artifact, fp16, fp):
+                absent.append(ref)
+                continue
+            for batch in semantic_store.read_batches(_connect, _sidecar(root, key, fp16), root=root):
+                rows = {f"{key}|{unit_id}": vector for unit_id, vector in batch.items()}
+                # Rescore both sides together: a lone row and a tied row can differ by one ulp
+                # between scans, so merging by score alone would break the unit-id tie order.
+                # Copies let the batch buffer go.
+                pool = best | {row_id: memoryview(bytes(rows[row_id])).cast("f") for row_id, _ in nearest(rows)}
+                ranked = nearest(pool)
+                best = {row_id: pool[row_id] for row_id, _ in ranked}
+            mine = [row_id for row_id in best if row_id.startswith(f"{key}|")]
+            if not mine:
+                continue
+            with _connect(root / _PROJECTIONS / key / _LEXICAL, root=root, create=False) as db:
+                for row_id in mine:
+                    unit_id = row_id[len(key) + 1:]
+                    row = db.execute(
+                        "SELECT anchor FROM lexical_units WHERE generation = ? AND unit_id = ?", (key, unit_id),
+                    ).fetchone()
+                    anchor = None if row is None else json.loads(row[0])
+                    if anchor is not None and anchor["source"] == ref:
+                        found[row_id] = key, LexicalHit(unit_id, anchor)
+        with self._visibility_guard():
+            if not _Hold(self, token, pin).held():
+                return SemanticLookup((), (), True)
+            allowed = self._visible_set(
+                ctx, [*(artifacts[key]["source"] for key, _ in found.values()), *absent])
+            return SemanticLookup(
+                tuple((*found[row_id], score) for row_id, score in ranked
+                      if row_id in found and _ref_key(artifacts[found[row_id][0]]["source"]) in allowed),
+                tuple(ref for ref in absent if _ref_key(ref) in allowed), False,
+            )
 
     def lookup_pinned(self, ctx: AuthorityContext, token: str, query: str) -> list[tuple[str, LexicalHit]]:
         found = self.search_pinned(ctx, token, query)

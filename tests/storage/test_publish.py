@@ -1678,3 +1678,36 @@ def test_publish_capture_published_generation_skips_claim(monkeypatch) -> None:
         assert again.generation == first.generation
         assert not again.swapped and again.reason == "current"
         stage.assert_not_called()
+
+
+def test_published_in_returns_the_pinned_generation_event(lexical_lab: Lab) -> None:
+    """A source carried into a later generation is published at that generation's event."""
+    publisher = lexical_lab.open()
+    first, source = _capture_source(publisher, lexical_lab, 7, "A", None)
+    second = _capture_source(publisher, lexical_lab, 3, "B", first)[0]
+
+    # The event is the evidence view's publication order (2), not the capture number or revision.
+    with publisher.pin(CTX, second, view="evidence") as token:
+        assert publisher.published_in(CTX, token, source) == 2
+        assert publisher.published_in(CTX, token, {**source, "revision": 1}) == 2
+
+
+def test_published_in_older_published_revision_is_none(lexical_lab: Lab) -> None:
+    publisher = lexical_lab.open()
+    generation, source = _capture_source(publisher, lexical_lab, 7, "A", None)
+
+    with publisher.pin(CTX, generation, view="evidence") as token:
+        assert publisher.published_in(CTX, token, {**source, "revision": 8}) is None
+        assert publisher.published_in(CTX, token, {**source, "id": "B"}) is None
+
+
+def test_published_in_after_the_pointer_moved_is_not_found(lexical_lab: Lab) -> None:
+    publisher = lexical_lab.open()
+    first, source = _capture_source(publisher, lexical_lab, 7, "A", None)
+    with publisher.pin(CTX, first, view="evidence") as token:
+        assert publisher.published_in(CTX, token, source) == 1
+    _capture_source(publisher, lexical_lab, 3, "B", first)
+
+    with pytest.raises(NotFound):
+        with publisher.pin(CTX, first, view="evidence") as token:
+            publisher.published_in(CTX, token, source)

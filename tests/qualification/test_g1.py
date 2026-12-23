@@ -16,7 +16,7 @@ SRC = ROOT / "src" / "cognia"
 SURFACES = {"web", "cli", "mcp"}
 LOWER = {"storage", "retrieval", "compiler", "runtime", "system", "lab"}
 LAYERS = {"domain", "contracts", "storage", "retrieval", "compiler", "runtime", "system", "lab",
-          "application", "web", "cli", "mcp", "testing"}
+          "application", "web", "cli", "mcp", "testing", "gather"}
 D = {"sqlite3", "socket", "ssl", "http", "urllib", "subprocess", "httpx", "requests",
      "huggingface_hub", "fastapi", "starlette", "uvicorn", "mcp"}
 W = {"sqlite3", "subprocess", "shutil", "socket", "ssl", "http", "urllib", "ctypes", "msvcrt",
@@ -394,6 +394,8 @@ def test_g1_imports():
     bad += [f"{p.relative_to(ROOT).as_posix()}:1 IB-0: {m} is in no known package"
             for m, p in found.items() if m != "cognia" and _pkg(m) not in LAYERS]
     bad += reader_errors(found)
+    bad += [f"{e.path}:{e.line} IB-6: {e.src} imports {e.dst} ({e.kind})" for e in edges
+            if _pkg(e.src) == "gather" and e.dst.startswith("cognia.") and _pkg(e.dst) != "gather"]
     assert bad == [], "\n".join(bad)
 
 
