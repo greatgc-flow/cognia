@@ -39,9 +39,11 @@ Your brief is the task; a subagent's task is the prompt that launched it. Read o
 
 Write the full result to the file the brief names and reply in at most 3 lines (`RESULT`, `ERROR`, `NEXT`). Where the brief or launcher sets another reply form (a phase report, a full review), follow it.
 
+A task is done only with its result, its records and clean-up; name anything unfinished or left behind under `NEXT`. If a file or result your task depends on changes while you work, stop and report it.
+
 The result gives verdict, files, exact commands, counts, red causes, test changes and contract proposals. Label reported evidence by runner. List unexecuted checks as `NOT_RUN` with reasons. Preserve actual failures. Use the assigned report path for longer notes.
 
-Review independently against the supplied scope and revision. Report severity, file:line, impact and fix. Line 1 of a review is `VERDICT approve` or `VERDICT changes` (below a `REVIEW` header when the brief supplies one). For re-review, check the delta and unresolved findings. Flag missing context or a scope change.
+Review independently against the supplied scope and revision. Report severity, file:line, impact and fix. Line 1 of a review is `VERDICT approve` or `VERDICT changes` (below a `REVIEW` header when the brief supplies one). A review of a finished result adds `SCORE n/100` on the next line, with a reason and fix for each deduction, all in one pass; approve needs 91 or more. For re-review, check the delta and unresolved findings. Flag missing context or a scope change.
 
 ## File and document discipline (owner rule, mandatory)
 
