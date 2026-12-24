@@ -30,6 +30,11 @@ Use ROOTS' actual interfaces and strings from ANALYSIS. The following are the ST
 
 ANSWERS already supplies canonical denials/misses, request timeout advice, snapshot and scope authorization, redaction and MCP schema guidance. STORAGE already preserves state under classified failures and repairs incomplete receipt batches, including fallback to lexical hits for optional vector failure. Source remove, semantic CLI, catalogue and stable tied ranking already exist in the staged baseline. FOLDER reuses ordinary capture/retry/re-add; BACKUP uses the existing bindings, policy validation and DB snapshot primitives. No redo of those lanes.
 
+Ready FOLDER: score 100, base 6bb90b3, carried private-folders tie-order
+Ready BACKUP: score 98, base 6bb90b3, carried private-folders tie-order
+
+FOLDER was scored 90 first; its four named deductions were applied and a delta score by the same scorer gave the figure above.
+
 ## Lanes
 
 ### FOLDER — lane L4: add a whole folder
