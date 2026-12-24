@@ -1,13 +1,13 @@
 Resume brief of the Cognia lead (updated at each handover). Paths are relative to D:/Engram2/workspace/_pkg and are copied to ops/lead/ in the repository.
 NEXT ACTION: follow `docs/HANDOFF.md`. On the lead PC, `private/running.md` lists the jobs that run now: check them and restart only a missing one that still needs work.
-BASE: `dev` includes ANSWERS, STORAGE, ROOTS and TIE-ORDER, head `6bb90b3` (4,047 passed, 9 skipped, 195 s). Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
-IN PROGRESS: FOLDER (lane `kb-folder`), then BACKUP (lane `kb-backup`), and the meaning-search measurement (step 2).
+BASE: `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER and BACKUP, head `cc89b04` (4,078 passed, 9 skipped, 370 s). Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
+IN PROGRESS: FOLDER (lane `kb-folder`, fix2: a three-line test change, in review, then the next full suite), and the meaning-search measurement (step 2).
 ORDER RULE: dependent work is strictly serial (docs/WORKING-INSTRUCTIONS.md "Efficient delivery"): merged, handed over in writing, next plan refreshed and scored 91 or more, Ready line, start. tools/lane_ready.py refuses anything else; LANE_CHECK_ONLY=1 only checks.
 NEXT, in this order (table with states: plan/TRACKER.md "Plan for the next 24 hours"):
-1. ROOTS and TIE-ORDER are merged at `6bb90b3` and handed over. FOLDER and BACKUP: plans in plan/wave-1241 have their Ready lines (FOLDER 100 after a delta score, BACKUP 98). FOLDER runs first; start the BACKUP block of the lane queue file when the implementing model has room.
+1. BACKUP is merged at `cc89b04`. FOLDER is held back: three old deadline tests assumed the former 30 s capture limit, which the lane raises to 120 s by design. Test fix2 is in review; when both reviewers approve, it merges with lead-docs in the next full suite. A lane's test list must include the suites of every shared module it changes. Check each lane with `git merge-base --is-ancestor` before reporting it merged.
 1b. Install fix: merged in 548202f. Follow-up: docs/BACKLOG.md (lease file outside the staging tree, POSIX only). PeerHub 0.47.17 is out: upgrade the venv when no ask runs, then test one ask; plain --json now prints warnings on stderr.
 2. Meaning search: the measurement tool (tools/meaning_run.py) and its checks are finished. The practice run found that equal scores changed places after a rebuild; lane `tie-order` fixes it. The practice run on its tip ended with exit 0 (two builds gave the same results); the freeze file is written and its values were sent to the owner of the sealed set. Next, in the agreed time slot (private/running.md item 2): the one sealed run with no full suite beside it. Keep raw results and hashes private; publish only owner-approved aggregates.
-3. After FOLDER and BACKUP are merged and handed over: refresh and score README, then HONEST.
+3. After FOLDER is merged and handed over: refresh and score README, then HONEST.
 BESIDE IT (nothing above reads it):
 - Model trial (no result yet): pwsh -NoProfile -File tools/llm_trial.ps1 -Profiles gemma4-12b,gemma4-12b-std -DeadlineMin 90; run it only when the GPU is free. Then KURE-v3 on the practice set.
 - Timing of a 1,000-file search on 138e84a and bc6b723 on an idle PC (word in every file: 4.89 s, target 1 s) before any speed work.
