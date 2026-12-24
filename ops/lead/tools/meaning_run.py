@@ -1,10 +1,14 @@
-"""Run the shipped Cognia KB CLI on one set, or check the runner on invented controls."""
+"""Run the shipped Cognia KB CLI on one set, or check the runner on invented controls.
+
+A RUNNING manifest without a live process means the run was interrupted.
+"""
 
 import argparse
 from bisect import bisect_right
-from contextlib import closing, redirect_stderr, redirect_stdout, suppress
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime
 import ctypes
+import faulthandler
 import hashlib
 from importlib import metadata
 import io
@@ -18,7 +22,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from time import perf_counter
+from time import perf_counter, sleep
 from uuid import uuid4
 
 
@@ -30,6 +34,9 @@ PROFILE = "e5-small"
 PIN = Path("qw2/pins/e5-small.json")
 FALLBACK = {"LEXICAL_ONLY", "CHANNEL_UNAVAILABLE"}
 CONTROLS = ("wrong-commit", "dirty-tree", "no-pin", "removed-pin", "good")
+BUILD_TIMEOUT_SECONDS = 60 * 60
+SEARCH_TIMEOUT_SECONDS = 15 * 60
+LOCK_RETRY_SECONDS = 30
 
 
 class Rejected(ValueError):
@@ -51,6 +58,28 @@ def json_line(value):
     return json.dumps(value, ensure_ascii=False) + "\n"
 
 
+def retry_locked(operation, *args):
+    deadline = None
+    while True:
+        try:
+            return operation(*args)
+        except (OSError, sqlite3.OperationalError) as exc:
+            # SQLite reports its own codes for locks and Windows file access errors.
+            sqlite_code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            # open() reports a refused file as PermissionError without a Windows code.
+            if not isinstance(exc, PermissionError) and getattr(
+                exc, "winerror", None) not in {5, 32, 33} and sqlite_code not in {
+                sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,
+            }:
+                raise
+            now = perf_counter()
+            if deadline is None:
+                deadline = now + LOCK_RETRY_SECONDS
+            if now >= deadline:
+                raise
+            sleep(min(0.25, deadline - now))
+
+
 def save_json(path, value, *, reserve=False):
     pending = path.with_suffix(".json.tmp")
     payload = (json.dumps(value, indent=2) + "\n").encode("ascii")
@@ -59,7 +88,7 @@ def save_json(path, value, *, reserve=False):
         stream.truncate()
         stream.flush()
         os.fsync(stream.fileno())
-    pending.replace(path)
+    retry_locked(pending.replace, path)
     if reserve:
         # Keep space for terminal metadata even if the result files fill the volume.
         pending.write_bytes(bytes(len(payload) + 64 * 1024))
@@ -79,7 +108,7 @@ def input_bytes(path, never_read):
 
 
 def configure_cpu(scratch, threads):
-    scratch.mkdir()
+    scratch.mkdir(exist_ok=True)
     os.environ.update(
         CUDA_VISIBLE_DEVICES="", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
         HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", TOKENIZERS_PARALLELISM="false",
@@ -331,7 +360,10 @@ def judge_embed(result, code, sources):
 def judge_answer(result, code, routing):
     if code or result.get("status") != "OK":
         raise Rejected("search: " + failure(result, code))
-    coverage = result["data"]["coverage"]
+    data = result.get("data") or {}
+    if not isinstance(data.get("hits"), list):
+        raise Rejected("search: hit list missing")
+    coverage = data.get("coverage") or {}
     if coverage.get("missing") != []:
         raise Rejected(f"search: missing coverage {coverage.get('missing')!r}")
     warnings = {warning["code"] for warning in result["warnings"]}
@@ -355,10 +387,14 @@ def make_service(work):
         f"import_roots = {{ documents = {json.dumps(documents.as_posix())} }}\n",
         encoding="utf-8",
     )
-    os.environ["COGNIA_SERVICE_CONFIG"] = str(config)
+    return bind_service(work)
+
+
+def bind_service(work):
+    os.environ["COGNIA_SERVICE_CONFIG"] = str(work / "service.toml")
     from cognia.storage import namespace
-    namespace._REGISTRY = registry  # Same registry isolation as the word runner.
-    return service, documents
+    namespace._REGISTRY = work / "registry"
+    return work / "service", work / "documents"
 
 
 def invoke(service, journal, report, operation, *args, **label):
@@ -375,7 +411,6 @@ def invoke(service, journal, report, operation, *args, **label):
                                      error_code="CLI_EXIT")))
         raise Rejected(f"{operation}: CLI exited", "CLI_EXIT") from None
     seconds = perf_counter() - start
-    report["seconds"][operation] = report["seconds"].get(operation, 0) + seconds
     event = {"command": operation, **label, "seconds": seconds, "exit": code}
     if stderr := err.getvalue():
         event["stderr"] = stderr
@@ -384,14 +419,21 @@ def invoke(service, journal, report, operation, *args, **label):
     except ValueError:
         journal.write(json_line({**event, "stdout": out.getvalue()}))
         raise Rejected(f"{operation}: CLI returned invalid JSON (exit {code})") from None
-    journal.write(json_line({**event, "result": result}))
+    event["result"] = result
+    journal.write(json_line(event))
     journal.flush()
+    account(report, event)
+    return result, code
+
+
+def account(report, event):
+    operation, result = event["command"], event["result"]
+    report["seconds"][operation] = report["seconds"].get(operation, 0) + event["seconds"]
     counts = report["warnings"]
     for warning in result["warnings"]:
         key = warning["code"]
         counts[key] = counts.get(key, 0) + 1
     report["versions"]["cli_envelope"] = result["version"]
-    return result, code
 
 
 def spots(hits, sources):
@@ -489,13 +531,15 @@ def validate_settings(settings, *, control=False):
     if (not all(type(n) in (int, float) and isfinite(n) for n in (timeout, free))
             or timeout <= 0 or free < 0):
         raise ValueError("setup timeout must be positive and minimum free space nonnegative")
+    limits = {"build_command": BUILD_TIMEOUT_SECONDS, "search": SEARCH_TIMEOUT_SECONDS}
+    if settings.setdefault("limits_s", limits) != limits:
+        raise ValueError(f"limits_s must state this program's limits: {limits}")
 
 
-def search_hits(service, journal, report, case, routing, search, query_id, text, top_k):
+def search_hits(call, report, case, routing, search, query_id, term, text, top_k):
     mode = search["mode"]
-    result, code = invoke(service, journal, report, "search", "--mode", CLI_MODES[mode],
-                          "--top-k", top_k, "--", text, mode=mode,
-                          search=search["name"], query_id=query_id)
+    result, code = call("search", "--mode", CLI_MODES[mode], "--top-k", top_k, "--", text,
+                        mode=mode, search=search["name"], query_id=query_id, term=term)
     warnings = {warning["code"] for warning in result["warnings"]}
     try:
         judge_answer(result, code, None if mode == "lexical" else routing)
@@ -516,88 +560,188 @@ def search_hits(service, journal, report, case, routing, search, query_id, text,
     return result["data"]["hits"]
 
 
-def exercise(output, work, settings, documents, asked, run_report, report, case, started):
+def build_index(service, import_root, settings, documents, asked, report, case, first_model, call, mark_place):
     window = dict(settings["result_window"], lengths={})
-    summary = report["summary"] = {}
-    service, import_root = make_service(work)
     sources = {}
-    prefix = f"build.{report['number']}."
     searches = settings["searches"]
-    with (output / f"{prefix}commands.jsonl").open("x", encoding="utf-8", newline="\n") as journal:
-        report["phase"] = "INGEST"
-        for name, contents in documents.items():
-            (import_root / name).write_bytes(contents)
-            result, code = invoke(service, journal, report, "ingest", "--root-id", "documents",
-                                  f"--relative-path={name}", "--idempotency-key", "ingest-" + sha(name.encode()),
-                                  document=name)
-            if code or result.get("status") != "ACCEPTED":
-                raise Rejected(f"ingest {name}: {failure(result, code)}")
-            if any(warning["code"] == "LINES_NOT_SEARCHABLE" for warning in result["warnings"]):
-                raise Rejected(f"ingest {name}: lines are not searchable", "LINES_NOT_SEARCHABLE")
-            source_ref = result["data"]["source_ref"]["id"]
-            source_id = Path(name).stem
-            if source_ref in sources or source_id in window["lengths"]:
-                raise ValueError("documents have duplicate source IDs")
-            if asked["terms"]:
-                starts = [0, *(match.end() for match in re.finditer(b"\n", contents))]
-                if starts[-1] != len(contents):
-                    starts.append(len(contents))
-            else:
-                starts = list(accumulate(map(len, contents.splitlines(keepends=True)), initial=0))
-            sources[source_ref] = source_id, starts, len(contents)
-            window["lengths"][source_id] = len(starts) - 1
+    report["phase"] = "INGEST"
+    for name, contents in documents.items():
+        (import_root / name).write_bytes(contents)
+        result, code = call("ingest", "--root-id", "documents", f"--relative-path={name}",
+                            "--idempotency-key", "ingest-" + sha(name.encode()), document=name)
+        if code or result.get("status") != "ACCEPTED":
+            raise Rejected(f"ingest {name}: {failure(result, code)}")
+        if any(warning["code"] == "LINES_NOT_SEARCHABLE" for warning in result["warnings"]):
+            raise Rejected(f"ingest {name}: lines are not searchable", "LINES_NOT_SEARCHABLE")
+        source_ref = result["data"]["source_ref"]["id"]
+        source_id = Path(name).stem
+        if source_ref in sources or source_id in window["lengths"]:
+            raise ValueError("documents have duplicate source IDs")
+        if asked["terms"]:
+            starts = [0, *(match.end() for match in re.finditer(b"\n", contents))]
+            if starts[-1] != len(contents):
+                starts.append(len(contents))
+        else:
+            starts = list(accumulate(map(len, contents.splitlines(keepends=True)), initial=0))
+        sources[source_ref] = source_id, starts, len(contents)
+        window["lengths"][source_id] = len(starts) - 1
 
-        routing = None
-        if any(search["mode"] != "lexical" for search in searches):
-            report["phase"] = "SETUP_MODEL"
-            if case != "no-pin":
-                routing = stage_pin(settings, service, report)
-                if report["number"] > 1 and report["model"] != run_report["builds"][0]["model"]:
-                    raise Rejected(f"build {report['number']} used a different model name, revision or file hash",
-                                   "MODEL_MISMATCH")
-            else:
-                report["pin_refresh"] = {"status": "skipped", "reason": "pin_absent_control"}
-            report["phase"] = "EMBED"
-            result, code = invoke(service, journal, report, "embed")
-            report["embed"] = result.get("data")
-            report["embed_counts"] = {key: len(values) if isinstance(values, list) else values
-                                      for key, values in (report["embed"] or {}).items()
-                                      if key in {"embedded", "skipped", "failed", "remaining"}}
-            report["skipped_explanation"] = "Product reports sources whose current semantic sidecar already validates."
-            try:
-                judge_embed(result, code, sources)
-            except Rejected:
-                if case == "no-pin":
-                    report["control_proved"] = (code != 0 and result.get("status") == "FAILED"
-                                                and (result.get("error") or {}).get("code") == "UNAVAILABLE"
-                                                and not (service / PIN).exists())
-                raise
-            if case == "no-pin" or (case and not result["data"]["embedded"]):
-                raise Rejected("unexpected embed result for the control")
-            if case == "removed-pin":
-                (service / PIN).unlink()
+    routing = None
+    if any(search["mode"] != "lexical" for search in searches):
+        report["phase"] = "SETUP_MODEL"
+        mark_place("setup_model")
+        if case != "no-pin":
+            routing = stage_pin(settings, service, report)
+            if report["number"] > 1 and report["model"] != first_model:
+                raise Rejected(f"build {report['number']} used a different model name, revision or file hash",
+                               "MODEL_MISMATCH")
+        else:
+            report["pin_refresh"] = {"status": "skipped", "reason": "pin_absent_control"}
+        report["phase"] = "EMBED"
+        result, code = call("embed")
+        report["embed"] = result.get("data")
+        report["embed_counts"] = {key: len(values) if isinstance(values, list) else values
+                                  for key, values in (report["embed"] or {}).items()
+                                  if key in {"embedded", "skipped", "failed", "remaining"}}
+        report["skipped_explanation"] = "Product reports sources whose current semantic sidecar already validates."
+        try:
+            judge_embed(result, code, sources)
+        except Rejected:
+            if case == "no-pin":
+                report["control_proved"] = (code != 0 and result.get("status") == "FAILED"
+                                            and (result.get("error") or {}).get("code") == "UNAVAILABLE"
+                                            and not (service / PIN).exists())
+            raise
+        if case == "no-pin" or (case and not result["data"]["embedded"]):
+            raise Rejected("unexpected embed result for the control")
+        if case == "removed-pin":
+            (service / PIN).unlink()
 
-        report["phase"] = "SEARCH"
-        for search in searches:
+    return window, sources, routing
+
+
+def index_fingerprint(work):
+    # Publication/capture content, and the catalogue, lexical indexes and vector sidecars.
+    # Lease/job databases, logs and SQLite's transient lock files are excluded.
+    paths = [work / part / name for part in ("service", "documents")
+             for name in ("publication.sqlite", "capture.sqlite")]
+
+    def present(path):
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    def unreadable(error):
+        raise error
+
+    hashes = {}
+    for path in paths:
+        if present(path):
+            with closing(sqlite3.connect(safe_child(work, path).as_uri() + "?mode=ro", uri=True)) as db:
+                hashes[path.relative_to(work).as_posix()] = sha("\n".join(db.iterdump()).encode())
+    projections = work / "documents" / "projections"
+    marker = work / "documents" / ".cognia-root"
+    if present(marker):
+        hashes[marker.relative_to(work).as_posix()] = digest(safe_child(work, marker))
+    entries = (root / name for root, dirs, files in projections.walk(on_error=unreadable)
+               for name in (*dirs, *files)) if present(projections) else ()
+    for path in sorted(entries):
+        if path.suffix == ".sqlite" or path.name in {"wiki.md", "dense.bin"}:
+            hashes[path.relative_to(work).as_posix()] = digest(safe_child(work, path))
+    return hashes
+
+
+def read_json(path, default=None):
+    # The child replaces its files while the parent reads them; Windows then refuses one side for a moment.
+    return json.loads(retry_locked(path.read_bytes)) if path.exists() else default
+
+
+def command_timeout(command):
+    return SEARCH_TIMEOUT_SECONDS if command == "search" else BUILD_TIMEOUT_SECONDS
+
+
+def exercise(output, work, settings, documents, asked, report, case, first_model, started, base, trace=None):
+    prefix = f"build.{report['number']}."
+    journal_path = output / f"{prefix}commands.jsonl"
+    ready = work / "ready.json"
+    saved = read_json(ready)
+    if saved is None:
+        service, import_root = make_service(work)
+    else:
+        service, import_root = bind_service(work)
+        report.update(saved["report"])
+        try:
+            unchanged = retry_locked(index_fingerprint, work) == report["index_fingerprint"]
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            raise Rejected(f"could not verify the completed index: {exc}", "INDEX_UNREADABLE") from exc
+        if not unchanged:
+            raise Rejected("the completed index differs from its build fingerprint", "INDEX_CHANGED")
+
+    def mark_place(command, **label):
+        if trace is not None:
+            faulthandler.dump_traceback_later(command_timeout(command), file=trace)
+        save_json(work / "place.json", dict(command=command, **label, started=perf_counter()))
+
+    with (journal_path.open("a", encoding="utf-8", newline="\n") as journal,
+          journal_path.open("rb") as recorded):
+        if saved is not None:
+            recorded.seek(saved["offset"])
+        replay = (json.loads(line) for line in recorded) if saved is not None else iter(())
+        fresh = False
+
+        def call(operation, *args, **label):
+            nonlocal fresh
+            fresh = False
+            place = dict(command=operation, **label)
+            for attempt in range(1, 4):
+                event = next(replay, None)
+                if event is None:
+                    fresh = True
+                    mark_place(operation, **label)
+                    result, code = invoke(service, journal, report, operation, *args, **label, attempt=attempt)
+                else:
+                    if any(event.get(key) != value for key, value in place.items()) or event["attempt"] != attempt:
+                        raise Rejected("journal command does not match the search plan", "JOURNAL")
+                    if "result" not in event:
+                        raise Rejected(f"{operation}: CLI returned no usable answer", event.get("error_code"))
+                    account(report, event)
+                    result, code = event["result"], event["exit"]
+                if (result.get("error") or {}).get("retryable") is not True:
+                    return result, code
+            if not code and result.get("status") in {"OK", "ACCEPTED"}:
+                raise Rejected(f"{operation}: retryable answer after 3 tries")
+            return result, code
+
+        if saved is None:
+            window, sources, routing = build_index(service, import_root, settings, documents, asked,
+                                                   report, case, first_model, call, mark_place)
+            report["index_fingerprint"] = index_fingerprint(work)
+            report.update(phase="SEARCH", first_search_utc=datetime.now(UTC).isoformat())
+            save_json(ready, dict(window=window, sources=sources, routing=routing, report=report,
+                                  offset=journal_path.stat().st_size))
+        else:
+            window, sources, routing = (saved[key] for key in ("window", "sources", "routing"))
+
+        summary = report["summary"] = {}
+        report["searches_asked"] = 0
+        for search in settings["searches"]:
             name = search["name"]
             counts = summary[name] = {"questions": 0, "questions_with_hits": 0}
             ranked_hash = hashlib.sha256()
-            with (output / f"{prefix}{name}.jsonl").open("xb", buffering=0) as rows:
+            with (output / f"{prefix}{name}.jsonl").open("wb", buffering=0) as rows:
                 for query_id, texts in sorted(asked[search["input"]].items()):
                     ranked_lists = []
-                    for text in texts:
-                        if report["first_search_utc"] is None:
-                            report["first_search_utc"] = datetime.now(UTC).isoformat()
-                            if run_report["first_search_utc"] is None:
-                                run_report["first_search_utc"] = report["first_search_utc"]
-                            save_json(output / "run.json", run_report, reserve=True)
+                    for term, text in enumerate(texts):
                         try:
-                            hits = search_hits(service, journal, report, case, routing, search,
-                                               query_id, text, settings["top_k"])
+                            hits = search_hits(call, report, case, routing, search, query_id, term,
+                                               text, settings["top_k"])
                         finally:
-                            run_report["searches_asked"] += 1
-                            if run_report["searches_asked"] % 50 == 0:
-                                print(f"{run_report['searches_asked']} searches in {perf_counter() - started:.1f}s",
+                            report["searches_asked"] += 1
+                            count = base + report["searches_asked"]
+                            if fresh and count % 50 == 0:
+                                print(f"{count} searches in {perf_counter() - started:.1f}s",
                                       file=sys.__stderr__, flush=True)
                         ranked_lists.append(list(spots(hits, sources)))
                     ranked_hash.update(json_line([query_id, ranked_lists]).encode("utf-8"))
@@ -639,16 +783,207 @@ def check_git_control(output, report, case):
         shutil.rmtree(code)
 
 
+def child_entry(trace):
+    with trace.open("w", encoding="utf-8") as stream:
+        faulthandler.enable(stream)
+        faulthandler.dump_traceback_later(BUILD_TIMEOUT_SECONDS, file=stream)
+        try:
+            child_build(*json.load(sys.stdin.buffer), trace=stream)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+            faulthandler.disable()
+
+
+def child_build(output, work, settings, documents, asked, build, case, first_model, started, base, trace=None):
+    output, work = Path(output), Path(work)
+    error = None
+    try:
+        configure_cpu(work / "runtime", settings["threads"])
+        if package := build.pop("cognia_file", None):
+            sys.path.insert(0, str(Path(package).parents[1]))
+        exercise(output, work, settings, {name: bytes.fromhex(raw) for name, raw in documents.items()},
+                 asked, build, case, first_model, started, base, trace)
+    except Exception as exc:
+        error = [str(exc) or type(exc).__name__, getattr(exc, "code", None)]
+    save_json(work / "result.json", dict(build=build, error=error))
+
+
+def child_command(trace):
+    return [sys.executable, "-B", str(Path(__file__).resolve()), "--build-child", str(trace)]
+
+
+@contextmanager
+def child_job():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, size, ulong = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [("times", ctypes.c_int64 * 2), ("flags", ulong), ("working_set", size * 2),
+                    ("process_limit", ulong), ("affinity", size), ("priority", ulong), ("schedule", ulong)]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [("basic", BasicLimits), ("io_counters", ctypes.c_uint64 * 6), ("memory", size * 4)]
+
+    kernel.CreateJobObjectW.restype = handle
+    kernel.SetInformationJobObject.argtypes = [handle, ctypes.c_int, ctypes.c_void_p, ulong]
+    kernel.AssignProcessToJobObject.argtypes = [handle, handle]
+    kernel.CloseHandle.argtypes = [handle]
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        limits = ExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        yield kernel, job
+    finally:
+        kernel.CloseHandle(job)
+
+
+def launch_child(trace, args, update):
+    trace.touch()
+    with child_job() as (kernel, job), subprocess.Popen(
+        child_command(trace), stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+    ) as child:
+        try:
+            # The child waits for its request until the OS has tied its lifetime to the parent.
+            if not kernel.AssignProcessToJobObject(job, int(child._handle)):
+                error = ctypes.WinError(ctypes.get_last_error())
+                if child.poll() is None:
+                    raise error
+            with suppress(BrokenPipeError):
+                child.stdin.write(json.dumps(args).encode("ascii"))
+            with suppress(BrokenPipeError):
+                child.stdin.close()
+            while True:
+                try:
+                    return child.wait(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    if update():
+                        child.kill()
+                        return child.wait()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+def journal_progress(path, place):
+    searches, last, retries, truncated = set(), {}, 0, 0
+    with path.open("r+b") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):
+                truncated = len(line)
+                stream.truncate(stream.tell() - truncated)
+                os.fsync(stream.fileno())
+                break
+            last = json.loads(line)
+            retries += last.get("attempt", 1) > 1
+            if last["command"] == "search":
+                searches.add((last["search"], last["query_id"], last["term"]))
+    if place["command"] == "search":
+        searches.add((place["search"], place["query_id"], place["term"]))
+    return last, retries, truncated, len(searches)
+
+
+def run_build(output, work, settings, documents, asked, run_report, build, case, started):
+    number = build["number"]
+    journal = output / f"build.{number}.commands.jsonl"
+    journal.touch(exist_ok=False)
+    manifest = output / "run.json"
+    first_model = run_report["builds"][0].get("model")
+    base = run_report["searches_asked"]
+    earlier_retries = run_report["retries"]
+    initial = {**build, "cognia_file": run_report.get("cognia_file")}
+    encoded = {name: raw.hex() for name, raw in documents.items()}
+
+    def update():
+        if build["first_search_utc"] is None and (ready := read_json(work / "ready.json")):
+            build.update(ready["report"])
+            run_report["first_search_utc"] = run_report["first_search_utc"] or build["first_search_utc"]
+            run_report["phase"] = build["phase"]
+            save_json(manifest, run_report, reserve=True)
+
+    work.mkdir()
+    while True:
+        trace = output / f"build.{number}.child.{len(run_report['restarts'])}.trace"
+        launched = perf_counter()
+        expired = None
+
+        def monitor():
+            nonlocal expired
+            update()
+            place = read_json(work / "place.json", {"command": "setup"})
+            command_started = place.pop("started", launched)
+            if command_started < launched:
+                place, command_started = {"command": "setup"}, launched
+            limit = command_timeout(place["command"])
+            if perf_counter() - command_started >= limit:
+                expired = place, limit
+            return expired is not None
+
+        try:
+            exit_code = launch_child(trace, (str(output), str(work), settings, encoded, asked, initial.copy(),
+                                            case, first_model, started, base), monitor)
+        finally:
+            update()
+            place = expired[0] if expired else read_json(work / "place.json", {"command": "setup"})
+            place.pop("started", None)
+            last, retries, truncated, searches = journal_progress(journal, place)
+            run_report["retries"] = earlier_retries + retries
+            run_report["place"] = dict(build=number, **place)
+            build["phase"] = place["command"].upper()
+            run_report["searches_asked"] = base + searches
+        outcome_path = work / "result.json"
+        if not expired and (outcome := read_json(outcome_path)):
+            build.update(outcome["build"])
+            if "searches_asked" in outcome["build"]:
+                run_report["searches_asked"] = base + outcome["build"]["searches_asked"]
+            if outcome["error"]:
+                raise Rejected(*outcome["error"])
+            return
+        restarts = run_report["restarts"]
+        restart = len(restarts) < 10 and sum(item["place"] == run_report["place"] for item in restarts) < 2
+        restarts.append(dict(
+            place=run_report["place"], build=number, exit_code=f"0x{exit_code & 0xFFFFFFFF:08X}",
+            last_finished={key: last[key] for key in ("command", "document", "search", "query_id", "term", "attempt")
+                           if key in last} or None,
+            utc=datetime.now(UTC).isoformat(), trace_file=trace.name, truncated_bytes=truncated, will_restart=restart,
+        ))
+        if expired:
+            restarts[-1]["timeout_seconds"] = expired[1]
+        save_json(manifest, run_report, reserve=True)
+        if not restart:
+            raise Rejected("child process exceeded the crash limit", "CHILD_CRASH")
+        if not (work / "ready.json").exists():
+            retry_locked(shutil.rmtree, safe_child(work.parent, work))
+            work.mkdir()
+        elif expired:
+            outcome_path.unlink(missing_ok=True)
+
+
+def discard_uncommitted(output, names):
+    # EOF also arrives if the publishing parent is forcibly terminated.
+    sys.stdin.buffer.read()
+    if read_json(output / "run.json", {}).get("status") != "COMPLETE":
+        for name in names:
+            for suffix in (".jsonl.tmp", ".jsonl"):
+                safe_child(output, name + suffix).unlink(missing_ok=True)
+
+
 def run(output, settings_path, set_root=None, case=None):
     started = perf_counter()
     report = {
         "status": "RUNNING", "started_utc": datetime.now(UTC).isoformat(), "phase": "SETTINGS",
         "script": None, "settings": None, "inputs": {}, "builds": [], "builds_agree": None,
-        "first_search_utc": None, "searches_asked": 0,
+        "first_search_utc": None, "searches_asked": 0, "restarts": [], "retries": 0,
+        "command_timeouts_seconds": {command: command_timeout(command) for command in ("ingest", "embed", "search")},
         "warnings": {}, "seconds": {}, "versions": {"python": sys.version, "platform": sys.platform},
     }
     manifest = output / "run.json"
     work = None
+    publication = []
     try:
         report["script"] = digest(Path(__file__))
         settings_path = settings_path.resolve(strict=True)
@@ -673,7 +1008,6 @@ def run(output, settings_path, set_root=None, case=None):
             raise Rejected("insufficient disk space for measurement", "DISK_SPACE")
         candidate.mkdir()
         work = candidate
-        configure_cpu(work / "runtime", settings["threads"])
         report["phase"] = "SET"
         if case:
             documents = {"C1.md": b"The marigold locker holds the rain gauge.\n"}
@@ -691,8 +1025,7 @@ def run(output, settings_path, set_root=None, case=None):
             report["builds"].append(build)
             build_work = work / f"build-{number}"
             try:
-                build_work.mkdir()
-                exercise(output, build_work, settings, documents, asked, report, build, case, started)
+                run_build(output, build_work, settings, documents, asked, report, build, case, started)
             finally:
                 report["phase"] = build["phase"]
                 build["seconds"]["total"] = perf_counter() - build_started
@@ -708,34 +1041,62 @@ def run(output, settings_path, set_root=None, case=None):
         if differing:
             report["differing_searches"] = differing
             raise Rejected(f"rebuilt index returned different results for {', '.join(differing)}", "BUILD_MISMATCH")
-        report["phase"] = "PUBLISH"
-        for name in first:
-            pending = output / f"{name}.jsonl.tmp"
-            shutil.copyfile(output / f"build.1.{name}.jsonl", pending)
-            pending.replace(output / f"{name}.jsonl")
         report["summary"] = first
         report["status"] = "COMPLETE"
     except (Exception, KeyboardInterrupt) as exc:
-        code = exc.code if isinstance(exc, Rejected) else None
+        code = "INTERRUPTED" if isinstance(exc, KeyboardInterrupt) else getattr(exc, "code", None)
         report.update(status="FAILED", error_code=code or report["phase"], reason=str(exc) or type(exc).__name__)
         if case in CONTROLS[:2]:
             report["control_proved"] = report["error_code"] == case.replace("-", "_").upper()
     if work is not None:
         try:
             shutil.rmtree(safe_child(work_root, work))
-        except (OSError, ValueError, KeyboardInterrupt) as exc:
+        except KeyboardInterrupt:
+            report.update(status="FAILED", error_code="INTERRUPTED", reason="KeyboardInterrupt")
+        except (OSError, ValueError) as exc:
             report["cleanup_error"] = str(exc) or type(exc).__name__
     report["outputs"] = {}
     for path in sorted(output.glob("*.jsonl")):
         try:
             report["outputs"][path.name] = digest(path)
+        except KeyboardInterrupt:
+            report.update(status="FAILED", error_code="INTERRUPTED", reason="KeyboardInterrupt")
+            break
         except OSError as exc:  # the other files keep their hashes
             report.setdefault("output_hash_errors", {})[path.name] = str(exc)
             if report["status"] == "COMPLETE":
                 report.update(status="FAILED", error_code="OUTPUT_HASH", reason=str(exc))
     report["seconds"]["total"] = perf_counter() - started
-    report["finished_utc"] = datetime.now(UTC).isoformat()
-    save_json(manifest, report)
+    guard = None
+    try:
+        if report["status"] == "COMPLETE":
+            report["phase"] = "PUBLISH"
+            report["place"] = {"command": "publish"}
+            guard = subprocess.Popen(
+                [sys.executable, "-B", str(Path(__file__).resolve()), "--publication-guard", str(output), *first],
+                stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+            for name in first:
+                pending, target = output / f"{name}.jsonl.tmp", output / f"{name}.jsonl"
+                publication.append((pending, target))
+                shutil.copyfile(output / f"build.1.{name}.jsonl", pending)
+                report["outputs"][target.name] = digest(pending)
+            for pending, target in publication:
+                pending.replace(target)
+        report["finished_utc"] = datetime.now(UTC).isoformat()
+        save_json(manifest, report)
+    except (OSError, KeyboardInterrupt) as exc:
+        for pending, target in publication:
+            pending.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            report["outputs"].pop(target.name, None)
+        report.update(status="FAILED", error_code="INTERRUPTED" if isinstance(exc, KeyboardInterrupt) else "PUBLISH",
+                      reason=str(exc) or type(exc).__name__, finished_utc=datetime.now(UTC).isoformat())
+        save_json(manifest, report)
+    finally:
+        if guard is not None:
+            guard.stdin.close()
+            guard.wait()
     if report["status"] == "FAILED":
         with suppress(OSError):
             (output / "FAILED").write_text(report["reason"] + "\n", encoding="utf-8")
@@ -775,6 +1136,12 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
+    if sys.argv[1:2] == ["--build-child"]:
+        child_entry(Path(sys.argv[2]))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--publication-guard"]:
+        discard_uncommitted(Path(sys.argv[2]).resolve(), sys.argv[3:])
+        sys.exit(0)
     try:
         sys.exit(main(sys.argv[1:]))
     except (OSError, ValueError, KeyboardInterrupt) as error:

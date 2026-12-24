@@ -152,6 +152,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `bc6b723` (wave 1239 SEMCLI) | 3,782 | 9 | 301.17 s, 4 shards; 28 deselected | merge receipt |
 | `548202f` (install-lease) | 3,789 | 9 | 283 s | merge receipt |
 | `9707b6a` (wave 1243 ANSWERS) | 3,868 | 9 | 363 s beside other load; 28 deselected | merge receipt |
+| `3eb5841` (wave 1243 STORAGE) | 3,970 | 9 | 414.75 s beside other load, 4 shards; 28 deselected | merge receipt |
 
 ## 5. Delivery (scores, review rounds, quota)
 

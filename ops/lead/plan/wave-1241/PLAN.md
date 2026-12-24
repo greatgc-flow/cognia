@@ -1,145 +1,93 @@
-# Wave 1241 plan: lanes
+# Wave 1241 implementation plan
 
-Base: written on `dev` = `aa94708`, order updated on 2026-12-23 for `bc6b723`. Refresh and rescore wave-1241 after STORAGE is merged, pushed and handed over (tracker, step 5). Merged: CLAIM, MEASURE and, from other waves, source-remove, semantic-service, semantic-cli. Owned paths are relative to `cognia/`. Designs: `DESIGN.md` §1-§6. No test in this package has been run by its author.
+Base is `dev` after the merge of ROOTS and TIE-ORDER (see the Ready lines); `product/` in these files means the root of your worktree. This planning refresh ran no tests. Paths below are relative to the implementer’s product worktree.
 
-## Order
+## Order and ownership
 
-| Lane | Waits for | Why (shared file or contract) | Can start now | Review |
-|---|---|---|---|---|
-| L1 CLAIM | nothing | | **merged** | R=2 |
-| L2 ROOTS | 1243 ANSWERS and STORAGE | `src/cognia/application/wiring.py`; `src/cognia/cli/evidence.py` | no | R=2 |
-| L3 BACKUP | L2 (after 1243 ANSWERS and STORAGE) | `src/cognia/cli/product.py`, the config writer in `kb_setup.py`; `namespace.py` from L1; `facade.py` and `STORAGE_TEXT` from STORAGE | no | R=2 |
-| L4 FOLDER | L2, 1243 ANSWERS and STORAGE | `BUSY_TEXT` in `facade.py`; `src/cognia/cli/evidence.py`; `application/evidence.py`; `STORAGE_TEXT` | no | R=2 |
-| L5 MEASURE | nothing | | **merged** | R=1 |
-| L7 README | L2, L3, L4 | `README.md` | no | R=1 |
-| L6 HONEST | L3, L4, L7 | `cli/product.py`, `cli/evidence.py`; its test needs the final verb set and README | no | R=2 |
+CLAIM (`72a1b5a`), MEASURE (`6a3f777`), ANSWERS (`9707b6a`) and STORAGE (`3eb5841`) are merged. ROOTS — Merged handover in ANALYSIS. ROOTS and TIE-ORDER are approved and await the lead’s full suite, integration, push and handover. START FOLDER and BACKUP only after those steps and independent scores of at least 91 for each. The lead handles the start records. FOLDER and BACKUP can proceed in parallel; each consumes the staged ROOTS/STORAGE APIs and neither waits for the other's files or result.
 
-Copy each queue block's predecessor list into its `Ready` line after scoring. Use `carried agent-answers answer-storage` for ROOTS and `carried agent-answers answer-storage private-folders` for FOLDER.
+| Lane | Exclusive write paths |
+|---|---|
+| FOLDER (L4) | `src/cognia/cli/evidence.py`, `src/cognia/application/evidence.py`, `src/cognia/application/kb_folder.py` (new), `tests/kb_user/test_folder.py` (new), `tests/cli/test_kb_read.py` |
+| BACKUP (L3) | `src/cognia/cli/product.py`, `src/cognia/application/kb_backup.py` (new), `src/cognia/application/facade.py`, `src/cognia/storage/namespace.py`, `tests/cli/test_product.py`, `tests/kb_user/test_backup.py` (new) |
+| README (L7), after both | `tests/kb_user/test_readme.py` (new). Lead separately owns `README.md` in a docs-only commit. |
+| HONEST (L6), after README | `src/cognia/cli/evidence.py`, `src/cognia/cli/product.py`, `tests/kb_user/test_help.py` (new). |
 
-Order: L2 first, alone (L2 and L4 both edit `cli/evidence.py`). When L2 is merged and handed over, L3 and L4 run beside each other; they share no file. Then L7, then L6. A lane starts only when every lane it waits for is merged.
+No shared FOLDER/BACKUP write paths, including tests. BACKUP calls `kb_setup.write_entry` unchanged and relies on the existing CLI evidence helpers, without editing their signatures. FOLDER calls the existing facade for capture. BACKUP adds a facade exception case before `NotFound` and leaves its capture, timeout and storage code otherwise intact. If landed separately, no coordinated shared edit is needed. Neither lane edits shared conftest files or the shipped TOML template. Two code reviewers per feature lane, including its data and authorization paths. The lead batches approved lanes in one full-suite run before merge. During implementation use the named focused files for red and green, with `PYTHONPATH=<worktree>/src` and `python -B -m pytest -q -p no:cacheprovider -m "not live" <exact paths>` from the lane worktree.
 
-Cost is measured (`ANALYSIS.md` §7): 1,000 new files take about 18 minutes, once. That is accepted for a first fill, because a stopped run continues where it ended. After L4 the lead times one folder add of 1,000 files with a limit of 30 minutes. Over the limit, L4 stays merged, the size reached is written in the README, and the add cost becomes its own work item.
+### Shared behavior to preserve
 
-The six lanes of v1-gap `PLAN.md` are kept; L7 (README) is added so that the file has a named owner.
+Use ROOTS' actual interfaces and strings from ANALYSIS. The following are the STORAGE stop/error texts. All six yield retryable CKS `UNAVAILABLE`; retain the separate lab error mapper for web startup. `Facade.execute` classifies native OS/SQLite faults before generic capture I/O and permission fallbacks. FOLDER stops only on busy and the four classified storage texts. BACKUP maps the same classifications and preserves the writer’s typed refusal.
 
-### Files shared with open lanes of waves 1237, 1239, 1243
+| Name | Exact text |
+|---|---|
+| `BUSY_TEXT` | The knowledge base is busy (another cognia command is writing). Retry when it has finished. |
+| `STORAGE_FULL_TEXT` | A drive used by the knowledge base is full or over its quota. Free space, then retry the same request. |
+| `STORAGE_TEXT` | Reading or writing storage failed. Check the knowledge base and import drives, then retry the same request. |
+| `STORAGE_LOCKED_TEXT` | A knowledge base or import file is locked. Close the program using it, then retry the same request. |
+| `STORAGE_DAMAGED_TEXT` | A knowledge base database could not be read. Ask the operator to check or restore it, then retry the same request. |
+| `UNFINISHED_TEXT` | Processing did not finish. Retry the same request. If it repeats, check free space on the drive that holds the knowledge base. |
 
-| File | Open lanes (their order) | Wave 1241 lane | Who merges first |
-|---|---|---|---|
-| `src/cognia/cli/evidence.py` | 1243 STORAGE | L2, L4, L6 | STORAGE, then L2, then L4, then L6 |
-| `README.md` | none (source-remove is merged) | L7 | L7 only |
-| `application/facade.py` | 1243 ANSWERS, STORAGE | L3 | ANSWERS, STORAGE, then L3 |
-| `storage/namespace.py` | 1243 STORAGE | L1 (merged), L3 | STORAGE, then L3 |
-| `application/evidence.py` | 1243 ANSWERS, STORAGE | L4 | ANSWERS, STORAGE, then L4 |
-| `application/wiring.py` | 1243 STORAGE | L1 (merged), L2 | STORAGE, then L2 |
+ANSWERS already supplies canonical denials/misses, request timeout advice, snapshot and scope authorization, redaction and MCP schema guidance. STORAGE already preserves state under classified failures and repairs incomplete receipt batches, including fallback to lexical hits for optional vector failure. Source remove, semantic CLI, catalogue and stable tied ranking already exist in the staged baseline. FOLDER reuses ordinary capture/retry/re-add; BACKUP uses the existing bindings, policy validation and DB snapshot primitives. No redo of those lanes.
 
-L5 and the new files share nothing with an open lane. After STORAGE is handed over, backup maps classified faults to retryable `UNAVAILABLE` with `STORAGE_FULL_TEXT` or `STORAGE_TEXT` (L3). Folder add stops on either storage message or `BUSY_TEXT` (L4). L4 adds one read-only method to `application/evidence.py`, after 1239 semantic-service. No lane here edits `storage/publish.py`, `storage/generation.py`, `application/ingest.py` or `domain/`.
+Ready FOLDER: score 100, base 6bb90b3, carried private-folders tie-order
+Ready BACKUP: score 98, base 6bb90b3, carried private-folders tie-order
 
-### Focused test command
-
-`PYTHONPATH=<WT>/src D:/Engram2/workspace/cognia/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider -m "not live" --rootdir <WT> <files>`, `<WT>` = the lane worktree. Each lane adds `tests/qualification/test_g1.py` (import layering: `cli` and `web` import only `application`, `contracts` and their own package). New CLI code imports new application modules inside functions, so that `tests/cli/test_evidence.py` `test_cli_imports` stays green.
+FOLDER was scored 90 first; its four named deductions were applied and a delta score by the same scorer gave the figure above.
 
 ## Lanes
 
-### CLAIM — lane L1: one data folder for CLI and web
+### FOLDER — lane L4: add a whole folder
 
-| Item | Content |
+Implement in this order: parser branch and local selector guard; qualified walk and inventory; per-file dispatch and stop rules; F10 in-place. All new tests live in `tests/kb_user/test_folder.py`. Use `home` from `tests/kb_user/conftest.py` with private `publication_root`, synthetic config and sandboxed `namespace._REGISTRY`. Create `home.documents/.cognia-root` except for the marker refusal. Use real `main` through `Home.kb`, synthetic UTF-8 and no external model. Capture and graph assertions refer to imports’ capture/projection databases and the service binding, respectively.
+
+| Red | Fixture, failure on the staged base and acceptance |
 |---|---|
-| Owned | `src/cognia/storage/namespace.py`, `src/cognia/application/wiring.py`, `src/cognia/application/facade.py`, `tests/storage/test_namespace.py`, `tests/application/test_wiring.py`, `tests/cli/test_first_run.py`, `tests/kb_user/test_one_folder.py` (new) |
-| Work | `DESIGN.md` §1; C1-C7 |
-| Red tests | in `test_one_folder.py`: (1) add a file, then `build_service(home.service)` — today raises `LabError` `STORAGE_UNAVAILABLE` (repro `test_h1_the_web_opens_after_a_file_was_added`). (2) make the old state with `open_namespace("lab:"+normcase(service), authorities=[(name, service/"publication.sqlite")], import_roots={})`, close, then add — today `NOT_FOUND`. (3) hold `build_service`, then add — today `NOT_FOUND`. (4) hold a `local` claim, then add — today `NOT_FOUND`, expected `UNAVAILABLE` retryable with `BUSY_TEXT` |
-| Controls (green before and after) | folder bound to a third namespace stays refused; a `lab:` digest of a different folder is not adopted; a `local` claim held elsewhere stays refused; file list and file hashes equal before and after adoption except `.namespace.binding` |
-| Tests to change | `test_namespace.py` `:28-56`, `:59-90`, `:93-148` (the patched `mkdir` must cover `root/"lab"`; `prepared` is `[root, root/"lab"]`; the unqualified case may leave at most an empty `lab`), `:196-210` (authority is `root/"lab"/"publication.sqlite"`); `test_wiring.py:136` (`claims == [root/"lab"]`); `test_first_run.py:30-60` (hold `lab2:` on `root/"lab"`) |
-| Focused files | the four test files above, `tests/application/test_policy_config.py`, `tests/application/test_facade.py`, `tests/web/test_first_run.py`, `tests/kb_user` |
-| Size | M (≤400 lines with tests) |
-| Rollback | revert the commit. CLI data is untouched. A folder adopted from web-first keeps working for the CLI; the old web then refuses it, as it does a CLI-first folder today. `lab/` may stay |
+| F01 `test_folder_ingest_walks_nested_files` | Seed two plain files, one in a Korean-named nested folder. Today the root-only command exits 2 at parsing. Expect one sorted `added` row per file, a hit for each, and no root infrastructure rows. Also run single-file ingest with explicit options and validate its existing capture contract. |
+| F02 `test_folder_ingest_cost_and_revisions` | Index A and a stable sibling, then rerun through a spy on `LocalEvidence.dispatch`; both `unchanged`, zero capture calls and unchanged receipt/generation counts measured through qualified DB opens. Edit A→B→A; assert one new generation each time, revision 3, A hit and no B hit. Remove A through the real CLI and rerun with A still present; `added`, one hit from the same source/revision. Delete the stable sibling; `missing` and still searchable. On Windows exercise a case-only rename and confirm the source ID and receipt counts stay unchanged. Today the first bulk call exits 2. |
+| F03 `test_folder_ingest_reuses_unpublished_capture` | Inject one ordinary pre-publication failure at `EvidenceWorkflow.publish_capture`, after durable capture. Check a failed file has its capture row and no published hit. Undo the injection and rerun. Same source/revision and one searchable publication. A control sibling already published stays unchanged. Today the initial folder call exits 2. |
+| F04 `test_folder_ingest_skips_unsafe_and_non_utf8_entries` | Seed hidden (dot and Windows attribute), link/junction to an outside folder with a canary, hard-link pair, empty, 1 MiB + 1 byte and CP949 files alongside valid siblings. Use `directory_alias` from `tests/application/test_private_folders.py` for the Windows junction, and verify no descent, expected reasons and no skipped raw/source rows. Use non-Windows skips for platform-only fixtures. Today the initial folder call exits 2. |
+| F05 `test_folder_ingest_preserves_selector_and_marker_refusals` | Parameterize half-options, unconfigured service, reader, wrong namespace, extra scope, wrong root and missing marker. Assert the messages from DESIGN and no capture or inventory reads for unauthorized selectors. Give a valid owner two scopes, capture a private-partition file and remove it from disk. The other scope’s walk cannot report it missing or reuse its capture. Today the folder requests and half options exit 2. |
+| F06 `test_folder_ingest_stops_on_busy_or_classified_storage` | Three sorted eligible siblings. Let the first dispatch and patch the existing second dispatch result with each of the five exact errors above. Expect the second and third `not_run`, an intact first hit and exit 1. A normal per-file failure continues. Inject one classified inventory read error and verify whole-command `FAILED/UNAVAILABLE`. Today the folder route exits 2. |
+| F10 `test_ingest_deadline_on_busy_pc` | One test parametrized over single-file/folder and in-budget/expired, with fresh `home`, marker and UTF-8 file per case. Freeze `cli.evidence.datetime` (a `datetime` subclass whose `now` returns the frozen clock) and `application.evidence._now` on one clock (facade, leases and publisher already receive the latter). In-budget: after the actual request is built, advance 50.7 s in a wrapper around real `LocalEvidence.dispatch` and admit it. Today single-file gives `TIMEOUT` with `deadline_at` advice and folder exits 2. Expired: admit immediately, then advance to +121 s immediately before the real `EvidenceWorkflow.publish_capture` call, after receipt preparation. Verify expiry exits 1 with retryable `TIMEOUT` and the exact PC message. Run the same command again from the later clock, reusing the explicit single-file key; folder generates fresh keys and reuses the durable revision. Assert one hit and no duplicate revision. No sleeps. |
 
-### ROOTS — lane L2: a private folder by one command
+**Existing tests and ownership.** FOLDER updates one existing assertion, `tests/cli/test_kb_read.py:148` (`test_d4_cli_deadline_clamped`): the interactive capture upper bound goes from `<= 30` to `<= 120`; the query clamp (`left["search"] <= 2`) stays. FOLDER keeps the required `--root-id` error and all wording checked in `test_start_messages.py:113–123`. Keep CLI route fixtures and validation order (`test_evidence.py:171–195,417–432`), reindex timeout handling (`:359`), and related application controls identified in ANALYSIS. The optional `_request` argument leaves product and reindex call sites untouched. If a FOLDER regression needs a new assertion, add it to the owned folder test. Report genuine unexpected test breakage to the lead with code diagnosis.
 
-| Item | Content |
-|---|---|
-| Owned | `src/cognia/application/private_folders.py` (new), `src/cognia/application/kb_setup.py` (new), `src/cognia/application/wiring.py`, `src/cognia/application/evidence_config.py`, `src/cognia/cli/product.py`, `src/cognia/cli/main.py`, `src/cognia/cli/evidence.py` (`open_evidence` only), `tests/application/test_private_folders.py` (new), `tests/kb_user/test_setup.py` (new), `tests/application/test_policy_config.py`, `tests/application/test_evidence_config.py`, `tests/application/test_semantic_config.py` |
-| Work | `DESIGN.md` §2; R1-R8 |
-| Red tests | (1) repro `test_h2_a_normal_folder_is_accepted_or_the_reason_is_named`, strengthened: `UNAVAILABLE`, message holds the folder, "writable by another account" and `kb setup`, and not the "not configured" text — today `NOT_FOUND` "Not found.". (2) `kb setup <new>` — today `SystemExit` 2 (invalid choice). (3) `web` with a data root that `publish._private` rejects (patched) — today "Private storage is unavailable." without the folder. (4) in `test_evidence_config.py`: a good entry plus a second entry with another service root and a missing import folder; `provision` for the first root returns it — today `None` |
-| Controls | for (4): the second root's own request still returns `None`; a second entry whose folders exist but has `policy_epoch = 0` still disables; a private layout gives `problem() is None` and `kb ingest` still `ACCEPTED`; `icacls` output of each existing folder equal before and after setup and after a refusal (Windows); second setup leaves `service.toml` bytes; an existing broken file stays byte-equal; message of 250-character paths still passes `cks.validate("envelope.result", …)`; no account name or `S-1-` in any message |
-| Tests to change | the new check runs on every successful config load, and `tmp_path` is not private on Windows (`tests/application/test_ingest.py:1241`). Older tests that load a config from it and expect success: `test_evidence_config.py` `provision` (`:33-41`) and `test_e2_fresh_cli_uses_service_file_for_init` (`:178-183`); `test_semantic_config.py` `folders` (`:9-16`); `test_policy_config.py` `test_nc1_defaults_on_missing_file_and_missing_tables` (`:69-87`), `test_nc1_evidence_start` (`:356-382`) and `policy_startup` (`:481-510`). `:178-183` runs `kb init` in a child process, which a patch in the parent cannot reach: it and `:69-87` move from `tmp_path` to the private `publication_root` fixture (`tests/storage/conftest.py`, already used at `test_evidence_config.py:186`). The others run in process and patch `private_folders.problem` to return `None`. No assertion changes. The `kb_user` `home` fixture already uses `publication_root`. The merged semantic-config lane owned `test_semantic_config.py`; no open lane does |
-| Focused files | the owned tests, `tests/cli/test_product.py`, `tests/cli/test_evidence.py`, `tests/application/test_ingest.py`, `tests/application/test_evidence_read.py`, `tests/application/test_installed_read.py`, `tests/cli/test_kb_read.py`, `tests/kb_user`, `tests/web/test_knowledge_evidence.py` |
-| Size | L (≤700) |
-| Rollback | revert; folders and config entries that setup made stay valid |
+**Exact focused paths:** `tests/kb_user/test_folder.py`, `tests/cli/test_evidence.py`, `tests/kb_user/test_start_messages.py`, `tests/cli/test_kb_read.py`, `tests/application/test_evidence.py`, `tests/application/test_source_remove.py`, `tests/application/test_storage_full.py`.
+
+**Integration and rollback.** After L4, the lead measures first and unchanged folder ingest on the current candidate with 1,000 synthetic eligible files, separately reporting elapsed times and the count reached. First ingest target is all 1,000 in 30 minutes on the existing busy-host comparison. Over the limit, retain the lane, report the actual limit/result for README and track optimization separately. If the run cannot start record NOT_RUN and the blocker. Rollback leaves ordinary completed sources and captures usable through existing commands.
 
 ### BACKUP — lane L3: backup, restore, rebind
 
-| Item | Content |
+Implement in this order: replace parser routes and pin the result contract; private snapshot/writable backup; validation and private restore; explicit move/rebind using the unchanged writer; old-location CLI diagnostic. New acceptance tests live in `tests/kb_user/test_backup.py`. Use a fresh private `publication_root`, a monkeypatched registry and a real `COGNIA_SERVICE_CONFIG` outside a distinct setup parent, modeled on `fresh` in `test_setup.py`. Use `main` and `capsys`. Put source, destination and registry in distinct private test subtrees, except the emulated non-private destination. Real SQLite and synthetic text, offline. For a local web check stub only the final `serve` call and close the real jobs store there, or build the real service and explicitly close its store. Neither fixture starts a listener or runtime.
+
+| Red | Fixture, failure on the staged base and acceptance |
 |---|---|
-| Owned | `src/cognia/application/kb_backup.py` (new), `src/cognia/application/kb_setup.py`, `src/cognia/application/facade.py`, `src/cognia/storage/namespace.py`, `src/cognia/cli/product.py`, `tests/cli/test_product.py`, `tests/storage/test_namespace.py`, `tests/kb_user/test_backup.py` (new) |
-| Work | `DESIGN.md` §3; B1-B12; D5 of wave 1243 |
-| Red tests | (1) repro `test_h3`, rewritten to `kb backup <folder>` — today `INVALID_REQUEST` (the parser requires `--destination-id`). (2) repro `test_h4` steps: copy both folders, point the config at the copies, add — expected `CONFLICT` naming `kb rebind`, then `kb rebind`, then `ACCEPTED` — today `NOT_FOUND` at the add. (3) backup, restore, rebind, search gives the same hits — today `INVALID_REQUEST`; a second case runs `build_service`, closes it, moves the folder, rebinds and runs `build_service` again (fails if `rebind` skips `lab/`). (4) fault injected in the copy; no folder at the destination — today fails at the first command. (5) settings: entry with `actor = "reader-7"`; add, backup, delete service and documents, restore, rebind: `job status` of the first add succeeds and the new entry has the same actor, scopes, root names and semantic fields — today `INVALID_REQUEST` at backup. (6) move: with the entry still in `service.toml`, rename the whole knowledge base folder, `kb rebind` on the new service folder, add a new file: `ACCEPTED`, found — today `rebind` is an invalid choice. (7) backup and restore each into an existing empty folder succeed — today fail at backup. (8) B12: destination that `publish._private` rejects — today fails at backup. (9) a knowledge base with no `lease.sqlite3` or no `capture.sqlite` yet: backup and restore succeed — today fail at backup |
-| Controls | an untouched backup restores (so B4 failures are caused by the change); changed, missing and extra file each refused; `../x` and `C:/x` in the manifest refused with no write; non-empty destination unchanged; backup while a `local` claim is held is `UNAVAILABLE`; registry and `service.toml` bytes equal after restore; `lab/` absent from the backup; in (2), (3), (5), (6) assert the original folders do not exist at their old paths when the new file is added (renamed or deleted first; (2) renames the originals after copying) |
-| Tests to change | `test_product.py`: drop `backup`, `restore`, `relocate` from `ROUTES` (`:26-28`) and `MUTATIONS` (`:30`); delete `test_cli_restore_requires_verify_only` (`:149-153`); `test_cli_json` (`:207-234`) uses `ROUTES["audit"]` and the `audit.result` vectors. `test_namespace.py`: `rebind_namespace` cases; its sqlite inventory (`:658-741`) must pass unchanged |
-| Focused files | the owned tests, `tests/kb_user`, `tests/cli/test_evidence.py`, `tests/application/test_facade.py` |
-| Size | L (≤700). If larger, split restore+rebind into a second commit of the same lane, not a second lane: they share every file |
-| Rollback | revert; backups are plain folders and stay readable; a binding written by `rebind` stays valid |
+| B01 `test_backup_restore_after_loss_preserves_entry_and_history` | Setup; use a custom actor and scope grant, extra import root and semantic settings. Ingest current and then removed material and leave a separate file un-ingested. Patch `LocalEvidence._open_embedder` to return `cognia.testing.semantic.FakeEmbedder` on the two private roots, using the existing `tests/application/test_semantic_search.py` fixture vocabulary. Record fts, meaning, trace and job results. Backup and assert the B12 `contains` text (history included, not encrypted); remove the original service and imports while leaving TOML entries; restore. Assert no config/registry bytes changed, additional root/document bytes and removed history survive, and lab/models/runtimes/jobs are absent. Rebind and assert exact settings, both root names and equivalent lexical/meaning search, trace and job results; new file is found. Build web after the original is gone. Today new backup syntax returns exit 1, `INVALID_REQUEST`. |
+| B02 `test_renamed_layout_rebinds_with_stale_config_and_lab` | Real setup, ingest, real web/lab claim via `build_service`, close jobs, rename the entire layout. Old dirs genuinely absent. Invoke new selector with `kb rebind --from <old-service>`. Today `rebind` is invalid and a real web open on the moved lab would refuse. Check previous TOML byte prefix unchanged, new selected config uses translated import paths and actor, new file can be added/found, and web builds again. Repeat and expect both flags false. Also rename an unused setup and prove its first binding and capture. Refuse a wrong old path without changing binding/config; keep a pre-existing conflicting reverse registry negative control. |
+| B03 `test_backup_on_writable_external_folder_uses_private_snapshots` | Patch `publish._private` to return false for the external destination subtree only, spy on qualified SQLite opens and require zero there, and exercise pre-existing empty backup and restore destinations. Search after rebind. Check no private snapshot or output stage remains. Include an unused setup round trip, verifying genuinely absent lease and import DBs stay absent. Today initial backup gives product `INVALID_REQUEST`, exit 1. |
+| B04 `test_restore_refuses_damaged_or_unsafe_inventory_before_writes` | Parametrize a changed, missing and extra payload file, alias, repeated/case-colliding record, traversal, absolute/drive path, Windows reserved/ADS name and service allowlist escape. Use hashes from a real backup or a small valid independent manifest for restore parser tests. Spy on stage creation; no writes on any refusal. Good control restores. Today new restore syntax gives product `INVALID_REQUEST`, exit 1. |
+| B05 `test_backup_and_restore_leave_no_partial_destination` | Parametrize non-empty destination, an ordinary fault during streaming copy and an alias in the source. Keep a canary, verify fail-safe cleanup and exact wire code, and retry one handled copy failure successfully. Include a completed legacy authority-import marker fixture as a compatibility control, using `open_namespace(..., legacy_capture=...)` with a synthetic initialized import `capture.sqlite`; restored capture uses the preserved marker and completion row. Today CLI backup gives product `INVALID_REQUEST`, exit 1. |
+| B06 `test_backup_respects_writer_claim` | Acquire the real namespace lock via `open_namespace` and invoke backup. Assert exit 1 with BUSY_TEXT, no output folder, then release and retry. With a reader entry or out-of-grant selector, assert denial before private snapshot or output creation. Today backup syntax gives product `INVALID_REQUEST`, exit 1. |
+| B07 `test_rebind_writer_refusal_and_old_location_conflict` | Restore while original remains. Spy on actual `kb_setup.write_entry`, inject one `SetupRefused` at its write seam, verify prior TOML/bindings and sidecar unchanged. Retry with real writer, assert appended entry and matching settings; old folder capture gives the exact CLI conflict. A target with an incompatible pre-existing config entry is refused before append or binding. Verify a non-CLI facade call gets canonical `NOT_FOUND` for the typed move exception, and malformed forward/reverse records still fail closed. Today rebind exits 2 and a valid forward mismatch maps to canonical miss. |
 
-### FOLDER — lane L4: add a whole folder
+**Existing tests that need edits.** BACKUP alone edits `tests/cli/test_product.py`. Remove the three former routes from `ROUTES` and `MUTATIONS` (`:26–30`), so `test_mfx33_verbs` and `test_dto05_key` exercise only CKS-wrapped product routes. Delete `test_cli_restore_requires_verify_only` (`:149–153`), superseded by B04. In `test_cli_json` (`:208–234`) switch to `ROUTES["audit"]` and validate `audit.result`. Retain the existing audit success vector. For the controlled failure use `evidence._failure` with `NOT_FOUND`, `Not found.` in the fake facade. Keep success, explicit rejection, exception and invalid-argument assertions. Include one check that legacy flags cannot publish a backup. `KEY` and the audit route stay available to `tests/kb_user/test_setup.py:279`. No assertions change in shared fixtures, config, facade or namespace tests. The `test_imp7_release_db_inventory` guard must pass unchanged. Namespace helpers use existing qualified opens and filenames; their new behavior is covered through the real rebind tests.
 
-| Item | Content |
-|---|---|
-| Owned | `src/cognia/application/kb_folder.py` (new), `src/cognia/application/evidence.py` (`published_revisions` only), `src/cognia/cli/evidence.py`, `tests/kb_user/test_folder.py` (new) |
-| Work | `DESIGN.md` §4; F1-F9 |
-| Red tests | (1) repro `test_h5_one_command_adds_every_file_in_the_folder` — today `SystemExit` 2. (2) A, B, A: A found, B not — today `SystemExit` 2. (3) `EvidenceWorkflow.publish_capture` patched to fail for one run, run again, each file found once. (3b) second run of an unchanged folder: the capture spy is never called; a removed file still on disk is dispatched and found again. (4) hidden, junction, hard link, empty, 1,048,577 bytes, CP949 bytes: `skipped` with the reason, none in `capture.sqlite` |
-| Controls | each skipped case has a plain sibling that is `added`; second run adds no generation; deleted file is `missing` and still found; single-file add gives the same data as before; only one of the two options → `INVALID_REQUEST`; a fake busy result gives `not_run` and exit 1 |
-| Focused files | the owned test, `tests/cli/test_evidence.py` (guard, not edited), `tests/kb_user/test_start_messages.py`, `tests/cli/test_kb_read.py`, `tests/application/test_evidence.py`, plus source-remove's `test_kb_remove.py` once merged |
-| Size | M (≤400) |
-| Rollback | revert; added sources are ordinary sources |
+**Exact focused paths:** `tests/kb_user/test_backup.py`, `tests/cli/test_product.py`, `tests/storage/test_namespace.py`, `tests/application/test_facade.py`, `tests/application/test_evidence_config.py`, `tests/kb_user/test_setup.py`.
 
-### MEASURE — lane L5: comparable numbers
+**Integration and rollback.** Product rollback leaves backup dirs readable as ordinary folders and retains valid bindings already written. Restore has no saved registry of its own and rebind never deletes the previous knowledge files. If switching back is needed before rollback, use explicit rebind with the old configured private location still present. Correctness rides the ordinary search, trace, job status and new capture routes and the real lab claim.
 
-| Item | Content |
-|---|---|
-| Owned | `tests/kb_user/test_measure.py` (new) |
-| Work | `DESIGN.md` §5; M1-M4 |
-| Red tests | none can fail on `dev` for a product reason: the lane adds test code only. Its proof is the two runs below |
-| Controls | without `COGNIA_MEASURE` the measurement is reported skipped and `test_reopen_keeps_hits` runs; with `COGNIA_MEASURE=1 COGNIA_MEASURE_SIZES=5` it prints one `MEASURE` line; with `COGNIA_MEASURE_LIMIT=0` it prints `MEASURE reached n=0` |
-| Focused files | `tests/kb_user/test_measure.py` |
-| Size | S (≤150) |
-| Rollback | delete the file |
+## README and HONEST carry-forward
 
-The lead runs sizes 100 and 300 after merge (1,000 is covered by the folder-add run above); a size that does not finish is reported as reached.
+- README L7 starts once both lanes land. Keep the existing quickstart’s run-through unchanged; its current console block includes job status and remove. Add `test_readme.py` to parse the exact candidate’s new `bat` commands and MCP `json` args before the lead’s docs-only commit, plus the planned bad-example control. Focus `tests/kb_user/test_quickstart.py` and `tests/kb_user/test_readme.py`. Use DESIGN’s final commands and keep upgrade, scope and limitations in the outline.
+- HONEST L6 starts after README. Build the displayed verb set after product registration, including working `setup`, `doctor`, `embed`, `remove`, and the three new verbs. Keep unsupported routes parseable without advertising them. Sample the real parser choices, with a read-only MCP child on DEVNULL and offline semantic fixture. Give an extra helped verb without a sample a negative control. The old relocate placeholder is gone and should never appear. Focus the new help test and the CLI/kb-user regression directories as previously planned. README and HONEST scoring remain separate.
 
-### HONEST — lane L6: help lists what works
+## Scope cuts and prior score closure
 
-| Item | Content |
-|---|---|
-| Owned | `src/cognia/cli/evidence.py`, `src/cognia/cli/product.py`, `tests/kb_user/test_help.py` (new) |
-| Work | `DESIGN.md` §6; H1-H3 |
-| Red tests | in `test_help.py`: every listed verb has help — today `doctor` and others have none; no listed verb answers `DENIED` — today `compile` does |
-| Controls | a parser built in the test with one extra helped verb and no sample makes the rule fail; hidden verbs still parse (`tests/cli/test_product.py` unchanged) |
-| Verbs to sample | `init`, `doctor`, `reindex`, `ingest`, `job status`, `search`, `trace`, `read`, `context`, `capabilities`, `mcp`, `setup`, `backup`, `restore`, `rebind`, plus those merged by source-remove and semantic-cli. A verb merged later adds its own sample |
-| Focused files | the owned test, `tests/cli`, `tests/kb_user` |
-| Size | S (≤150) |
-| Rollback | revert |
+- Replace process-kill and power-loss injection with one durable-capture/pre-publication failure and ordinary staged-copy cleanup. Rerun and final-folder safety are observable without platform fault machinery.
+- Keep direct moves to one co-located layout; use verified backup/restore for separated roots. This avoids guessing old folders or building per-root remapping syntax.
+- Leave arbitrary empty nested directories, configuration outside the selected evidence entry, lab job history, model caches and unrelated files outside the backup. Knowledge files and every configured root survive.
+- Skip restoring mtimes from the backup. Verified projection bytes still work and normal product validation rehashes when needed.
+- Leave simultaneous setup, hostile local mutation and combined cleanup faults outside focused coverage. Retain ROOTS ACLs, writer/registry locks, fail-closed checks and owned-stage cleanup.
 
-### README — lane L7: from zero to backup
-
-| Item | Content |
-|---|---|
-| Owned | `README.md`, `tests/kb_user/test_readme.py` (new) |
-| Work | `DESIGN.md` §6 outline; H3. A docs commit by the lead (`cognia/docs/WORKING-INSTRUCTIONS.md` item 8). Depends on L2, L3, L4 and 1237 source-remove |
-| Red tests | `test_readme.py`: every `cognia` line in README ```bat blocks parses with the real parser, and README holds each outline item (H3) — today the backup and folder items are missing. A made-up bad line fails the check |
-| Controls | `tests/kb_user/test_quickstart.py` passes unedited (not owned by this lane): the existing ```console block is unchanged; new commands stand in ```bat or ```json blocks, which it does not run |
-| Focused files | `tests/kb_user/test_quickstart.py`, `tests/kb_user/test_readme.py` |
-| Size | S |
-| Rollback | revert the commit |
-
-## Audit 1225
-Its report was present and was rechecked before this plan. Its one High (moved folder stops capture) is confirmed on the host and is in L3. Medium and Low findings: `ANALYSIS.md` §8.
-
-## Owner decisions (recommended option is taken if there is no answer)
-
-| Id | Question | Recommendation |
-|---|---|---|
-| D1 | `cli/evidence.py`: folder add before or after semantic-cli? | Settled: semantic-cli is merged (bc6b723); L4 is planned on top of it |
-| D2 | A link or junction inside the documents folder at backup time | refuse the whole backup and name it (a copy that leaves something out is not complete) |
-| D3 | Folder add skips non-UTF-8 files that the single-file command accepts | skip with `not_utf8`: they would not be searchable |
-| D4 | One knowledge base per Windows account at a time (registry holds one `local` binding) | keep; `kb rebind` switches; say it in the README |
-| D5 | `kb mcp` and `web` start refusals print the user's own folder on the local console | keep; nothing goes over MCP or HTTP |
+The earlier 75-point deductions close through the staged ROOTS loader and existing ROOTS tests (stale entries and fixture changes), B01/B02 (lost and moved originals, actor and other settings), B03 (Windows empty destinations), the historical measurements and explicit follow-up threshold, and the README parser check before merge. The 81-point deductions close through B03 (external drive, no external SQLite and absent DBs), F02 and ANALYSIS (true unchanged work), the current ROOTS CLI wrapper, the measured scale threshold, and the README parser check. No fresh score or suite result is claimed.

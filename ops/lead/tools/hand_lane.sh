@@ -10,7 +10,7 @@ while ps -ef | grep -qE "[l]ane_(review|ci|reci|rereview)\.sh"; do sleep 10; don
 
 $COMMIT_TRAILER"; } || { echo COMMIT_FAIL; exit 1; }
 git -C $W show --stat --oneline HEAD | tail -n 2; git -C $W diff HEAD~1 HEAD > $B/$s.$tag.diff; git -C $W diff $(git -C $W merge-base dev HEAD) HEAD > $B/$s.diff
-for ((k=1;k<=n;k++)); do ASK_DIRS="$W ${ASK_DIRS:-}" bash $P/tools/ask_doc.sh rev-$s-$tag-r$k $P/tmp/rev/$s-$tag-r$k ${prof[k-1]} cc.standard & done; wait
+for ((k=1;k<=n;k++)); do ASK_DIRS="$W ${ASK_DIRS:-}" bash $P/tools/ask_doc.sh rev-$s-$tag-r$k $P/tmp/rev/$s-$tag-r$k ${prof[k-1]} ${REV_FALLBACK:-cc.standard} & done; wait
 ok=0; for ((k=1;k<=n;k++)); do grep -h -m1 "^VERDICT" $B/rev-$s-$tag-r$k.*.out.md; grep -q -m1 "^VERDICT approve" $B/rev-$s-$tag-r$k.*.out.md 2>/dev/null && ((++ok)); done
 ((ok == n)) || { echo "NOT_APPROVED $s"; exit 1; }
 bash $P/tools/merge_after.sh merge_lane $s "$6" 2>&1 | tee $B/$s.merge.run.log | tail -n 2

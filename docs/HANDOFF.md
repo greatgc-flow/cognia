@@ -12,9 +12,9 @@ Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough
 
 ## Now
 
-- Code: `dev` includes ANSWERS and STORAGE. Last recorded full non-live suite: `9707b6a`, 3,868 passed and 9 skipped in 363 s beside other load. Not released.
-- Wave 1243 is complete: SURFACE, PYRANGE, ANSWERS and STORAGE are merged and pushed.
-- Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). Its runner now also searches by terms, builds the index twice and records the model file hashes. The sealed run waits: the extended runner once ended with a native crash in a small check under full CPU load, and the cause is open.
+- Code: `dev` includes ANSWERS, STORAGE, ROOTS and TIE-ORDER. Last recorded full non-live suite: `6bb90b3`, 4,047 passed and 9 skipped in 195 s. Not released.
+- Wave 1243 is complete. Of wave 1241, ROOTS is merged (`kb setup` makes private folders, refusals name the command to run). TIE-ORDER is merged: equal search scores keep one order after a rebuild. FOLDER and BACKUP are next.
+- Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). The runner for the sealed set is finished; its last practice run built the index twice with equal results. The one sealed run is still to do, on the frozen commit `6981904`.
 
 ## Done
 
@@ -32,7 +32,7 @@ One line per theme; lanes, scores, commits and test counts are in the tracker, m
 | Speed with 1,000 files | 1240 | Rare word 0.72 s (target 1 s met); a word in every file 4.89 s on a busy PC (missed) |
 | Agent answers | 1243 SURFACE, PYRANGE, ANSWERS, STORAGE | Merged. |
 | Lab install | install-lease | If an already registered artifact’s lease is busy, a repeat install waits briefly for cleanup and can still return `BUSY` when that wait expires. If cleanup removes the lease folder between creation and opening, the installer retries. |
-| One data folder, comparable numbers | 1241 CLAIM, MEASURE | Merged; five lanes are open |
+| One data folder, comparable numbers | 1241 CLAIM, MEASURE, ROOTS, TIE-ORDER | Merged; four lanes are open |
 | External canon reader and its gold set | 1231 CSNAP `828c27e`, GOLD31 `cb1e104` | Merged, synthetic snapshots only; the other lanes are on hold |
 | Checker for staged gathering | 1242 | Merged |
 
@@ -50,7 +50,7 @@ One line per theme; lanes, scores, commits and test counts are in the tracker, m
 
 ## Open issues
 
-1. **wave-1241 plan at 81.** Nine deductions in `ops/lead/plan/wave-1241-score/wave-1241-rescore.md`; the largest: `kb backup` as designed fails on an ordinary external drive. The lead changed the plan for them, but no scorer has checked it.
+1. **Backup on an external drive** is not checked on a real drive yet (step 6).
 2. **Common-word search misses its target** (4.89 s at 1,000 files, `docs/BACKLOG.md` 44).
 3. **`README.md` is behind the code**, for example it says "Not yet: embeddings". Lane README of wave-1241 rewrites it.
 4. Smaller reviewer follow-ups: `docs/BACKLOG.md`. Not measured yet: `docs/MEASUREMENTS.md` section 8.
@@ -70,9 +70,9 @@ Strict order: a step starts when the step it waits for is merged and handed over
 |---|---|---|---|
 | 1 | Wave-1243 ANSWERS | - | Done: merged at `9707b6a` |
 | 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time; needs inputs from the owner (note below) | Raw results kept, freeze hashes recorded before the sealed run, report to the owner and record only approved aggregates in `docs/MEASUREMENTS.md` |
-| 3 | Wave-1243 STORAGE | 1 | Done: merged after two approvals |
-| 4 | Refresh and rescore wave-1241 on the `dev` that includes STORAGE. Check the nine deductions. | 3 | 91 or more, `Ready` lines |
-| 5 | Lanes ROOTS, then FOLDER and BACKUP together, then README, then HONEST | 4 | Each merged and handed over |
+| 3 | Wave-1243 STORAGE | 1 | Done: merged at `3eb5841` after two approvals |
+| 4 | Refresh and rescore wave-1241 on the `dev` that includes STORAGE | 3 | Done for ROOTS, FOLDER and BACKUP; README and HONEST get their own refresh before they start |
+| 5 | Lanes ROOTS (done, `6bb90b3`), then FOLDER and BACKUP, then README, then HONEST | 4 | Each merged and handed over |
 | 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Every row of its pass table met; raw result kept, figures in `docs/MEASUREMENTS.md`. Without an external drive that one row is `NOT_RUN`: the step is done, and "backup on an external drive: not checked" stays in State as an open check |
 
 Beside this chain, whenever the PC is free: the idle-PC timing of the 1,000-file search, a rebuild timing with about 50 MB of invented text, the local model trial (script only on the lead's PC). The Hermes trial (`ops/lead/plan/hermes-trial/PLAN.md`) waits for the comparison in step 2; of its steps, 3 is done, 1 and 2 are open.

@@ -1,125 +1,50 @@
-# Wave 1241 analysis: keep, reach and fill your data
+# Wave 1241 analysis
 
-Read at `dev` = `aa947087761eef13d77e8824993a56c9f51e70d0` (from `.git/refs/heads/dev`). Paths are under `cognia/src/cognia/` unless they start with `cognia/`, `tests/`, `_pkg/`.
+All line references are in the supplied `product/` snapshot, based on dev `3eb5841` plus ROOTS (`a2adbf8`, `abb77af`, `2f49619`) and TIE-ORDER (`3165c2f`, `6981904`, `1d8c032`), as recorded in `commits.txt`. Paths below omit `src/cognia/` where clear. Results are from reading the staged control flow. No fresh execution or timing.
 
-## 1. What is merged, what is not
+## ROOTS handover — merged behavior on this base
 
-| Item | State on `dev` | Evidence |
+- `application/private_folders.py:19–65`: `directory_prefix(folder: Path) -> tuple[Path, Path | None]` walks an absolute spelling by `lstat` and returns the deepest existing plain directory and first missing component. An alias, non-directory or unclassified access error raises internal `_FolderProblem(ValueError)` with `folder` and `reason`. `problem(folder: Path, *, allow_missing: bool = False) -> tuple[Path, str] | None` catches that and returns the first refusal. Classified native `OSError` propagates. A missing anchor is always refused. An existing target and parent get strict privacy checks, and higher ancestors get the ancestor rule. For a planned target the existing prefix is strict. Reasons are exactly `is a link or junction`, `is not a folder`, `no longer exists`, `does not have verifiably private permissions`, `has permissions Cognia cannot read`.
+- `private_folders.py:68–99`: `check_config(config: LocalConfig, selector: Path) -> None` checks the absolute selector first, then declared and canonical service/import paths, deduplicated. It permits a planned service root only. It raises `FolderNotPrivate(folder: Path, reason: str)`, a `PolicyConfigError(ValueError)` with `code == "FOLDER_NOT_PRIVATE"` and `str(exc) == "FOLDER_NOT_PRIVATE: <reason>"`. Its separate `advice` is `Folder "<display>" <reason>. In cmd run: cognia kb setup "%USERPROFILE%\CogniaKB" If that folder is already in use, choose another name under %USERPROFILE%.` The displayed path substitutes the profile prefix, redacts, escapes Unicode control/format/surrogate characters, and caps at 120 characters with a leading ellipsis. No ACL principals are read into the message. Point-of-use ACL and alias checks still run.
+- `application/evidence.py:102–126`: `open_evidence(data_root: Path, *, preserve_storage_faults: bool = False, check_local_folders: bool = False) -> LocalEvidence | None`. Calls `load_local_config` through `evidence_config.load`, requires the selected canonical service root to match, and checks the configured paths only when opted in. If loading returns `None`, the opt-in calls `evidence_config.diagnose(data_root, check_local_folders=True)` to surface a typed selected-entry refusal. The initial load/diagnose catch suppresses a classified OS error only when `preserve_storage_faults=False`. The later `check_config` is outside that catch. Running transports keep the no-local-probe behavior.
+- `application/evidence_config.py:163–277,286–343`: `diagnose(data_root: Path, *, check_local_folders: bool = False) -> str | None` returns field/rule text, `no [[evidence]] entry has service_root = this data root`, or `None`. It propagates classified storage faults and, with the flag, raises `FolderNotPrivate` for a selected import's typed structural probe failure after validating all entries. It performs no general ACL sweep. `scan(locations, entries, slo, *, max_approval_ttl_seconds, local_selector=None)` returns valid configs and disconnected service roots. Only verified missing imports with a plain existing prefix are disconnected. Selecting one yields `INVALID_CONFIG_TYPE: evidence.import_roots`. An unrelated disconnected entry is omitted from selectable configs and retained in TOML, including duplicate and containment checks. Malformed entries, aliases, missing drive anchors and non-absence errors stay subject to validation. `provision` returns `None` on non-classified validation/OS errors. `load` turns `INVALID_CONFIG_SYNTAX` into `None` and propagates other `PolicyConfigError`. A malformed TOML file is `INVALID_CONFIG_SYNTAX: Invalid service TOML`. `diagnostic` strips the prefix for the duplicate and containment messages, which are `two [[evidence]] entries share one service_root` and `a data path lies inside a service_root or import root`.
+- `application/kb_setup.py:158–168,230–266`: `setup(base: Path) -> dict` makes/reuses private `service` and `documents`, writes a valid marker only if absent, and optionally appends the default entry. Data keys are `service_root`, `documents`, `config`, `config_written` and `next`. A repeated compatible setup leaves TOML bytes intact. `next` assigns `$env:COGNIA_HOME = '<service_root>'` with doubled single quotes, asks for UTF-8 `notes.txt` containing `Check the watermark.`, gives `cognia kb ingest --root-id documents --relative-path notes.txt --idempotency-key first` and `cognia kb search watermark`, then says `If this account already uses another knowledge base, switching to this one requires kb rebind (supplied by BACKUP).` No claim during setup. `write_entry(service_root: Path, entry_toml: str, *, new_file_prefix: bytes = b"") -> bool` has no product caller today. Setup uses the shared internal `_configuration/_append` directly. The writer returns false on any already selectable entry, without comparing it to `entry_toml`. True means a validated append selected the requested root and replaced the config. `new_file_prefix` is used only when the file was absent, and a separating newline is added when there is a prefix. The writer uses the private config parent, qualified config read, sibling `.<name>.setup.lock`, same scan, exclusive sibling stage, flush/fsync, replace and stage cleanup. Appending validates selectability. BACKUP separately checks the privacy of its candidate roots and checks an existing selection for exact intended settings.
+- `kb_setup.py:26–64,79–116,136–155,171–215,230–254`: both APIs surface `SetupRefused(ValueError)` with `str(exc)`, `code` and `retryable`. Default is nonretryable `INVALID_REQUEST`. Messages include the folder advice above, `Choose a new folder.`, `Set COGNIA_SERVICE_CONFIG to the file to write.`, `The documents marker is invalid. Choose a new folder.`, `This service_root already has different settings. Choose a new folder.`, `service.toml was not changed: <redacted diagnostic>` and `service.toml was not changed: Config must be a private plain file.` Config lock contention gives retryable `UNAVAILABLE`, `Another Cognia command is updating this config. Retry when it has finished.` Classified caught OS faults give retryable `UNAVAILABLE` with the storage text. Other caught OS/`NotFound` failures give nonretryable `PERMANENT_FAILURE`, `Could not write service.toml. The previous file was kept.`
+- `cli/evidence.py:144–215,376–444` and `cli/product.py:155–179`: `cli.evidence.open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade` sets both flags to true, re-raises `FolderNotPrivate`, and converts other config errors or no selection into the existing unconfigured facade. That facade gives retryable `UNAVAILABLE`: `Knowledge base not set up for data root {root}. Create {config} (copy service.example.toml; keep the name service.toml), uncomment [[evidence]], make service_root equal this data root or pass --data-root, or set COGNIA_SERVICE_CONFIG to use another file.{problem} Waiting or retrying will not help until this is set up.` The optional text is ` Problem: {problem}.` Local `_local_failure` maps `FolderNotPrivate.advice` or classified storage to a v1.1 JSON `FAILED` result, retryable `UNAVAILABLE`, null data and snapshot, empty warnings, exit 1, silent stderr. Product setup catches `SetupRefused` with its own fields and validates `envelope.result`. Ordinary unknown product exceptions yield `PERMANENT_FAILURE`, `Product dispatch failed.`; evidence says `Evidence dispatch failed.` and also writes its error to stderr. Product parser errors (including missing required arguments) and extra product args use `INVALID_REQUEST`, `Invalid product request.`, exit 1 (`cli/main.py:159–177,230–242`). Non-product argparse errors exit 2.
+- `cli/evidence.py:376–403`, `cli/main.py:93–121,255–299`: MCP refusal prints only `error UNAVAILABLE: <advice>` on stderr, exit 1, before stdio starts. Classified OS errors print the same prefix with storage text. Real web/serve import-folder refusal closes the jobs store and prints `error STORAGE_UNAVAILABLE: <advice>` on stderr, exit 1. For a generic lab startup private-storage refusal, web probes the requested root and then an existing `lab` child. It substitutes the same stderr advice only if diagnosed; other lab failures keep their original codes/actions. A classified web config/probe error closes jobs and uses `wiring.storage_error`. No running web or MCP response gets local folder advice. The ROOTS tests for these boundaries are `tests/kb_user/test_setup.py`, `tests/application/test_private_folders.py` and `tests/application/test_evidence_config.py`. `test_write_entry_appends_once_and_preserves_config_on_refusal` at setup test line 667 covers the writer directly.
+
+## FOLDER baseline and regression map
+
+| Acceptance | Function and result today | Red and owner |
 |---|---|---|
-| 1237 reasons, start messages, busy message | merged | `application/refusal.py`, `wiring.py:591-603` |
-| semantic config, 1239 semantic-publish; 1240 carry, doctor, search-scope, search-stamp | merged | `publish.py:734-737` uses `semantic_store`; `:1512` `damaged_pinned`; `:677-690` reads `lexical_stat` |
-| 1237 capture-truth, anchor-origin | merged | `application/evidence.py:109-115` `LINES_NOT_SEARCHABLE` |
-| 1237 source-remove | not merged | no `unpublish_source`, no `kb remove`, no `SOURCE_FILE_MISSING` |
-| 1239 semantic-service, -cli | not merged | `--mode` accepts `exact`, `fts` only (`cli/evidence.py:47`) |
-| 1243 ANSWERS, SURFACE, PYRANGE | not merged | shared files: `PLAN.md` |
+| F1–F2, F6 | `cli/evidence.py:34–41,332–373` requires both per-file options, so a whole-folder command or either half alone stops at argparse, exit 2. `LocalEvidence._capture` at `evidence.py:504–526` takes only the entry’s default root. `ingest.py:53–113,125–149` qualifies the marker, path and size, but user file hard links pass its managed-only link-count check. There is no walk, hidden or strict UTF-8 filter in that path. | F01/F04/F05, FOLDER. Existing ingest help assertions in `tests/kb_user/test_start_messages.py:113–123` and request vectors in `tests/cli/test_evidence.py:171–195,417–432` stay intact. |
+| F3–F5, F7, F9 | `capture.py:40–59,107–108,323–341` uses exact origin spelling, namespace and a sorted-set scope serialization. Current version compares only the last hash. Dispatching unchanged with a fresh key writes a new receipt, then goes through preparation, routes and publisher even when no generation is created. `publish.py:1042–1074` distinguishes current, published and removed. A fresh key can re-add after removal and retry a durable capture whose publish failed. Capture never inventories absent paths. | F02/F03, FOLDER. Existing `tests/application/test_evidence.py:369` restart and `tests/application/test_source_remove.py:99–124,180–230` remove and replay controls stay intact. |
+| F8 | `Facade.execute` at `facade.py:222–251` maps busy and classified faults. CLI opens with ROOTS’ local checks. Existing errors are for one request; there is no folder stop state. | F06, FOLDER. `tests/application/test_storage_full.py:443,518,544,860` retains the existing classifications, receipt recovery and fallback. |
+| F10 | `product/docs/BACKLOG.md:51` records row 45, a 46 s busy-PC first add. The inherited plan also records a 50.7 s case. `cli/evidence.py:123–141` clamps to 30,000 ms, and `guard.py:84–105` rejects an expired request. `facade.py:267–286,343–357` asks for a later `deadline_at`. During work, `leases.py:140,171–172` can raise `ValueError("DEADLINE")`, `ingest.py:381–398` can reach `IncompleteReceipt` after expiry, and `publish.py:1189–1230` may return an unswapped lease/CAS result. Current `_capture` lets the lease error become `PERMANENT_FAILURE`, incomplete receipt becomes `UNFINISHED_TEXT`, and an unswapped lease/CAS reaches `UNAVAILABLE`. Runtime `dispatch.py:51–71,251–275` can also propagate a `LabError` that takes the generic CLI failure path. | F10 is one parametrized red test, FOLDER. `tests/cli/test_kb_read.py:148` (`test_d4_cli_deadline_clamped`) asserts `left["capture"] <= 30` on `lab.ingest`; FOLDER changes it to `<= 120`. `tests/application/test_evidence.py:647` patches `_deadline` with `lambda *_`; use positional duration and ceiling arguments. `tests/cli/test_evidence.py:359` checks reindex’s own timeout handling. |
 
-## 2. Today's folders and bindings
+The local guard validates input, namespace, scopes and capture authorization through `guard.py:70–105,116–137`. `LocalEvidence.legacy_paths` at `evidence.py:248–275` illustrates the local authorization and pin pattern, but inventories only legacy-indexed refs. FOLDER needs the exact capture partition and exact current published revisions, including the evidence generation after removal. `Publisher.published_in` at `publish.py:1352–1368` means the same or newer revision and reloads the pinned manifest per call. Use a single `_pinned` read (`:1421–1438`) and the existing batched suppression query (`generation.py:44`). Stop on a classified read failure. A normal lost pin falls back to per-file dispatch. Keep older exact captured spellings on Windows when the OS confirms they name the same file.
 
-Two roots and one per-user registry.
+### FOLDER cost evidence
 
-| Place | Named by | Holds |
-|---|---|---|
-| service root | `[[evidence]] service_root`, must equal `--data-root` (`evidence.py:77-79`) | `publication.sqlite`, `lease.sqlite3`, `evidence-receipts/`, `.namespace.binding`, `.namespace.lock` |
-| documents (import) root | `[[evidence]] import_roots` | the user's files, `.cognia-root`, `capture.sqlite` (`evidence.py:321`), `publication.sqlite` and `projections/`, lock files |
-| registry | `~/.cognia/namespaces` (`namespace.py:24`) | `<sha(ns)>.binding`, `<sha(ns)>.lock`, `.claims.lock` |
-| config | `COGNIA_SERVICE_CONFIG`, else `%LOCALAPPDATA%\cognia\service.toml` (`policy_config.py:77-83`) | `[[evidence]]`, `[policy]`, `[slo]` |
+Historical lead run on `46043d2`, `_pkg/tools/bench/kb_scale.py`, `_pkg/tmp/scale-1000.txt` and `scale-again-300.txt`, with invented 60-line files and one busy-host process.
 
-The default data root (`COGNIA_HOME` or `~/.cognia`, `cli/main.py`) also holds lab data: models, runtimes, jobs and the registry itself.
-
-Bindings (`namespace.py:177-202`, `_claim`):
-
-1. Lock `<authority folder>/.namespace.lock`, then `<registry>/<key>.lock`, `key = sha256(namespace)`.
-2. **Forward** `<registry>/<key>.binding` = sha256 of `normcase(<authority file>)`. Checked first; a different digest raises `NotFound` (`:184`, `:145-151`).
-3. **Reverse** `<authority folder>/.namespace.binding` = sha256 of the namespace (`:185`).
-4. If either is absent: every row with a `namespace` column in the authority must have this namespace (`:163-174`); under `.claims.lock` no other registry entry may name this location (`:192-198`).
-
-Consequences:
-
-- One location per namespace per Windows account. The registry stores digests only, so no message can name the other location.
-- The web page builds its service with namespace `lab:<normcase root>` on `<root>/publication.sqlite` (`wiring.py:677-681`). The CLI adds files with namespace `local` on `<service_root>/publication.sqlite` (`evidence.py:288-289`). Same file, two namespaces: whichever ran first owns the folder (H1).
-- A web-first folder holds no namespace rows. `migrate` (`migrations.py:50-58`, `:120-155`), `initialize_capture` and `namespace_import` create empty tables only. So step 4 passes for `local` once the lab records are ignored. Lab code does nothing else with `publication.sqlite`.
-- A copied or moved folder has a reverse binding for `local` but the registry names the old path: forward check fails. Capture stops for good (H4; audit-1225 H1).
-- Two namespaces cannot share a registry entry, but lab entries accumulate one per data root.
-
-## 3. Who calls what
-
-| Caller | Call | Needs a claim |
-|---|---|---|
-| `cognia web`, `jobs`, lab commands | `wiring.build_service` `:664-692` → `open_namespace("lab:…")` | today yes; keeps it until the service closes |
-| `kb ingest`, `kb reindex` | `cli/evidence.py` `_dispatch`/`_reindex` → `facade.execute`/`dispatch("capture")` → `LocalEvidence._capture` `:272-335` → `open_namespace("local")` | yes |
-| `kb search`, `trace`, `read`, `context`, `job`, `doctor` | `LocalEvidence` read handlers `:160-191` | no |
-| web `/api` evidence calls, `kb mcp` | `facade.execute(..., client="web"/"mcp")` | only for capture |
-
-`build_service` turns `NotFound` into a `LabError` (`wiring.py:686-689`; `NamespaceBusy` is re-raised). `facade.py:146-149` turns any `NotFound` that is not `Refused` into `NOT_FOUND`, including `NamespaceBusy`. So a busy knowledge base reads "Not found." today. `ErrorCode` (`contracts/cks/v1/common.schema.json:157-177`) has no `BUSY`; `UNAVAILABLE` exists. `WarningCode` in the same file is also an enum.
-
-Tests that replace these calls: `tests/storage/test_namespace.py:185-192` and `tests/application/test_policy_config.py:428` patch `wiring.open_namespace`; `tests/application/test_evidence.py:202,283` and `tests/application/test_ingest.py:1262` patch `evidence.open_namespace` (not affected). `tests/cli/test_first_run.py:30-60` holds the lab namespace and expects a child `jobs` command to report busy. `tests/storage/test_namespace.py:28-56,129-148,196-210` assert a registry binding or `publication.sqlite` after `build_service`. `tests/application/test_wiring.py:136` asserts the claimed path. `tests/storage/test_namespace.py:658-741` lists every SQLite connect site and database name, so a new one would break it. `tests/cli/test_product.py` lists the `backup`, `restore` and `relocate` routes.
-
-## 4. The private-folder rule (H2)
-
-- `_ownership.py:9-37`: a path is private when its owner and every granting entry is the process account, SYSTEM, Administrators or TrustedInstaller. An ancestor may also grant read and add-child (`0xA01200A9 | 0x06`); inherit-only entries on an ancestor are skipped.
-- `publish.py:470-495` `_qualify`/`_qualify_tree`: every folder from the parent of the target up to the drive is checked; above the boundary with the ancestor rule.
-- A folder that grants `Authenticated Users` Modify (normal for folders made at a drive root) fails even as an ancestor. Nothing below it can qualify. A repair command must therefore create under a clean place such as the user profile, not beside the refused folder.
-- `mkdir(mode=0o700)` sets a private ACL on Python 3.12.4 and later, not on 3.12.0-3.12.3. Creation must be verified afterwards.
-- The refusal reaches the user as "Not found." (`publish.py` raises `NotFound("Publication path unavailable")`; `facade.py:146-149`).
-- One invalid `[[evidence]]` entry disables all of them (`evidence_config.py:236-253`). A duplicate `service_root`, or a config file inside the data root, does too.
-
-**What that does to move and restore.** `_entry` requires each import root to exist (`:174-176`; `service_root` is not required to, `:181`). Walk: `kb setup` wrote entry A for `A\service` and `A\documents`. The user renames `A` to `B` (move), or deletes `A` and restores to `B`. Entry A now raises, so (1) any candidate file made by appending entry B fails to load and would not be written, and (2) `kb setup` of a third folder fails the same way; so does every other knowledge base in the file. Hence R8: an entry with a missing import folder and another service root is skipped (`DESIGN.md` §2). Nothing is removed, so a detached drive loses nothing.
-
-**Settings.** Actor, scopes, role, policy epoch, root list and semantic settings live only in that entry, not in the data. `job status` answers "not found" when the receipt's actor differs from the entry's (`evidence.py:581-585`), so a default entry would hide earlier jobs. The manifest therefore carries them; for a move without backup, the registry's forward digest of the old `publication.sqlite` picks the old entry exactly (`namespace.py:145-151`).
-
-## 5. What a backup must hold
-
-| Item | Where | Why | How to copy |
-|---|---|---|---|
-| all of each import root of the entry | documents | user files (added or not), `.cognia-root`, `capture.sqlite` (raw bytes of every captured revision), `publication.sqlite`, `projections/`, semantic sidecars | databases by SQLite backup (`storage/backup.py:126-131` `copy_sqlite_snapshot`); other files byte for byte |
-| `publication.sqlite` | service root | approvals, namespace rows | SQLite backup |
-| `lease.sqlite3` | service root | publication claims (`evidence.py:299`) | SQLite backup |
-| `evidence-receipts/` | service root | publication receipts | byte copy |
-
-Not in it: `-wal`, `-shm`, `-journal` files, lock files, `.namespace.binding`, the registry, `service.toml`, and everything else under a shared data root (models, runtimes, jobs).
-
-- Projection manifests hold file hashes and, for the lexical database, `lexical_stat` = `[size, mtime_ns]` (written at `publish.py:619`, read at `:677-690`: a match skips rehashing). Projection files must be copied byte for byte, because their hashes are checked; a SQLite backup of them would change the bytes. Restore sets `mtime_ns` from the manifest so the match holds, also when the backup drive is FAT or exFAT; a mismatch costs a rehash, not an error.
-- Publication rows hold no absolute path (artifacts are found from the root), so a restored folder can live elsewhere.
-- `capture.sqlite`, `publication.sqlite` (documents), `publication.sqlite` and `lease.sqlite3` (service) are the four databases that change after creation.
-- Removed or replaced revisions stay in `capture.sqlite`, `raw` bytes and old generations (audit L1: nothing deletes them). The backup therefore contains them.
-- `storage/portable.py` and `storage/snapshot.py` assume one authority folder and do not fit two roots. Only `copy_sqlite_snapshot` fits.
-- The product `backup`/`restore`/`relocate` verbs (`cli/product.py:53-64`) have no policy route (`evidence_config.py:25-34,43-52`): they answer `DENIED` today. `application/evidence.py:151-154` has no handler.
-
-## 6. Folder ingest facts
-
-- `capture_registered_file` (`ingest.py:113-184`): file must be at most `_MAX_CAPTURE_BYTES` = 1,048,576 (`:48`); links, junctions and non-regular files are refused (`:52-86`). A hard-linked source file is **not** refused today: `_check_component` tests `st_nlink != 1` only when `managed` (`:57`), and `_check_source` (`:61-86`) does not set it, so the folder walk needs its own check. Bytes are committed to `capture.sqlite` before parsing. Same idempotency key with same content returns the stored receipt (`:158-165`); different content is `CONFLICT` (the idempotent return is now `:159-165`).
-- `plan_capture` (`capture.py:323-341`): a source is matched by exact path spelling; `new_revision` only when the latest hash differs. `spell()` (`refusal.py:45-64`) normalizes `\` and `./` but not case.
-- `publish_capture` (`publish.py:913`): unchanged content gives reason `current` or `published` and no new generation. So a second run over unchanged files publishes nothing, whatever key is used.
-- `leases.recover()` (`runtime/leases.py:262-296`) adopts rows of an earlier process at once, so a run killed mid-file can be repeated without waiting the 60 s lease time.
-- `kb remove` (planned, `_pkg/plan/wave-1237/DESIGN.md` §5) republishes a removed source when the same bytes are added again. A folder run over a removed file that is still on disk adds it again.
-- No public method lists captured paths. The `source` table has `origin_kind`, `root_id`, `origin_key`, `namespace` (`capture.py:40-49`).
-
-## 7. Cost
-
-Measured by the lead on `46043d2` with `_pkg/tools/bench/kb_scale.py` (invented text, 60 lines per file, one process, busy host; `_pkg/tmp/scale-1000.txt`, `scale-again-300.txt`):
-
-| Files | first add, total | add, mean per file near that size | one search | disk |
-|---|---|---|---|---|
+| Files | First add | Mean per file near size | One search | Disk |
+|---|---:|---:|---:|---:|
 | 100 | 76 s | 0.75 s | 0.33 s | 2 MB |
 | 300 | 257 s | 0.90 s | 0.93 s | 6 MB |
-| 500 | | 1.0-1.1 s (400-800) | 2.34 s | 10 MB |
+| 500 | — | 1.0–1.1 s (400–800) | 2.34 s | 10 MB |
 | 1,000 | 1,056 s | 0.89 s | 3.19 s | 19 MB |
 
-- Publications: one per new or changed file. The add grows close to linearly to 1,000 files; no quadratic term shows.
-- Adding 300 unchanged files again through the single-file path: 0.23 CPU s per file (1.11 s wall on a host at 100% CPU). The whole pipeline runs before `publish_capture` answers `current`. The folder add therefore skips a file that is already published with the same hash (`DESIGN.md` §4); it then costs one read and one hash.
-- Search time grows with the number of files; wave 1240 INDEX and RANKIDX own that.
+The prior unchanged 300-file path took about 69 CPU seconds (0.23 s/file). Its wall-time note lacks a reliable denominator. It reads bytes, claims the namespace, recovers leases, writes/replays receipts, prepares and writes routes. The publisher calls the pipeline again after completed preparations are discarded (`evidence.py:531–564`, `ingest.py:383–396`, `publish.py:1042–1046`). The proposed skip pays for one authorized inventory, one pinned manifest, batched suppression checks, the walk and one bounded read/hash per eligible file. Timing and growth on the TIE-ORDER base are unverified. PLAN retains the outstanding 1,000-file measurement and a threshold.
 
-Claim, setup and help changes add no per-source cost. Backup and restore are linear in bytes: each file is read twice (copy, verify).
+## BACKUP baseline and regression map
 
-## 8. Audit 1225 (`_pkg/plan/audit-1225/REPORT.md`, present when this was written)
-
-| Finding | Taken | Reason |
+| Acceptance | Function and result today | Red and owner |
 |---|---|---|
-| H1 moved data folder stops capture (**confirmed on the host**, `repro/HOST-RESULT.txt`) | BACKUP | same as v1-gap H4. Its ask to name the old path cannot be met: the registry holds digests |
-| M1 product verbs answer DENIED (confirmed) | BACKUP, HONEST | backup, restore, relocate replaced; the rest hidden |
-| M2 full disk reads "Not found." (confirmed) | wave 1243 | its D5 gives this wave two edits (`PLAN.md`, shared files) |
-| M3 agent sending back a snapshot is DENIED (confirmed) | wave 1243 | agent envelope, not this wave |
-| M4 agent cannot learn the envelope (confirmed) | wave 1243 | `mcp/stdio.py`, not this wave |
-| L1-L6 | no | Low; L2 (unsupported views offered) is noted for HONEST's README only |
+| B1–B5, B10–B12 | `cli/product.py:55–66,95–119,129–143` translates placeholder `backup/restore/relocate` CKS operations. The new positional syntax with old required flags absent reaches the product parser’s `INVALID_REQUEST` envelope, `Invalid product request.`, exit 1. With the old valid syntax and a configured home the default policy denies these operations (`evidence_config.py:29–57`), including old restore. No files or entry settings are saved. | B01/B03/B04/B05, BACKUP. `tests/cli/test_product.py:26–30,121–153,208–234` owns the stale route expectations. `tests/kb_user/test_setup.py:279` imports only the still-valid audit route and key. |
+| B6 | `storage/namespace.py:109–134,187–219,324–359` holds directory and registry namespace locks. The normal claim may initialize a never-ingested service authority. Active evidence writes hold that claim. Web uses a separate lab claim at `wiring.py:700–725`. | B06, BACKUP. Holding `open_namespace` causes real lock contention on the ordinary CLI route. `tests/storage/test_namespace.py:749–839` checks SQLite connect sites and names. Reuse `publish._connect` and existing DB names. |
+| B7–B9 | `namespace._claim` hashes normalized authority paths and namespaces. Mismatched 32-byte forward digest gives `NotFound` (`:137–152,187–200`), which CLI capture turns into `NOT_FOUND`, `Not found.` through `facade.py:222–227`. Registry stores no old path. A renamed service has no selectable new entry. ROOTS permits old disconnected entries in the append candidate but supplies no rebind. A moved `lab/.namespace.binding` still contains the old path-derived lab namespace; `build_service` uses `lab2:<normalized new service path>` and rejects the reverse mismatch. ROOTS only diagnoses actual folder refusals. | B01/B02/B07, BACKUP. `tests/storage/test_namespace.py:427–535` covers binding and legacy import with the old behavior, and must keep passing. `tests/application/test_facade.py` guards the unchanged public results. |
+| Settings and history | `evidence_config._entry` (`:163–205`) builds the config from validated per-entry fields. Global policy/SLO are separate. `LocalEvidence._status` (`evidence.py:977–998`) filters receipts by actor and resolves the source in the request scope. `_record_routes` (`:573–585`) lives in service SQLite. The import `capture.sqlite` stores raw bytes and revision relationships; removal retains them. Multiple registered roots are preserved even though today’s capture uses only the entry’s `root_id`. | B01, BACKUP. Test a custom actor, both configured scopes, a second root and semantic profile/floor with offline reads. |
+| Copy and verification | `publish._qualified_path/_connect` (`:510–571`) require private directories and check DB sidecars. `storage/backup.py:126–131` accepts two SQLite connections. The lexical catalogue (`storage/catalogue.py:14,48–79`, `publish.py:756–757`) is mutable. The optional semantic capture hook runs after the authority lock closes (`evidence.py:565–570,376–389`). `semantic_store.write_sidecar` (`:22–47`) replaces a completed file and `remove_stale_tmp` (`:104–109`) identifies abandoned temps. Copy finalized sidecars and exclude their staging files. Per-generation lexical files are checked against their artifact hashes (`publish.py:626–639,697–720`); preserve their bytes. A changed mtime pays a hash on reopen. `namespace.open_namespace` (`:332–355`) verifies the service’s `.capture-import` digest against the installed completion row when present, so both must survive a backup of an upgraded knowledge base. | B03/B05, BACKUP. Guard against a qualified SQLite open on the external destination and retain an upgraded fixture’s marker and authority state. |
 
-The audit has one High finding and it is confirmed, so nothing is marked "not yet confirmed".
+A shared service root contains the authority, leases and receipts plus unrelated lab or runtime data. Back up a fixed service allowlist and all registered knowledge roots. Each transferred file costs a copy and verification; mutable DBs also have one private SQLite snapshot. Restore verifies the source before any output, then verifies the staged bytes again.
