@@ -97,6 +97,18 @@ The index saves time only when most files cannot match. A word that is in every 
 | Ingest `_carry` handles / ACL / SQL (`S=3 / 30`, `d=6`, `w=3`) | Counted from code (`wave-1240`), verified by tests | Handles `132 / 1,806 -> 8 / 8`; ACL under `projections/` `4 / 58 -> 0 / 0`; `suppressed` SQL `2 / 29 -> 1 / 1` | Implemented (`CARRY`) | `wave-1240/DESIGN.md` §10 |
 | Search handles / ACL / hashes (`S=3 / 30`, `d=6`, `w=3`) | Counted from code (`wave-1240`) | Handles `232 / 2,176 -> 32 / 167` (SCOPE) `-> 27 / 81` (STAMP) `-> 26 / 26` (INDEX); ACL `54 / 378 -> 18 / 72 -> 17 / 17`; `file_digest` `9 / 90 -> 2 / 2`; `capture.sqlite` opens `5 / 32 -> 2 / 2` (VISBATCH) | L1–L6, INDEX (`e500028`) and RANKIDX (`0159783`) merged | `wave-1240/DESIGN.md` §10 |
 
+### 2.4 Whole user path on Windows cmd (one run)
+- Setting: 2026-12-25 00:08, `dev` `4bf7472`, **one run on one PC**, invented text, no model, no GPU, 127.0.0.1 only. Host load was not recorded.
+- Run: the README steps after the install (setup, ingest, search, web, MCP, backup, restore, move), with the mistakes a user can make.
+- Total **155 s**. Main steps (s): setup 0.89, first ingest 1.8, first search 1.48, folder ingest 3.89, web start 2.5, MCP tools 4.94, backup 1.58, restore 1.22, rebind 1.28, rebind after a move 1.03. These times include the start of the process.
+
+| Question | Result | Decision | Source |
+|---|---|---|---|
+| Can a cmd user follow the README and recover from mistakes? | **64 pass, 16 fail, 3 not run**. Every step of the main path passed; the known answers were the same after restore and after the move | Main path accepted | `ops/lead/plan/user-path/user_path.py` |
+| What failed in the product | 15 steps: A01-A03, B07, B10, B11, C10-C12, W05, F02, F03, F05, F12, F13. 13 refusals do not give the complete next command; two printed `COGNIA_HOME` lines are for PowerShell only | Fix in `wave-1244` | Same |
+| What else failed | M04 (diagnostic): the old MCP handshake is refused and the supported version is named | No change | Same |
+| What was not run | B00 install, G03 upgrade, G04 external drive | Not measured | Same |
+
 ## 3. Models and GPU
 
 Reference host (`docs/DECISIONS.md`, M-O01): Windows 11 Pro for Workstations, RTX 3060 12 GiB (driver 610.88), 32 GiB RAM, 12 logical cores, D: NTFS, Python 3.12.16, `torch 2.11+cu128`.
@@ -213,6 +225,7 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 |---|---|---|
 | Meaning search unit/floor/weight sweep | `ops/lead/tools/semantic_bench.py SET_DIR RUNNER_PY MODEL_DIR CACHE_DIR [--threads 4] [--units ...] [--floors 0,.82,.84] [--weights 1,.5]` | Open synthetic set (`corpus/*.md`, `questions.jsonl`, `terms.json`, `lengths.json`, `answers.jsonl`, `compare.py`), `run_cognia.py`, pinned `e5-small` dir. Never point at the sealed set. |
 | Scale ingest & search (80–1,000 files) | `PYTHONPATH=<WT>/src <PY> ops/lead/tools/bench/kb_scale.py N STEP [profile] [again] [LINES]` | Synthetic generated text (seed 7, default 60 lines/file). Writes under `%LOCALAPPDATA%\cognia-search-run\<uuid>` and cleans up. |
+| Whole user path (Windows only, 600 s limit) | `<PY> -B _pkg/plan/user-path/user_path.py` (copy from `ops/lead/plan/user-path/`); exit 0 pass, 1 fail, 2 incomplete, 3 not started | Invented text; makes one new folder in the user's profile and keeps it. |
 | Full non-live suite (sharded) | `<PY> ops/lead/tools/pt_shards.py --root <WT> --log <LOG> --shards 3 tests` | Test tree + `ops/lead/tools/pt_durations.json` for balancing. |
 | Dense scan (`D8a`) | Copy `ops/lead/plan/wave-1227/evidence/bench_dense.py` / `bench_hybrid.py` (3,000 x 384; 5,000 units) | `numpy` float32, dim 384. |
 | Semantic sidecar scan (manual, 1k & 100k rows) | `PYTHONPATH=<WT>/src <PY> tests/storage/bench_semantic_scan.py` | No model needed; CPU only; synthetic unit-norm 384-d vectors. |
