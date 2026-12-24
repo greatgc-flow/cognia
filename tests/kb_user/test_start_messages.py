@@ -33,25 +33,28 @@ def _run(data_root, argv, capsys):
 
 
 def test_unconfigured_kb_says_what_to_do(tmp_path, monkeypatch, capsys):
-    from cognia.cli.evidence import UNCONFIGURED
-
     data_root, config = _unconfigured(tmp_path, monkeypatch)
     code, out, err = _run(data_root, ["doctor"], capsys)
     result = json.loads(out)
     assert (code, err, result["error"]["retryable"]) == (1, "", True)
-    assert result["error"]["safe_message"] == UNCONFIGURED.format(root=str(data_root), config=str(config), problem="")
+    lines = result["error"]["safe_message"].splitlines()
+    assert lines[0] == (f"Knowledge base not set up for data root {data_root}. "
+                        "Waiting or retrying will not help until this is set up.")
+    assert r'cognia kb setup "%USERPROFILE%\CogniaKB"' in lines
+    assert lines[-1] == f"Config file: {config}"
 
 
 @pytest.mark.parametrize("command", ["init", "search", "reindex"])
 def test_unconfigured_envelope_validates(command, tmp_path, monkeypatch, capsys):
-    from cognia.cli.evidence import UNCONFIGURED
-
     data_root, config = _unconfigured(tmp_path, monkeypatch)
     code, out, err = _run(data_root, ROUTES[command], capsys)
     result = json.loads(out)
     assert (code, err) == (1, "")
     assert result["error"]["code"] == "UNAVAILABLE"
-    assert result["error"]["safe_message"] == UNCONFIGURED.format(root=str(data_root), config=str(config), problem="")
+    lines = result["error"]["safe_message"].splitlines()
+    assert lines[0].startswith(f"Knowledge base not set up for data root {data_root}.")
+    assert r'cognia kb setup "%USERPROFILE%\CogniaKB"' in lines
+    assert lines[-1] == f"Config file: {config}"
     cks.validate("envelope.result", result)
     if command == "search":
         cks.validate_result("search", result)

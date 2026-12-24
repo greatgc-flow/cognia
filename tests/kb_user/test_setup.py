@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 from cognia.application import evidence, kb_setup, wiring
 from cognia.application.facade import STORAGE_TEXT
 from cognia.cli import main as cli
-from cognia.cli.evidence import UNCONFIGURED
 from cognia.contracts import cks
 from cognia.mcp.stdio import READ_TOOLS
 from cognia.storage import namespace, publish
@@ -125,7 +124,7 @@ def test_setup_starts_single_file_workflow(fresh, monkeypatch, capsys):
         "service_root": service.as_posix(), "import_roots": {"documents": documents.as_posix()},
     }
     next_steps = data["next"]
-    home_command = "$env:COGNIA_HOME = '" + str(service).replace("'", "''") + "'"
+    home_command = f'set "COGNIA_HOME={service}"'
     assert next_steps[0] == home_command
     assert all(word in "\n".join(next_steps) for word in ("Check the watermark.", "notes.txt", "UTF-8"))
     for args in (ADD, SEARCH):
@@ -136,7 +135,7 @@ def test_setup_starts_single_file_workflow(fresh, monkeypatch, capsys):
                    for path in base.rglob("*"))
     assert _acl_snapshot(*acl) == acl
 
-    monkeypatch.setenv("COGNIA_HOME", next_steps[0].split(" = ", 1)[1][1:-1].replace("''", "'"))
+    monkeypatch.setenv("COGNIA_HOME", next_steps[0].removeprefix('set "COGNIA_HOME=').removesuffix('"'))
     (documents / "notes.txt").write_bytes(b"Check the watermark.")
     for args, status, operation in ((ADD, "ACCEPTED", "capture"), (SEARCH, "OK", "search")):
         command = next(step for step in next_steps if step == "cognia kb " + " ".join(args))
@@ -300,10 +299,12 @@ def test_kb_folder_refusal_has_one_local_remedy(home, monkeypatch, capsys, compo
         missing = home.base / "unconfigured.toml"
         monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(missing))
         code, unconfigured = home.kb(["doctor"], capsys)
-        assert (code, unconfigured["error"]) == (1, {
-            "code": "UNAVAILABLE", "retryable": True,
-            "safe_message": UNCONFIGURED.format(root=str(home.service), config=str(missing), problem=""),
-        })
+        error = unconfigured["error"]
+        assert (code, error["code"], error["retryable"]) == (1, "UNAVAILABLE", True)
+        lines = error["safe_message"].splitlines()
+        assert lines[0].startswith(f"Knowledge base not set up for data root {home.service}.")
+        assert r'cognia kb setup "%USERPROFILE%\CogniaKB"' in lines
+        assert lines[-1] == f"Config file: {missing}"
 
 
 @pytest.fixture

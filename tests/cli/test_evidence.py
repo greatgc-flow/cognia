@@ -321,20 +321,19 @@ def test_cli_init_preserves_request_id(cli, monkeypatch, tmp_path, capsys):
     assert (code != 0, json.loads(output.out)["request_id"]) == (True, request_id)
 
 
-def test_cli_unconfigured_facade_is_unavailable(cli, contracts, tmp_path, capsys):
-    from cognia.application.policy_config import service_config_path
-    from cognia.cli.evidence import UNCONFIGURED
-
+def test_cli_unconfigured_facade_is_unavailable(cli, contracts, tmp_path, capsys, monkeypatch):
+    config = tmp_path / "missing" / "service.toml"
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(config))
     code = cli.main(_kb_args(tmp_path, ROUTES["doctor"]))
     output = capsys.readouterr()
     result = json.loads(output.out)
-    config = service_config_path()
-    text = UNCONFIGURED.format(
-        root=str(tmp_path), problem="",
-        config=str(config) if config else "a service.toml (no location: set COGNIA_SERVICE_CONFIG)")
-    assert (code, result["status"], result["error"], _result_errors(contracts, "doctor", result)) == (
-        1, "FAILED", {"code": "UNAVAILABLE", "retryable": True, "safe_message": text}, [],
-    )
+    error = result["error"]
+    assert (code, result["status"], error["code"], error["retryable"]) == (1, "FAILED", "UNAVAILABLE", True)
+    assert _result_errors(contracts, "doctor", result) == []
+    lines = error["safe_message"].splitlines()
+    assert lines[0].startswith(f"Knowledge base not set up for data root {tmp_path}.")
+    assert r'cognia kb setup "%USERPROFILE%\CogniaKB"' in lines
+    assert lines[-1] == f"Config file: {config}"
 
 
 def test_cli_reindex_uses_capture_dispatch_only(kb, contracts):
