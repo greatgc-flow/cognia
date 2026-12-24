@@ -1,99 +1,340 @@
-"""Copy the lead's working files into the git project, so that git alone is enough to resume.
-
-git_copy.py            refresh TREE/ops/lead from _pkg (files that left the list are removed)
-git_copy.py --check    exit 1 and name the files when the copy is stale
-git_copy.py --restore DIR  copy ops/lead to DIR (the new _pkg); files that exist there are kept
-Options: --tree PATH (git working tree, default workspace/cognia), --list FILE (default git_copy.list).
-
-The list has one glob per line, relative to _pkg; "!glob" leaves files out, the last match wins.
-A copy keeps its _pkg path. Private data stops the run: nothing is written. The names in _pkg/private/git_copy.names
-("regex => public text" per line; never copied) are replaced in the copy; without that file a copy is refused.
-"""
+"""Mirror the lead's working set or restore it from a clone. See ENV-CHECK.md."""
 import argparse
-import fnmatch
+from fnmatch import fnmatchcase
+import os
+from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
-from pathlib import Path
+import tomllib
 
 PKG = Path(__file__).resolve().parents[1]
-PRIVATE = [
-    ("mail address", re.compile(r"\b[\w.+-]+@(?!anthropic\.com)[\w-]+\.(?:com|net|org|kr|io)\b")),
-    ("key", re.compile(r"\b(?:sk-|gh[pousr]_|github_pat_|hf_|xox[abp]-)[A-Za-z0-9_-]{16,}")),
-    ("phone number", re.compile(r"\b01[016789]-?\d{3,4}-?\d{4}\b")),
-    ("resident number", re.compile(r"\b\d{6}-[1-4]\d{6}\b")),
-    ("user folder", re.compile(r"(?i)[A-Z]:[\\/]Users[\\/](?!(?:<|%|\$|Public\b|x\b|me\b|you\b|name\b))[\w.-]+")),
-]
-SESSION = re.compile(r"\b(?:bridge:)?session_[A-Za-z0-9]{12,}")
+TOKEN = re.compile(r"\{\{([A-Z][A-Z0-9_]*)(?::(backslash|escaped))?\}\}")
+FORBIDDEN = {"private", "keys", ".git", ".agents", ".aws", ".codex"}
 
 
-def wanted(rules: list[str]) -> list[str]:
-    files = [p.relative_to(PKG).as_posix() for top in sorted({r.lstrip("!").split("/")[0] for r in rules})
-             for p in sorted((PKG / top).rglob("*")) if p.is_file()]
-    chosen = []
-    for name in files:
-        keep = False
-        for rule in rules:
-            if fnmatch.fnmatchcase(name, rule.lstrip("!")):
-                keep = not rule.startswith("!")
-        if keep:
-            chosen.append(name)
-    return chosen
+def read_text(path):
+    return path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
 
 
-def names(path: Path) -> list[tuple[re.Pattern, str]]:
-    lines = [s for s in path.read_text("utf-8").splitlines() if " => " in s and not s.startswith("#")]
-    return [(re.compile(old), new) for old, new in (s.split(" => ", 1) for s in lines)]
+def redirected(path):
+    if path.is_symlink():
+        return True
+    return path.exists() and bool(
+        getattr(path.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
-def content(path: Path, renames: list[tuple[re.Pattern, str]]) -> str:
-    text = SESSION.sub("session_SET_ME", path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n"))
-    for old, new in renames:
-        text = old.sub(lambda _, new=new: new, text)
-    return text
+def forbidden_part(part):
+    part = part.casefold()
+    return part in FORBIDDEN or part.startswith("_private")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--check", action="store_true")
-    ap.add_argument("--restore", type=Path, metavar="PKG_FOLDER")
-    ap.add_argument("--tree", type=Path, default=PKG.parents[1] if PKG.name == "lead" else PKG.parent / "cognia")
-    ap.add_argument("--list", type=Path, default=PKG / "tools/git_copy.list")
-    ap.add_argument("--names", type=Path, default=PKG / "private/git_copy.names")
-    a = ap.parse_args()
-    dest = a.tree / "ops/lead"
-    present = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()} - {"README.md"}
-    if a.restore:
-        for name in sorted(present):
-            to = a.restore / name
-            if to.exists():
-                print("KEPT", name)
+def relative(name, *, local=False):
+    parts = name.split("/")
+    if (not name or any(p in {"", ".", ".."} or p.endswith((" ", "."))
+                        or (forbidden_part(p) and not local) for p in parts)
+            or ":" in name or "\\" in name):
+        raise ValueError(f"unsafe manifest path: {name}")
+    return PurePosixPath(name)
+
+
+def safe(base, name):
+    target = base
+    if any(redirected(path) for path in (target, *target.parents)):
+        raise ValueError(f"redirected root: {target}")
+    for part in relative(name).parts:
+        target /= part
+        if redirected(target):
+            raise ValueError(f"redirected path: {target}")
+    return target
+
+
+def files(folder):
+    if not folder.exists():
+        return
+    for path in sorted(folder.iterdir()):
+        if forbidden_part(path.name):
+            yield path
+        elif redirected(path):
+            yield path
+        elif path.is_dir():
+            yield from files(path)
+        else:
+            yield path
+
+
+class Manifest:
+    def __init__(self, path):
+        self.local = {}
+        self.repo_only = {}
+        self.copies = []
+        for line in read_text(path).splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
                 continue
-            to.parent.mkdir(parents=True, exist_ok=True)
-            to.write_bytes((dest / name).read_bytes())
-            print("RESTORED", name)
-        return 0
-    rules = [s for line in a.list.read_text("utf-8").splitlines() if (s := line.split("#")[0].strip())]
-    renames = names(a.names)
-    texts = {name: content(PKG / name, renames) for name in wanted(rules)}
-    found = [f"{name}:{text.count(chr(10), 0, m.start()) + 1} {kind}" for name, text in texts.items()
-             for kind, rx in PRIVATE for m in rx.finditer(text)]
-    if found:
-        print("PRIVATE_DATA", *found, sep="\n  ")
-        return 1
-    stale = sorted(n for n, t in texts.items()
-                   if n not in present or (dest / n).read_bytes().decode("utf-8").replace("\r\n", "\n") != t)
-    gone = sorted(present - set(texts))
-    if a.check:
-        for name in stale + gone:
-            print("STALE", name)
-        return int(bool(stale or gone))
-    for name in stale:
-        (dest / name).parent.mkdir(parents=True, exist_ok=True)
-        (dest / name).write_bytes(texts[name].encode("utf-8"))
+            if line.startswith(("local ", "repo-only ")):
+                kind, entry = line.split(" ", 1)
+                name, marker, reason = entry.partition(" | ")
+                relative(name, local=kind == 'local')
+                if not marker or not reason.strip():
+                    raise ValueError(f"missing explanation for {name}")
+                (self.local if kind == "local" else self.repo_only)[name] = reason
+            elif line.startswith("workspace "):
+                name = line.removeprefix("workspace ")
+                relative(name)
+                if "/" in name or any(c in name for c in "*?["):
+                    raise ValueError(f"workspace entry must name a root file: {name}")
+                self.copies.append((name, True))
+            else:
+                relative(line)
+                if line.startswith("workspace/"):
+                    raise ValueError("workspace/ is reserved for workspace records")
+                if line.startswith("tools/") and any(c in line for c in "*?["):
+                    raise ValueError(f"list copied tools individually: {line}")
+                self.copies.append((line, False))
+
+    def local_only(self, name):
+        return any(fnmatchcase(name, pattern) for pattern in self.local)
+
+    def source(self, pkg):
+        selected = {}
+        problems = []
+        for path in files(safe(pkg, "tools")):
+            name = path.relative_to(pkg).as_posix()
+            copied = (name, False) in self.copies
+            local = self.local_only(name)
+            if copied == local:
+                problems.append(f"{'OVERLAP' if copied else 'UNLISTED'} {name}")
+        for pattern, workspace in self.copies:
+            if workspace:
+                matches = [(f"workspace/{pattern}", safe(pkg.parent, pattern))]
+            elif any(c in pattern for c in "*?["):
+                parts = pattern.split("/")
+                fixed = []
+                for part in parts:
+                    if any(c in part for c in "*?["):
+                        break
+                    fixed.append(part)
+                if not fixed:
+                    raise ValueError(f"glob needs a fixed directory: {pattern}")
+                matches = [(p.relative_to(pkg).as_posix(), p)
+                           for p in files(safe(pkg, "/".join(fixed)))
+                           if fnmatchcase(p.relative_to(pkg).as_posix(), pattern)]
+            else:
+                matches = [(pattern, safe(pkg, pattern))]
+            for name, path in matches:
+                if not workspace and self.local_only(name):
+                    if not any(c in pattern for c in "*?["):
+                        problems.append(f"OVERLAP {name}")
+                    continue
+                base = pkg.parent if workspace else pkg
+                safe(base, path.relative_to(base).as_posix())
+                if path.is_file():
+                    selected[name] = path
+                elif not any(c in pattern for c in "*?["):
+                    problems.append(f"MISSING {name}")
+        return selected, sorted(set(problems))
+
+    def restore_target(self, pkg, name):
+        if name.startswith("workspace/"):
+            if (name.removeprefix("workspace/"), True) in self.copies:
+                return safe(pkg.parent, name.removeprefix("workspace/"))
+        elif not self.local_only(name) and any(
+            not workspace and fnmatchcase(name, pattern) for pattern, workspace in self.copies
+        ):
+            return safe(pkg, name)
+        raise ValueError(f"unlisted clone file: {name}")
+
+
+def template(path):
+    with path.open("rb") as handle:
+        return tomllib.load(handle)["roots"]
+
+
+def read_roots(path, specs):
+    with path.open("rb") as handle:
+        roots = tomllib.load(handle)
+    if set(roots) != set(specs):
+        missing = ", ".join(sorted(set(specs) - set(roots))) or "none"
+        unknown = ", ".join(sorted(set(roots) - set(specs))) or "none"
+        raise ValueError(f"roots table mismatch (missing: {missing}, unknown: {unknown})")
+    normalized = {}
+    for key, value in roots.items():
+        value = value.replace("\\", "/").rstrip("/")
+        if (not re.match(r"^(?:[A-Za-z]:/|/)", value)
+                or any(c in value for c in '\r\n"\'{}')
+                or ".." in value.split("/")):
+            raise ValueError(f"{key} needs a concrete absolute path")
+        if value.casefold() in {p.casefold() for p in normalized.values()}:
+            raise ValueError(f"duplicate path for {key}")
+        normalized[key] = value
+    return normalized
+
+
+def default_roots(pkg, tree, specs):
+    values = {"WORKSPACE": pkg.parent, "PACKAGE": pkg, "REPOSITORY": tree}
+    for key, spec in specs.items():
+        if key not in values:
+            default = spec.get("default", ".local/" + key.lower().replace("_", "-"))
+            values[key] = pkg.parent / relative(default)
+    return {key: values[key] for key in specs}
+
+
+def write_roots(path, roots):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8", newline="\n") as handle:
+        for key, value in roots.items():
+            handle.write(f'{key} = "{value.as_posix()}"\n')
+
+
+def styled(value, style):
+    return value.replace("/", {"backslash": "\\", "escaped": "\\\\"}.get(style, "/"))
+
+
+def encoder(roots):
+    spellings = {}
+    for key, value in roots.items():
+        for style in (None, "backslash", "escaped"):
+            spelling = styled(value, style)
+            token = "{{" + key + (":" + style if style else "") + "}}"
+            spellings.setdefault(spelling.casefold(), token)
+    options = sorted(spellings, key=len, reverse=True)
+    rx = re.compile(
+        r"(?<![\w/\\])(?:" + "|".join(map(re.escape, options)) + r")(?![\w.-])",
+        re.IGNORECASE,
+    )
+    return lambda text: rx.sub(lambda m: spellings[m.group().casefold()], text)
+
+
+def expand_tokens(text, roots):
+    return TOKEN.sub(lambda m: styled(roots[m[1]], m[2]), text)
+
+
+def privacy_rules(path):
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    patterns = data["patterns"]
+    allow = data.get("allow", {})
+    for kind, entries in allow.items():
+        if kind not in patterns or not isinstance(entries, list) or any(
+            not isinstance(entry, str) for entry in entries
+        ):
+            raise ValueError(f"invalid privacy allow rules for {kind}")
+    return [(kind, re.compile(pattern), tuple(map(re.compile, allow.get(kind, ()))))
+            for kind, pattern in patterns.items()]
+
+
+def findings(name, content, rules):
+    for line_no, line in enumerate(content.splitlines(), 1):
+        for kind, rx, allowed in rules:
+            for match in rx.finditer(line):
+                matched = match.group()
+                if any(rule.fullmatch(matched) for rule in allowed):
+                    continue
+                preview = matched if len(matched) <= 40 else matched[:37] + "..."
+                yield f"PRIVATE_DATA {name}:{line_no} {kind} {preview}"
+
+
+def inventory(lead, manifest):
+    return {p.relative_to(lead).as_posix(): p for p in files(lead)
+            if p.relative_to(lead).as_posix() not in manifest.repo_only}
+
+
+def mirror(pkg, lead, manifest, roots, rules, check):
+    source, problems = manifest.source(pkg)
+    present = inventory(lead, manifest)
+    encode = encoder(roots)
+    texts = {}
+    for name, path in sorted(source.items()):
+        problems.extend(findings("<manifest filename>", name, rules))
+        texts[name] = encode(read_text(path))
+        expand_tokens(texts[name], roots)  # reject tokens the clone cannot restore
+        problems.extend(findings(name, texts[name], rules))
+    stale = []
+    for name, content in texts.items():
+        destination = safe(lead, name)
+        if name not in present or read_text(destination) != content:
+            stale.append(name)
+    gone = sorted(set(present) - set(texts))
+    if check or problems:
+        for result in [*problems, *(f"STALE {n}" for n in stale), *(f"UNEXPECTED {n}" for n in gone)]:
+            print(result)
+        return int(bool(problems or stale or gone))
     for name in gone:
-        (dest / name).unlink()
-    print(f"COPIED {len(stale)} REMOVED {len(gone)} OF {len(texts)} FILES, {sum(map(len, texts.values()))} characters")
+        if not safe(lead, name).is_file():
+            raise ValueError(f"unexpected non-file: {name}")
+    for name in stale:
+        target = safe(lead, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(texts[name].encode("utf-8"))
+    for name in gone:
+        safe(lead, name).unlink()
+    print(f"COPIED {len(stale)} REMOVED {len(gone)} OF {len(texts)} FILES")
     return 0
+
+
+def restore(pkg, lead, manifest, roots, rules):
+    writes = []
+    problems = []
+    for name in sorted(inventory(lead, manifest)):
+        target = manifest.restore_target(pkg, name)
+        content = read_text(safe(lead, name))
+        problems.extend(findings(name, content, rules))
+        writes.append((name, target, expand_tokens(content, roots)))
+    restored = {name for name, _, _ in writes}
+    for pattern, workspace in manifest.copies:
+        name = f"workspace/{pattern}" if workspace else pattern
+        if not any(c in name for c in "*?[") and name not in restored:
+            problems.append(f"MISSING {name}")
+    if problems:
+        print("\n".join(problems))
+        return 1
+    for name, target, content in writes:
+        if target.exists():
+            print("KEPT", name)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as handle:
+            handle.write(content.encode("utf-8"))
+        print("RESTORED", name)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true")
+    modes.add_argument("--restore", type=Path, metavar="PKG_FOLDER")
+    parser.add_argument("--tree", type=Path, default=PKG.parents[1] if PKG.name == "lead" else PKG.parent / "cognia")
+    parser.add_argument("--list", type=Path, default=PKG / "tools/git_copy.list")
+    parser.add_argument("--roots", type=Path, default=os.environ.get("GIT_COPY_ROOTS"))
+    args = parser.parse_args(argv)
+    try:
+        pkg = Path(os.path.abspath(args.restore)) if args.restore else PKG
+        tree = args.tree.resolve()
+        lead = safe(tree, "ops/lead")
+        specs = template(args.list.with_name("git_copy.roots.example"))
+        manifest = Manifest(args.list)
+        rules = privacy_rules(args.list.with_name("git_copy.privacy.toml"))
+        roots_path = args.roots or pkg / "private/git_copy.roots"
+        bootstrap = bool(args.restore and not args.roots and not roots_path.exists())
+        if bootstrap:
+            defaults = default_roots(pkg, tree, specs)
+            roots = {key: value.as_posix() for key, value in defaults.items()}
+        else:
+            roots = read_roots(roots_path, specs)
+        if args.restore:
+            if not args.roots and redirected(roots_path.parent):
+                raise ValueError("redirected private roots folder")
+            status = restore(pkg, lead, manifest, roots, rules)
+            if status == 0 and bootstrap:
+                write_roots(roots_path, defaults)
+            return status
+        return mirror(pkg, lead, manifest, roots, rules, args.check)
+    except (OSError, ValueError, KeyError, TypeError, re.error) as error:
+        print(f"GIT_COPY_ERROR {error}")
+        return 2
 
 
 if __name__ == "__main__":

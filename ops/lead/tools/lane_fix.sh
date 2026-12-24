@@ -34,4 +34,4 @@ else
     unused "$query"
     (set -C; fix_query > "$query")
 fi
-fp=${FIX_PROFILE:-cx.effort}; ask "$prefix" "${fp%%.*}" -p "$fp" --query-file "$query" --stream "$wave-$S-$T-$(date +%H%M)" --fresh --class implement --writable -w "$R/.worktrees/$S" --expect-paths "$G"
+fp=$FIX_PROFILE; ask "$prefix" "${fp%%.*}" -p "$fp" --query-file "$query" --stream "$wave-$S-$T-$(date +%H%M)" --fresh --class implement --writable -w "$R/.worktrees/$S" --expect-paths "$G"

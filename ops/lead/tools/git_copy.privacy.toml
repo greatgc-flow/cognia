@@ -1,0 +1,26 @@
+# Patterns search normalized, tokenized text. Findings include up to 40 matched characters.
+[patterns]
+drive_path = '''(?ix)(?<![\w\\])(?:
+    (?<=["'`])[a-z]:[\\/][^<>"'`|?*:]* (?=["'`])  # quoted paths may contain spaces
+  | [a-z]:[\\/][^\s<>"'`|?*:,;()\[\]{}]*
+)'''
+unc_path = '''(?<![\w/\\])\\\\[\w.-]+\\[\w.$-]+'''
+email = '''(?i)(?a)(?<![\w@.-])(?=[a-z0-9.!#$%&'*+/=?^_{|}~-]*[a-z0-9])[a-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w@-]|\.[\w.-])'''
+session = '''(?i)\b(?:session_[a-z0-9_-]{12,}|(?:bridge:)?session[:=][ \t]*[a-f0-9]{8}-[a-f0-9-]{27,})\b'''
+credential = '''\b(?:sk-|gh[pousr]_|github_pat_|hf_|xox[abp]-)[A-Za-z0-9_-]{16,}'''
+phone = '''\b01[016789]-?\d{3,4}-?\d{4}\b'''
+resident_number = '''\b\d{6}-[1-4]\d{6}\b'''
+
+# Each exception must match the entire finding of its own kind.
+[allow]
+email = [
+  '''(?i)[^@]+@example\.(?:com|org|net)''',  # domains reserved for documentation
+  '''(?i)[^@]+@(?:[^@]+\.)?(?:invalid|example|test)''',  # reserved top-level domains
+  '''(?i)noreply[@]anthropic\.com''',  # published service no-reply address
+  '''(?i)[^@]+@users\.noreply\.github\.com''',  # GitHub's no-reply domain
+]
+drive_path = [
+  '''(?i)[a-z]:[\\/]+(?:Users[\\/]+(?:you|YourName)|path[\\/]+to|\.\.\.)(?:[\\/].*)?''',  # generic user and path placeholders
+  '''(?i)[a-z]:[\\/]+(?:src[\\/]+cognia|Cognia|cognia-backup-1)(?:[\\/].*)?''',  # documented example checkout locations
+  '''(?i)c:[\\/]+Windows(?:[\\/].*)?''',  # the operating system's default folder, same on every PC
+]

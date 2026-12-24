@@ -7,9 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-WORKSPACE = Path(r"D:\Engram2\workspace")
+WORKSPACE = Path(r"{{WORKSPACE:backslash}}")
 REPO = WORKSPACE / "cognia"
-COMMIT = "4bf7472c65cd8be3c3f494f4165854a9edcb6314"
+COMMIT = "6ed7e605b79369b8633878c2d1d06b005f692b34"
 RECORDS = WORKSPACE / "_pkg" / "tmp" / "user-path"
 SCRIPTS = REPO / ".venv" / "Scripts"
 COGNIA, PYTHON = str(SCRIPTS / "cognia.exe"), str(SCRIPTS / "python.exe")

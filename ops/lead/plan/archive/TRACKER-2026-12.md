@@ -1,5 +1,4 @@
-Index: historical tracker snapshot retained verbatim from the long worktree copy; current open work is in ../TRACKER.md.
-
+Index: The original tracker and resume snapshot below preserve closed packages, historical measurements and decisions verbatim; current work is in ../TRACKER.md.
 # Cognia delivery tracker (updated by the lead at every step change; times KST)
 
 One row per package. A step is done only when its evidence file exists; a result here must equal the number in that file.
@@ -118,3 +117,33 @@ Beside this chain, keep the public lead copy current, run the local model trial 
 | Local-model access to real knowledge-base documents | On hold pending owner approval. Continue with the synthetic snapshot reader only. | wave-1231 Lanes N and C, C3 |
 | Hermes and KB, both ways (owner question 2026-12-23, not an approval) | Complete the search comparison, then run the Hermes trial with invented text. Any operational read or write integration requires separate owner approval. | real link only; the trial waits for the search comparison; plan: plan/hermes-trial/PLAN.md |
 
+
+---
+
+Resume brief of the Cognia lead (updated at each handover). Paths are relative to {{PACKAGE}} and are copied to ops/lead/ in the repository.
+NEXT ACTION: follow `docs/HANDOFF.md`. On the lead PC, `private/running.md` lists the jobs that run now: check them and restart only a missing one that still needs work.
+BASE: `dev` = `origin/dev` = `6ed7e60` (wave 1241 and NEXTCMD merged; full suite 4,142 passed, 9 skipped). NOT_RUN: pyright, live tests. Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
+IN PROGRESS: branch `lane/docs-readme` (docs) is not reviewed or merged yet: review it (1 reviewer), then merge.
+ORDER RULE: dependent work is strictly serial (docs/WORKING-INSTRUCTIONS.md "Efficient delivery"): merged, handed over in writing, next plan refreshed and scored 91 or more, Ready line, start. tools/lane_ready.py refuses anything else; LANE_CHECK_ONLY=1 only checks.
+NEXT (step numbers are those of docs/HANDOFF.md "To do"; states: plan/TRACKER.md). No step of the chain is open; a new lane needs a plan scored 91 or more.
+1. Start every full suite with `tools/suite_gap.sh HHMM 15`: it takes the shared lock, checks memory and CPU, opens and closes `tmp/mergeq/hold`, and prints IN or OUT of dev for each lane.
+1b. Install fix: merged in 548202f. Follow-up: docs/BACKLOG.md (lease file outside the staging tree, POSIX only). PeerHub 0.47.17 is out: upgrade the venv when no ask runs, then test one ask; plain --json now prints warnings on stderr.
+2. Step 2, meaning search: the one sealed run is done and scored privately. Its numbers stay out of the repo until the owner says yes. Keep raw results and hashes private.
+3. Step 6, whole user path: run on `6ed7e60`, 79 pass and 1 diagnostic (M04, old MCP handshake); install, upgrade and external drive still not run.
+BESIDE IT (nothing above reads it):
+- Model trial (no result yet): pwsh -NoProfile -File tools/llm_trial.ps1 -Profiles gemma4-12b,gemma4-12b-std -DeadlineMin 90; run it only when the GPU is free. Then KURE-v3 on the practice set.
+- Timing of a 1,000-file search on 138e84a and bc6b723 on an idle PC (word in every file: 4.89 s, target 1 s) before any speed work.
+- After 1240: time a full rebuild of about 50 MB of invented text and record the result in docs/MEASUREMENTS.md. Obtain owner approval before any external transfer beyond an already approved scope.
+- Hermes trial: plan/hermes-trial/PLAN.md, waits for the search comparison (NEXT 2) to be reported; of its steps, 3 is done, 1 and 2 are open and need no model. The real link is NOT approved.
+- Tools: Codex 0.180.0 and Claude Code 2.1.357 are installed. On the lead PC, the Git 2.56.1.2 update is pending until no process is using that installation. On hold: torch, tokenizers, llama.cpp.
+Since 2026-12-23, `dev` has been the GitHub default branch, and `main` stays unchanged until a separately approved release.
+PACE: until 2027-01-04 09:00 KST all peer work goes to cc in parallel; a second reviewer, cross-check or scorer may be cc in a fresh session with a different profile (docs/WORKING-INSTRUCTIONS.md, temporary rule; `CC_ONLY_UNTIL` in tools/lane.conf). Afterwards the normal routing and the local pacing settings apply.
+STANDING RESULTS: See the completed C2 lexical comparison in plan/TRACKER.md. The sealed meaning-search run is done and scored privately. Keep raw comparison artifacts private and held-out inputs and answers out of tuning. Never inspect the sealed answers directly.
+LANE STOPS: log briefs/go-SUFFIX.log. CI failed and the lead committed a fix: tools/lane_rejoin.sh SUFFIX R LANE NOTE. Reviewer "changes": tools/fix_round.sh. Test defect: fix it in the worktree, then LANE_RESUME=1 (from red) or + LANE_FROM=green; WAVE_P2_NOTE names the fix. BASE_LOST: the comment in tools/peer_common.sh. Lead contract or docs edits: tools/hand_lane.sh SUFFIX TAG R paths subject title.
+Shared host: coordinate GPU use and full-suite runs before starting.
+OWNER DECISIONS: the table at the end of plan/TRACKER.md.
+Local only: keep raw comparison artifacts, canon drafts, private audit artifacts, downloads and archives outside Git.
+REPORTS: Korean, 1-2 lines, often, 한일 / 할일 / 이슈.
+ROLE: the lead orchestrates only. Delegate every detailed step (analysis, plans, code, tests, applying review findings) to a peer with a brief that names files by path; the peer writes the full result to a file and replies in at most 3 lines: RESULT, ERROR, NEXT. Never load raw logs or long code. The lead keeps order, decisions, merges and messages. The gates stay: score 91 or more, independent review, no merge over a "changes" verdict.
+LIMITS: reviewed merges to dev + push approved; no merge to main, no release, no real KB file before the owner answers. Never commit in the main checkout or delete branches while a lane CI or review runs. A lead never merges over a reviewer's "changes".
+SAFETY: never put rm -rf with a relative path in a command. Never edit a running bash script in place (write, then mv -f). Never open the Keys folder.

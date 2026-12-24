@@ -1,0 +1,13 @@
+# Defaults are paths relative to the new workspace. Ask the owner for optional installations.
+[roots]
+WORKSPACE = { hint = "your path to the workspace" }
+PACKAGE = { hint = "your path to the lead working set (_pkg)" }
+REPOSITORY = { hint = "your path to the repository clone" }
+SYSTEM = { hint = "ask the owner for the system support tree", default = ".local/system" }
+PEERHUB = { hint = "ask the owner for the PeerHub checkout", default = ".local/peerhub" }
+HEAVY_LOCK = { hint = "your path to the shared heavy-suite lock folder", default = ".local/heavy-lock" }
+CLAUDE_CONFIG = { hint = "ask the owner for the Claude configuration folder", default = ".local/claude" }
+MEMORY = { hint = "ask the owner for the memory folder", default = ".local/memory" }
+GIT_INSTALL = { hint = "your path to Git's installation folder", default = ".local/git" }
+HOST_HOME = { hint = "your path to the tools' common installation parent", default = ".local/host" }
+PRACTICE_HOST = { hint = "ask the owner for the practice host's root folder" }

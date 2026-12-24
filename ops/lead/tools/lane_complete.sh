@@ -2,7 +2,7 @@
 # lane_complete.sh suffix tag R "WP title" "commit msg" "review evidence": finish a round whose peer left a partial fix.
 # Precondition: the lead has completed the edits in the lane worktree (uncommitted) and no chain runs on the lane.
 # Steps: lane_ci (commit + focused CI), archive the old reviews, full review by R fresh seats, merge when all approve.
-T=D:/Engram2/workspace/_pkg/tools; B=D:/Engram2/workspace/_pkg/briefs; R=D:/Engram2/workspace/cognia
+T={{PACKAGE}}/tools; B={{PACKAGE}}/briefs; R={{REPOSITORY}}
 (( $# == 6 )) || { echo "BAD_ARGS"; exit 2; }
 S=$1; G=$2; N=$3; TITLE=$4; MSG=$5; EV=$6; W=$R/.worktrees/$S
 [[ $N =~ ^[12]$ && -n $(git -C "$W" status --porcelain) ]] || { echo "NOTHING_TO_COMMIT $S"; exit 2; }

@@ -64,7 +64,7 @@ synthesis_prompt() {
 }
 
 audit_prompt() {
-  echo "Independent audit (you did not write this plan). Read-only. Plan: $P/IMPROVE_PLAN.r$i.md.out.md. Verify claims against the repo D:/Engram2/workspace/cognia (dev), $P/PLAN_DETAILED.md and the four analyses $B/an-{arch,code,proc,ag}.out.md, by sampling. Ignore the author's self-score."
+  echo "Independent audit (you did not write this plan). Read-only. Plan: $P/IMPROVE_PLAN.r$i.md.out.md. Verify claims against the repo {{REPOSITORY}} (dev), $P/PLAN_DETAILED.md and the four analyses $B/an-{arch,code,proc,ag}.out.md, by sampling. Ignore the author's self-score."
   (( i > 1 )) && echo "Previous audits: $P/IMPROVE_SCORE.r$((i-1)).md.out.md and $P/IMPROVE_SCORE.r$((i-1)).b.md.out.md (same rubric; check whether deductions were fixed)."
   echo "$rubric"
   echo "Reply: first line exactly 'TOTAL: <n>/100', then a score table (criterion, max, given). Then for EVERY criterion: (a) score rationale with concrete evidence (file:line, plan section, report path) for each point given and each point deducted; (b) detailed improvement actions: what to change, where, how to verify, and the expected points regained. End with the top 5 improvements ranked by points regained x effort. Max ~200 lines."

@@ -1,16 +1,16 @@
 """link_check.py FILE_OR_DIR... : list references to files that do not exist (moved, deleted or renamed).
 
 Reads .md, .txt, .sh, .ps1, .py, .conf, .json. A reference is a path with a known root (docs/, src/, tests/, static/, tools/, _pkg/,
-D:/Engram2/...) or a markdown link. Paths with variables, wildcards or placeholders are skipped. Exit 1 when something is missing.
+{{HOST_HOME}}/...) or a markdown link. Paths with variables, wildcards or placeholders are skipped. Exit 1 when something is missing.
 """
 import re
 import sys
 from pathlib import Path
 
-WORK = Path("D:/Engram2/workspace")
+WORK = Path("{{WORKSPACE}}")
 BASES = (WORK, WORK / "cognia", WORK / "_pkg")
 TEXT = {".md", ".txt", ".sh", ".ps1", ".py", ".conf", ".json"}
-REF = re.compile(r"(?<![\w/.:-])((?:D:/Engram2/|_pkg/|cognia/|docs/|src/|tests/|static/|tools/)[\w./+-]*[\w+-])"
+REF = re.compile(r"(?<![\w/.:-])((?:{{HOST_HOME}}/|_pkg/|cognia/|docs/|src/|tests/|static/|tools/)[\w./+-]*[\w+-])"
                  r"|\]\((?!https?:|#|mailto:)([^)#\s]+)")
 
 

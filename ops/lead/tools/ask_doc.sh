@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # ask_doc.sh NAME OUTDIR [PROFILE] [FALLBACK] (2026-12-21, replaces per-task audit_*.sh copies): one writable design/plan/tooling ask.
 # Query: _pkg/briefs/NAME.md. The peer may write only inside OUTDIR; it reads cognia, briefs, tools, plan. Reply: briefs/NAME.<profile>.out.md. Extra read dirs: env ASK_DIRS (space-separated).
-# Prints "NAME BY <profile>" or "NAME FAIL". Falls back once to FALLBACK (default cx.effort) when PROFILE fails.
-W=${ASK_WORKSPACE:-D:/Engram2/workspace}; B=${ASK_BRIEFS:-$W/_pkg/briefs}; N=$1; O=$2; P=${3:-ag.deepthink}; F=${4:-cx.effort}
+# Prints "NAME BY <profile>" or "NAME FAIL". Falls back once to FALLBACK (from lane.conf by default) when PROFILE fails.
+W=${ASK_WORKSPACE:-{{WORKSPACE}}}; B=${ASK_BRIEFS:-$W/_pkg/briefs}; N=$1; O=$2; P=${3:-}; F=${4:-}
+source "$(dirname -- "$0")/peer_route.sh" || exit 2
+if [[ ! $P ]]; then P=$(route_value SEAT_DOCUMENT) || { echo "$P"; exit 2; }; fi
+if [[ ! $F ]]; then F=$(route_value SEAT_REVIEW_FALLBACK) || { echo "$F"; exit 2; }; fi
 [[ -s $B/$N.md && -n $O ]] || { echo "USAGE ask_doc.sh NAME OUTDIR [PROFILE] [FALLBACK] (missing $B/$N.md)"; exit 2; }
 norm_dir() {
     local p=${1//\\//}
@@ -47,18 +50,23 @@ for d in ${ASK_DIRS:-}; do
 done
 mkdir -p "$O"
 # 2026-12-22: a peer took "your writable directory" for its temp folder, so the sent query always names the absolute output folder.
-Q="$B/$N.sent.md"; { cat "$B/$N.md"; printf '\nOutput folder for every file you write: `%s` (this exact path, not a temp folder).\n' "$(cygpath -m "$O" 2>/dev/null || printf %s "$O")"; } > "$Q"
+Q="$B/$N.sent.md"; {
+  if [[ ${ASK_REVIEW_PASS:-} ]]; then
+    printf 'Start your reply with VERDICT: approve or VERDICT: changes, then SCORE: n/100. Approval requires %s/100. Use this format if the brief below names an older one.\n\n' "$ASK_REVIEW_PASS"
+  fi
+  cat "$B/$N.md"; printf '\nOutput folder for every file you write: `%s` (this exact path, not a temp folder).\n' "$(cygpath -m "$O" 2>/dev/null || printf %s "$O")"; } > "$Q"
 # cc asks share ASK_CC_SLOTS slots across all ask_doc runs (default 3, owner 2026-12-22 "cc in parallel"; 1 = the old one-at-a-time rule); ASK_CC_NOT_BEFORE holds only cc asks until that time.
 L=
 . "$(dirname -- "$0")/peer_slot.sh"
 cc_wait() {
-    local s=0 i d; [[ -n ${ASK_CC_NOT_BEFORE:-} ]] && s=$(( $(date -d "$ASK_CC_NOT_BEFORE" +%s) - $(date +%s) )); (( s > 0 )) && sleep "$s"
+    local s=0 i d; [[ -n ${ASK_CC_NOT_BEFORE:-} ]] && s=$(( $(date -d "$ASK_CC_NOT_BEFORE" +%s) - $(date +%s) )); if (( s > 0 )); then echo "ASK_WAIT $N: cc starts at $ASK_CC_NOT_BEFORE. Update the configured start time to change it." >&2; sleep "$s"; fi
     while :; do
         for ((i=1; i<=${ASK_CC_SLOTS:-3}; i++)); do
             d="$B/.ask_cc.lock"; (( i > 1 )) && d+=".$i"
             if mkdir "$d" 2>/dev/null; then L=$d; echo $$ > "$L/pid"; trap 'rm -rf "$L"' EXIT; return; fi
             kill -0 "$(cat "$d/pid" 2>/dev/null || echo $$)" 2>/dev/null || rm -rf "$d"
         done
+        echo "ASK_WAIT $N: all configured cc slots are busy. An ask starts when one frees up." >&2
         sleep "${ASK_LOCK_POLL:-20}"
     done
 }

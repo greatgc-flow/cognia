@@ -12,7 +12,7 @@ import pytest
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
-COGNIA = Path("D:/Engram2/workspace/cognia")
+COGNIA = Path("{{REPOSITORY}}")
 for entry_path in (COGNIA, COGNIA / "src"):
     sys.path.insert(0, str(entry_path))
 # Python 3.15 removed this method; the product targets the 3.12 venv. Test harness only.
@@ -21,7 +21,7 @@ if not hasattr(PureWindowsPath, "is_reserved"):
 # cognia.application.wiring needs third-party packages that only the project venv has.
 sys.path.append(str(COGNIA / ".venv/Lib/site-packages"))
 # The product refuses data folders whose ACL (or an ancestor's) is broader than the
-# current user. Folders under D:/Engram2/workspace are broader. These tests are not
+# current user. Folders under {{WORKSPACE}} are broader. These tests are not
 # about ACLs, so the fixture stubs that one check and keeps all data next to the tests.
 # Set AUDIT_PRIVATE_ROOT to a private folder to run with the real check.
 REAL_ACL = "AUDIT_PRIVATE_ROOT" in os.environ

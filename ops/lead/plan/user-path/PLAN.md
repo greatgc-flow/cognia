@@ -13,7 +13,7 @@ Only invented text, only `127.0.0.1`, no model, no GPU. The result covers the **
 
 Windows only, standard library only. The whole run has a 600 s deadline.
 
-    D:\Engram2\workspace\cognia\.venv\Scripts\python.exe -B D:\Engram2\workspace\_pkg\plan\user-path\user_path.py [--work DIR]
+    {{REPOSITORY:backslash}}\.venv\Scripts\python.exe -B {{PACKAGE:backslash}}\plan\user-path\user_path.py [--work DIR]
 
 - Work folder: `--work DIR`, default `%USERPROFILE%\cognia-user-path-<time>`. It must not exist. Before anything is
   created, its existing parents are checked read-only with the product's `private_folders.problem`; a refusal stops
@@ -94,7 +94,7 @@ the runner; venv `Scripts` on PATH instead of activation; `--no-browser --port`;
 
 ## Probe
 
-    D:\Engram2\workspace\cognia\.venv\Scripts\python.exe -B D:\Engram2\workspace\_pkg\plan\user-path\probe.py --out DIR [--work DIR]
+    {{REPOSITORY:backslash}}\.venv\Scripts\python.exe -B {{PACKAGE:backslash}}\plan\user-path\probe.py --out DIR [--work DIR]
 
 Use two new, separate paths. Work defaults to `%USERPROFILE%\cognia-user-path-probe-<time>` and uses the same
 read-only parent check. The recorded run took 48 s of the 300 s budget, which reserves 15 s for cleanup.
