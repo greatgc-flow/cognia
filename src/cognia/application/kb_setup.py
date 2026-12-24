@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from cognia.application import evidence_config
 from cognia.application.facade import classified_storage_text
+from cognia.application.next_command import set_home
 from cognia.application.policy_config import PolicyConfigError, parse_policy_slo_config, service_config_path
 from cognia.application.private_folders import FolderNotPrivate, check_config, problem
 from cognia.application.redact import redact
@@ -252,12 +253,11 @@ def setup(base: Path) -> dict:
                 _append(path, locations, previous, service, _entry_text(service, documents), _TEMPLATE.read_bytes())
     except (OSError, NotFound) as exc:
         raise _write_error(exc) from None
-    home = str(service).replace("'", "''")
     return {
         "service_root": str(service), "documents": str(documents), "config": str(path),
         "config_written": selected is None,
         "next": [
-            f"$env:COGNIA_HOME = '{home}'",
+            set_home(service) or "Set COGNIA_HOME to the service folder inside the folder you just set up.",
             f'Save "Check the watermark." as UTF-8 notes.txt under "{documents}".',
             "cognia kb ingest --root-id documents --relative-path notes.txt --idempotency-key first",
             "cognia kb search watermark",

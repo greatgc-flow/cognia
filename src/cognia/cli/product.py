@@ -9,11 +9,17 @@ from argparse import Namespace
 from pathlib import Path
 from uuid import uuid4
 
+from cognia.application.next_command import labelled
 from cognia.cli import evidence
 from cognia.contracts import cks
 
 
 _PATCH_LIMIT = 1_048_576
+_RESTORE_COMMAND = r'cognia kb restore "<backup-folder>" "%USERPROFILE%\<new-folder>"'
+_RESTORE_LABEL = (
+    "To restore: <backup-folder> is the folder you gave to kb backup (it holds cognia-backup.json). "
+    "<new-folder> is a new name, outside the backup and the knowledge base."
+)
 
 
 class InvalidRequest(ValueError):
@@ -21,12 +27,15 @@ class InvalidRequest(ValueError):
 
 
 def register(commands) -> None:
-    def add(group, name, operation=None, **kwargs):
-        parser = group.add_parser(name, allow_abbrev=False, **kwargs)
+    def add(group, name, operation=None, *, summary=None):
+        if group is commands:
+            parser = evidence.add_kb_verb(group, name, summary=summary, allow_abbrev=False)
+        else:
+            parser = group.add_parser(name, allow_abbrev=False)
         parser.set_defaults(product_command=True, operation=operation)
         return parser
 
-    add(commands, "setup", "setup", help="set up a private knowledge base").add_argument("folder", type=Path)
+    add(commands, "setup", "setup", summary="set up a private knowledge base").add_argument("folder", type=Path)
 
     compile_source = add(commands, "compile", "compile")
     compile_source.add_argument("ref_id", metavar="source")
@@ -52,12 +61,14 @@ def register(commands) -> None:
     audit = add(commands, "audit", "audit")
     audit.add_argument("--scope", action="append", dest="audit_scopes")
 
-    add(commands, "backup", "backup", help="back up the selected knowledge base").add_argument("destination", type=Path)
-    restore = add(commands, "restore", "restore", help="verify and restore a knowledge base")
+    backup = add(commands, "backup", "backup", summary="back up the selected knowledge base")
+    backup.add_argument("destination", type=Path)
+    restore = add(commands, "restore", "restore", summary="verify and restore a knowledge base")
     restore.add_argument("backup", type=Path)
     restore.add_argument("destination", type=Path)
-    add(commands, "rebind", "rebind", help="select a restored or moved knowledge base").add_argument(
-        "--from", dest="old_service", type=Path)
+    rebind = add(commands, "rebind", "rebind",
+                 summary="select a restored or moved knowledge base (use --from for a direct rename)")
+    rebind.add_argument("--from", dest="old_service", type=Path)
 
     for command in (compile_source, wiki_open, correct):
         command.add_argument("--revision", type=int, default=1)
@@ -145,6 +156,7 @@ def invalid_request() -> int:
 
 def _knowledge_files(args: Namespace, request_id: str) -> dict:
     from cognia.application import kb_backup
+    from cognia.application.private_folders import FolderNotPrivate
 
     root = Path(args.data_root)
     try:
@@ -160,6 +172,14 @@ def _knowledge_files(args: Namespace, request_id: str) -> dict:
     except kb_backup.Unconfigured:
         return evidence._unconfigured(request_id, root)
     except Exception as exc:
+        if args.operation == "restore" and isinstance(exc, FolderNotPrivate):
+            reason = exc.advice.partition(" In cmd run: ")[0]
+            advice = labelled(
+                _RESTORE_LABEL + " Use a new folder under a parent you own with private permissions. "
+                "Replace the entire second quoted path below with that folder's full path.",
+                _RESTORE_COMMAND,
+            )
+            return evidence._failure(request_id, "UNAVAILABLE", reason + "\n" + advice, retryable=True)
         error = kb_backup.failure(exc)
         if error is None:
             local = evidence._local_failure(request_id, exc)
@@ -167,6 +187,8 @@ def _knowledge_files(args: Namespace, request_id: str) -> dict:
                 return local
             raise
         code, message, retryable = error
+        if args.operation == "restore" and message in (kb_backup._LAYOUT, kb_backup._OCCUPIED):
+            message += "\n" + labelled(_RESTORE_LABEL + " If both are right, check service.toml.", _RESTORE_COMMAND)
         return evidence._failure(request_id, code, message, retryable=retryable)
     return evidence._result(request_id, "OK", data, None)
 
@@ -180,7 +202,14 @@ def run(args: Namespace) -> int:
             try:
                 result = evidence._result(request_id, "OK", setup(args.folder), None)
             except SetupRefused as exc:
-                result = evidence._failure(request_id, exc.code, str(exc), retryable=exc.retryable)
+                message = str(exc)
+                if message.endswith("Choose a new folder."):
+                    message += "\n" + labelled(
+                        "To keep your current knowledge base, do not run this; nothing was changed. "
+                        "This makes a separate, NEW knowledge base (<new-folder> is a name that does not exist yet):",
+                        r'cognia kb setup "%USERPROFILE%\<new-folder>"',
+                    )
+                result = evidence._failure(request_id, exc.code, message, retryable=exc.retryable)
             cks.validate("envelope.result", result)
         elif args.operation in {"backup", "restore", "rebind"}:
             result = _knowledge_files(args, request_id)
@@ -201,4 +230,5 @@ def run(args: Namespace) -> int:
         print(line)
     except UnicodeEncodeError:
         print(json.dumps(result, ensure_ascii=True, allow_nan=False))
+    evidence.echo(result, show_next=args.operation in {"setup", "restore"})
     return 1 if result["status"] in ("FAILED", "CANCELLED") else 0

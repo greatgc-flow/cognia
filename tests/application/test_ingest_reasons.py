@@ -72,7 +72,10 @@ def test_each_refusal_has_its_reason(key, config, kb) -> None:
     else:
         response = kb(ingest_args(case.path, "reason-key"))
     error = failed_read(response, code)["error"]
-    assert (error["code"], error["safe_message"]) == (code, text)
+    message = error["safe_message"]
+    if key in {"PATH_ABSOLUTE", "FILE_MISSING"}:
+        message = message.splitlines()[0]
+    assert (error["code"], message) == (code, text)
 
 
 def test_refused_is_a_not_found() -> None:

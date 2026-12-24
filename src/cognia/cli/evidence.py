@@ -5,12 +5,14 @@ import json
 import sqlite3
 import sys
 from argparse import ArgumentParser, Namespace
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from cognia.application import refusal
+from cognia.application import next_command, refusal
+from cognia.application.redact import redact
 from cognia.contracts import cks
 from cognia.contracts.ports import NotFound
 
@@ -21,20 +23,29 @@ _INTERACTIVE_CAPTURE_MS = 120_000
 _PC_BUSY = "The PC is busy. Run the same command again."
 
 
+def add_kb_verb(group, name, *, summary=None, **kwargs) -> ArgumentParser:
+    if summary is None:
+        return group.add_parser(name, **kwargs)
+    parser = group.add_parser(name, help=summary, **kwargs)
+    parser.set_defaults(_kb_public=True)
+    return parser
+
+
 def register(parser: ArgumentParser) -> None:
     parser.add_argument("--namespace", default="local")
     parser.add_argument("--scope-id", action="append", dest="scope_ids")
     commands = parser.add_subparsers(required=True)
 
-    init = commands.add_parser("init", help="return a local stub initialization receipt")
-    init.set_defaults(operation="init")
-    commands.add_parser("doctor").set_defaults(operation="doctor")
-    commands.add_parser("reindex", help="re-capture sources indexed before Korean matching").set_defaults(
+    add_kb_verb(commands, "init").set_defaults(operation="init")
+    add_kb_verb(commands, "doctor", summary="check the selected knowledge base").set_defaults(operation="doctor")
+    add_kb_verb(commands, "reindex", summary="re-capture sources indexed before Korean matching").set_defaults(
         operation="reindex")
-    commands.add_parser("embed", help="prepare captured sources for search by meaning").set_defaults(
-        operation="embed")
+    embed = add_kb_verb(commands, "embed",
+                        summary="prepare search by meaning (requires optional configuration and a pinned model)")
+    embed.set_defaults(operation="embed")
 
-    ingest = commands.add_parser("ingest")
+    ingest = add_kb_verb(commands, "ingest",
+                         summary="add a folder with --root-id, or one file with both single-file options")
     ingest.set_defaults(operation="capture")
     ingest.add_argument("--root-id", required=True,
                         help="Import root id from service.toml [[evidence]] (for example documents).")
@@ -43,26 +54,28 @@ def register(parser: ArgumentParser) -> None:
     ingest.add_argument("--idempotency-key",
                         help="Any new text for each new add; reuse only to repeat the same add.")
 
-    remove = commands.add_parser("remove", help="drop one added file from search; the captured copy stays")
+    remove = add_kb_verb(commands, "remove", summary="drop one added file from search; the captured copy stays")
     remove.set_defaults(operation="remove")
     remove.add_argument("--root-id", required=True,
                         help="Import root id the file was added from.")
     remove.add_argument("--relative-path", required=True,
                         help="Path the file was added with; the file may already be gone.")
 
-    job = commands.add_parser("job")
+    job = add_kb_verb(commands, "job", summary="check a capture job with job status JOB_ID")
     status = job.add_subparsers(required=True).add_parser("status")
     status.set_defaults(operation="status")
     status.add_argument("job_id")
 
-    search = commands.add_parser("search")
+    search = add_kb_verb(commands, "search",
+                         summary="search by words (default), exact unit ID or meaning (optional model configuration)")
     search.set_defaults(operation="search")
     search.add_argument("query")
     search.add_argument("--mode", choices=("exact", "fts", "meaning"), default="fts")
     search.add_argument("--strict", action="store_true")
     search.add_argument("--top-k", type=int, choices=range(1, 101), metavar="N", default=20)
 
-    trace = commands.add_parser("trace")
+    trace = add_kb_verb(commands, "trace",
+                        summary="trace a captured source or span with --kind source_version or --kind span")
     trace.set_defaults(operation="trace")
     trace.add_argument("ref_id")
     trace.add_argument("--kind", required=True, choices=(
@@ -70,21 +83,26 @@ def register(parser: ArgumentParser) -> None:
     ))
     trace.add_argument("--revision", type=int, default=1)
 
-    read = commands.add_parser("read")
+    read = add_kb_verb(commands, "read", summary="read a captured span")
     read.set_defaults(operation="read")
     read.add_argument("ref_id")
     read.add_argument("--kind", choices=("span",), default="span")
     read.add_argument("--revision", type=int, default=1)
 
-    context = commands.add_parser("context")
+    context = add_kb_verb(commands, "context", summary="collect passages for a word query")
     context.set_defaults(operation="context")
     context.add_argument("query")
     context.add_argument("--max-tokens", type=int, default=2000)
     context.add_argument("--strict", action="store_true")
 
-    commands.add_parser("capabilities").set_defaults(operation="capabilities")
-    commands.add_parser("mcp", help="serve the read-only evidence tools over stdio").set_defaults(
-        operation="mcp")
+    add_kb_verb(commands, "capabilities", summary="show the selected knowledge base's capabilities").set_defaults(
+        operation="capabilities")
+    add_kb_verb(commands, "mcp", summary="serve the read-only evidence tools over stdio").set_defaults(operation="mcp")
+    add_kb_verb(commands, "help", summary="show the available knowledge-base commands").set_defaults(
+        operation="help", kb_help_parser=parser)
+
+    public_names = [name for name, child in commands.choices.items() if child.get_default("_kb_public") is True]
+    commands.metavar = "{" + ",".join(public_names) + "}"
 
 
 def _payload(args: Namespace) -> dict:
@@ -176,20 +194,80 @@ def _config_text() -> str:
     return "a service.toml (no location: set COGNIA_SERVICE_CONFIG)" if path is None else str(path)
 
 
-def _unconfigured(request_id: str, root: Path, problem: str | None = None) -> dict:
+def _home_advice(folders: Sequence[Path], budget: int) -> str:
+    commands = [line for folder in folders if (line := next_command.set_home(folder)) is not None]
+    if commands:
+        all_commands = "\n".join(commands)
+        if len(commands) == len(folders) and len(all_commands) <= budget:
+            return all_commands
+        more = "More folders are in the config file."
+        budget -= len(more)
+        included = []
+        for line in commands:
+            cost = len(line) + 1
+            if cost <= budget:
+                included.append(line)
+                budget -= cost
+        if included:
+            return "\n".join((*included, more))
+    return (
+        "In the config file below, find the service_root for your knowledge base and set COGNIA_HOME to that "
+        "full path in this cmd window. If you moved or restored it, choose the matching case below."
+    )
+
+
+def _setup_cases(root: Path, config: str, folders: Sequence[Path]) -> str:
+    prefix = (
+        f"Knowledge base not set up for data root {_tail(redact(str(root)), 400)}. "
+        "Waiting or retrying will not help until this is set up.\n"
+        + next_command.labelled(
+            "First time on this account (makes a NEW, empty knowledge base):",
+            r'cognia kb setup "%USERPROFILE%\CogniaKB"',
+        )
+        + "\nAlready set up, new cmd window (then run your command again, without --data-root):\n"
+    )
+    suffix = "\n" + "\n".join((
+        next_command.labelled(
+            "Moved or renamed the whole folder (the data root above is its new service folder; "
+            "<previous-service> is the old service_root in the config file):",
+            'cognia kb rebind --from "<previous-service>"',
+        ),
+        next_command.labelled(
+            "Restored from a backup (the data root above is the restored service folder):",
+            "cognia kb rebind",
+        ),
+        "If you use --data-root, add it after cognia. If you use a namespace, add --namespace and its name after kb.",
+        f"Config file: {_tail(redact(config), 400)}",
+    ))
+    return prefix + _home_advice(folders, 2048 - len(prefix) - len(suffix)) + suffix
+
+
+def _unconfigured(
+    request_id: str, root: Path, problem: str | None = None, folders: Sequence[Path] | None = None,
+) -> dict:
+    from cognia.application import evidence_config
+
+    if folders is None:
+        problem, folders = evidence_config.lookup(root)
+    config = _config_text()
+    if problem is None or problem == evidence_config.NO_ENTRY:
+        message = _setup_cases(root, config, folders)
+    else:
+        message = UNCONFIGURED.format(
+            root=_tail(str(root)), config=_tail(config), problem=f" Problem: {problem}.",
+        )
     # UNAVAILABLE must be retryable under the CKS schema; the text says waiting will not help.
-    return _failure(request_id, "UNAVAILABLE", UNCONFIGURED.format(
-        root=_tail(str(root)), config=_tail(_config_text()),
-        problem=f" Problem: {problem}." if problem else ""), retryable=True)
+    return _failure(request_id, "UNAVAILABLE", message, retryable=True)
 
 
 class _UnconfiguredFacade:
-    def __init__(self, root: Path, problem: str | None = None) -> None:
+    def __init__(self, root: Path, problem: str | None = None, folders: Sequence[Path] = ()) -> None:
         self.root = root
         self.problem = problem
+        self.folders = folders
 
     def init(self, request_id: str) -> dict:
-        return _unconfigured(request_id, self.root, self.problem)
+        return _unconfigured(request_id, self.root, self.problem, self.folders)
 
     def legacy_paths(self, scope_ids, namespace=None) -> None:
         return None
@@ -201,7 +279,7 @@ class _UnconfiguredFacade:
         return None
 
     def dispatch(self, operation: str, request: dict) -> dict:
-        return _unconfigured(request["request_id"], self.root, self.problem)
+        return self.init(request["request_id"])
 
 
 def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
@@ -216,7 +294,7 @@ def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
         raise
     except PolicyConfigError as exc:
         return _UnconfiguredFacade(root, str(exc))
-    return facade or _UnconfiguredFacade(root, evidence_config.diagnose(root))
+    return facade or _UnconfiguredFacade(root, *evidence_config.lookup(root))
 
 
 def _reindex(args: Namespace, request_id: str) -> dict:
@@ -231,7 +309,8 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     except TimeoutError:
         return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
     if pending is None:
-        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None))
+        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None),
+                             getattr(facade, "folders", ()))
     reindexed: list[str] = []
     failed: list[dict] = []
     skipped: list[str] = []
@@ -263,7 +342,8 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     except TimeoutError:
         return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
     if after is None:
-        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None))
+        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None),
+                             getattr(facade, "folders", ()))
     remaining = sum(1 for _sid, _root, rel in after if rel is not None)
     return _result(request_id, "OK", {
         "reindexed": reindexed, "failed": failed, "skipped": skipped, "remaining": remaining,
@@ -329,7 +409,8 @@ def _remove(args: Namespace, request_id: str) -> dict:
             raise
         return _failure(request_id, *refusal.explain(refusal.Refused("REBUILD_REQUIRED")))
     if removed is None:
-        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None))
+        return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None),
+                             getattr(facade, "folders", ()))
     return _result(request_id, "OK", removed, None)
 
 
@@ -389,6 +470,42 @@ def _folder(args: Namespace, request_id: str, root: Path) -> dict:
     return _result(request_id, "OK", kb_folder.ingest_folder(inventory, capture), None)
 
 
+def _ingest_advice(message: str, root_id: str, request_id: str, *, absolute_path: bool = False) -> str:
+    placeholder = "<root-id>"
+    root_id = next_command.word(redact(root_id), placeholder)
+    if absolute_path and root_id == f'"{placeholder}"':
+        message += f"\nReplace {placeholder} with the name of the import folder in the config file."
+    command = f"cognia kb ingest --root-id {root_id}"
+    return "\n".join((
+        message,
+        next_command.labelled(
+            "One file (put its path inside the import folder in place of <path-under-the-import-root>):",
+            f'{command} --relative-path "<path-under-the-import-root>" --idempotency-key add-{request_id}',
+        ),
+        next_command.labelled(
+            "All new or changed files in the folder (changed files are added again, so their search results change):",
+            command,
+        ),
+        "If your command used --data-root, put it and its value after cognia. "
+        "Keep --namespace and each --scope-id you used, with their values, immediately after kb.",
+    ))
+
+
+def _capture_advice(result: dict, facade: LocalEvidence | _UnconfiguredFacade, root_id: str, request_id: str) -> dict:
+    error = result["error"]
+    if error is None or error["code"] != "NOT_FOUND":
+        return result
+    message = error["safe_message"]
+    pair = error["code"], message
+    if pair == refusal.explain(refusal.Refused("FILE_MISSING", root_id=root_id)):
+        message = _ingest_advice(redact(message), root_id, request_id)
+    elif message == "Not found.":
+        selected_id = getattr(getattr(facade, "_config", None), "root_id", None)
+        if selected_id is not None and selected_id != root_id:
+            message = _ingest_advice(message, selected_id, request_id)
+    return {**result, "error": {**error, "safe_message": message}}
+
+
 def _dispatch(args: Namespace, request_id: str) -> dict:
     operation = args.operation
     root = Path(args.data_root)
@@ -420,7 +537,10 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
         try:
             args.relative_path = refusal.spell(args.relative_path)
         except refusal.Refused as exc:
-            return _failure(request_id, *refusal.explain(exc))
+            code, message = refusal.explain(exc)
+            if exc.reason == "PATH_ABSOLUTE":
+                message = _ingest_advice(message, args.root_id, request_id, absolute_path=True)
+            return _failure(request_id, code, message)
     request = _request(args, request_id, _payload(args), interactive_capture=operation == "capture")
     try:
         cks.validate_request(operation, request)
@@ -436,7 +556,7 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
             request["deadline_at"] = _deadline(deadline_ms)
     result = facade.dispatch(operation, request)
     if operation == "capture":
-        result = _interactive_result(result)
+        result = _capture_advice(_interactive_result(result), facade, args.root_id, request_id)
     cks.validate_result(operation, result)
     return result
 
@@ -460,8 +580,7 @@ def _serve_mcp(args: Namespace) -> int:
             print(f"error UNAVAILABLE: {message}", file=sys.stderr)
             return 1
         if isinstance(evidence, _UnconfiguredFacade):
-            print("error UNAVAILABLE: " + _unconfigured("", evidence.root, evidence.problem)["error"]["safe_message"],
-                  file=sys.stderr)
+            print("error UNAVAILABLE: " + evidence.init("")["error"]["safe_message"], file=sys.stderr)
             return 1
         anyio.run(serve_stdio, evidence, evidence.identity, READ_TOOLS)
     except KeyboardInterrupt:
@@ -487,7 +606,22 @@ def _local_failure(request_id: str, exc: Exception) -> dict | None:
     return None if message is None else _failure(request_id, "UNAVAILABLE", message, retryable=True)
 
 
+def echo(result: dict, *, show_next: bool = False) -> None:
+    if not sys.stderr.isatty():
+        return
+    error = result["error"]
+    if error is not None:
+        message = error["safe_message"]
+        if "\n" in message:
+            print(message, file=sys.stderr)
+    elif show_next and result["status"] == "OK":
+        print("\n".join(result["data"]["next"]), file=sys.stderr)
+
+
 def run(args: Namespace) -> int:
+    if args.operation == "help":
+        args.kb_help_parser.print_help()
+        return 0
     if args.operation == "mcp":
         return _serve_mcp(args)
     request_id = uuid4().hex
@@ -510,6 +644,7 @@ def run(args: Namespace) -> int:
         line = json.dumps(result)
 
     print(line)
+    echo(result)
     if args.operation == "capture" and args.relative_path is None and result["status"] == "OK":
         counts = result["data"]["counts"]
         return int(bool(counts["failed"] or counts["not_run"]))

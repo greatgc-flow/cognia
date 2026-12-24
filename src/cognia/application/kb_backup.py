@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from cognia.application import evidence, evidence_config, ingest, kb_setup, refusal
 from cognia.application.facade import BUSY_TEXT, MOVED_TEXT, classified_storage_text
+from cognia.application.next_command import set_home
 from cognia.application.policy_config import PolicyConfigError, parse_policy_slo_config, service_config_path
 from cognia.application.private_folders import (
     FolderNotPrivate,
@@ -537,12 +538,7 @@ def restore(source: Path, destination: Path) -> dict:
         _write_json(stage / "service" / _SIDECAR, entry)
         _commit(stage, target)
     service = target / "service"
-    home = str(service)
-    if redact(home) == home:
-        quoted_home = re.sub(r"['\u2018-\u201b]", lambda match: match[0] * 2, home)
-        select_home = f"$env:COGNIA_HOME = '{quoted_home}'"
-    else:
-        select_home = "Set COGNIA_HOME to the restored service folder."
+    select_home = set_home(service) or "Set COGNIA_HOME to the restored service folder."
     next_command = "cognia kb "
     if raw["namespace"] != "local":
         next_command += f"--namespace {raw['namespace']} "

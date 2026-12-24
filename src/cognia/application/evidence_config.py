@@ -37,6 +37,7 @@ _ROUTE_REFS: dict[str, tuple[str | None, ...]] = {
     "capabilities": (None,),
 }
 _PARSER_FP = sha256(b"builtin-local: UTF-8 line spans with endings, v1").hexdigest()
+NO_ENTRY = "no [[evidence]] entry has service_root = this data root"
 
 
 @dataclass(frozen=True)
@@ -299,18 +300,23 @@ def load(data_root: Path) -> _LocalEvidenceConfig | None:
 
 def diagnose(data_root: Path, *, check_local_folders: bool = False) -> str | None:
     """Name why no entry serves `data_root`: `CODE: field or rule`, never a value; None if nothing to name."""
+    return lookup(data_root, check_local_folders=check_local_folders)[0]
+
+
+def lookup(data_root: Path, *, check_local_folders: bool = False) -> tuple[str | None, list[Path]]:
+    """Diagnose the selection and list existing service folders when no entry matches."""
     from cognia.application.policy_config import parse_policy_slo_config, service_config_path
     from cognia.application.wiring import _service_config_locations, read_service_document
 
     location = service_config_path()
     if location is None:
-        return None
+        return None, []
     try:
         document = read_service_document(resolve_config_path(Path(location)))
         settings = parse_policy_slo_config(document)
         entries = document.get("evidence", [])
         if not entries:
-            return None
+            return None, []
         requested = resolve_config_path(data_root)
         locations = _service_config_locations(location, data_root)
         configs, disconnected = scan(
@@ -320,14 +326,27 @@ def diagnose(data_root: Path, *, check_local_folders: bool = False) -> str | Non
     except FolderNotPrivate:
         raise
     except PolicyConfigError as exc:
-        return diagnostic(exc)
+        return diagnostic(exc), []
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         if storage_fault(exc):
             raise
-        return None
+        return None, []
     if requested in disconnected:
-        return str(_bad("import_roots"))
-    return None if requested in configs else "no [[evidence]] entry has service_root = this data root"
+        return str(_bad("import_roots")), []
+    if requested in configs:
+        return None, []
+    folders = []
+    for root in sorted(configs.keys() | disconnected):
+        try:
+            if stat.S_ISDIR(root.stat().st_mode):
+                folders.append(root)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            if storage_fault(exc):
+                raise
+            return NO_ENTRY, []
+    return NO_ENTRY, folders
 
 
 def provision(
