@@ -17,13 +17,57 @@ if [[ ! ${REVIEW_PASS:-} =~ ^([1-9][0-9]?|100)$ || ! ${MERGE_CLASSES:-} ||
       ! ${MERGE_STATUS_INTERVAL:-} =~ ^[1-9][0-9]*$ || ! ${MERGE_WAIT_MAX:-} =~ ^[1-9][0-9]*$ ]]; then
   echo "MERGE_CONF_BAD $MG_CONF: repair review, path, time and wait settings"; return 2
 fi
+for MG_KEY in CI_WAIT_MAX MERGE_LOCK_GRACE SUITE_SHARDS GAP_MIN_FREE_GB GAP_MAX_CPU GAP_LOAD_RETRY; do
+  [[ ${!MG_KEY:-} =~ ^[1-9][0-9]*$ ]] || { echo "MERGE_CONF_BAD $MG_CONF: set $MG_KEY to a whole number above 0"; return 2; }
+done
 
 mg_kst(){ TZ=$ROUTE_TZ date -d "@$1" '+%Y-%m-%d %H:%M %Z'; }
 mg_short(){ echo "${1:0:7}"; }
 
-# --- requests: tmp/mergeq/SUFFIX.req = line 1 the merge title, then sha= (reviewed commit), need=, pid= (requester), born=.
-mg_req(){ sed -n "2,\$s/^$2=//p" "$MG_Q/$1.req" 2> /dev/null | head -n 1; }
-mg_req_alive(){ local p; p=$(mg_req "$1" pid); [[ -n $p ]] && kill -0 "$p" 2> /dev/null; }
+# --- process identity: PID-WINPID-START (epoch second). A bare pid is not proof: pids are reused, and a second Git Bash install
+# does not see the pids of the first. mg_ident_alive fails only when the recorded process is provably gone.
+mg_ident(){
+  local p=${1:-$$} win=0 start
+  start=$(stat -c %Y "/proc/$p" 2> /dev/null) || return 1
+  [[ ! -r /proc/$p/winpid ]] || read -r win < "/proc/$p/winpid"
+  echo "$p-${win:-0}-$start"
+}
+mg_ident_alive(){
+  local p w t rows st  # an identity that cannot be read or judged counts as alive
+  [[ $1 =~ ^([0-9]+)-([0-9]+)-([0-9]+)$ ]] || return 0
+  p=${BASH_REMATCH[1]}; w=${BASH_REMATCH[2]}; t=${BASH_REMATCH[3]}
+  if [[ $(mg_ident "$p") == "$1" ]]; then
+    st=$(cat "/proc/$p/stat" 2> /dev/null)
+    [[ ${st##*) } != Z* ]]; return  # a killed process that its parent has not collected yet is gone
+  fi
+  # Not a process of this Git Bash. It may belong to another install: then Windows lists its pid as a bash (or hides the name),
+  # under a number that /proc here does not know, or knows from no later than the recorded start when this install launched it.
+  # A process that got the Windows pid after the owner ended started later.
+  rows=$(ps -W 2> /dev/null) && [[ $rows == *WINPID* ]] || return 0
+  p=$(awk -v w="$w" '{ sub(/^[A-Z] /, "  ") } $4 == w && /bash([.]exe)?$|[*][*][*]/ { print $1; exit }' <<< "$rows")
+  [[ -n $p ]] || return 1
+  st=$(stat -c %Y "/proc/$p" 2> /dev/null) || return 0
+  (( st <= t ))
+}
+# mg_owner_alive LOCKDIR: LOCKDIR/pid is the bare pid (other readers use it), LOCKDIR/owner its identity.
+mg_owner_alive(){
+  local pid id
+  pid=$(cat "$1/pid" 2> /dev/null); [[ -n $pid ]] || return 1
+  id=$(cat "$1/owner" 2> /dev/null)
+  if [[ $id == "$pid"-* ]]; then mg_ident_alive "$id"; else kill -0 "$pid" 2> /dev/null; fi
+}
+
+# --- requests: tmp/mergeq/SUFFIX.req = line 1 the merge title, then sha= (reviewed commit), need=, pid= and owner= (requester and its identity), born=.
+# SUFFIX.deps has the same form: a dependency merge that merge_deps.sh does itself. A train never takes it, a gap opens for both.
+mg_req(){
+  local f=$MG_Q/$1.req; [[ -f $f ]] || f=$MG_Q/$1.deps
+  sed -n "2,\$s/^$2=//p" "$f" 2> /dev/null | head -n 1
+}
+mg_req_alive(){
+  local p id; p=$(mg_req "$1" pid); [[ -n $p ]] || return 1
+  id=$(mg_req "$1" owner)
+  if [[ $id == "$p"-* ]]; then mg_ident_alive "$id"; else kill -0 "$p" 2> /dev/null; fi
+}
 
 # --- hold: tmp/mergeq/hold holds an epoch second; no full suite starts before it.
 mg_hold(){
@@ -37,6 +81,7 @@ mg_hold_bad(){ echo "HOLD_BAD $1 $MG_Q/hold is unreadable or malformed. Replace 
 mg_hold_wait(){
   local h rc now seen= next=0
   while :; do
+    mg_recover_gap  # a killed gap leaves its lowered hold
     now=$(date +%s); rc=0; h=$(mg_hold) || rc=$?
     if (( rc == 2 )); then
       if [[ $seen != bad ]] || (( SECONDS >= next )); then
@@ -57,9 +102,24 @@ mg_hold_wait(){
 }
 
 # --- queue lock: tmp/mergeq/lock/pid = the process that runs the train (or merge_deps.sh).
+# mg_lock_reclaim WHO: free the lock of an owner that is provably gone. The reclaim folder lets one waiter do it, and only for the owner it judged.
+mg_lock_reclaim(){
+  local d=$MG_Q/lock pid age now; now=$(date +%s)
+  mg_owner_alive "$d" && return 1
+  pid=$(cat "$d/pid" 2> /dev/null); age=$(( now - $(stat -c %Y "$d" 2> /dev/null || echo "$now") ))
+  [[ -n $pid ]] || (( age > MERGE_LOCK_GRACE )) || return 1  # a lock without a pid is normal for an instant only
+  if ! mkdir "$d/reclaim" 2> /dev/null; then
+    (( now - $(stat -c %Y "$d/reclaim" 2> /dev/null || echo "$now") <= MERGE_LOCK_GRACE )) || rmdir "$d/reclaim" 2> /dev/null
+    return 1
+  fi
+  if [[ $(cat "$d/pid" 2> /dev/null) != "$pid" ]] || mg_owner_alive "$d"; then rmdir "$d/reclaim"; return 1; fi
+  if [[ -n $pid ]]; then echo "LOCK_RECLAIMED $1 pid $pid held the queue lock and is gone"
+  else echo "LOCK_RECLAIMED $1 the queue lock had no owner for $age s"; fi
+  rm -f "$d/pid" "$d/owner"; rmdir "$d/reclaim"; rmdir "$d" 2> /dev/null
+}
 # mg_lock_take WHO [each-poll command]: returns with the lock held, periodically naming its owner.
 mg_lock_take(){
-  local who=$1 each=${2:-} owner told=- age h next=0
+  local who=$1 each=${2:-} owner told=- h next=0
   until mkdir "$MG_Q/lock" 2> /dev/null; do
     [[ -d $MG_Q/lock ]] || { echo "LOCK_UNAVAILABLE $who: restore write access to $MG_Q and retry"; return 1; }
     owner=$(cat "$MG_Q/lock/pid" 2> /dev/null)
@@ -69,24 +129,138 @@ mg_lock_take(){
       told=$owner; next=$((SECONDS + MERGE_STATUS_INTERVAL))
     fi
     sleep "$MG_POLL"; [[ -z $each ]] || "$each"
-    owner=$(cat "$MG_Q/lock/pid" 2> /dev/null)
-    if [[ -n $owner ]] && ! kill -0 "$owner" 2> /dev/null; then
-      echo "LOCK_RECLAIMED $who pid $owner held the queue lock and is gone"; rm -f "$MG_Q/lock/pid"; rmdir "$MG_Q/lock" 2> /dev/null
-    elif [[ -z $owner ]]; then  # a lock without a pid is normal for an instant only
-      age=$(( $(date +%s) - $(stat -c %Y "$MG_Q/lock" 2> /dev/null || date +%s) ))
-      (( age > 120 )) && { echo "LOCK_RECLAIMED $who the queue lock had no owner for $age s"; rmdir "$MG_Q/lock" 2> /dev/null; }
-    fi
+    mg_lock_reclaim "$who"
   done
-  if ! echo $$ > "$MG_Q/lock/pid"; then
-    rmdir "$MG_Q/lock" 2>/dev/null
+  if ! { mg_ident > "$MG_Q/lock/owner" && echo $$ > "$MG_Q/lock/pid"; }; then
+    rm -f "$MG_Q/lock/owner"; rmdir "$MG_Q/lock" 2>/dev/null
     echo "LOCK_UNAVAILABLE $who: restore write access to $MG_Q/lock/pid and retry"; return 1
   fi
 }
-mg_lock_free(){ [[ $(cat "$MG_Q/lock/pid" 2> /dev/null) == "$$" ]] && { rm -f "$MG_Q/lock/pid"; rmdir "$MG_Q/lock" 2> /dev/null; }; return 0; }
+mg_lock_free(){
+  [[ $(cat "$MG_Q/lock/pid" 2> /dev/null) == "$$" ]] || return 0
+  rm -f "$MG_Q/state.suite.$(mg_ident)" "$MG_Q/lock/pid" "$MG_Q/lock/owner"; rmdir "$MG_Q/lock" 2> /dev/null; return 0
+}
 
-# Unclassified paths use the default class. A path can contribute to several classes.
+# --- leftovers of a hard kill (kill -9, power loss), which runs no trap. A tool writes what it is about to change to
+# tmp/mergeq/state.KIND.IDENT and removes the file at its normal end; a file whose IDENT is provably gone is a leftover:
+#   gap    suite_gap.sh: the hold it replaced and the heavy lock it took
+#   deps   merge_deps.sh: its worktree and the .venv that may follow the candidate lock
+#   suite  a train that runs its suite now; the heavy lock of a killed gap stays until that suite ends
+# Recovery only puts things back. It never merges, fast-forwards or pushes; a killed merge is asked for again.
+mg_state(){ sed -n "s/^$2=//p" "$1" 2> /dev/null | head -n 1; }
+mg_state_put(){ local f=$1; shift; printf '%s\n' "$@" > "$f.new" && mv -f "$f.new" "$f"; }
+# mg_left KIND: the state files of KIND whose writer is gone (.c = claimed by a recovery that was killed itself).
+mg_left(){
+  local f
+  for f in "$MG_Q/state.$1".*; do
+    [[ $f =~ \.([0-9]+-[0-9]+-[0-9]+)(\.c|\.new)?$ ]] || continue
+    mg_ident_alive "${BASH_REMATCH[1]}" && continue
+    if [[ $f == *.new ]]; then rm -f "$f"; else echo "$f"; fi
+  done
+}
+# mg_stop_suite: stop the full suites that run in the worktrees of the merge train (merge-train, merge-train-deps) of this repo and
+# print their pids. Fails when Windows cannot list the processes. GAP_STOP names a stand-in (merge_selftest.sh).
+mg_stop_suite(){
+  if [[ -n ${GAP_STOP:-} ]]; then "$GAP_STOP"; return; fi
+  local root=$MG_R/.worktrees/merge-train out rc=0
+  if command -v cygpath > /dev/null; then root=$(cygpath -m "$root") || return 1; fi
+  root=${root,,}; root=${root//\'/\'\'}
+  out=$(powershell -NoProfile -Command "\$root = '$root'"'
+    try { $all = Get-CimInstance Win32_Process -ErrorAction Stop } catch { exit 1 }
+    $all | ? { $_.Name -eq "python.exe" -and $_.CommandLine -match "pt_shards\.py" -and $_.CommandLine.ToLower().Replace([char]92, [char]47).Contains($root) } |
+      % { taskkill /T /F /PID $_.ProcessId *> $null; $_.ProcessId }
+    exit 0') || rc=1
+  out=${out//$'\r'/}; [[ -z $out ]] || echo "$out"
+  return "$rc"
+}
+# mg_suite_live: 0 while a train runs its suite. A train killed outright leaves its suite running with nobody to read the result:
+# that suite is stopped here, unless a living train has one in the same worktrees.
+mg_suite_live(){
+  local f dead= live= pids
+  while IFS= read -r f; do rm -f "$f"; dead=1; done < <(mg_left suite)
+  for f in "$MG_Q"/state.suite.*; do [[ ! -f $f ]] || live=1; done
+  [[ -z $live ]] || return 0
+  [[ $dead ]] || return 1
+  if ! pids=$(mg_stop_suite 2> /dev/null); then echo "SUITE_NOT_STOPPED a train was killed during its suite and the processes cannot be listed: look for pt_shards.py under $MG_R/.worktrees/merge-train and stop it by hand"
+  elif [[ $pids ]]; then echo "SUITE_RECOVERED a killed train left its suite running: stopped (pid $(tr '\n' ' ' <<< "$pids" | sed 's/ *$//'))"; fi
+  return 1
+}
+# mg_suite COMMAND...: run a suite and say so to the recovery.
+mg_suite(){
+  local rc=0 f; f=$MG_Q/state.suite.$(mg_ident)
+  : > "$f"; "$@" || rc=$?
+  rm -f "$f"; mg_recover_gap; return "$rc"
+}
+mg_recover_gap(){
+  local f c owner mine old had cur heavy who said
+  c=$MG_Q/state.gap.$(mg_ident).c
+  while IFS= read -r f; do
+    mine=$(mg_state "$f" mine)
+    [[ -z $mine ]] && mg_suite_live && continue  # hold done or never changed; the heavy lock waits for the suite
+    mv -T "$f" "$c" 2> /dev/null || continue     # one recovery wins
+    owner=$(mg_state "$c" owner); heavy=$(mg_state "$c" heavy); who=$(mg_state "$c" who); said=
+    if [[ -n $mine ]]; then
+      had=$(mg_state "$c" had); old=$(mg_state "$c" old); cur=$(cat "$MG_Q/hold" 2> /dev/null)
+      if [[ $cur != "$mine" ]]; then said="hold is ${cur:-absent}, not the value of the gap: kept"
+      elif [[ -z $had ]]; then rm -f "$MG_Q/hold"; said="hold removed, none existed before the gap"
+      elif mg_state_put "$MG_Q/hold" "$old"; then said="hold restored to $old"
+      else echo "GAP_NOT_RECOVERED cannot write $MG_Q/hold, it should hold $old. Restore write access and retry."; mv -T "$c" "$f"; continue; fi
+    fi
+    if [[ -z $heavy || ! -e $heavy ]]; then :
+    elif [[ ! -e $heavy/who.txt ]]; then said+="${said:+; }heavy lock $heavy names no owner: kept, remove it by hand if no suite runs"
+    elif [[ $(cat "$heavy/who.txt") != "$who" ]]; then said+="${said:+; }heavy lock has another owner: kept"
+    elif mg_suite_live; then
+      echo "GAP_RECOVERED killed gap ${owner%%-*}: ${said:-hold unchanged}; heavy lock stays until the running suite ends"
+      mg_state_put "$c" "owner=$owner" "heavy=$heavy" "who=$who" && mv -T "$c" "$f"; continue
+    else rm -f "$heavy/who.txt"; rmdir "$heavy" && said+="${said:+; }heavy lock freed" || said+="${said:+; }heavy lock $heavy is not empty: remove it by hand"; fi
+    rm -f "$c"; echo "GAP_RECOVERED killed gap ${owner%%-*}: ${said:-nothing to put back}"
+  done < <(mg_left gap)
+  return 0
+}
+# mg_sync ROOT: .venv follows the uv.lock of ROOT. MERGE_SYNC names a stand-in (merge_selftest.sh).
+mg_sync(){
+  if [[ -n ${MERGE_SYNC:-} ]]; then "$MERGE_SYNC" "$1"; return; fi
+  local base; base=$(sed -n 's/^home = //p' "$MG_R/.venv/pyvenv.cfg" | tr -d '\r')
+  (cd "$1" && env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT="$MG_R/.venv" uv sync --frozen --extra torch --python "$base\\python.exe")
+}
+# mg_orphan SUFFIX req|deps TOOL: set the request of a requester that is gone aside. It is never merged for it.
+mg_orphan(){
+  local f=$MG_Q/$1.$2 line
+  line="ORPHAN_REQUEST $1 requester pid $(mg_req "$1" pid | grep . || echo unknown) is gone; set aside as $MG_Q/$1.orphan, not merged (ask again with $3)"
+  echo "$line" >> "$f"; mv -f "$f" "$MG_Q/$1.orphan"; echo "$line"
+}
+# mg_recover: called by the holder of the queue lock before it merges anything. Fails when .venv cannot be put back, since a
+# suite in a wrong environment proves nothing.
+mg_recover(){
+  local f s c w lock log i said
+  mg_recover_gap; mg_suite_live  # the second also stops the suite of a dead train
+  for f in "$MG_Q"/*.deps; do
+    [[ -f $f ]] || continue; s=${f##*/}; s=${s%.deps}
+    mg_req_alive "$s" || mg_orphan "$s" deps merge_deps.sh
+  done
+  while IFS= read -r f; do
+    s=$(mg_state "$f" lane); c=$(mg_state "$f" candidate); w=$MG_R/.worktrees/merge-train-deps; log=$MG_B/merge-$s.recover.log; said=
+    if [[ $(mg_state "$f" venv) == dirty ]]; then
+      mg_sync "$MG_R" > "$log" 2>&1 || { echo "VENV_NOT_RESTORED $s was killed during its dependency sync: see $log, run uv sync --frozen in $MG_R and retry"; return 1; }
+      said=".venv synced to the dev lock, "
+    fi
+    if [[ -e $w ]]; then git -C "$MG_R" worktree remove --force "$w" > /dev/null 2>&1 && said+="worktree removed, " || said+="worktree $w not removed, "; fi
+    if [[ -n $c ]] && git -C "$MG_R" merge-base --is-ancestor "$c" refs/heads/dev 2> /dev/null; then said+="its tested merge $(mg_short "$c") had already reached dev"
+    else said+="nothing of it was merged, ask for it again"; fi
+    rm -f "$f"; echo "DEPS_RECOVERED killed dependency merge $s: $said"
+  done < <(mg_left deps)
+  w=$MG_R/.worktrees/merge-train; c=
+  [[ -e $MG_Q/candidate || -e $w/.git ]] || return 0
+  read -r c _ 2> /dev/null < "$MG_Q/candidate"
+  rm -f "$MG_Q/candidate"  # it would tell wait_merged.sh that a suite is running
+  lock=$(git -C "$w" rev-parse --path-format=absolute --git-path index.lock 2> /dev/null)
+  if [[ -n $lock ]]; then for ((i = 0; i < 5; i++)); do [[ -e $lock ]] || break; sleep 1; done; rm -f "$lock"; fi
+  echo "TRAIN_RECOVERED a train that ended early left ${c:+candidate $(mg_short "$c") and }its worktree: not used, waiting lanes are merged and tested again from dev"
+}
+
+# Unclassified paths use the default class. A path can contribute to several classes. Rules match in any letter case (README.md, Dockerfile).
 mg_policy(){
-  local tip=$1 path c key rc=1 matched
+  local tip=$1 path c key rc=1 matched nocase
   local -A found=() count=() pattern=()
   MG_MIN=0; MG_CLASSES_HIT=; MG_LINE=
   for c in $MERGE_CLASSES; do
@@ -102,15 +276,16 @@ mg_policy(){
     MG_LINE="MERGE_CONF_BAD $MG_CONF: define the default class $MERGE_DEFAULT_CLASS"; return 1
   fi
   # An empty NUL-delimited record introduces the Git exit status.
-  rc=1
+  rc=1; nocase=$(shopt -p nocasematch) || :; shopt -s nocasematch
   while IFS= read -rd '' path; do
     if [[ -z $path ]]; then IFS= read -rd '' rc; break; fi
     matched=
     for c in $MERGE_CLASSES; do
-      if [[ ${path,,} =~ ${pattern[$c]} ]]; then found[$c]=1; matched=1; fi
+      if [[ $path =~ ${pattern[$c]} ]]; then found[$c]=1; matched=1; fi
     done
     [[ $matched ]] || found[$MERGE_DEFAULT_CLASS]=1
   done < <(git -C "$MG_R" diff --no-renames --name-only -z "refs/heads/dev...$tip" -- 2>/dev/null; printf '\0%s\0' "$?")
+  $nocase
   if [[ $rc != 0 ]]; then
     MG_LINE="PATHS_UNREADABLE $(mg_short "$tip"): repair the dev ref and lane history in $MG_R, then retry"; return 1
   fi
@@ -133,31 +308,53 @@ mg_round(){
   sed -nE '/^rc=0 evidence=[0-9a-f]{64}\r?$/{n;s/^review_round=([^ ]+) reviewers=([12])\r?$/\1 \2/p;q;}' "$1"
 }
 
-# Optional binding line followed by review headers. Legacy unscored replies require re-review.
-mg_verdict(){
-  [[ -r $1 && -f $1 ]] || { echo none; return; }
-  awk -v id="${2:-}" -v pass="$REVIEW_PASS" '
+# mg_parse FILE [ID]: the one reader of review replies; prints "KIND SCORE [REASON]". An optional REVIEW line (exactly ID when one is given),
+# then "VERDICT: approve|changes", then "SCORE: n/100"; the colons are optional. KIND is none (no verdict, or not bound to ID),
+# malformed (misplaced, unknown or repeated headers), approve or changes; SCORE is "-" unless exactly one stands in its place.
+# REASON is one word that names the defect of the form; a well-formed reply has none.
+mg_parse(){
+  [[ -r $1 && -f $1 ]] || { echo "none - no_reply_file"; return; }
+  awk -v id="${2:-}" '
     { sub(/\r$/, "") }
-    NR == 1 && id != "" { if ($0 != id) { result = "none"; exit }; next }
-    { line=NR-(id != "") }
+    NR == 1 && id != "" && $0 != id { unbound=1; exit }
+    NR == 1 && (id != "" || /^REVIEW /) { header=1; next }
+    { line=NR-header }
     /^VERDICT([:[:space:]]|$)/ {
       verdicts++
-      if (line == 1 && $0 == "VERDICT: approve") approve=1
+      if (line == 1 && /^VERDICT:? (approve|changes)$/) kind=$2
     }
     /^SCORE([:[:space:]]|$)/ {
       scores++
-      if (line == 2 && $0 ~ /^SCORE: (0|[1-9][0-9]?|100)\/100$/) { split($2, s, "/"); score=s[1]+0; scored=1 }
+      if (line == 2 && /^SCORE:? (0|[1-9][0-9]?|100)\/100$/) { split($2, s, "/"); score=s[1] }
     }
     /^REVIEW / { duplicate=1 }
     END {
-      if (result == "none" || !verdicts) print "none"
-      else if (scores != 1 || !scored) print "NO_SCORE"
-      else if (verdicts != 1 || duplicate || !approve) print "changes"
-      else if (score < pass) print "LOW_SCORE"
-      else print "approve"
+      if (unbound) why="not_bound_to_this_request"
+      else if (!verdicts) why="no_verdict_line"
+      else if (verdicts != 1) why=verdicts "_verdict_lines"
+      else if (duplicate) why="second_review_line"
+      else if (kind == "") why="verdict_line_misplaced_or_unknown"
+      if (unbound || !verdicts) kind="none"
+      else if (why != "") kind="malformed"
+      if (unbound || scores != 1) score=""
+      if (why == "" && score == "") why=(!scores ? "no_score_line" : scores > 1 ? scores "_score_lines" : "score_line_misplaced_or_unknown")
+      print kind, (score != "" ? score : "-") (why != "" ? " " why : "")
     }
   ' "$1"
 }
+# mg_verdict FILE [ID]: approve only for one approval scored REVIEW_PASS or more. Legacy unscored replies require re-review.
+mg_verdict(){
+  local kind score
+  read -r kind score _ < <(mg_parse "$@")
+  if [[ $kind == none ]]; then echo none
+  elif [[ $score == - ]]; then echo NO_SCORE
+  elif [[ $kind != approve ]]; then echo changes
+  elif (( score < REVIEW_PASS )); then echo LOW_SCORE
+  else echo approve; fi
+}
+
+# mg_why FILE [ID]: " (REASON)" when the form of the reply is defective, else nothing.
+mg_why(){ local why; read -r _ _ why < <(mg_parse "$@"); echo "${why:+ ($why)}"; }
 
 # A completed current lane review may reuse a separate kept seat on the same tip.
 # A hand receipt binds both its own round and the standard review record at dispatch.
@@ -193,7 +390,7 @@ mg_gate(){
     case $v in
       approve) ok=$((ok + 1)); [[ $hash == "$brief" ]] && cur=$((cur + 1)) ;;
       none) ;;
-      *) bad+=" $k $v;" ;;
+      *) bad+=" $k $v$(mg_why "${q%.md}.out.md" "$bind");" ;;
     esac
   done
   required=$MG_MIN
@@ -208,7 +405,7 @@ mg_gate(){
         v=$(mg_verdict "$MG_B/$f")
         if [[ $v == approve ]]; then
           hand_seen[$seat]=1; hok=$((hok + 1))
-        elif [[ $v != none ]]; then bad+=" hand-r$seat $v;"; fi
+        elif [[ $v != none ]]; then bad+=" hand-r$seat $v$(mg_why "$MG_B/$f");"; fi
       done < <(tail -n +2 "$MG_B/rev-$s.hand.approved")
     elif [[ -n $ht && $ht != "$tip" ]]; then other=${other:-$ht}; hn=0
     else hand_note=" STALE_HAND_ROUND: rerun the hand review for this tip."; hn=0

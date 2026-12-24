@@ -138,7 +138,7 @@ def merged_lanes(source, repo, merge_subject):
 
 def lane_busy(root, lane):
     return any((root / rel).exists() for rel in (
-        f"briefs/.lane-{lane}.lock", f"tmp/mergeq/{lane}.req",
+        f"briefs/.lane-{lane}.lock", f"tmp/mergeq/{lane}.req", f"tmp/mergeq/{lane}.deps",
     ))
 
 
@@ -506,6 +506,28 @@ def execute(root, rule_list, apply, now_ns, tz, report, create=False):
     return int(bool(total_errors))
 
 
+def substitute(node, variables):
+    """Replace {NAME}, and {NAME:dashed} with the path as one folder name (each character that is not a letter or digit becomes a dash)."""
+    if isinstance(node, str):
+        for name, value in variables.items():
+            node = node.replace("{" + name + "}", value)
+            node = node.replace("{" + name + ":dashed}", re.sub(r"[^A-Za-z0-9]", "-", value))
+        return node
+    if isinstance(node, list):
+        return [substitute(v, variables) for v in node]
+    if isinstance(node, dict):
+        return {substitute(k, variables): substitute(v, variables) for k, v in node.items()}
+    return node
+
+
+def config_variables(data):
+    """[vars] of env_checks.toml in file order; env_check.py uses these two functions as well."""
+    variables = {}
+    for name, value in data.get("vars", {}).items():
+        variables[name] = substitute(value, variables)
+    return variables
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
@@ -515,6 +537,7 @@ def main(argv=None):
         config = safe_path(ROOT, "tools/env_checks.toml")
         with config.open("rb") as f:
             data = tomllib.load(f)
+        data["retention"] = substitute(data["retention"], config_variables(data))
         return run(ROOT, data, args.apply, report_override=args.report)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         print(f"Retention error: {e}")

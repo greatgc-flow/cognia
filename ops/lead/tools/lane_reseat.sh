@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane_reseat.sh suffix tag K R "WP title" "evidence" [WAIT_GLOB]: rerun review seat K (1|2) that did not start or gave no verdict,
+# lane_reseat.sh suffix tag K R "WP title" "evidence" [WAIT_GLOB]: rerun review seat K (1|2) that did not start or gave no valid verdict,
 # keep the other seat's approval on the same lane HEAD, then merge when all R seats approve.
 # WAIT_GLOB: wait until no such file exists first (e.g. shard logs of a running suite; a loaded CPU fails the reviewer start).
 # Seats come from lane.conf through peer_route.sh (caller env REV_PROFILES first); approval and pass mark are merge_gate.sh's.
@@ -22,6 +22,15 @@ o=$((3 - K)); other=$B/rev-$S.astra$o
 if (( N == 2 )); then
   passing "$other" && grep -q "tip=$sha " "$other.md" ||
     { echo "OTHER_SEAT_NOT_APPROVED $S: seat $o has no scored approval of $(mg_short "$sha"). Start a full review round."; exit 1; }
+fi
+# A seat that asked for changes or scored below the pass mark has judged this tip: another reviewer in its place would only hide that.
+seat=$B/rev-$S.astra$K
+if [[ -f $seat.md ]] && grep -q "tip=$sha " "$seat.md"; then
+  bind=$(head -n 1 "$seat.md" | tr -d '\r'); v=$(mg_verdict "$seat.out.md" "$bind")
+  if [[ $v != none && $v != approve ]] && grep -qE '^VERDICT:? changes' "$seat.out.md"; then v=changes; fi
+  if [[ $v == changes || $v == LOW_SCORE ]]; then
+    echo "SEAT_HAS_VERDICT $S seat$K: $v on $(mg_short "$sha"), see $seat.out.md. Fix its findings and start a full review round on the new tip."; exit 1
+  fi
 fi
 . "$T/peer_route.sh" || exit 2
 route_defaults || exit 2

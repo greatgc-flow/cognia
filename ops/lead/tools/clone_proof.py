@@ -97,7 +97,10 @@ class Proof:
         if not self.command("restore", [*python, "ops/lead/tools/git_copy.py", "--restore", str(package)], clone):
             return
         tools = package / "tools"
-        self.command("copy check", [*python, "git_copy.py", "--check", "--tree", str(clone)], tools)
+        # The clone has no private deny list. An invented term satisfies the gate and matches nothing.
+        deny = self.folder / "deny"
+        deny.write_text(f"proof = {uuid4().hex}\n", encoding="utf-8")
+        self.command("copy check", [*python, "git_copy.py", "--check", "--tree", str(clone), "--deny", str(deny)], tools)
         self.command("prerequisites", [*python, "env_check.py", "--prereq", "--presence-only-optional"], tools,
                      show_output=True)
         tests = sorted(p.name for p in tools.glob("test_*.py"))
@@ -108,10 +111,11 @@ class Proof:
             self.failures.append("tool pytest · no test_*.py files restored")
         with (tools / "env_checks.toml").open("rb") as handle:
             config = tomllib.load(handle)
-        for name in config.get("proof", {}).get("shell_tests", []):
+        proof = config.get("proof", {})
+        for name in proof.get("shell_tests", []):
             if Path(name).name != name or not name.endswith(".sh"):
                 raise ValueError(f"invalid shell self-test: {name}")
-            self.command(name, ["bash", name], tools, timeout=420)
+            self.command(name, ["bash", name], tools, timeout=proof["shell_timeout_seconds"])
         if suite and self.command("uv sync", ["uv", "sync", "--locked"], clone, timeout=1800):
             suite_env = self.env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
             try:

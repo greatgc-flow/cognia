@@ -7,9 +7,18 @@ import re
 import stat
 import sys
 import tomllib
+import unicodedata
 
 PKG = Path(__file__).resolve().parents[1]
-TOKEN = re.compile(r"\{\{([A-Z][A-Z0-9_]*)(?::(backslash|escaped))?\}\}")
+# How a root can be spelled. The first is the table's own form; a token names the others as {{ROOT:style}}.
+STYLES = {
+    None: lambda value: value,
+    "backslash": lambda value: value.replace("/", "\\"),
+    "escaped": lambda value: value.replace("/", "\\\\"),
+    "msys": lambda value: re.sub(r"^([A-Za-z]):", lambda m: "/" + m[1].lower(), value),
+    "dashed": lambda value: re.sub(r"[^A-Za-z0-9]", "-", value),  # a path as one folder name
+}
+TOKEN = re.compile(r"\{\{([A-Z][A-Z0-9_]*)(?::(" + "|".join(filter(None, STYLES)) + r"))?\}\}")
 FORBIDDEN = {"private", "keys", ".git", ".agents", ".aws", ".codex"}
 
 
@@ -189,21 +198,28 @@ def write_roots(path, roots):
 
 
 def styled(value, style):
-    return value.replace("/", {"backslash": "\\", "escaped": "\\\\"}.get(style, "/"))
+    return STYLES[style](value)
 
 
 def encoder(roots):
     spellings = {}
+    names = set()  # dashed spellings are parts of a name, the others are paths
     for key, value in roots.items():
-        for style in (None, "backslash", "escaped"):
-            spelling = styled(value, style)
+        for style in STYLES:
+            if style == "dashed" and value.count("/") < 2 and ":" not in value:
+                continue  # "/srv" gives "-srv", which is an ordinary word
+            spelling = styled(value, style).casefold()
             token = "{{" + key + (":" + style if style else "") + "}}"
-            spellings.setdefault(spelling.casefold(), token)
-    options = sorted(spellings, key=len, reverse=True)
-    rx = re.compile(
-        r"(?<![\w/\\])(?:" + "|".join(map(re.escape, options)) + r")(?![\w.-])",
-        re.IGNORECASE,
-    )
+            if spellings.setdefault(spelling, token) == token and style == "dashed":
+                names.add(spelling)
+
+    def any_of(options):
+        return "(?:" + "|".join(map(re.escape, sorted(options, key=len, reverse=True))) + ")"
+
+    rx = r"(?<![\w/\\])" + any_of(set(spellings) - names) + r"(?![\w.-])"
+    if names:
+        rx += r"|(?<![A-Za-z0-9])" + any_of(names) + r"(?![A-Za-z0-9])"
+    rx = re.compile(rx, re.IGNORECASE)
     return lambda text: rx.sub(lambda m: spellings[m.group().casefold()], text)
 
 
@@ -225,12 +241,70 @@ def privacy_rules(path):
             for kind, pattern in patterns.items()]
 
 
+def deny_entries(path):
+    """[(line, label, kind, value)] of a deny list; see git_copy.deny.example."""
+    entries = []
+    for number, line in enumerate(read_text(path).splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([A-Za-z][\w-]*)\s*([=~])\s*(\S.*)", line)
+        if not match:
+            raise ValueError(f"deny list line {number} needs LABEL = TERM or LABEL ~ REGEX: {path}")
+        entries.append((number, *match.groups()))
+    return entries
+
+
+def deny_rules(path, example=None):
+    """[(label, regex)] of the private names and account identifiers. Nothing is published without them."""
+    entries = deny_entries(path) if path.is_file() else []
+    if not entries:
+        raise ValueError(f"NO_DENY_LIST nothing is published: {path} is missing or empty. "
+                         "Create it from git_copy.deny.example")
+    invented = {entry[1:] for entry in deny_entries(example)} if example else set()
+    rules = []
+    for number, label, kind, value in entries:
+        if (label, kind, value) in invented:
+            raise ValueError(f"NO_DENY_LIST nothing is published: line {number} of {path} "
+                             "is still an entry of the example. Replace it")
+        value = unicodedata.normalize("NFC", value)
+        if kind == "=":
+            # The words of a term may be joined in any usual way. Only Latin letters and digits need a
+            # boundary: Korean particles follow a name directly.
+            left, right = (r"(?<![A-Za-z0-9])" if value[0].isascii() and value[0].isalnum() else "",
+                           r"(?![A-Za-z0-9])" if value[-1].isascii() and value[-1].isalnum() else "")
+            value = left + r"[\s._-]*".join(map(re.escape, value.split())) + right
+        rx = re.compile(value, re.IGNORECASE | re.MULTILINE)
+        if rx.search(""):
+            raise ValueError(f"deny list line {number} matches everything: {path}")
+        rules.append((f"deny:{label} (deny list line {number})", rx))
+    return rules
+
+
+def denied(name, content, deny):
+    """Report the file line and the deny list line, never the private term itself."""
+    content = unicodedata.normalize("NFC", content)
+    for label, rx in deny:
+        lines = {content.count("\n", 0, match.start()) + 1 for match in rx.finditer(content)}
+        for line_no in sorted(lines):
+            yield f"PRIVATE_DATA {masked(name, deny)}:{line_no} {label}"
+
+
+def masked(name, deny):
+    name = unicodedata.normalize("NFC", name)
+    for _, rx in deny:
+        name = rx.sub("***", name)
+    return name
+
+
 def findings(name, content, rules):
     for line_no, line in enumerate(content.splitlines(), 1):
         for kind, rx, allowed in rules:
             for match in rx.finditer(line):
                 matched = match.group()
-                if any(rule.fullmatch(matched) for rule in allowed):
+                if ".." not in re.split(r"[\\/]+", matched) and any(
+                    rule.fullmatch(matched) for rule in allowed
+                ):
                     continue
                 preview = matched if len(matched) <= 40 else matched[:37] + "..."
                 yield f"PRIVATE_DATA {name}:{line_no} {kind} {preview}"
@@ -241,16 +315,20 @@ def inventory(lead, manifest):
             if p.relative_to(lead).as_posix() not in manifest.repo_only}
 
 
-def mirror(pkg, lead, manifest, roots, rules, check):
+def mirror(pkg, lead, manifest, roots, rules, deny, check):
     source, problems = manifest.source(pkg)
     present = inventory(lead, manifest)
     encode = encoder(roots)
     texts = {}
     for name, path in sorted(source.items()):
         problems.extend(findings("<manifest filename>", name, rules))
+        for label, rx in deny:
+            if rx.search(unicodedata.normalize("NFC", name)):
+                problems.append(f"PRIVATE_DATA <manifest filename> {masked(name, deny)} {label}")
         texts[name] = encode(read_text(path))
         expand_tokens(texts[name], roots)  # reject tokens the clone cannot restore
         problems.extend(findings(name, texts[name], rules))
+        problems.extend(denied(name, texts[name], deny))
     stale = []
     for name, content in texts.items():
         destination = safe(lead, name)
@@ -258,7 +336,8 @@ def mirror(pkg, lead, manifest, roots, rules, check):
             stale.append(name)
     gone = sorted(set(present) - set(texts))
     if check or problems:
-        for result in [*problems, *(f"STALE {n}" for n in stale), *(f"UNEXPECTED {n}" for n in gone)]:
+        for result in [*problems, *(f"STALE {masked(n, deny)}" for n in stale),
+                       *(f"UNEXPECTED {masked(n, deny)}" for n in gone)]:
             print(result)
         return int(bool(problems or stale or gone))
     for name in gone:
@@ -309,6 +388,7 @@ def main(argv=None):
     parser.add_argument("--tree", type=Path, default=PKG.parents[1] if PKG.name == "lead" else PKG.parent / "cognia")
     parser.add_argument("--list", type=Path, default=PKG / "tools/git_copy.list")
     parser.add_argument("--roots", type=Path, default=os.environ.get("GIT_COPY_ROOTS"))
+    parser.add_argument("--deny", type=Path, help="private deny list, default private/git_copy.deny")
     args = parser.parse_args(argv)
     try:
         pkg = Path(os.path.abspath(args.restore)) if args.restore else PKG
@@ -317,6 +397,9 @@ def main(argv=None):
         specs = template(args.list.with_name("git_copy.roots.example"))
         manifest = Manifest(args.list)
         rules = privacy_rules(args.list.with_name("git_copy.privacy.toml"))
+        # A restore publishes nothing, and a fresh clone has no private files yet.
+        deny = [] if args.restore else deny_rules(args.deny or pkg / "private/git_copy.deny",
+                                                  args.list.with_name("git_copy.deny.example"))
         roots_path = args.roots or pkg / "private/git_copy.roots"
         bootstrap = bool(args.restore and not args.roots and not roots_path.exists())
         if bootstrap:
@@ -331,7 +414,7 @@ def main(argv=None):
             if status == 0 and bootstrap:
                 write_roots(roots_path, defaults)
             return status
-        return mirror(pkg, lead, manifest, roots, rules, args.check)
+        return mirror(pkg, lead, manifest, roots, rules, deny, args.check)
     except (OSError, ValueError, KeyError, TypeError, re.error) as error:
         print(f"GIT_COPY_ERROR {error}")
         return 2

@@ -3,8 +3,8 @@ Cognia lead start page. Paths are relative to `{{PACKAGE}}`; lead copies live un
 CURRENT STATE
 - `dev` / `origin/dev` is `6ed7e60`; wave 1244 merged; last full non-live suite 4,142 passed, 9 skipped.
 - `lane/docs-readme` (docs, handoff, lead copy) and `lane/deps-update` (`uv.lock` only) are pushed as branches, not merged.
-- Lead tools changed 12-25 (merge gate, routing, repository copy, clone proof, retention, environment check); self-tests pass, independent re-review NOT_RUN. No real lane or merge before that re-review scores >=91.
-- Order: tool re-review, merge both lanes with one full suite, clone proof, retention and clean-up, tool updates (HANDOFF Next steps).
+- Lead tools changed 12-25 (merge gate, routing, repository copy, clone proof, retention, environment check); re-review done: 97 and 94, self-tests pass. Gate open. Real merge and clone proof with them NOT_RUN; lead copy needs refresh.
+- Order: merge both lanes with one full suite, clone proof, retention and clean-up, tool updates (HANDOFF Next steps).
 - No dependent lane is open. Start only after written handover, refreshed plan, score >=91 and Ready line.
 - Meaning-search sealed run is done and privately scored; retain raw results privately, no reporting without owner approval.
 - Whole user path on `6ed7e60`: 79 pass, M04 diagnostic, 3 not run; install, upgrade, external drive not measured.

@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 import retention as retention_tool
+from retention import config_variables, substitute
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parent / "tmp" / "env-check" / "last.txt"
@@ -500,14 +501,20 @@ def forbid(check, ctx):
 
 @kind
 def compare(check, ctx):
-    """Numbers taken from files: `equal`, or `below_product` (first < product of the others times factor)."""
+    """Values taken from files: `equal` (numbers, or the names both take their number from), or `below_product` (first < product of the others times factor)."""
     values = []
     for v in check["values"]:
         m = re.search(v["pattern"], read(v["file"]), re.M)
         if not m:
             return [f"no value for /{v['pattern']}/ in {short(v['file'])}"]
-        values.append(float(m.group(1).replace("_", "")))
-    shown = ", ".join(f"{short(v['file'])}={n:g}" for v, n in zip(check["values"], values))
+        text = m.group(1)
+        try:
+            values.append(float(text.replace("_", "")))
+        except ValueError:
+            if check["relation"] != "equal":
+                raise
+            values.append(text)
+    shown = ", ".join(f"{short(v['file'])}={n if isinstance(n, str) else format(n, 'g')}" for v, n in zip(check["values"], values))
     if check["relation"] == "equal":
         return [] if len(set(values)) == 1 else [f"values differ: {shown}"]
     if check["relation"] == "below_product":
@@ -550,24 +557,11 @@ def quota(check, ctx):
 
 # --- loading, running, printing -------------------------------------------
 
-def substitute(node, variables):
-    if isinstance(node, str):
-        for name, value in variables.items():
-            node = node.replace("{" + name + "}", value)
-        return node
-    if isinstance(node, list):
-        return [substitute(v, variables) for v in node]
-    if isinstance(node, dict):
-        return {substitute(k, variables): substitute(v, variables) for k, v in node.items()}
-    return node
-
-
 def load(path):
     with open(path, "rb") as f:
         data = tomllib.load(f)
-    variables = {}
-    for name, value in data.get("vars", {}).items():
-        variables[name] = substitute(value, variables)
+    variables = config_variables(data)
+    data["retention"] = substitute(data.get("retention", []), variables)
     checks = [substitute(c, variables) for c in data.get("check", [])]
     checks.extend({**r, "kind": "retention", "severity": "LOW",
                    "fix": "Preview retention with python -B tools/retention.py."}
@@ -716,10 +710,7 @@ def main(argv=None):
         sys.stdout.reconfigure(errors="replace")
         data, checks = load(args.config)
         if args.prereq:
-            variables = {}
-            for name, value in data.get("vars", {}).items():
-                variables[name] = substitute(value, variables)
-            return prerequisites(substitute(data, variables), args.presence_only_optional)
+            return prerequisites(substitute(data, config_variables(data)), args.presence_only_optional)
         if not checks:
             raise ValueError("no environment checks configured")
         if args.list:

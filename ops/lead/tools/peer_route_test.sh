@@ -19,11 +19,19 @@ cat "$FAKE_PLAN"
 EOF
 chmod +x "$SB/bin/peerhub"; export PATH="$SBU/bin:$PATH"
 [[ $(command -v peerhub) == "$SBU/bin/peerhub" ]] || { echo "ABORT the fake peerhub is not first on PATH: $(command -v peerhub)"; exit 2; }
-for f in $OWNED peer_slot.sh; do s=$T/$f; [[ -z $SUF || ! -f $T/$f$SUF ]] || s=$T/$f$SUF; sed "s#{{WORKSPACE}}#$SB/ws#g" "$s" > "$ST/$f"; done
+# The repository may live outside the workspace (a restored clone), so its path is rewritten on its own, and first: here it contains the other.
+REAL_R={{REPOSITORY}}; REAL_W={{WORKSPACE}}
+for f in $OWNED peer_slot.sh; do s=$T/$f; [[ -z $SUF || ! -f $T/$f$SUF ]] || s=$T/$f$SUF; sed "s#$REAL_R#$SB/ws/cognia#g; s#$REAL_W#$SB/ws#g" "$s" > "$ST/$f"; done
 for f in wave.sh lane_ci.sh lane_review.sh lane_rereview.sh merge_after.sh fix_chain.sh; do
     printf '%s\n' '#!/usr/bin/env bash' 'echo "STUB $(basename "$0") $* | WAVE_PROFILE=${WAVE_PROFILE:-} WAVE_PEER=${WAVE_PEER:-} WAVE_STREAM=${WAVE_STREAM:-} FIX_PROFILE=${FIX_PROFILE:-} REV_PROFILES=${REV_PROFILES:-} REV_FALLBACK=${REV_FALLBACK:-}" | tee -a "$STUB_LOG"; exit 1' > "$ST/$f"
 done
-if grep -l "{{HOST_HOME}}" "$ST"/* >/dev/null; then echo "ABORT a sandbox copy still names the real workspace"; exit 2; fi
+# The account's own window and pace line are never read here: the sandbox gets an invented lane.local.conf.
+UNTIL="2027-01-02 09:00"; D=2026-12
+cat > "$ST/lane.local.conf" <<EOF
+CC_ONLY_UNTIL="$UNTIL"
+PACE_LINE_cc="$D-25 12:00 91; $D-26 00:00 60; $D-29 22:00 10"
+EOF
+if grep -lF -e "$REAL_R" -e "$REAL_W" -e "{{HOST_HOME}}" "$ST"/* >/dev/null; then echo "ABORT a sandbox copy still names the real workspace"; exit 2; fi
 echo "block" > "$SBR/w8-WPX.block.txt"
 RT=$ST/peer_route.sh
 export LANE_CONF=$ST/lane.conf
@@ -45,15 +53,15 @@ rs() {
 calls() { wc -l < "$FAKE_CALLS" | tr -d ' '; }
 IN="2026-12-25 12:00"; AFTER="2027-01-05 10:00"
 
-echo "== 1 cc-only window (real lane.conf)"
+echo "== 1 cc-only window (real lane.conf, invented lane.local.conf)"
 plan ok 95 33; rs "$IN" "" implement fix review
-ok "window: mode line names the end time" 'has "^ROUTE cc-only until 2027-01-04 09:00 KST:"'
+ok "window: mode line names the end time" 'has "^ROUTE cc-only until 2027-01-02 09:00 KST:"'
 ok "window: implement, fix are cc" 'has "^rc=0" && has "ENV i=cc\.effort peer=cc f=cc\.effort "'
 r=$(sed -n 's/^ENV .* r=\(.*\) fb=.*/\1/p' <<< "$out"); r1=${r%% *}; r2=${r##* }
 ok "window: two different cc reviewer profiles, neither is the implementer profile ($r)" '[[ $r1 == cc.* && $r2 == cc.* && $r1 != "$r2" && $r1 != cc.effort && $r2 != cc.effort ]]'
 ok "window: review fallback is cc" 'has " fb=cc\."'
-rs "2027-01-04 08:59" "" implement; ok "one minute before the end: cc-only" 'has "^ROUTE cc-only" && has "i=cc\.effort"'
-rs "2027-01-04 09:00" "" implement; ok "at the end time: normal, no manual step" 'has "^ROUTE normal \(cc-only window ended 2027-01-04 09:00 KST\)" && has "i=cx\.effort peer=cx"'
+rs "2027-01-02 08:59" "" implement; ok "one minute before the end: cc-only" 'has "^ROUTE cc-only" && has "i=cc\.effort"'
+rs "2027-01-02 09:00" "" implement; ok "at the end time: normal, no manual step" 'has "^ROUTE normal \(cc-only window ended 2027-01-02 09:00 KST\)" && has "i=cx\.effort peer=cx"'
 
 echo "== 2 normal mode after the window"
 plan ok 95 33; rs "$AFTER" "" implement fix review
@@ -76,12 +84,12 @@ plan ok 95 33; rs "$IN" "export WAVE_PROFILE=cx.effort" implement
 ok "window: caller cx.effort above its stop is kept and flagged" 'has "i=cx\.effort peer=cx" && has "WARN non-cc seat set by the caller: implement=cx\.effort"'
 plan fast 95 33 -1.45 4; rs "$AFTER" "" review
 ok "normal: ag 4% and cc resting -> stop names both" 'has "^QUOTA_STOP cc state fast, need ok; ag 4% < 5% \(review, normal mode\)" && has "^rc=3"'
-plan ok 73 33; rs "2026-12-26 00:00" "" implement
-ok "cc pace line: 73% at line 79 -> stop" 'has "^QUOTA_STOP cc 73% < 74% \(pace line 79% - 5\)" && has "^rc=3"'
-plan ok 74 33; rs "2026-12-26 00:00" "" implement; ok "cc pace line: 74% at line 79 -> allowed" 'has "^rc=0" && has "i=cc\.effort"'
-plan ok 78 33; rs "2026-12-25 18:00" "" implement; ok "cc pace line is linear between points (83.5 at 18:00)" 'has "^QUOTA_STOP cc 78% < 78\.5% \(pace line 83\.5% - 5\)"'
-plan ok 79 33; rs "2026-12-25 18:00" "" implement; ok "cc pace line: 79% at 18:00 -> allowed" 'has "^rc=0"'
-plan fast 6 33; rs "2026-12-30 10:00" "" implement review; ok "window after the last line point: line holds 5, cc 6% allowed, state not asked" 'has "^rc=0" && has "i=cc\.effort"'
+plan ok 54 33; rs "2026-12-26 00:00" "" implement
+ok "cc pace line: 54% at line 60 -> stop" 'has "^QUOTA_STOP cc 54% < 55% \(pace line 60% - 5\)" && has "^rc=3"'
+plan ok 55 33; rs "2026-12-26 00:00" "" implement; ok "cc pace line: 55% at line 60 -> allowed" 'has "^rc=0" && has "i=cc\.effort"'
+plan ok 70 33; rs "2026-12-25 18:00" "" implement; ok "cc pace line is linear between points (75.5 at 18:00)" 'has "^QUOTA_STOP cc 70% < 70\.5% \(pace line 75\.5% - 5\)"'
+plan ok 71 33; rs "2026-12-25 18:00" "" implement; ok "cc pace line: 71% at 18:00 -> allowed" 'has "^rc=0"'
+plan fast 6 33; rs "2026-12-30 10:00" "" implement review; ok "window after the last line point: line holds 10, cc 6% allowed, state not asked" 'has "^rc=0" && has "i=cc\.effort"'
 printf '. %s/lane.conf\nPACE_LINE_cc=""\n' "$ST" > "$SB/noline.conf"
 plan ok 6 33; rs "2026-12-26 00:00" "export ROUTE_CONF=$SB/noline.conf" implement; ok "empty pace line: no cc check" 'has "^rc=0" && has "i=cc\.effort"'
 
@@ -120,14 +128,14 @@ echo "== 6 the scripts themselves (sandbox copies, stub tools)"
 plan ok 95 9; : > "$STUB_LOG"; out=$(ROUTE_NOW="$AFTER" bash "$ST/lane_go.sh" WPX sfx cx.effort 2 tests/x.py "msg" 2>&1; echo "rc=$?")
 ok "lane_go normal, cx 9%: QUOTA_STOP before LANE_START, nothing started" 'has "^QUOTA_STOP cx 9% < 10%" && has "^rc=3" && ! has "LANE_START" && [[ ! -s $STUB_LOG && ! -e $SBR/lane-go.sfx.start ]]'
 plan ok 95 33; : > "$STUB_LOG"; out=$(ROUTE_NOW="$IN" bash "$ST/lane_go.sh" WPX sfx auto 2 tests/x.py "msg" 2>&1; echo "rc=$?"; cat "$STUB_LOG"; cat "$SBR/w8-sfx.run.log")
-ok "lane_go window, profile auto: mode line, cc lane, no cx gate" 'has "^ROUTE cc-only until 2027-01-04 09:00 KST:" && has "^LANE_START WPX sfx cc\.effort R=2" && ! has "CX_OK|CX_ADMIT"'
+ok "lane_go window, profile auto: mode line, cc lane, no cx gate" 'has "^ROUTE cc-only until 2027-01-02 09:00 KST:" && has "^LANE_START WPX sfx cc\.effort R=2" && ! has "CX_OK|CX_ADMIT"'
 ok "lane_go window: wave.sh gets cc implementer, cc peer, cc stream, two cc reviewers" 'has "^STUB wave\.sh w8 dispatch WPX sfx \| WAVE_PROFILE=cc\.effort WAVE_PEER=cc WAVE_STREAM=w8-sfx-cc-[0-9]+ .* REV_PROFILES=cc\.deepthink cc\.standard REV_FALLBACK=cc\.effort"'
 plan ok 95 33; : > "$STUB_LOG"; out=$(ROUTE_NOW="$AFTER" bash "$ST/lane_go.sh" WPX sfx cx.effort 2 tests/x.py "msg" 2>&1; echo "rc=$?"; cat "$STUB_LOG"; cat "$SBR/w8-sfx.run.log")
 ok "lane_go normal, cx.effort: cx gate and cx admission run, cc+cx reviewers" 'has "^ROUTE normal" && has "^CX_OK pace=-1\.45" && has "^CX_ADMIT pace=-1\.45" && has "^STUB wave\.sh .* WAVE_PROFILE=cx\.effort WAVE_PEER=cx .* REV_PROFILES=cc\.standard cx\.standard REV_FALLBACK=cx\.effort"'
 plan ok 95 33; : > "$STUB_LOG"; out=$(ROUTE_NOW="$IN" bash "$ST/lane_run.sh" sfx2 WPX tests/x.py "msg" 2>&1; echo "rc=$?")
 ok "lane_run alone in the window: cc seats and stream without any caller env" 'has "^ROUTE cc-only" && has "^STUB wave\.sh w8 dispatch WPX sfx2 \| WAVE_PROFILE=cc\.effort WAVE_PEER=cc WAVE_STREAM=w8-sfx2-cc " && has "^P1_FAIL" && ! has "CX_ADMIT"'
 plan ok 95 33; : > "$STUB_LOG"; out=$(ROUTE_NOW="$IN" bash "$ST/fix_round.sh" sfx WPX fix1 tests/x.py "msg" 2>&1; echo "rc=$?"; cat "$SBR/w8-sfx.fix1.run.log")
-ok "fix_round window: cc fixer, two cc reviewers" 'has "^ROUTE cc-only until 2027-01-04 09:00 KST: fix=cc\.effort review=cc\.deepthink,cc\.standard" && has "^STUB fix_chain\.sh .* FIX_PROFILE=cc\.effort REV_PROFILES=cc\.deepthink cc\.standard REV_FALLBACK=cc\.effort" && has "^FIX_ROUND_DONE sfx fix1" && has "^REVIEW_STOP sfx fix1 exit=1" && ! has "^MERGE_START"'
+ok "fix_round window: cc fixer, two cc reviewers" 'has "^ROUTE cc-only until 2027-01-02 09:00 KST: fix=cc\.effort review=cc\.deepthink,cc\.standard" && has "^STUB fix_chain\.sh .* FIX_PROFILE=cc\.effort REV_PROFILES=cc\.deepthink cc\.standard REV_FALLBACK=cc\.effort" && has "^FIX_ROUND_DONE sfx fix1" && has "^REVIEW_STOP sfx fix1 exit=1" && ! has "^MERGE_START"'
 plan ok 95 9; : > "$STUB_LOG"; rm -f "$SBR"/w8-sfx.fix2.md; out=$(ROUTE_NOW="$AFTER" bash "$ST/fix_round.sh" sfx WPX fix2 tests/x.py "msg" 2>&1; echo "rc=$?")
 ok "fix_round normal, cx 9%: QUOTA_STOP before the brief and the fixer" 'has "^QUOTA_STOP cx 9% < 10% \(fix, normal mode\)" && has "^rc=3" && [[ ! -s $STUB_LOG && ! -e $SBR/w8-sfx.fix2.md ]]'
 n0=$(calls); out=$(WAVE_PROFILE=cc.effort bash "$ST/cx_admit.sh" sfx 2>&1; echo "rc=$?")
@@ -146,7 +154,9 @@ out=$(ROUTE_NOW="$IN" bash "$ST/lane_go.sh" WPX sfx auto 1 tests/x.py "msg" 2>&1
 ok "lane_go stops on a nonzero review even after an approval-looking reply" 'has "^REVIEW_STOP sfx exit=7" && has "^rc=7" && ! has "MERGE_START|STUB merge_after"'
 
 echo "== 7 lane.conf data and syntax"
-ok "lane.conf has CC_ONLY_UNTIL=\"2027-01-04 09:00\"" 'grep -q "^CC_ONLY_UNTIL=\"2027-01-04 09:00\"$" "$T/lane.conf$SUF" 2>/dev/null || grep -q "^CC_ONLY_UNTIL=\"2027-01-04 09:00\"$" "$T/lane.conf"'
+CONF=$T/lane.conf; [[ -z $SUF || ! -f $CONF$SUF ]] || CONF=$CONF$SUF
+ok "lane.conf itself holds no window and no pace line: they are account data" '[[ $(grep -cE "^(CC_ONLY_UNTIL|PACE_LINE_[a-z]+)=\"\"$" "$CONF") == 2 ]] && ! grep -qE "^(CC_ONLY_UNTIL|PACE_LINE_[a-z]+)=\"?[0-9]" "$CONF"'
+rm "$ST/lane.local.conf"; plan ok 95 33; rs "$IN" "" implement; ok "without lane.local.conf (a restored clone): normal mode" 'has "^ROUTE normal:" && has "^rc=0" && has "i=cx\.effort"'
 ok "lane.conf COMMIT_TRAILER names Claude Fable 5.2" 'grep -q "^COMMIT_TRAILER=.*Claude Fable 5\.2 " "$T/lane.conf"'
 for f in $OWNED peer_route_test.sh; do s=$T/$f; [[ -z $SUF || ! -f $T/$f$SUF ]] || s=$T/$f$SUF; out=$(bash -n "$s" 2>&1); ok "bash -n $f${SUF:+ ($(basename "$s"))}" '[[ -z $out ]]'; done
 echo "RESULT pass=$pass fail=$fail"

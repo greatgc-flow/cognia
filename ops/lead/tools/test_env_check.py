@@ -75,6 +75,14 @@ def test_date(tmp_path):
     assert len(out) == 2 and " in " in out[0] and "passed" in out[1]
 
 
+def test_variables_give_the_folder_name_form_of_a_path():
+    variables = rt.config_variables({"vars": {"W": "J" + ":/one/two.three", "M": "x/{W:dashed}/memory"}})
+    dashed = "J-" + "-one-two-three"
+    assert variables["M"] == f"x/{dashed}/memory"
+    assert rt.substitute([{"{W}": "{W:dashed} {W:other}"}], variables) == [
+        {variables["W"]: dashed + " {W:other}"}]
+
+
 def test_lock(tmp_path):
     put(tmp_path / "live" / "pid", str(os.getpid()))
     base = dict(max_age_minutes=60, no_pid_minutes=10)
@@ -216,7 +224,7 @@ def test_quota(tmp_path):
     script = put(tmp_path / "diag.py", f"import json\nprint(json.dumps(json.loads({json.dumps(plan)!r})))\n")
     base = dict(command=[sys.executable, script], version="2")
     assert found("quota", min_left={"^quota:cc:": 15}, **base) == []
-    assert found("quota", min_left={"^quota:ag:": 5}, **base) == ["ag:G-7D 4.5% left < 5% (fast)"]
+    assert found("quota", min_left={"^quota:ag:": 5}, **base) == ["ag:G-7D 4.5" "% left < 5% (fast)"]
     with pytest.raises(RuntimeError, match="format"):
         found("quota", min_left={}, command=base["command"], version="3")
 
@@ -433,6 +441,20 @@ def test_merged_lane_retention_archives_briefs_and_removes_only_merged_scratch(t
         assert json.loads(archive.read("_index.json")) == expected
         assert {item: hashlib.sha256(archive.read(item)).hexdigest() for item in members} == expected
     assert rt.run(root, data, apply=True) == 0
+
+
+def test_compare_numbers_and_names(tmp_path):
+    def values(*texts):
+        return [{"file": put(tmp_path / f"f{i}", text), "pattern": r"^gate=(\w+)$"} for i, text in enumerate(texts)]
+
+    assert found("compare", relation="equal", values=values("gate=1_000", "gate=1000")) == []
+    assert "values differ" in found("compare", relation="equal", values=values("gate=91", "gate=0"))[0]
+    assert found("compare", relation="equal", values=values("gate=PASS", "gate=PASS")) == []
+    assert "=OTHER" in found("compare", relation="equal", values=values("gate=PASS", "gate=OTHER"))[0]
+    assert "values differ" in found("compare", relation="equal", values=values("gate=PASS", "gate=91"))[0]
+    assert "no value for" in found("compare", relation="equal", values=values("gate=PASS", "none"))[0]
+    assert found("compare", relation="below_product", factor=2, values=values("gate=3", "gate=2")) == []
+    assert "is not below" in found("compare", relation="below_product", values=values("gate=3", "gate=2"))[0]
 
 
 def test_retention_rejects_unknown_rule_data(tmp_path):

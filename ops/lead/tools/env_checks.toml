@@ -1,4 +1,5 @@
-# Checks of env_check.py. One [[check]] per table; see ENV-CHECK.md. {NAME} is replaced from [vars].
+# Checks of env_check.py. One [[check]] per table; see ENV-CHECK.md. {NAME} is replaced from [vars],
+# {NAME:dashed} by the same path written as one folder name.
 utc_offset_hours = 9
 line_cap = 12
 zones = { KST = 9, UTC = 0, PT = -8, PST = -8 }
@@ -11,7 +12,7 @@ Q = "{PKG}/tmp/mergeq"
 B = "{PKG}/briefs"
 R = "{W}/cognia"
 C = "{{CLAUDE_CONFIG}}"
-M = "{{MEMORY}}"
+M = "{C}/projects/{W:dashed}/memory"
 SYS = "{{SYSTEM}}"
 PS = "{{GIT_INSTALL}}/usr/bin/ps.exe"
 
@@ -30,10 +31,11 @@ fix = "Tell the holder; remove the file if the hold is over, or write the new ep
 id = "lane-conf-date"
 kind = "date"
 severity = "MED"
-targets = ["{T}/lane.conf"]
+targets = ["{T}/lane.conf", "{T}/lane.local.conf"]
+optional = true   # a restored package has no lane.local.conf
 pattern = '''^\s*(?:export\s+)?\w*(?:UNTIL|EXPIRES)\w*=["']?(?:\$\{\w+:-)?(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)'''
 warn_days = 2
-fix = "Confirm the routing that applies after this date, then update or remove the line in lane.conf."
+fix = "Confirm the routing that applies after this date, then update or remove the line in lane.local.conf."
 
 [[check]]
 id = "memory-expired"
@@ -81,7 +83,7 @@ fix = "If no lane or ask is running for it, remove the lock folder (the lane sta
 id = "mergeq-leftovers"
 kind = "leftover"
 severity = "MED"
-targets = ["{Q}/*.req", "{Q}/*.done", "{Q}/candidate*"]
+targets = ["{Q}/*.req", "{Q}/*.deps", "{Q}/*.done", "{Q}/candidate*"]
 max_age_hours = 6
 fix = "Check that no merge train is running, then delete them (a stale candidate can satisfy a waiting lane)."
 
@@ -289,10 +291,11 @@ kind = "compare"
 severity = "MED"
 relation = "equal"
 values = [
-  { file = "{T}/lane_ready.py", pattern = '^GATE\s*=\s*(\d+)' },
-  { file = "{T}/doc_gate.sh", pattern = 'GATE_MIN:-(\d+)' },
+  { file = "{T}/lane.conf", pattern = '^(REVIEW_PASS)=\d+' },
+  { file = "{T}/lane_ready.py", pattern = '^GATE = shared_pass\("(\w+)"\)' },
+  { file = "{T}/doc_gate.sh", pattern = '^pass=\$(\w+)$' },
 ]
-fix = "Use one score gate in both scripts."
+fix = "Read the pass score from REVIEW_PASS in lane.conf in both scripts; keep no number in a script."
 
 [[check]]
 id = "lane-crlf"
@@ -324,6 +327,7 @@ fix = "Stop launching on this pool until its reset; route to another peer."
 # Default clone proof runs Python tests and these fully stubbed shell self-tests.
 [proof]
 shell_tests = ["peer_route_test.sh", "merge_selftest.sh"]
+shell_timeout_seconds = 1200   # merge_selftest.sh took 610 s on a busy PC
 
 [[prerequisite]]
 id = "git"
@@ -446,7 +450,7 @@ policy = "merged_lane"
 action = "archive"
 max_age_days = 0
 archive_target = "briefs/archive/merged"
-source = { kind = "git", repo = "{{REPOSITORY}}", base = "refs/heads/dev", ref_prefix = "refs/heads/lane/", merge_subject = '^merge: [A-Z][A-Z0-9-]* (?P<lane>[a-z0-9][a-z0-9_-]*): .+ \(lane [a-f0-9]{7,40}\)$' }
+source = { kind = "git", repo = "{R}", base = "refs/heads/dev", ref_prefix = "refs/heads/lane/", merge_subject = '^merge: [A-Z][A-Z0-9-]* (?P<lane>[a-z0-9][a-z0-9_-]*): .+ \(lane [a-f0-9]{7,40}\)$' }
 artifacts = [
   { path = "briefs", action = "archive", pattern = 'rev-(?P<lane>[a-z0-9][a-z0-9_-]*)\..+' },
   { path = "briefs", action = "archive", pattern = 'w[0-9]+-(?P<lane>[a-z0-9][a-z0-9_-]*)\.(?!block\.txt$).+' },

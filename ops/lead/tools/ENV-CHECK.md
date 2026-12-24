@@ -17,7 +17,10 @@ installations get isolated paths under the target workspace. The tracked
 `git_copy.roots.example` documents each root. You can use `--roots FILE` for
 an owner-supplied table with concrete absolute paths. Use the same file with `--check`
 when you supply an explicit table. Configure the keys in `lane.private.conf.example`
-with the owner if you need managed lane routing.
+with the owner if you need managed lane routing. `lane.conf` holds public defaults;
+it reads `lane.local.conf` next to it and then `_pkg/private/lane.private.conf`, when
+they exist. Neither file is copied, so a restored package starts from the defaults.
+Restore works without the deny list below; publishing a mirror needs it.
 
 Run this from the clone root to verify the `dev` ref end to end:
 
@@ -30,17 +33,28 @@ workspace under a disposable directory, restores, compares, checks prerequisites
 and runs offline Python and stubbed shell tool tests. Python needs pytest installed
 for the tool tests. The final line has the number of passed and failed steps.
 Use `--suite` to add `uv sync --locked` and the non-live repository tests.
+The time limit of one shell tool test is `shell_timeout_seconds` in the `[proof]`
+table of `env_checks.toml`; keep it above the time on a busy PC.
 
 ## Refresh the lead mirror
 
-From the live `_pkg/tools` folder, install the owner roots table under `_pkg/private`
-and run `python -B git_copy.py --check`. Use `--tree PATH` if the clone is outside
+Two private files must exist first: the owner roots table, and the deny list
+`_pkg/private/git_copy.deny` with names and account identifiers that must never be
+published. Write the deny list from `git_copy.deny.example`, one entry per line:
+`LABEL = TERM` for plain text, `LABEL ~ REGEX` for figures. Without a list, with an empty
+one, or with an invented entry of the example left in it, `git_copy.py` publishes nothing
+and exits with status 2 (`GIT_COPY_ERROR NO_DENY_LIST ...` when it is missing or empty).
+`--deny FILE` names another list.
+
+From the live `_pkg/tools` folder run `python -B git_copy.py --check`. Use `--tree PATH` if the clone is outside
 the live workspace's `cognia` folder. The check validates tool coverage against
 `git_copy.list`, compares tokenized content, and names missing, stale and unexpected
 files. Running `python -B git_copy.py` refreshes the mirror after validation and removes
-mirror entries outside its manifest. The privacy patterns in `git_copy.privacy.toml`
-run after root substitution and report each rejected file and line. The private
-roots table itself stays in the local package.
+mirror entries outside its manifest. Every root of the table is replaced by its token in
+each spelling: drive path, backslashes, escaped backslashes, the Git Bash form, and the
+dashed folder-name form. The privacy patterns in `git_copy.privacy.toml` and the deny list run
+after that and report each rejected file and line; a deny finding names its label, not
+the term. Both private files stay in the local package.
 
 ## Check the environment
 
@@ -98,7 +112,8 @@ A check that itself fails prints `check broken: ...` as MED (HIGH for a HIGH che
 ## Add a check
 
 Add one `[[check]]` table to `env_checks.toml`. Every table has `id` (unique), `kind`, `severity` and `fix`.
-`{W}`, `{PKG}`, `{T}`, `{Q}`, `{B}`, `{R}`, `{C}`, `{M}`, `{SYS}`, `{PS}` come from `[vars]`. Regexes go in single quotes
+`{W}`, `{PKG}`, `{T}`, `{Q}`, `{B}`, `{R}`, `{C}`, `{M}`, `{SYS}`, `{PS}` come from `[vars]`; `{W:dashed}` is the same path
+as one folder name (each separator and colon a dash). Regexes go in single quotes
 (`'''...'''` if they contain a quote). `targets` are paths or globs; a plain path that is missing is a finding unless
 `optional = true`; `exclude` lists name globs. The examples show only the keys of the kind; add `id`, `severity`, `fix`.
 
@@ -109,7 +124,7 @@ optional = true
 warn_hours = 6
 
 kind = "date"           # pattern group 1 = date, optional group 2 = zone (see `zones`; default UTC+9)
-targets = ["{T}/lane.conf"]
+targets = ["{T}/lane.conf", "{T}/lane.local.conf"]
 pattern = 'CC_ONLY_UNTIL="?(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)'
 warn_days = 2           # 0 = only once passed
 
@@ -121,7 +136,7 @@ pid_style = "msys"      # bash $$ pids, listed by `ps`; leave out for Windows pi
 ps = "{PS}"
 
 kind = "leftover"       # entries matching the globs older than max_age_hours
-targets = ["{Q}/*.req"]
+targets = ["{Q}/*.req", "{Q}/*.deps"]
 max_age_hours = 6
 
 kind = "size"           # per target: max_kb / max_mb / max_files (any of them)
@@ -181,11 +196,12 @@ kind = "forbid"         # text that must not appear
 targets = ["{T}/*.sh"]
 pattern = '\r$'
 
-kind = "compare"        # numbers from files: "equal", or "below_product" (first < product of the rest * factor)
+kind = "compare"        # numbers or names from files: "equal", or "below_product" (first < product of the rest * factor)
 relation = "equal"
 values = [
-  { file = "{T}/lane_ready.py", pattern = '^GATE\s*=\s*(\d+)' },
-  { file = "{T}/doc_gate.sh", pattern = 'GATE_MIN:-(\d+)' },
+  { file = "{T}/lane.conf", pattern = '^(REVIEW_PASS)=\d+' },
+  { file = "{T}/lane_ready.py", pattern = '^GATE = shared_pass\("(\w+)"\)' },
+  { file = "{T}/doc_gate.sh", pattern = '^pass=\$(\w+)$' },
 ]
 
 kind = "exists"         # paths must exist; never opened

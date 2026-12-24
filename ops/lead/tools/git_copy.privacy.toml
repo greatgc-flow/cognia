@@ -1,15 +1,35 @@
 # Patterns search normalized, tokenized text. Findings include up to 40 matched characters.
+# They know shapes only. Names and account identifiers have no shape: they are in the private deny list.
 [patterns]
 drive_path = '''(?ix)(?<![\w\\])(?:
     (?<=["'`])[a-z]:[\\/][^<>"'`|?*:]* (?=["'`])  # quoted paths may contain spaces
   | [a-z]:[\\/][^\s<>"'`|?*:,;()\[\]{}]*
 )'''
-unc_path = '''(?<![\w/\\])\\\\[\w.-]+\\[\w.$-]+'''
+# The same drive as other shells write it: the letter as a folder at the root, or under mnt or cygdrive.
+shell_drive_path = '''(?i)(?<![\w./\\:$}*?)\]-])(?:/(?:mnt|cygdrive))?/[a-z]/[\w.~-][^\s<>"'`|?*:,;()\[\]{}]*'''
+home_path = '''(?i)(?<![\w./\\:$}*?)\]-])/(?:home|Users)/[\w.-]+|(?<![\w./\\])~[a-z][\w.-]*/'''
+# A drive path written as one folder name, as the assistant does under its projects folder.
+dashed_path = '''(?i)(?<![a-z0-9-])[a-z]--[a-z0-9][\w-]*'''
+unc_path = '''(?<![\w/\\])(?:\\\\[\w.-]+\\|\\{4}[\w.-]+\\\\)[\w.$-]+|(?<![\w:/\\.$})*?\]-])//[a-z0-9][\w.-]*/[\w.$-]+'''
 email = '''(?i)(?a)(?<![\w@.-])(?=[a-z0-9.!#$%&'*+/=?^_{|}~-]*[a-z0-9])[a-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w@-]|\.[\w.-])'''
 session = '''(?i)\b(?:session_[a-z0-9_-]{12,}|(?:bridge:)?session[:=][ \t]*[a-f0-9]{8}-[a-f0-9-]{27,})\b'''
-credential = '''\b(?:sk-|gh[pousr]_|github_pat_|hf_|xox[abp]-)[A-Za-z0-9_-]{16,}'''
+credential = '''(?x)
+    \b(?:sk-|gh[pousr]_|github_pat_|glpat-|npm_|pypi-|hf_|xox[abprs]-)[A-Za-z0-9_-]{16,}
+  | \b(?:AKIA|ASIA)[A-Z0-9]{16}\b
+  | \bAIza[A-Za-z0-9_-]{30,}
+  | \beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}
+  | -----BEGIN[ ](?:[A-Z]+[ ])*PRIVATE[ ]KEY-----
+'''
 phone = '''\b01[016789]-?\d{3,4}-?\d{4}\b'''
-resident_number = '''\b\d{6}-[1-4]\d{6}\b'''
+resident_number = '''\b\d{6}-[1-8]\d{6}\b'''
+# Account figures: how much of a plan is used or left, and which plan it is.
+quota_figure = '''(?ix)
+    (?<![\w.])\d+(?:\.\d+)?[ ]?%[ ]?(?:used|left|remaining|remain)\b
+  | \b(?:used|left|remaining|remain)[ ]?[:=]?[ ]?\d+(?:\.\d+)?[ ]?%
+  | \bmax[ _-]?(?:5|20)x\b
+  | \d{4}-\d\d-\d\d[ ]\d\d:\d\d[ ]\d{1,3}(?:\.\d+)?(?=[;"'])  # a point of a pace line
+  | \b(?:plan|subscription)[ ]?[:=][ ]?["']?(?:free|plus|pro|max|team|business|enterprise)\b
+'''
 
 # Each exception must match the entire finding of its own kind.
 [allow]
@@ -22,5 +42,9 @@ email = [
 drive_path = [
   '''(?i)[a-z]:[\\/]+(?:Users[\\/]+(?:you|YourName)|path[\\/]+to|\.\.\.)(?:[\\/].*)?''',  # generic user and path placeholders
   '''(?i)[a-z]:[\\/]+(?:src[\\/]+cognia|Cognia|cognia-backup-1)(?:[\\/].*)?''',  # documented example checkout locations
+  '''(?i)c:[\\/]+Program Files[\\/]+Git(?:[\\/].*)?''',  # Git's default installation folder, same on every PC
   '''(?i)c:[\\/]+Windows(?:[\\/].*)?''',  # the operating system's default folder, same on every PC
+]
+home_path = [
+  '''(?i)/(?:home|Users)/(?:you|YourName|user|runner)''',  # generic user placeholders, and the CI runner's user
 ]

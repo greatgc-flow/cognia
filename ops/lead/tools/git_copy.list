@@ -1,6 +1,7 @@
 # Tools are listed individually. Only local and non-tool entries use globs.
 local tools/__pycache__/* | generated Python bytecode
 local tools/*/__pycache__/* | generated Python bytecode in tool subfolders
+local tools/lane.local.conf | this PC's account pacing and dated routing window
 local tools/llm_trial.ps1 | requires the owner's local model installation
 local plan/*.new | uncommitted draft files
 local plan/audit-1225/repro/_private* | owner-only reproduction data
@@ -27,6 +28,7 @@ tools/ENV-CHECK.md
 tools/fix_chain.sh
 tools/fix_round.sh
 tools/gate_terms.sh
+tools/git_copy.deny.example
 tools/git_copy.list
 tools/git_copy.privacy.toml
 tools/git_copy.py

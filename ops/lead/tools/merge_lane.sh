@@ -21,17 +21,18 @@ BORN=$(date +%s)  # a result left by an earlier run never answers a new request
 mg_req_alive "$S" && { echo "DUPLICATE_REQUEST $S pid $(mg_req "$S" pid) already waits for this lane. Follow its merge log or retry when that request ends."; exit 1; }
 mg_gate "$S" || { echo "$MG_LINE"; exit 1; }
 rm -f "$Q/$S.orphan" "$Q/$S.done"
-printf '%s\n' "${TITLE//$'\n'/ }" "sha=$MG_SHA" "need=$MG_NEED" "pid=$$" "born=$BORN" > "$Q/$S.req.new" && mv -f "$Q/$S.req.new" "$Q/$S.req" || { echo "NO_REQUEST $S cannot write $Q/$S.req. Restore write access and retry."; exit 1; }
+printf '%s\n' "${TITLE//$'\n'/ }" "sha=$MG_SHA" "need=$MG_NEED" "pid=$$" "owner=$(mg_ident)" "born=$BORN" > "$Q/$S.req.new" && mv -f "$Q/$S.req.new" "$Q/$S.req" || { echo "NO_REQUEST $S cannot write $Q/$S.req. Restore write access and retry."; exit 1; }
 # The request lives as long as this process: a normal end or a signal removes it, a hard kill leaves an orphan for the next train.
 trap '[[ $(mg_req "$S" pid) == "$$" ]] && rm -f "$Q/$S.req"; mg_lock_free' EXIT
 trap 'echo "REQUEST_CANCELLED $S: submit the reviewed lane again to resume"; exit 130' INT
 trap 'echo "REQUEST_CANCELLED $S: submit the reviewed lane again to resume"; exit 143' TERM
 echo "REQUEST $S reviewed $(mg_short "$MG_SHA") ($MG_NOTE, need=$MG_NEED, classes=$MG_CLASSES_HIT${MERGE_NEED:+, caller MERGE_NEED=$MERGE_NEED})"
+mg_recover_gap
 mg_lock_take "$S" done_here || exit 1
-rm -f "$Q/candidate"  # one left by a killed train would tell wait_merged.sh that a suite is running
+mg_recover || { echo "NOT_STARTED $S: resolve the recovery error above and submit the lane again"; exit 1; }
 done_here
 finish(){ local s=$1; shift; printf '%s\n' "$@" > "$Q/$s.done"; rm -f "$Q/$s.req"; [[ $s == "$S" ]] || echo "TRAIN $s: ${*: -1}"; }
-running(){ ps -ef | grep -oE "[b]ash [^ ]*$1\.sh [a-z0-9-]+" | awk '{print $NF}' | sort -u; }
+running(){ ps -ef | grep -oE "[b]ash [^ ]*$1\.sh [A-Za-z0-9._-]+" | awk '{print $NF}' | sort -u; }
 files(){ git -C "$R" diff --no-renames --name-only "dev...$1" | LC_ALL=C sort -u; }
 # suite NICE ROOT LOG SHARDS PATH...: one test run. MERGE_SUITE names a stand-in that takes ROOT LOG PATH... (merge_selftest.sh).
 suite(){
@@ -63,7 +64,7 @@ suspects(){
       { git -C "$W" merge --abort 2>/dev/null; continue; }
     for f in "${all[@]}"; do [[ -f $W/$f ]] && some+=("$f"); done
     (( ${#some[@]} )) || continue
-    if ! suite 0 "$W" "$B/merge-$s.probe.log" 2 "${some[@]}"; then
+    if ! mg_suite suite 0 "$W" "$B/merge-$s.probe.log" 2 "${some[@]}"; then
       failures[$s]="FULL_FAIL $(tail -n1 "$B/merge-$s.probe.log") files=${some[*]} (dev unchanged). See $B/merge-$s.probe.log and repair the failure before retrying."
     fi
   done
@@ -93,7 +94,7 @@ train(){
   printf '%s %s \n' "$(git -C "$W" rev-parse HEAD)" "${in[*]}" > "$Q/candidate.new" && mv -f "$Q/candidate.new" "$Q/candidate"
   log=$B/merge-${in[0]}.full.log; t0=$(date +%s)
   echo "SUITE_START lanes=${in[*]} candidate $(git -C "$W" rev-parse --short HEAD) at $(mg_kst "$t0"), log $log"
-  if ! suite 5 "$W" "$log" "${PT_SHARDS_FULL:-4}" "$W/tests"; then
+  if ! mg_suite suite 5 "$W" "$log" "${PT_SHARDS_FULL:-$SUITE_SHARDS}" "$W/tests"; then
     rm -f "$Q/candidate"
     suite_stopped "$t0" "${in[@]}" && return 1
     (( ${#in[@]} > 1 )) && { suspects "$log" "$t0" "${in[@]}"; return 1; }
@@ -105,7 +106,7 @@ train(){
     if [[ $told != "$rev" ]] || (( SECONDS >= next )); then
       echo "DEV_WAIT suite passed; dev moves when the running check or review of $rev ends (it shares a file with this train)"; told=$rev; next=$((SECONDS + MERGE_STATUS_INTERVAL))
     fi
-    sleep 30
+    sleep "$MG_POLL"
   done
   # Evidence can change while tests run. Rebuild the batch without any cancelled or invalidated lane.
   local rebuild=0
@@ -128,11 +129,12 @@ train(){
   done
 }
 
-# One heavy test at a time, but never starve: after 15 minutes the train leaves anyway.
-[[ -n ${MERGE_ALONE:-} ]] || for ((i = 0; i < 45; i++)); do
+# One heavy test at a time, but never starve: after CI_WAIT_MAX seconds the train leaves anyway.
+ci_end=$((SECONDS + CI_WAIT_MAX)); next=0
+while [[ -z ${MERGE_ALONE:-} ]] && (( SECONDS < ci_end )); do
   r=$(running "lane_(ci|reci)" | tr '\n' ' '); [[ -z $r ]] && break
-  if (( i % 3 == 0 )); then echo "CI_WAIT $S waits up to 15 min for lane checks to finish: $r"; fi
-  sleep 20
+  if (( SECONDS >= next )); then echo "CI_WAIT $S waits up to $CI_WAIT_MAX s for lane checks to finish: $r"; next=$((SECONDS + MERGE_STATUS_INTERVAL)); fi
+  sleep "$MG_POLL"
 done
 ahead=$(git -C "$R" rev-list --count origin/dev..dev 2>/dev/null)
 (( ${ahead:-0} > 0 )) && echo "DEV_AHEAD local dev holds $ahead commit(s) that origin/dev does not ($(git -C "$R" log --format=%h origin/dev..dev | head -n 5 | tr '\n' ' ')): the push of this train publishes them"
@@ -143,9 +145,7 @@ while :; do
   mapfile -t waiting < <(cd "$Q" && ls -tr -- *.req 2>/dev/null | sed 's/\.req$//')
   batch=()
   for s in "${waiting[@]}"; do
-    if mg_req_alive "$s"; then batch+=("$s"); continue; fi
-    line="ORPHAN_REQUEST $s requester pid $(mg_req "$s" pid | grep . || echo unknown) is gone; set aside as $Q/$s.orphan, not merged (ask again with merge_after.sh)"
-    echo "$line" >> "$Q/$s.req"; mv -f "$Q/$s.req" "$Q/$s.orphan"; echo "$line"
+    if mg_req_alive "$s"; then batch+=("$s"); else mg_orphan "$s" req merge_after.sh; fi
   done
   (( ${#batch[@]} )) || break
   echo "TRAIN lanes: ${batch[*]}"

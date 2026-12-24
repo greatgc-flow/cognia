@@ -25,7 +25,7 @@ hash=$(digest "$brief")
 request=$BASHPID-$RANDOM-$RANDOM
 # 2026-12-23: read-only seats read a Git-free export of the lane tip (PeerHub docs/permissions.md). PeerHub fails an ask when
 # anything in the shared .git changes, so a commit or merge in another lane used to kill running reviews.
-V={{PACKAGE}}/tmp/rev/$S-$request
+V=$root/_pkg/tmp/rev/$S-$request
 mkdir -p "$V" && git -C "$W" archive HEAD | tar -x -C "$V" || die "No review export"
 set -C
 for ((k=1; k<=N; k++)); do

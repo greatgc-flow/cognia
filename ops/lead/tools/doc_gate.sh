@@ -2,13 +2,13 @@
 # doc_gate.sh WAVE [NOT_BEFORE] : delivery gate for a wave package. WAVE-design.md ask -> WAVE-score.md ask -> one revision and rescore when below REVIEW_PASS.
 # Two scores at most (owner 2026-12-23): below the gate after the rescore, the lead closes small points or makes the plan smaller. GATE_ROUND=2 (env) only when the owner asks: one more revision and rescore from the last score notes, without a new design; GATE_NOTE (env) = lead facts and decisions for the author.
 # Package dir: _pkg/plan/WAVE. Asks run one at a time and only when no pt_shards run is active. Author and scorer come from different families: GATE_AUTHOR / GATE_SCORER, fallbacks GATE_AUTHOR_FB / GATE_SCORER_FB.
-T=$(cd -- "$(dirname -- "$0")" && pwd); W={{WORKSPACE}}; B=$W/_pkg/briefs; N=$1; O=$W/_pkg/plan/$N
+source "$(dirname -- "${BASH_SOURCE[0]}")/merge_gate.sh" || exit 2
+T=$MG_T; W=$MG_ROOT; B=$W/_pkg/briefs; N=${1:-}; O=$W/_pkg/plan/$N
 [[ -s $B/$N-design.md && -s $B/$N-score.md ]] || { echo "USAGE doc_gate.sh WAVE [NOT_BEFORE] (needs $B/WAVE-design.md and WAVE-score.md)"; exit 2; }
-source "$T/merge_gate.sh" || exit 2
 source "$T/peer_route.sh" || exit 2
 pass=$REVIEW_PASS
 [[ ${GATE_MIN:-$pass} =~ ^([1-9][0-9]?|100)$ ]] || { echo "GATE_MIN_BAD: set a score from 1 to 100 or unset GATE_MIN"; exit 2; }
-(( ${GATE_MIN:-0} <= pass )) || pass=$GATE_MIN
+(( ${GATE_MIN:-pass} <= pass )) || pass=$GATE_MIN  # a caller may raise the shared score, never lower it
 if [[ ! ${GATE_AUTHOR:-} ]]; then GATE_AUTHOR=$(route_value SEAT_GATE_AUTHOR) || { echo "$GATE_AUTHOR"; exit 2; }; fi
 if [[ ! ${GATE_SCORER:-} ]]; then GATE_SCORER=$(route_value SEAT_GATE_SCORER) || { echo "$GATE_SCORER"; exit 2; }; fi
 if [[ ! ${GATE_AUTHOR_FB:-} ]]; then GATE_AUTHOR_FB=$(route_value SEAT_REVIEW_FALLBACK) || { echo "$GATE_AUTHOR_FB"; exit 2; }; fi
@@ -19,8 +19,9 @@ if [[ -n ${2:-} ]]; then
   if (( s > 0 )); then echo "GATE_WAIT $N: starts at $2. Change NOT_BEFORE to adjust the wait."; sleep "$s"; fi
 fi
 idle() { while ps -ef | grep -q "[p]t_shards.py"; do echo "GATE_WAIT $N: active suite must finish before the ask starts"; sleep 30; done; }
-read_score(){
-  sed -nE 's/^SCORE: (0|[1-9][0-9]?|100)\/100\r?$/\1/p' "$1" | head -n1
+read_reply(){ # sets s (empty when unscored) and v from the shared reader
+  read -r _ s _ < <(mg_parse "$1"); s=${s#-}
+  v=$(REVIEW_PASS=$pass mg_verdict "$1")
 }
 score(){ # Asks the scorer and records its attributed report.
   local out by
@@ -29,8 +30,7 @@ score(){ # Asks the scorer and records its attributed report.
   by=${out##* BY }
   cp "$B/$1.$by.out.md" "$O-score/$1.md" || return 1
   last=$O-score/$1.md
-  s=$(read_score "$last")
-  v=$(REVIEW_PASS=$pass mg_verdict "$last")
+  read_reply "$last"
 }
 # The self-check holds the repeated deduction causes; it is the one place to extend when a new cause repeats.
 grep -q "^## Self-check before you finish" "$B/$N-design.md" || cat "$T/design_selfcheck.md" >> "$B/$N-design.md"
@@ -38,7 +38,7 @@ R=${GATE_ROUND:-}; last=$O-score/$N-score.md
 if [[ -n $R ]]; then
   last=$(ls -t "$O-score/$N"-*score*.md 2>/dev/null | head -n 1)
   [[ -f $last ]] || { echo "GATE_MISSING $N: obtain a scorer report before requesting another round"; exit 1; }
-  s=$(read_score "$last"); v=$(REVIEW_PASS=$pass mg_verdict "$last")
+  read_reply "$last"
 else
 idle; bash "$T/ask_doc.sh" "$N-design" "$O" "$GATE_AUTHOR" "$GATE_AUTHOR_FB" || exit 1
 for f in REQUIREMENTS ANALYSIS DESIGN PLAN; do [[ -s $O/$f.md ]] || { echo "GATE_MISSING $f.md"; exit 1; }; done

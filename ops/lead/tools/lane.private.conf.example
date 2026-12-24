@@ -4,7 +4,7 @@
 # SEAT_FIX — fix-round seat choices
 # SEAT_REVIEW — ordered reviewer seat choices
 # SEAT_REVIEW_FALLBACK — replacement reviewer seat
-# CC_ONLY_UNTIL — end of the cc-only window
+# CC_ONLY_UNTIL — end of the cc-only window (this PC keeps it and PACE_LINE_cc in tools/lane.local.conf, read before this file)
 # CC_ONLY_SEAT_IMPLEMENT — implementer seats inside that window
 # CC_ONLY_SEAT_FIX — fixer seats inside that window
 # CC_ONLY_SEAT_REVIEW — reviewer seats inside that window
@@ -43,7 +43,13 @@
 # MERGE_COUNT_product — approvals for product changes
 # MERGE_DEFAULT_CLASS — class for paths without a specific match
 # MERGE_STATUS_INTERVAL — seconds between merge status messages
-# MERGE_WAIT_MAX — maximum merge wait in seconds
+# MERGE_WAIT_MAX — seconds without a living merge request before a wait gives up
+# CI_WAIT_MAX — seconds a train waits for running lane checks
+# MERGE_LOCK_GRACE — seconds before a queue lock without an owner is taken over
+# SUITE_SHARDS — parallel parts of a full suite
+# GAP_MIN_FREE_GB — free commit (GB) needed to open a suite gap
+# GAP_MAX_CPU — CPU load (percent) a suite gap stays below
+# GAP_LOAD_RETRY — seconds between load readings of a suite gap
 # ROUTE_TZ — timezone used for routing
 # SEAT_DOCUMENT — document implementer seats
 # SEAT_GATE_AUTHOR — gate author seats
