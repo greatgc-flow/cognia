@@ -104,15 +104,25 @@ def load_local_config(data_root: Path) -> LocalConfig | None:
     return evidence_config.load(data_root)
 
 
-def open_evidence(data_root: Path, *, preserve_storage_faults: bool = False) -> LocalEvidence | None:
+def open_evidence(
+    data_root: Path, *, preserve_storage_faults: bool = False, check_local_folders: bool = False,
+) -> LocalEvidence | None:
     try:
         config = load_local_config(data_root)
-        if config is None or config.service_root != evidence_config.resolve_config_path(data_root):
+        if config is None:
+            if check_local_folders:
+                evidence_config.diagnose(data_root, check_local_folders=True)
+            return None
+        if config.service_root != evidence_config.resolve_config_path(data_root):
             return None
     except OSError as exc:
         if preserve_storage_faults or not storage_fault(exc):
             raise
         return None
+    if check_local_folders:
+        from cognia.application.private_folders import check_config
+
+        check_config(config, data_root)
     return LocalEvidence(config)
 
 
@@ -744,6 +754,7 @@ class LocalEvidence:
                     try:
                         near = publisher.search_semantic(
                             ctx, token, vector, fingerprint, min(2 * limit, 200), fallback_on_vector_error=True,
+                            source_order=rank.source_order,
                         )
                     except VectorReadUnavailable:
                         vector, meaning = None, False
@@ -755,8 +766,11 @@ class LocalEvidence:
             if near is not None:
                 if near.stale:
                     raise ValueError("UNAVAILABLE")
-                by_id = {f"{key}|{hit.unit_id}": hit for key, hit, _ in near.hits}
-                scored = [(f"{key}|{hit.unit_id}", score) for key, hit, score in near.hits]
+                # Equal scores follow the file and the line, as in word search, not the random source id.
+                nearest = sorted(near.hits, key=lambda item: (
+                    -item[2], origins.get(item[1].anchor["source"]["id"], ()), item[1].anchor["start_byte"]))
+                by_id = {f"{key}|{hit.unit_id}": hit for key, hit, _ in nearest}
+                scored = [(f"{key}|{hit.unit_id}", score) for key, hit, score in nearest]
                 dense = [(row_id, by_id[row_id]) for row_id, _ in apply_floor(scored, settings.floor)]
                 absent = near.absent
                 meaning = bool(near.hits) or not near.absent

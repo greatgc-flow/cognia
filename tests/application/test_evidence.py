@@ -190,8 +190,8 @@ def failed_read(response, *allowed_codes):
 
 
 @pytest.fixture
-def marker_capture_boundaries(tmp_path, monkeypatch):
-    service = ServiceConfiguration(tmp_path)
+def marker_capture_boundaries(publication_root, monkeypatch):
+    service = ServiceConfiguration(publication_root)
     service.service_root.mkdir()
     service.import_root.mkdir()
     (service.import_root / "review-notes.txt").write_bytes(RAW)
@@ -272,16 +272,19 @@ def test_g4_root_reader_failure_on_present_marker_returns_not_found(
 @pytest.mark.parametrize(("denied_kind", "replay"), [
     ("source_version", False), ("receipt", False), ("source_version", True),
 ], ids=["source", "receipt", "historical-replay"])
-def test_e2_denied_source_ingest_leaves_capture_state_unchanged(monkeypatch, capsys, denied_kind, replay):
-    service = ServiceConfiguration(WORKTREE)
-    service.registered_roots = {(service.identity.namespace, ROOT_ID): WORKTREE}
+def test_e2_denied_source_ingest_leaves_capture_state_unchanged(
+    publication_root, monkeypatch, capsys, denied_kind, replay,
+):
+    service = ServiceConfiguration(publication_root)
+    service.service_root.mkdir()
+    service.import_root.mkdir()
     service.policy = Mock(spec=ServicePolicy)
     service.policy.authorize.side_effect = lambda actor, action, ref, epoch: (
         (actor, action, epoch) == (ACTOR, "capture", EPOCH) and (ref is None or ref["kind"] != denied_kind)
     )
     monkeypatch.setattr(evidence, "load_local_config", service.load)
     monkeypatch.setattr(evidence, "open_namespace", lambda *args, **kwargs: nullcontext())
-    # Exercise the real ingest and SQLite capture transactions without NTFS qualification.
+    # Exercise the capture transaction with a synthetic reader and in-memory store.
     monkeypatch.setattr(evidence.ingest, "_check_component", Mock())
     monkeypatch.setattr(evidence.ingest, "_check_source", Mock())
     reader = Mock()

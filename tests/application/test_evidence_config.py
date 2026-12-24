@@ -1,5 +1,6 @@
 """Provisioned local evidence uses the D6 CLI and D8 policy."""
 
+import errno
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ from cognia.application.evidence import load_local_config
 from cognia.cli.main import main
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, RefV1
+from cognia.storage import namespace
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
@@ -36,6 +38,17 @@ def provision(tmp_path, monkeypatch):
     service.mkdir()
     documents.mkdir()
     config = tmp_path / "service.toml"
+    config.write_text(entry(service, documents), encoding="utf-8")
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(config))
+    return config, service, documents
+
+
+@pytest.fixture
+def private_provision(publication_root, monkeypatch):
+    service, documents = publication_root / "service", publication_root / "documents"
+    service.mkdir()
+    documents.mkdir()
+    config = publication_root / "service.toml"
     config.write_text(entry(service, documents), encoding="utf-8")
     monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(config))
     return config, service, documents
@@ -133,8 +146,8 @@ def test_e2_local_policy_denies_outside_its_binding(provision, actor, action, re
     assert config.policy.authorize(actor, action, ref, epoch) is False
 
 
-def test_e2_reader_cli_denies_ingest_before_opening_capture(provision, capsys):
-    config_file, service, documents = provision
+def test_e2_reader_cli_denies_ingest_before_opening_capture(private_provision, capsys):
+    config_file, service, documents = private_provision
     config_file.write_text(entry(service, documents, role="reader"), encoding="utf-8")
     argv = ["--data-root", str(service), "kb", "--namespace", "notes", "ingest",
             "--root-id", "documents", "--relative-path", "notes.txt", "--idempotency-key", "reader"]
@@ -175,8 +188,8 @@ sys.exit(main(sys.argv[2:]))
     return child.returncode, result
 
 
-def test_e2_fresh_cli_uses_service_file_for_init(provision):
-    config, service, _ = provision
+def test_e2_fresh_cli_uses_service_file_for_init(private_provision):
+    config, service, _ = private_provision
     code, result = _fresh_kb(None, config, service, None, "init")
     assert (code, result["status"], result["data"]) == (0, "OK", {"initialized": True})
     code, result = _fresh_kb(None, config, service.parent / "unknown", None, "init")
@@ -230,3 +243,81 @@ def test_e2_fresh_cli_reopens_provisioned_capture(publication_root, monkeypatch)
         ["search", "watermark", "--mode", "fts"],
         ["search", generated_id, "--mode", "exact"],
     ]
+
+
+@pytest.mark.parametrize("case", ["offline", "epoch", "duplicate", "bad-import", "access", "io"])
+def test_other_disconnected_import_does_not_disable_service(private_provision, monkeypatch, capsys, case):
+    """R8: only true absence lets neighbors of a disconnected entry work."""
+    from cognia.application.facade import STORAGE_TEXT
+
+    config, service, documents = private_provision
+    base = config.parent
+    registry, other_service, other_import = (base / name for name in ("registry", "other-service", "other-import"))
+    for directory in (registry, other_service, other_import):
+        directory.mkdir()
+    monkeypatch.setattr(namespace, "_REGISTRY", registry)
+    (documents / ".cognia-root").write_bytes(b"cognia\n")
+    (documents / "notes.txt").write_bytes(b"Check the watermark.")
+
+    def kb(root, *command, selected_namespace="notes"):
+        code = main(["--data-root", str(root), "kb", "--namespace", selected_namespace, *command])
+        out = capsys.readouterr()
+        assert out.err == ""
+        result = json.loads(out.out)
+        cks.validate("envelope.result", result)
+        return code, result
+
+    code, captured = kb(service, "ingest", "--root-id", "documents",
+                        "--relative-path", "notes.txt", "--idempotency-key", "first")
+    assert (code, captured["status"]) == (0, "ACCEPTED"), captured["error"]
+    other = entry(other_service, other_import, namespace="other", policy_epoch=0 if case == "epoch" else 7)
+    if case == "duplicate":
+        other += entry(other_service, documents, namespace="duplicate")
+    if case == "bad-import":
+        bad = base / "not-a-folder"
+        bad.write_bytes(b"sentinel")
+        other = other.replace(" }\n", f", second = {json.dumps(bad.as_posix())} }}\n")
+    original = config.read_bytes() + b"\n# Keep the other entry as written.\n" + other.encode("utf-8")
+    config.write_bytes(original)
+    if case == "offline":
+        assert load_local_config(other_service) is not None
+    offline = other_import.rename(base / "disconnected")
+
+    if case in {"access", "io"}:
+        lstat = Path.lstat
+        fault = (PermissionError(errno.EACCES, "private access diagnostic") if case == "access"
+                 else OSError(errno.EIO, "private device diagnostic"))
+
+        def probe(path, *args, **kwargs):
+            if path == other_import:
+                raise fault
+            return lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "lstat", probe)
+
+    code, result = kb(service, "init")
+    if case != "offline":
+        assert (code, result["status"], result["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
+        message = result["error"]["safe_message"]
+        if case == "io":
+            assert message == STORAGE_TEXT
+        else:
+            assert {
+                "epoch": "OUT_OF_RANGE: evidence.policy_epoch",
+                "duplicate": "two [[evidence]] entries share one service_root",
+                "bad-import": "INVALID_CONFIG_TYPE: evidence.import_roots",
+                "access": "INVALID_CONFIG_TYPE: evidence.import_roots",
+            }[case] in message
+        assert config.read_bytes() == original
+        return
+
+    assert (code, result["status"], result["data"]) == (0, "OK", {"initialized": True})
+    code, search = kb(service, "search", "watermark")
+    cks.validate_result("search", search)
+    assert (code, search["status"], len(search["data"]["hits"])) == (0, "OK", 1)
+    code, stale = kb(other_service, "init", selected_namespace="other")
+    assert (code, stale["status"], stale["error"]["code"]) == (1, "FAILED", "UNAVAILABLE")
+    assert "INVALID_CONFIG_TYPE: evidence.import_roots" in stale["error"]["safe_message"]
+    offline.rename(other_import)
+    assert load_local_config(other_service) is not None
+    assert config.read_bytes() == original
