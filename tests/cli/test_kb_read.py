@@ -1,11 +1,14 @@
 """CLI read, context, capabilities and mcp commands over the configured local evidence service."""
 
+import errno
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
 from cognia.application.evidence import LocalEvidence
+from cognia.cli import evidence as cli_evidence
 from cognia.cli.main import main
 from cognia.contracts import cks
 from cognia.storage import namespace as namespace_storage
@@ -94,6 +97,27 @@ def test_kb_capabilities_cli(lab):
     assert result["data"]["service_mode"] == "evidence_only"
 
 
+@pytest.mark.parametrize(("fault", "error_code", "message"), [
+    pytest.param(PermissionError(errno.EACCES, "synthetic private path"),
+                 "PERMANENT_FAILURE", "Could not read this folder.", id="local-folder"),
+    pytest.param(PermissionError("DENIED"), "DENIED",
+                 "Access denied. Use only the actions, namespace, scope_ids, snapshots and refs granted by this server.",
+                 id="grant"),
+])
+def test_kb_folder_read_permission_error_reports_folder_problem(monkeypatch, capsys, fault, error_code, message):
+    def unreadable(request):
+        raise fault
+
+    monkeypatch.setattr(cli_evidence, "open_evidence", lambda root: SimpleNamespace(folder_inventory=unreadable))
+    code = main(["kb", "ingest", "--root-id", "documents"])
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    cks.validate("envelope.result", result)
+    assert (code, result["status"], result["data"]) == (1, "FAILED", None)
+    assert result["error"] == {"code": error_code, "safe_message": message, "retryable": False}
+    assert "synthetic private path" not in output.err
+
+
 def test_kb_mcp_unconfigured_keeps_stdout_clean(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(tmp_path / "missing.toml"))
     code = main(["--data-root", str(tmp_path), "kb", "mcp"])
@@ -145,4 +169,4 @@ def test_d4_cli_deadline_clamped(lab, monkeypatch):
     monkeypatch.setattr(LocalEvidence, "dispatch", record)
     assert lab.run("search", "search", "lantern")["status"] == "OK"
     lab.ingest("gamma.md", b"quartz kiln firing notes for the lower workshop\n")
-    assert left["search"] <= 2 < 10 < left["capture"] <= 30
+    assert left["search"] <= 2 < 10 < left["capture"] <= 120

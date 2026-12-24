@@ -9,7 +9,7 @@ import sys
 from array import array
 from bisect import bisect_right
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -19,7 +19,7 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
-from cognia.application import evidence_config, ingest
+from cognia.application import evidence_config, guard, ingest, kb_folder
 from cognia.application.dispatch import Dispatcher
 from cognia.application.facade import Facade
 from cognia.application.guard import Policy
@@ -35,9 +35,11 @@ from cognia.retrieval.fusion import RankedRow
 from cognia.retrieval.lexical import LexicalHit, legacy_differs
 from cognia.retrieval.semantic import apply_floor, chunks, embed_text, fuse_channels, routing_label
 from cognia.runtime.dispatch import Dispatcher as BatchDispatcher
+from cognia.runtime.dispatch import IncompleteReceipt
 from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.faults import storage_fault
+from cognia.storage.generation import suppressed_many
 from cognia.storage.namespace import NamespaceBusy as NamespaceBusy  # for the CLI, which may not import storage
 from cognia.storage.namespace import open_namespace
 from cognia.storage.publish import (
@@ -49,6 +51,7 @@ from cognia.storage.publish import (
     _connect,
     _directory,
     _managed,
+    _managed_exists,
     _qualified_path,
     _qualify_tree,
     qualified_capture_store,
@@ -128,6 +131,24 @@ def open_evidence(
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+@contextmanager
+def _capture_deadline(deadline: datetime) -> Iterator[None]:
+    try:
+        yield
+    except IncompleteReceipt:
+        if _now() >= deadline:
+            raise TimeoutError("TIMEOUT") from None
+        raise
+    except LabError as exc:
+        if exc.info.code == "STALE_FENCE" and exc.info.message == "The dispatch deadline has expired.":
+            raise TimeoutError("TIMEOUT") from None
+        raise
+    except ValueError as exc:
+        if str(exc) == "DEADLINE":
+            raise TimeoutError("TIMEOUT") from None
+        raise
 
 
 def _result(request_id: str, data: dict, *, status: str = "OK", snapshot: str | None = None,
@@ -273,6 +294,55 @@ class LocalEvidence:
             path = origin.kind == "path" and origin.root_id == self._config.root_id
             found.append((ref["id"], origin.root_id, origin.key if path else None))
         return tuple(found)
+
+    def folder_inventory(self, request: dict) -> kb_folder.Inventory:
+        """Authorize the walk and read the selected capture and publication state."""
+        identity = self.identity
+        identity = replace(identity, policy_epoch=self._config.current_epoch(identity.namespace))
+        guard.forward("capture", request, identity=identity, policy=self._config.policy,
+                      now=_now(), send=lambda *_: None)
+        root_id = self._config.root_id
+        if request["payload"]["root_id"] != root_id:
+            raise NotFound
+        ctx = replace(identity, effective_scope_ids=tuple(request["scope_ids"]))
+        root, reader = ingest.qualify_import_root(ctx, root_id, self._root())
+        captured = {}
+        database = root / "capture.sqlite"
+        if _managed_exists(database):
+            with _existing_database(database) as db:
+                rows = db.execute("""
+                    SELECT s.origin_key, s.source_id, v.revision, v.raw_hash
+                    FROM source s JOIN source_version v ON v.source_id=s.source_id
+                    WHERE s.namespace=? AND s.scope_ids=? AND s.origin_kind='path' AND s.root_id=?
+                    AND v.revision=(SELECT MAX(w.revision) FROM source_version w WHERE w.source_id=s.source_id)
+                """, (*_scope(ctx), root_id))
+                for name, source_id, revision, digest in rows:
+                    ref = RefV1(namespace=ctx.namespace, kind="source_version", id=source_id, revision=revision)
+                    if self._allowed(ctx, "capture", ref):
+                        captured[name] = kb_folder.Captured(source_id, revision, digest)
+
+        publisher = self._publisher("capture")
+        generation = publisher.current(ctx, view="evidence")
+        inventory = kb_folder.Inventory(root, root_id, reader, ctx, captured, set())
+        if generation is None:
+            return inventory
+        pin_ctx = replace(ctx, snapshot=generation)
+        with ExitStack() as stack:
+            try:
+                token = stack.enter_context(publisher.pin(pin_ctx, generation, view="evidence"))
+            except NotFound:
+                return replace(inventory, published=None)
+            pinned = publisher._pinned(pin_ctx, token)
+        if pinned is None:
+            return replace(inventory, published=None)
+
+        source_ids = {item.source_id for item in captured.values()}
+        refs = [artifact["source"] for artifact in pinned[2].values()
+                if artifact["source"]["id"] in source_ids and self._allowed(pin_ctx, "capture", artifact["source"])]
+        with _existing_database(root / "publication.sqlite") as db:
+            suppressed = suppressed_many(db, ctx.namespace, refs)
+        return replace(inventory, published={(ref["id"], ref["revision"]) for ref in refs
+                                             if (ref["kind"], ref["id"], ref["revision"]) not in suppressed})
 
     def embed(self, scope_ids: Sequence[str], namespace: str | None = None) -> dict:
         """Write the missing vectors of the current generation under the granted scopes."""
@@ -550,7 +620,7 @@ class LocalEvidence:
                         render=config.render, dispatcher=dispatcher, receipt_root=receipts,
                     )
 
-                with qualified_capture_store(root / "capture.sqlite") as store:
+                with _capture_deadline(deadline), qualified_capture_store(root / "capture.sqlite") as store:
                     evidence = prepare(ctx, source, store)
                     # The routing table only supplies lookup terms. A route
                     # becomes readable through a matching verified pinned hit.
@@ -564,8 +634,11 @@ class LocalEvidence:
                     )
                 if published.reason == "removed":
                     raise Refused("REMOVED_SINCE")
-                if (published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid
-                        or not (published.swapped or published.reason in _ACCEPTED_UNSWAPPED)):
+                if published.missing or published.orphans or published.corrupt or not published.lexical_schema_valid:
+                    raise ValueError("UNAVAILABLE")
+                if not (published.swapped or published.reason in _ACCEPTED_UNSWAPPED):
+                    if published.reason in {"lease", "cas"} and _now() >= deadline:
+                        raise TimeoutError("TIMEOUT")
                     raise ValueError("UNAVAILABLE")
         self._embed_captured(ctx, source, deadline)
         return _result(context["request_id"], data, status="ACCEPTED", warnings=_unsearchable(evidence.batch))

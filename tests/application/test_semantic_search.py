@@ -395,7 +395,7 @@ def test_a_last_batch_past_the_deadline_starts_no_write(config, kb, monkeypatch)
     offset = moving_clock(monkeypatch)
 
     def slow(_batch):
-        offset[0] += timedelta(minutes=1)
+        offset[0] += timedelta(minutes=3)
 
     config.use(FakeEmbedder(LEXICON, on_batch=slow))
     with monkeypatch.context() as patch:
@@ -416,7 +416,7 @@ def test_a_write_pin_past_the_deadline_starts_no_write(config, kb, monkeypatch):
 
     def slow_pin(self, *args, **kwargs):
         if embedded:  # the model is done, so this pin is the one for the write
-            offset[0] += timedelta(minutes=1)
+            offset[0] += timedelta(minutes=3)
         return pin(self, *args, **kwargs)
 
     with monkeypatch.context() as patch:
@@ -436,7 +436,7 @@ def test_model_opening_past_the_deadline_embeds_nothing(config, kb, monkeypatch)
     embedder = FakeEmbedder(LEXICON, on_batch=Mock(side_effect=AssertionError("Embedded past the deadline")))
 
     def late(settings):
-        offset[0] += timedelta(minutes=1)
+        offset[0] += timedelta(minutes=3)
         return embedder
 
     config.semantic_opener = late

@@ -17,6 +17,9 @@ from cognia.contracts.ports import NotFound
 if TYPE_CHECKING:
     from cognia.application.evidence import LocalEvidence
 
+_INTERACTIVE_CAPTURE_MS = 120_000
+_PC_BUSY = "The PC is busy. Run the same command again."
+
 
 def register(parser: ArgumentParser) -> None:
     parser.add_argument("--namespace", default="local")
@@ -35,9 +38,9 @@ def register(parser: ArgumentParser) -> None:
     ingest.set_defaults(operation="capture")
     ingest.add_argument("--root-id", required=True,
                         help="Import root id from service.toml [[evidence]] (for example documents).")
-    ingest.add_argument("--relative-path", required=True,
+    ingest.add_argument("--relative-path",
                         help="File path inside that import root; / or \\ both work.")
-    ingest.add_argument("--idempotency-key", required=True,
+    ingest.add_argument("--idempotency-key",
                         help="Any new text for each new add; reuse only to repeat the same add.")
 
     remove = commands.add_parser("remove", help="drop one added file from search; the captured copy stays")
@@ -120,19 +123,20 @@ def _payload(args: Namespace) -> dict:
     return {}
 
 
-def _deadline(milliseconds: int = 30_000) -> str:
-    deadline = datetime.now(UTC) + timedelta(milliseconds=min(30_000, milliseconds))
+def _deadline(milliseconds: int = 30_000, ceiling: int = 30_000) -> str:
+    deadline = datetime.now(UTC) + timedelta(milliseconds=min(ceiling, milliseconds))
     return deadline.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _request(args: Namespace, request_id: str, payload: dict) -> dict:
+def _request(args: Namespace, request_id: str, payload: dict, *, interactive_capture: bool = False) -> dict:
     """Build the frozen request envelope around `payload`; the namespace selector stays verbatim."""
     max_tokens = args.max_tokens if args.operation == "context" else 2000
     request = {
         "version": cks.REQUEST_VERSION, "request_id": request_id, "trace_id": uuid4().hex,
         "namespace": args.namespace, "scope_ids": args.scope_ids or ["local"],
         "snapshot": "latest",
-        "deadline_at": _deadline(),
+        "deadline_at": (_deadline(_INTERACTIVE_CAPTURE_MS, _INTERACTIVE_CAPTURE_MS)
+                        if interactive_capture else _deadline()),
         "budget": {"max_items": 200, "max_bytes": 1048576, "max_tokens": max_tokens, "max_fanout": 8},
         "payload": payload,
     }
@@ -329,6 +333,62 @@ def _remove(args: Namespace, request_id: str) -> dict:
     return _result(request_id, "OK", removed, None)
 
 
+def _interactive_result(result: dict) -> dict:
+    error = result["error"]
+    if error is not None and error["code"] == "TIMEOUT":
+        return {**result, "error": {**error, "safe_message": _PC_BUSY}}
+    return result
+
+
+def _folder(args: Namespace, request_id: str, root: Path) -> dict:
+    from cognia.application import kb_folder
+    from cognia.application.facade import _DENIED_TEXT
+
+    def request_for(path: str, key: str, capture_id: str) -> dict:
+        capture_args = Namespace(**(vars(args) | {"idempotency_key": key}))
+        return _request(capture_args, capture_id, {"root_id": args.root_id, "relative_path": path},
+                        interactive_capture=True)
+
+    def invalid(capture_id: str) -> dict:
+        return _failure(capture_id, "INVALID_REQUEST", "Invalid evidence request.")
+
+    representative = request_for("folder.txt", f"folder:{request_id}-walk", request_id)
+    try:
+        cks.validate_request("capture", representative)
+    except cks.ContractViolation:
+        return invalid(request_id)
+    facade = open_evidence(root)
+    if isinstance(facade, _UnconfiguredFacade):
+        return facade.dispatch("capture", representative)
+    try:
+        inventory = facade.folder_inventory(representative)
+    except refusal.Refused as exc:
+        return _failure(request_id, *refusal.explain(exc))
+    except NotFound:
+        return _failure(request_id, "NOT_FOUND", "Not found.")
+    except TimeoutError as exc:
+        if _dispatch_storage_text(exc) is not None:
+            raise
+        return _failure(request_id, "TIMEOUT", _PC_BUSY, retryable=True)
+    except PermissionError as exc:
+        if exc.errno is not None or _dispatch_storage_text(exc) is not None:
+            raise
+        return _failure(request_id, "DENIED", _DENIED_TEXT)
+
+    def capture(path: str, ordinal: int) -> dict:
+        capture_id = uuid4().hex
+        request = request_for(path, f"folder:{request_id}-{ordinal}", capture_id)
+        try:
+            cks.validate_request("capture", request)
+        except cks.ContractViolation:
+            return invalid(capture_id)
+        result = _interactive_result(facade.dispatch("capture", request))
+        cks.validate_result("capture", result)
+        return result
+
+    return _result(request_id, "OK", kb_folder.ingest_folder(inventory, capture), None)
+
+
 def _dispatch(args: Namespace, request_id: str) -> dict:
     operation = args.operation
     root = Path(args.data_root)
@@ -350,12 +410,18 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
         return result
 
     if operation == "capture":
+        if (args.relative_path is None) != (args.idempotency_key is None):
+            return _failure(request_id, "INVALID_REQUEST", "Give both --relative-path and --idempotency-key, or neither.")
+        if args.relative_path is None:
+            result = _folder(args, request_id, root)
+            cks.validate("envelope.result", result)
+            return result
         # The contract takes one spelling only; a typed path is respelled, or refused with its reason.
         try:
             args.relative_path = refusal.spell(args.relative_path)
         except refusal.Refused as exc:
             return _failure(request_id, *refusal.explain(exc))
-    request = _request(args, request_id, _payload(args))
+    request = _request(args, request_id, _payload(args), interactive_capture=operation == "capture")
     try:
         cks.validate_request(operation, request)
     except cks.ContractViolation:
@@ -369,6 +435,8 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
         if operation in CAPPED_OPERATIONS:
             request["deadline_at"] = _deadline(deadline_ms)
     result = facade.dispatch(operation, request)
+    if operation == "capture":
+        result = _interactive_result(result)
     cks.validate_result(operation, result)
     return result
 
@@ -433,11 +501,18 @@ def run(args: Namespace) -> int:
     except Exception as exc:
         result = _local_failure(request_id, exc)
         if result is None:
-            print("error PERMANENT_FAILURE: Evidence dispatch failed.", file=sys.stderr)
-            result = _failure(request_id, "PERMANENT_FAILURE", "Evidence dispatch failed.")
+            message = "Evidence dispatch failed."
+            if (args.operation == "capture" and args.relative_path is None
+                    and isinstance(exc, PermissionError) and exc.errno is not None):
+                message = "Could not read this folder."
+            print(f"error PERMANENT_FAILURE: {message}", file=sys.stderr)
+            result = _failure(request_id, "PERMANENT_FAILURE", message)
         line = json.dumps(result)
 
     print(line)
+    if args.operation == "capture" and args.relative_path is None and result["status"] == "OK":
+        counts = result["data"]["counts"]
+        return int(bool(counts["failed"] or counts["not_run"]))
     if args.operation in ("reindex", "embed") and result["status"] == "OK" and (
             result["data"]["failed"] or result["data"]["remaining"]):
         return 1
