@@ -285,7 +285,8 @@ def prepare_rebind(
                 ):
                     raise NotFound(_UNAVAILABLE)
             for record in _REGISTRY.iterdir():
-                if record != forward and record.suffix == ".binding" and _digest(record) == wanted:
+                if (record != forward and record.suffix == ".binding"
+                        and _digest(publish._managed(record)) == wanted):
                     raise NotFound(_UNAVAILABLE)
             if current != wanted:
                 records.append((forward, location))

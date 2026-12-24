@@ -18,7 +18,7 @@ from cognia.application import evidence, kb_setup, wiring
 from cognia.application.facade import BUSY_TEXT
 from cognia.cli import evidence as cli_evidence, main as cli
 from cognia.contracts import cks
-from cognia.storage import capture, namespace, publish
+from cognia.storage import capture, catalogue, namespace, publish
 from cognia.testing.semantic import LEXICON, FakeEmbedder
 from tests.application.test_evidence import ingest_args, trace_args
 from tests.application.test_private_folders import directory_alias
@@ -172,7 +172,7 @@ def test_backup_restore_after_loss_preserves_entry_and_history(fresh, kb, monkey
                  semantic_profile="e5-small", semantic_floor=0.5)
     entry["import_roots"]["reference-files"] = extra.as_posix()
     _write_entries(config, [entry])
-    backup, recovery = outputs / "archive", outputs / "Recovered O'Brien"
+    backup, recovery = outputs / "archive", outputs / "Recovered O'Brien and O\u2019Brien"
     restored_service, restored_documents = recovery / "service", recovery / "documents"
     selectors = {"scopes": ("local", "research")}
     opened = []
@@ -239,9 +239,10 @@ def test_backup_restore_after_loss_preserves_entry_and_history(fresh, kb, monkey
     assert not service.exists() and not documents.exists() and not extra.exists()
     restored = _ok(kb("restore", backup, recovery))["data"]
     roots = {"documents": restored_documents.as_posix(), "reference-files": (recovery / "reference-files").as_posix()}
+    quoted_home = outputs / "Recovered O''Brien and O\u2019\u2019Brien" / "service"
     assert restored == {
         "service_root": str(restored_service), "import_roots": {key: str(Path(path)) for key, path in roots.items()},
-        "next": ["$env:COGNIA_HOME = '" + str(restored_service).replace("'", "''") + "'", "cognia kb rebind"],
+        "next": [f"$env:COGNIA_HOME = '{quoted_home}'", "cognia kb rebind"],
     }
     assert config.read_bytes() == original_config and _inventory(registry) == original_registry
     assert (restored_documents / "waiting-lock-wal.txt").read_bytes() == unread
@@ -270,6 +271,22 @@ def test_backup_restore_after_loss_preserves_entry_and_history(fresh, kb, monkey
     new = _add(kb, restored_service, restored_documents, "new.txt", b"Fresh periwinkle.\n", **selectors)
     _find(kb, restored_service, "periwinkle", new["source_ref"], **selectors)
     _web(monkeypatch, capsys, restored_service, entry["actor"])
+
+
+def test_backup_preserves_uningested_import_folder_named_like_a_stage(fresh, kb):
+    _, _, layout, outputs = fresh
+    service, documents = _setup(kb, layout)
+    folder = documents / (".kb-output-" + "1" * 32)
+    folder.mkdir()
+    content = b"An un-ingested reference.\n"
+    (folder / "draft.txt").write_bytes(content)
+    archive, recovery = outputs / "archive", outputs / "recovery"
+
+    _ok(kb("backup", archive, service=service))
+    manifest = json.loads((archive / MANIFEST).read_bytes())
+    assert _manifest_record(f"roots/documents/{folder.name}/draft.txt", content) in manifest["files"]
+    _ok(kb("restore", archive, recovery))
+    assert (recovery / "documents" / folder.name / "draft.txt").read_bytes() == content
 
 
 def test_renamed_layout_rebinds_with_stale_config_and_lab(fresh, kb, monkeypatch, capsys):
@@ -399,15 +416,57 @@ def test_backup_on_writable_external_folder_uses_private_snapshots(fresh, kb, mo
         _find(kb, restored_service, "cranberry", first["source_ref"])
 
 
+@pytest.mark.parametrize("db_name", [
+    catalogue.NAME.upper(), publish._LEXICAL, "SEMANTIC-0123456789ABCDEF.SQLITE",
+], ids=["catalogue", "lexical", "semantic"])
+def test_backup_snapshots_projection_rows_committed_only_in_wal(fresh, kb, monkeypatch, db_name):
+    """B03 backs up committed WAL rows without opening SQLite on the external drive."""
+    _, _, layout, outputs = fresh
+    service, documents = _setup(kb, layout)
+    external = outputs / "external"
+    external.mkdir()
+    archive, recovery = external / "archive", outputs / "recovery"
+    relative = Path("projections") / db_name
+    live = documents / relative
+    live.parent.mkdir()
+    with publish._connect(live) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("CREATE TABLE notes (content TEXT)")
+        assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+        with publish._connect(live, create=False) as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT content FROM notes").fetchall() == []
+            writer.execute("INSERT INTO notes VALUES (?)", ("WAL-only row",))
+            assert reader.execute("SELECT content FROM notes").fetchall() == []
+            assert live.with_name(live.name + "-wal").stat().st_size > 0
+            connect = Mock(wraps=publish._connect)
+            with monkeypatch.context() as patch:
+                patch.setattr(publish, "_connect", connect)
+                _ok(kb("backup", archive, service=service))
+                _ok(kb("restore", archive, recovery))
+                _ok(kb("rebind", service=recovery / "service"))
+            assert connect.call_args_list
+            assert all(not call.args[0].is_relative_to(external) for call in connect.call_args_list)
+    assert {path.name for path in (archive / "roots" / "documents" / relative.parent).iterdir()} == {db_name}
+    with publish._connect(recovery / "documents" / relative, create=False) as restored:
+        assert restored.execute("SELECT content FROM notes").fetchall() == [("WAL-only row",)]
+
+
 @pytest.mark.parametrize("case", [
-    "changed", "missing", "extra", "hardlink", "alias", "duplicate", "case-collision", "directory-collision",
+    "changed", "missing", "extra", "file-to-folder", "folder-to-file",
+    "hardlink", "alias", "duplicate", "case-collision", "directory-collision",
     "file-parent", "traversal", "absolute", "drive", "reserved", "ads", "service-escape", "sidecar",
-    "good",
+    "good", "long-path",
 ])
 def test_restore_refuses_damaged_or_unsafe_inventory_before_writes(fresh, kb, monkeypatch, case):
     """B04 validates every record and physical payload before creating a stage."""
     config, registry, _, outputs = fresh
     backup, destination = outputs / "archive", outputs / "restore"
+    if case == "long-path":
+        parent = outputs.joinpath(*(["recovery-" + "a" * 90] * 8))
+        parent.mkdir(parents=True)
+        destination = parent / "restore"
+        assert len(str(destination / "service")) > 700
     document_payload = backup / "roots" / "documents"
     document_payload.mkdir(parents=True)
     (backup / "service").mkdir()
@@ -443,6 +502,14 @@ def test_restore_refuses_damaged_or_unsafe_inventory_before_writes(fresh, kb, mo
     elif case == "extra":
         (document_payload / "extra.txt").write_bytes(b"Unlisted payload.\n")
         damaged = "roots/documents/extra.txt"
+    elif case == "file-to-folder":
+        note.unlink()
+        note.mkdir()
+        damaged = "roots/documents/note.txt"
+    elif case == "folder-to-file":
+        (backup / "service").rmdir()
+        (backup / "service").write_bytes(b"Replaced folder.\n")
+        damaged = "service"
     elif case in {"alias", "hardlink"}:
         outside = outputs / "outside"
         outside.mkdir()
@@ -473,11 +540,12 @@ def test_restore_refuses_damaged_or_unsafe_inventory_before_writes(fresh, kb, mo
     with monkeypatch.context() as patch:
         patch.setattr(os, "mkdir", mkdir)
         response = kb("restore", backup, destination)
-    if case == "good":
-        _ok(response)
+    if case in {"good", "long-path"}:
+        restored = _ok(response)["data"]
         assert mkdir.called
         assert (destination / "documents" / "note.txt").read_bytes() == note_bytes
         assert json.loads((destination / "service" / SIDECAR).read_bytes()) == manifest["entry"]
+        assert restored["next"] == [f"$env:COGNIA_HOME = '{destination / 'service'}'", "cognia kb rebind"]
     else:
         if damaged is None:
             _failed(response, "INVALID_REQUEST", DAMAGED_MANIFEST)
@@ -486,8 +554,36 @@ def test_restore_refuses_damaged_or_unsafe_inventory_before_writes(fresh, kb, mo
         mkdir.assert_not_called()
         assert not destination.exists()
         assert set(outputs.iterdir()) == before[1]
+    if case == "file-to-folder":
+        assert note.is_dir() and not any(note.iterdir())
     assert _inventory(backup) == before[0]
     assert not config.exists() and list(registry.iterdir()) == []
+
+
+def test_backup_snapshot_cleanup_failure_leaves_destination_absent_for_retry(fresh, kb, monkeypatch):
+    """B05 finishes private snapshot cleanup before publishing the archive."""
+    _, _, layout, outputs = fresh
+    service, documents = _setup(kb, layout)
+    content = b"Keep the source for the retry.\n"
+    (documents / "note.txt").write_bytes(content)
+    archive = outputs / "archive"
+    remove_tree = shutil.rmtree
+    failures = []
+
+    def fail_first_snapshot_cleanup(path, *args, **kwargs):
+        if not failures and path.parent == service and path.name.startswith(".kb-snapshot-"):
+            failures.append(path)
+            raise OSError("injected snapshot cleanup failure")
+        return remove_tree(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", fail_first_snapshot_cleanup)
+        _failed(kb("backup", archive, service=service), "PERMANENT_FAILURE", COPY_FAILURE)
+        assert len(failures) == 1
+        assert not archive.exists() and list(outputs.iterdir()) == []
+        assert (documents / "note.txt").read_bytes() == content
+        _ok(kb("backup", archive, service=service))
+    assert (archive / "roots" / "documents" / "note.txt").read_bytes() == content
 
 
 def _fail_stream_write(patch, parent, basename):

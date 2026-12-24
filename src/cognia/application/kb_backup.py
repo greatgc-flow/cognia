@@ -45,10 +45,13 @@ _FAILED = "Could not complete the knowledge base operation. Check the folders an
 _DENIED = "Access denied. Use only the actions, namespace, scope_ids, snapshots and refs granted by this server."
 _CONTAINS = ("Your documents and every captured version, also removed ones still in history. "
              "Not encrypted: anyone who can read this folder can read them.")
-_SERVICE_FILES = {"publication.sqlite", "lease.sqlite3", ".capture-import"}
+_SERVICE_DATABASES = {"publication.sqlite", "lease.sqlite3"}
+_SERVICE_FILES = _SERVICE_DATABASES | {".capture-import"}
 _ROOT_DATABASES = {"publication.sqlite", "capture.sqlite"}
-_SIDES = ("-wal", "-shm", "-journal")
+_PROJECTION_DATABASES = {catalogue.NAME.casefold(), publish._LEXICAL.casefold()}
+_SQLITE_SIDECAR = re.compile(r"(.+)-(?:wal|shm|journal)")
 _RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])", re.IGNORECASE)
+_SEMANTIC_DB = re.compile(r"semantic-[0-9a-f]{16}\.sqlite\Z")
 _SEMANTIC_TEMP = re.compile(r"semantic-[0-9a-f]{16}\.[0-9a-f]{32}\.tmp(?:-wal|-shm|-journal)?")
 _BUFFER = 1024 * 1024
 
@@ -144,26 +147,30 @@ def _plain_file(path: Path):
 
 
 def _is_service(parts: tuple[str, ...]) -> bool:
-    return (len(parts) == 1 and parts[0] in _SERVICE_FILES or
-            len(parts) > 1 and parts[0] == "evidence-receipts")
+    top = parts[0].casefold()
+    return (len(parts) == 1 and top in _SERVICE_FILES or
+            len(parts) > 1 and top == "evidence-receipts")
+
+
+def _snapshot_needed(parts: tuple[str, ...], service: bool) -> bool:
+    name = parts[-1].casefold()
+    if len(parts) == 1:
+        return name in (_SERVICE_DATABASES if service else _ROOT_DATABASES)
+    return (not service and len(parts) == 2 and parts[0].casefold() == "projections"
+            and (name in _PROJECTION_DATABASES or bool(_SEMANTIC_DB.fullmatch(name))))
 
 
 def _excluded(parts: tuple[str, ...], *, service: bool) -> bool:
     name = parts[-1].casefold()
-    if re.fullmatch(r"\.kb-(?:snapshot|output|restore)-[0-9a-f]{32}", name):
+    sidecar = _SQLITE_SIDECAR.fullmatch(name)
+    if sidecar and _snapshot_needed((*parts[:-1], sidecar[1]), service):
         return True
     if len(parts) == 1:
-        database_names = _SERVICE_FILES if service else _ROOT_DATABASES
-        if name in {db + suffix for db in database_names for suffix in _SIDES}:
-            return True
         if name in {".namespace.lock", ".namespace.lock.new", ".namespace.binding", ".namespace.binding.new",
                     ".capture-import.new"} or (name == ".capture-import" and not service):
             return True
-    if not service and parts[0].casefold() == "projections":
-        return bool(_SEMANTIC_TEMP.fullmatch(name) or name in {
-            db + suffix for db in (catalogue.NAME, publish._LEXICAL) for suffix in _SIDES
-        } or re.fullmatch(r"semantic-[0-9a-f]{16}\.sqlite(?:-wal|-shm|-journal)", name))
-    return False
+    return (not service and parts[0].casefold() == "projections"
+            and bool(_SEMANTIC_TEMP.fullmatch(name)))
 
 
 def _walk(folder: Path, prefix: tuple[str, ...] = ()):
@@ -176,13 +183,15 @@ def _source_files(folder: Path, *, service: bool, prefix: tuple[str, ...] = ()):
     for path, parts in _walk(folder, prefix):
         if _excluded(parts, service=service):
             continue
-        if service and parts[0] not in _SERVICE_FILES | {"evidence-receipts"}:
+        top = parts[0].casefold()
+        # The service allowlist omits private snapshots. Output and restore stages are siblings of the target.
+        if service and top not in _SERVICE_FILES | {"evidence-receipts"}:
             continue
         info = _plain(path)
         if not _component(path.name):
             raise BackupRefused(_ALIAS)
         if stat.S_ISDIR(info.st_mode):
-            if service and parts[0] != "evidence-receipts":
+            if service and top != "evidence-receipts":
                 raise BackupRefused(_ALIAS)
             yield from _source_files(path, service=service, prefix=parts)
         elif not service or _is_service(parts):
@@ -376,12 +385,6 @@ def _qualify_marker(config) -> None:
     ingest.qualify_import_root(config.identity, config.root_id, root)
 
 
-def _snapshot_needed(parts: tuple[str, ...], service: bool) -> bool:
-    if len(parts) == 1:
-        return parts[0] in (_SERVICE_FILES - {".capture-import"} if service else _ROOT_DATABASES)
-    return not service and parts == ("projections", catalogue.NAME)
-
-
 def _save_files(inputs, stage: Path, snapshots: Path) -> list[dict]:
     records = []
     for folder, prefix, service in inputs:
@@ -420,8 +423,9 @@ def backup(facade, selector: Path, destination: Path, name: str, scopes) -> dict
     inputs = [(service, "service", True), *((path, "roots/" + root_id, False) for root_id, path in roots.items())]
     with namespace.open_namespace(name, authorities=[(name, service / publish._STATE)],
                                   import_roots=config.registered_roots):
-        with _stage(service, "snapshot", private=True) as snapshots, _stage(target.parent, "output") as stage:
-            records = _save_files(inputs, stage, snapshots)
+        with _stage(target.parent, "output") as stage:
+            with _stage(service, "snapshot", private=True) as snapshots:
+                records = _save_files(inputs, stage, snapshots)
             manifest = {"format": 1, "entry": entry, "files": records}
             _records(manifest, entry)
             _write_json(stage / _MANIFEST, manifest)
@@ -490,6 +494,8 @@ def _verify_payload(folder: Path, files: dict, names: list[str]) -> None:
                     raise _damaged(rel)
                 physical.add(rel.casefold())
                 folder_entry = stat.S_ISDIR(info.st_mode)
+                if folder_entry and rel in files:
+                    raise _damaged(rel)
                 if not folder_entry and (
                         rel not in files or info.st_size != files[rel][0] or _transfer(path) != files[rel]):
                     raise _damaged(rel)
@@ -530,13 +536,19 @@ def restore(source: Path, destination: Path) -> dict:
                 raise _damaged(relative)
         _write_json(stage / "service" / _SIDECAR, entry)
         _commit(stage, target)
-    service = _display(target / "service")
+    service = target / "service"
+    home = str(service)
+    if redact(home) == home:
+        quoted_home = re.sub(r"['\u2018-\u201b]", lambda match: match[0] * 2, home)
+        select_home = f"$env:COGNIA_HOME = '{quoted_home}'"
+    else:
+        select_home = "Set COGNIA_HOME to the restored service folder."
     next_command = "cognia kb "
     if raw["namespace"] != "local":
         next_command += f"--namespace {raw['namespace']} "
-    return {"service_root": service,
+    return {"service_root": _display(service),
             "import_roots": {name: _display(target / name) for name in entry["root_names"]},
-            "next": ["$env:COGNIA_HOME = '" + service.replace("'", "''") + "'", next_command + "rebind"]}
+            "next": [select_home, next_command + "rebind"]}
 
 
 def _translated(entry: dict, old: Path, target: Path) -> dict:
@@ -603,7 +615,7 @@ def rebind(selector: Path, old_service: Path | None, name: str, scopes) -> dict:
         _, _, reloaded = _config_document(target)
         opened = evidence.open_evidence(target, preserve_storage_faults=True, check_local_folders=True)
         if (target not in reloaded or not _matches(reloaded[target], raw) or
-                opened is None or not _same_config(config, opened._config)):
+                not _same_config(config, getattr(opened, "_config", None))):
             raise BackupRefused(_DIFFERENT)
         rebound = commit()
         if restored:
