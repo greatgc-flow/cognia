@@ -264,7 +264,15 @@ def test_serve_port_in_use_through_cli(startup_root, monkeypatch, capfd, selecto
     from tests.web.test_server_browser import assert_port_advice, listening_port
 
     build, built = cli.build_service, []
-    monkeypatch.setattr(cli, "build_service", lambda *a, **k: built.append(build(*a, **k)) or built[-1])
+    roots = []
+
+    def build_service(root, **kwargs):
+        roots.append(root)
+        service = build(root, **kwargs)
+        built.append(service)
+        return service
+
+    monkeypatch.setattr(cli, "build_service", build_service)
 
     config = startup_root.parent / "service.toml"
     monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(config))
@@ -285,6 +293,7 @@ def test_serve_port_in_use_through_cli(startup_root, monkeypatch, capfd, selecto
             service.store.close()
 
     assert stop.value.code == 3
+    assert roots == [startup_root]
     stderr = capfd.readouterr().err
     assert f"error while attempting to bind on address ('127.0.0.1', {port})" in stderr
     assert all(not path.exists() for path in guarded)

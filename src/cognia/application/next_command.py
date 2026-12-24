@@ -14,11 +14,11 @@ def labelled(label: str, *commands: str) -> str:
 
 
 def word(value: str, placeholder: str) -> str:
-    return value if re.fullmatch(r"[A-Za-z0-9._-]+", value) else placeholder
+    return value if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", value) else f'"{placeholder}"'
 
 
 def set_home(path: str | Path) -> str | None:
     value = str(path)
-    if redact(value) != value or any(char in '"%' or category(char) == "Cc" for char in value):
+    if redact(value) != value or any(char in '"%!' or category(char) == "Cc" for char in value):
         return None
     return f'set "COGNIA_HOME={value}"'

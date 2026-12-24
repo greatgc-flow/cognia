@@ -4,6 +4,7 @@ import io
 import json
 import sys
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,7 @@ KEEP_SELECTORS = (
     "If your command used --data-root, put it and its value after cognia. "
     "Keep --namespace and each --scope-id you used, with their values, immediately after kb."
 )
+REPLACE_ROOT_ID = "Replace <root-id> with the name of the import folder in the config file."
 
 
 def _not_set_up(root):
@@ -79,12 +81,13 @@ def test_renderer_words_and_set_home():
     from cognia.application import next_command
 
     assert next_command.labelled("In cmd:", SETUP, MOVE) == f"In cmd:\n{SETUP}\n{MOVE}"
-    assert next_command.word("a-Z_0.1", "<root-id>") == "a-Z_0.1"
-    for value in ("", "한글", "O'Brien", "A&B", "100%", 'a"b', "a\n", "a b"):
-        assert next_command.word(value, "<root-id>") == "<root-id>"
+    for value in ("a-Z_0.1", "0docs", "_docs", "a" * 128):
+        assert next_command.word(value, "<root-id>") == value
+    for value in ("", "한글", "O'Brien", "A&B", "100%", 'a"b', "a\n", "a b", ".docs", "-docs", "a" * 129):
+        assert next_command.word(value, "<root-id>") == '"<root-id>"'
     for value in (r"C:\Cognia\service", r"C:\한글 자료\O'Brien & Co\service"):
         assert next_command.set_home(value) == f'set "COGNIA_HOME={value}"'
-    for value in (r"C:\100%\service", 'C:\\a"b\\service', "C:\\a\x00b", "C:\\a\nb", "C:\\a\x7fb",
+    for value in (r"C:\100%\service", r"C:\a!b\service", 'C:\\a"b\\service', "C:\\a\x00b", "C:\\a\nb", "C:\\a\x7fb",
                   r"C:\hf_1234567890abcdefghij\service", r"C:\password=invented-value\service"):
         assert next_command.set_home(value) is None
 
@@ -232,6 +235,34 @@ def test_ingest_mistake_shows_file_and_folder(fresh, kb, monkeypatch, case):
     assert data["counts"]["added"] == 1
 
 
+@pytest.mark.parametrize(("root_id", "rendered_root"), [
+    pytest.param("bad id", '"<root-id>"', id="space"),
+    pytest.param("-docs", '"<root-id>"', id="leading-hyphen"),
+    pytest.param("a" * 2048, '"<root-id>"', id="long"),
+    pytest.param("documents", "documents", id="safe"),
+])
+def test_c11_absolute_path_quotes_only_the_root_placeholder(kb, monkeypatch, root_id, rendered_root):
+    def no_facade(*args, **kwargs):
+        pytest.fail("An absolute input path opened the facade")
+
+    monkeypatch.setattr(cli_evidence, "open_evidence", no_facade)
+    service = Path(__file__).resolve().parent
+    result, message = _refusal(
+        kb("ingest", f"--root-id={root_id}", "--relative-path", service / "note.txt",
+           "--idempotency-key", "refused-add", service=service),
+        "INVALID_REQUEST", False,
+    )
+    cks.validate_result("capture", result)
+    lines = message.splitlines()
+    assert lines[0] == refusal.explain(refusal.Refused("PATH_ABSOLUTE"))[1]
+    assert [line for line in lines if line.startswith("cognia kb ingest ")] == [
+        f'cognia kb ingest --root-id {rendered_root} --relative-path "<path-under-the-import-root>" '
+        f'--idempotency-key add-{result["request_id"]}',
+        f"cognia kb ingest --root-id {rendered_root}",
+    ]
+    assert (REPLACE_ROOT_ID in lines) == (rendered_root != root_id)
+
+
 def test_other_not_found_gets_no_command(fresh, kb, monkeypatch):
     config, _, layout, _ = fresh
     service, documents = _setup(kb, layout)
@@ -271,6 +302,7 @@ def test_restore_refusal_shows_restore(fresh, kb, monkeypatch, case):
         _reject(monkeypatch, parent)
         code, retryable = "UNAVAILABLE", True
         denied = FolderNotPrivate(parent, "does not have verifiably private permissions")
+        assert " In cmd run: " in denied.advice
         first_line = denied.advice.partition(" In cmd run: ")[0]
     source_hashes = _file_hashes(source)
     destination_hashes = _file_hashes(destination)

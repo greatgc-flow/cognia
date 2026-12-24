@@ -470,8 +470,11 @@ def _folder(args: Namespace, request_id: str, root: Path) -> dict:
     return _result(request_id, "OK", kb_folder.ingest_folder(inventory, capture), None)
 
 
-def _ingest_advice(message: str, root_id: str, request_id: str) -> str:
-    root_id = next_command.word(redact(root_id), "<root-id>")
+def _ingest_advice(message: str, root_id: str, request_id: str, *, absolute_path: bool = False) -> str:
+    placeholder = "<root-id>"
+    root_id = next_command.word(redact(root_id), placeholder)
+    if absolute_path and root_id == f'"{placeholder}"':
+        message += f"\nReplace {placeholder} with the name of the import folder in the config file."
     command = f"cognia kb ingest --root-id {root_id}"
     return "\n".join((
         message,
@@ -536,7 +539,7 @@ def _dispatch(args: Namespace, request_id: str) -> dict:
         except refusal.Refused as exc:
             code, message = refusal.explain(exc)
             if exc.reason == "PATH_ABSOLUTE":
-                message = _ingest_advice(message, args.root_id, request_id)
+                message = _ingest_advice(message, args.root_id, request_id, absolute_path=True)
             return _failure(request_id, code, message)
     request = _request(args, request_id, _payload(args), interactive_capture=operation == "capture")
     try:
