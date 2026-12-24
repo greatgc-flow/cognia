@@ -257,6 +257,40 @@ def test_qw1_serve_entry_point_uses_real_factory(monkeypatch, tmp_path):
     assert builds == [(tmp_path, {}), (tmp_path, {"install_llama": True, "runtime_archives": tmp_path})]
 
 
+@pytest.mark.parametrize("selector", ["flag", "env"])
+def test_serve_port_in_use_through_cli(startup_root, monkeypatch, capfd, selector):
+    """W05: both data-root selectors preserve the original bind error and knowledge files."""
+    from cognia.cli import main as cli
+    from tests.web.test_server_browser import assert_port_advice, listening_port
+
+    build, built = cli.build_service, []
+    monkeypatch.setattr(cli, "build_service", lambda *a, **k: built.append(build(*a, **k)) or built[-1])
+
+    config = startup_root.parent / "service.toml"
+    monkeypatch.setenv("COGNIA_SERVICE_CONFIG", str(config))
+    monkeypatch.delenv("COGNIA_HOME", raising=False)
+    args = ["--data-root", str(startup_root)] if selector == "flag" else []
+    if selector == "env":
+        monkeypatch.setenv("COGNIA_HOME", str(startup_root))
+    guarded = [config, *(startup_root / name for name in (
+        "capture.sqlite", "publication.sqlite", "projections", "evidence-receipts",
+    ))]
+    assert all(not path.exists() for path in guarded)
+
+    try:
+        with listening_port() as port, pytest.raises(SystemExit) as stop:
+            cli.main([*args, "serve", "--port", str(port), "--no-browser"])
+    finally:  # in a real run the exiting process releases the lock
+        for service in built:
+            service.store.close()
+
+    assert stop.value.code == 3
+    stderr = capfd.readouterr().err
+    assert f"error while attempting to bind on address ('127.0.0.1', {port})" in stderr
+    assert all(not path.exists() for path in guarded)
+    assert_port_advice(stderr, port)
+
+
 def test_qw1_manifest_selects_only_supported_gpu_runtime():
     from cognia.lab.engines.runtime_bundle import read_bundles, select_bundle
 

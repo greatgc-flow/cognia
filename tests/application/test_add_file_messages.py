@@ -28,7 +28,7 @@ def test_windows_path_spellings(config, kb, spelling) -> None:
 
 def test_absolute_path_says_give_a_relative_one(config, kb) -> None:
     error = failed_read(kb(ingest_args("C:\\Users\\someone\\notes.txt", "absolute")), "INVALID_REQUEST")["error"]
-    assert error["safe_message"] == refusal.REASONS["PATH_ABSOLUTE"][1]
+    assert error["safe_message"].splitlines()[0] == refusal.REASONS["PATH_ABSOLUTE"][1]
 
 
 def test_large_file_names_the_limit(config, kb) -> None:

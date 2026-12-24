@@ -239,10 +239,9 @@ def test_backup_restore_after_loss_preserves_entry_and_history(fresh, kb, monkey
     assert not service.exists() and not documents.exists() and not extra.exists()
     restored = _ok(kb("restore", backup, recovery))["data"]
     roots = {"documents": restored_documents.as_posix(), "reference-files": (recovery / "reference-files").as_posix()}
-    quoted_home = outputs / "Recovered O''Brien and O\u2019\u2019Brien" / "service"
     assert restored == {
         "service_root": str(restored_service), "import_roots": {key: str(Path(path)) for key, path in roots.items()},
-        "next": [f"$env:COGNIA_HOME = '{quoted_home}'", "cognia kb rebind"],
+        "next": [f'set "COGNIA_HOME={restored_service}"', "cognia kb rebind"],
     }
     assert config.read_bytes() == original_config and _inventory(registry) == original_registry
     assert (restored_documents / "waiting-lock-wal.txt").read_bytes() == unread
@@ -545,7 +544,7 @@ def test_restore_refuses_damaged_or_unsafe_inventory_before_writes(fresh, kb, mo
         assert mkdir.called
         assert (destination / "documents" / "note.txt").read_bytes() == note_bytes
         assert json.loads((destination / "service" / SIDECAR).read_bytes()) == manifest["entry"]
-        assert restored["next"] == [f"$env:COGNIA_HOME = '{destination / 'service'}'", "cognia kb rebind"]
+        assert restored["next"] == [f'set "COGNIA_HOME={destination / "service"}"', "cognia kb rebind"]
     else:
         if damaged is None:
             _failed(response, "INVALID_REQUEST", DAMAGED_MANIFEST)
@@ -671,7 +670,14 @@ def test_backup_and_restore_leave_no_partial_destination(fresh, kb, monkeypatch,
     elif case == "alias":
         _failed(invoke(), "INVALID_REQUEST", ALIAS)
     else:
-        _failed(invoke(), "INVALID_REQUEST", OCCUPIED)
+        if restoring:
+            response = invoke()
+            message = response[1]["error"]["safe_message"]
+            assert message.splitlines()[0] == OCCUPIED
+            assert r'cognia kb restore "<backup-folder>" "%USERPROFILE%\<new-folder>"' in message.splitlines()
+            _failed(response, "INVALID_REQUEST", message)
+        else:
+            _failed(invoke(), "INVALID_REQUEST", OCCUPIED)
         assert _inventory(target) == {"existing.txt": b"Existing output.\n"}
     assert set(outputs.iterdir()) == entries
     assert {p for p in service.iterdir() if p.is_dir()} == service_dirs
