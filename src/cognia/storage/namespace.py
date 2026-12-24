@@ -3,7 +3,7 @@
 import errno
 import os
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 from os import fsync
@@ -110,6 +110,14 @@ class NamespaceBusy(NotFound):
     """Another owner holds a nonblocking namespace lock."""
 
 
+class NamespaceMoved(NotFound):
+    """A valid evidence binding selects a different authority location."""
+
+
+class InconsistentMove(ValueError):
+    """The previous location does not match the evidence claim."""
+
+
 def _lock(stack: ExitStack, root: Path, name: str = ".namespace.lock") -> None:
     stack.enter_context(publish._directory(root))
     publish._qualify_tree(root)
@@ -191,13 +199,17 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
     forward = _REGISTRY / (key + ".binding")
     reverse = path.parent / ".namespace.binding"
     location = os.path.normcase(str(path))
-    registered = _binding(forward, location)
     # The web used to claim the data root itself; any other namespace takes that folder over.
     old = None
     if not namespace.startswith(("lab:", "lab2:")):
         old = sha256(("lab:" + os.path.normcase(str(path.parent))).encode())
     adopting = old is not None and publish._managed_exists(reverse) and _digest(reverse) == old.digest()
     bound = not adopting and _binding(reverse, namespace)
+    registered = publish._managed_exists(forward)
+    if registered and _digest(forward) != sha256(location.encode()).digest():
+        if old is not None:
+            raise NamespaceMoved(_UNAVAILABLE)
+        raise NotFound(_UNAVAILABLE)
     if not registered or not bound:
         if publish._managed_exists(path):
             with publish._connect(path, create=False) as existing:
@@ -217,6 +229,76 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
                 _record(forward, location)
     if not bound:
         _record(reverse, namespace)
+
+
+def _existing_digest(path: Path) -> bytes | None:
+    return _digest(path) if publish._managed_exists(path) else None
+
+
+@contextmanager
+def prepare_rebind(
+    name: str, authority: Path, imports: Mapping[tuple[str, str], Path], old_service: Path | None,
+) -> Iterator[Callable[[], bool]]:
+    """Check both claims under lock and defer binding changes until configuration is ready."""
+    with ExitStack() as locks:
+        authority = _registration(name, [(name, authority)], imports, None)
+        targets = [(name, authority, old_service / authority.name if old_service is not None else None)]
+        lab = authority.parent / "lab"
+        old_lab_name = None
+        if old_service is not None and publish._managed_exists(lab, directory=True):
+            lab = _directory(lab)
+            if publish._managed_exists(lab / ".namespace.binding"):
+                old_lab_name = "lab2:" + os.path.normcase(str(old_service))
+                lab_name = "lab2:" + os.path.normcase(str(authority.parent))
+                targets.append((lab_name, lab / publish._STATE, old_service / "lab" / publish._STATE))
+        for target_name, path, _ in targets:
+            _lock(locks, path.parent)
+            _lock(locks, _REGISTRY, sha256(target_name.encode()).hexdigest() + ".lock")
+        _lock(locks, _REGISTRY, ".claims.lock")
+        records = []
+        for target_name, path, previous in targets:
+            key = sha256(target_name.encode())
+            forward = _REGISTRY / (key.hexdigest() + ".binding")
+            reverse = path.parent / ".namespace.binding"
+            location = os.path.normcase(str(path))
+            wanted = sha256(location.encode()).digest()
+            current, owner = _existing_digest(forward), _existing_digest(reverse)
+            exists = publish._managed_exists(path)
+            if exists:
+                with publish._connect(path, create=False) as db:
+                    _check_authority_namespace(db, target_name)
+            if target_name == name:
+                if owner not in (None, key.digest()):
+                    raise NotFound(_UNAVAILABLE)
+                if previous is not None and current != wanted:
+                    old_digest = sha256(os.path.normcase(str(previous)).encode()).digest()
+                    if current != old_digest and (current is not None or owner is not None or exists):
+                        raise InconsistentMove(_UNAVAILABLE)
+            else:
+                assert old_lab_name is not None and previous is not None
+                old_key = sha256(old_lab_name.encode())
+                old_forward = _REGISTRY / (old_key.hexdigest() + ".binding")
+                old_location = sha256(os.path.normcase(str(previous)).encode()).digest()
+                if current not in (None, wanted) or (
+                    owner != key.digest() and
+                    (owner != old_key.digest() or _existing_digest(old_forward) != old_location)
+                ):
+                    raise NotFound(_UNAVAILABLE)
+            for record in _REGISTRY.iterdir():
+                if (record != forward and record.suffix == ".binding"
+                        and _digest(publish._managed(record)) == wanted):
+                    raise NotFound(_UNAVAILABLE)
+            if current != wanted:
+                records.append((forward, location))
+            if owner != key.digest():
+                records.append((reverse, target_name))
+
+        def commit() -> bool:
+            for path, value in records:
+                _record(path, value)
+            return bool(records)
+
+        yield commit
 
 
 def _check_import_target(db: sqlite3.Connection) -> None:
