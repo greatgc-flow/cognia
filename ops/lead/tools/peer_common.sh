@@ -6,6 +6,7 @@ if command -v cygpath >/dev/null; then root=$(cygpath -m "$root") || exit 2; fi
 B=$root/_pkg/briefs
 R=$root/cognia
 dispatch_lock=
+. "$root/_pkg/tools/peer_slot.sh"
 die() { echo "$*" >&2; exit 2; }
 valid() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 != *..* && $1 != *. ]] || die "Invalid name: $1"; }
 unused() {
@@ -22,7 +23,9 @@ ask() {
     # tmp/mergeq/ask-hold holds an epoch second: no new ask starts before it (a gap for a PeerHub upgrade; remove the file to end it).
     local h=D:/Engram2/workspace/_pkg/tmp/mergeq/ask-hold
     while [[ -s $h ]] && (( $(date +%s) < $(tr -dc 0-9 < "$h" 2>/dev/null || echo 0) )); do sleep 10; done
+    slot_take "$1"
     peerhub ask "$@" --final-only --response-out "$prefix.out.md" >> "$prefix.log" 2>&1 || rc=$?
+    slot_free
     if (( rc == 0 )) && [[ ! -s $prefix.out.md || ! -f $prefix.out.md || -L $prefix.out.md ]]; then
         echo "Missing peer reply" >> "$prefix.log"
         rc=1

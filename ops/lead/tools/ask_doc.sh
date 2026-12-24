@@ -50,6 +50,7 @@ mkdir -p "$O"
 Q="$B/$N.sent.md"; { cat "$B/$N.md"; printf '\nOutput folder for every file you write: `%s` (this exact path, not a temp folder).\n' "$(cygpath -m "$O" 2>/dev/null || printf %s "$O")"; } > "$Q"
 # cc asks share ASK_CC_SLOTS slots across all ask_doc runs (default 3, owner 2026-12-22 "cc in parallel"; 1 = the old one-at-a-time rule); ASK_CC_NOT_BEFORE holds only cc asks until that time.
 L=
+. "$(dirname -- "$0")/peer_slot.sh"
 cc_wait() {
     local s=0 i d; [[ -n ${ASK_CC_NOT_BEFORE:-} ]] && s=$(( $(date -d "$ASK_CC_NOT_BEFORE" +%s) - $(date +%s) )); (( s > 0 )) && sleep "$s"
     while :; do
@@ -63,7 +64,8 @@ cc_wait() {
 }
 ask() {
     local rc; [[ $1 == cc.* ]] && cc_wait
-    send "$1"; rc=$?
+    [[ $1 == cc.* ]] || slot_take "${1%%.*}"
+    send "$1"; rc=$?; slot_free
     [[ $1 == cc.* ]] && { rm -rf "$L"; trap - EXIT; }
     return $rc
 }
