@@ -4,11 +4,14 @@ import ctypes
 import errno
 import os
 import stat
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from cognia.application import evidence, ingest
+from cognia.application import evidence, ingest, kb_folder
 from cognia.cli import evidence as cli_evidence
 from cognia.contracts import cks
 from cognia.storage import publish
@@ -198,6 +201,56 @@ def _assert_case_rename_outcomes(home, capsys, original, missing):
     same, absent = result["data"]["files"]
     assert (same["path"].casefold(), same["status"]) == (original.casefold(), "unchanged")
     assert (absent["path"], absent["status"]) == (missing, "missing")
+
+
+@pytest.mark.parametrize("file_to_folder", [True, False], ids=["file-to-folder", "folder-to-file"])
+def test_f02_folder_ingest_reports_replaced_paths_missing(marked_home, capsys, file_to_folder):
+    """F02: changing an entry's type leaves its captured text searchable and reports the missing path."""
+    home = marked_home
+    parent, child = "entry.txt", "entry.txt/notes.txt"
+    old_name, new_name = (parent, child) if file_to_folder else (child, parent)
+    path = _write(home, old_name, "lantern")
+    _files(home, capsys, [(old_name, "added")])
+    old_source = _one_hit(home, capsys, "lantern")
+
+    path.unlink()
+    if not file_to_folder:
+        path.parent.rmdir()
+    _write(home, new_name, "orchid")
+
+    _files(home, capsys, sorted([(old_name, "missing"), (new_name, "added")]))
+    assert _one_hit(home, capsys, "lantern") == old_source
+    assert _one_hit(home, capsys, "orchid")["id"] != old_source["id"]
+
+
+def test_f02_folder_walk_reports_missing_except_below_opaque_entries(monkeypatch):
+    root = Path("documents")
+    listings = {root: ("now-folder", "now-file", "link"), root / "now-folder": ("new.txt",)}
+    modes = {
+        root / "now-folder": stat.S_IFDIR,
+        root / "now-folder/new.txt": stat.S_IFREG,
+        root / "now-file": stat.S_IFREG,
+        root / "link": stat.S_IFLNK,
+    }
+    captured = dict.fromkeys(("now-folder", "now-file/old.txt", "link/old.txt"),
+                             kb_folder.Captured("old", 1, "digest"))
+    inventory = SimpleNamespace(root=root, captured=captured, published=set())
+
+    def scandir(path):
+        return nullcontext([SimpleNamespace(name=name) for name in listings[path]])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kb_folder.os, "scandir", scandir)
+        patch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_mode=modes[path], st_nlink=1))
+        patch.setattr(kb_folder, "_read", lambda inventory, name: b"new text")
+        result = kb_folder.ingest_folder(inventory, lambda name, ordinal: {
+            "error": None, "data": {"source_ref": {"id": "new", "revision": 1}},
+        })
+
+    assert [(row["path"], row["status"]) for row in result["files"]] == [
+        ("link", "skipped"), ("now-file", "added"), ("now-file/old.txt", "missing"),
+        ("now-folder", "missing"), ("now-folder/new.txt", "added"),
+    ]
 
 
 def test_folder_ingest_reuses_unpublished_capture(marked_home, capsys, monkeypatch):

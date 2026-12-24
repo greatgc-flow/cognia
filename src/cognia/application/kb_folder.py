@@ -89,11 +89,10 @@ def _reason(name: str, info: os.stat_result) -> str | None:
     return None
 
 
-def _enumerate(root: Path) -> tuple[dict[str, dict | None], set[str], set[str]]:
-    """Collect candidate names and boundaries before processing ordered rows."""
+def _enumerate(root: Path) -> tuple[dict[str, dict | None], set[str]]:
+    """Collect candidate names and opaque paths before processing ordered rows."""
     rows: dict[str, dict | None] = {}
-    boundaries = set()
-    plain_dirs = set()
+    opaque = set()
     directories = [""]
     while directories:
         parent = directories.pop()
@@ -109,12 +108,12 @@ def _enumerate(root: Path) -> tuple[dict[str, dict | None], set[str], set[str]]:
                 raise
             path = parent or "."
             rows[path] = _failed(_error("PERMANENT_FAILURE", "Could not read this folder."))
-            boundaries.add(path)
+            opaque.add(path)
             continue
 
         for basename in names:
             if not parent and basename.casefold() in _MANAGED:
-                boundaries.add(basename)
+                opaque.add(basename)
                 continue
             name = f"{parent}/{basename}" if parent else basename
             try:
@@ -128,16 +127,16 @@ def _enumerate(root: Path) -> tuple[dict[str, dict | None], set[str], set[str]]:
                 error = (_error("UNAVAILABLE", message, retryable=True) if message is not None
                          else _error("PERMANENT_FAILURE", "Could not read this file."))
                 rows[name] = _failed(error)
-                boundaries.add(name)
+                opaque.add(name)
                 continue
             reason = _reason(name, info)
             if reason is None and stat.S_ISDIR(info.st_mode):
                 directories.append(name)
-                plain_dirs.add(name)
             else:
                 rows[name] = _skipped(reason) if reason is not None else None
-                boundaries.add(name)
-    return rows, boundaries, plain_dirs
+                if reason == "link" or stat.S_ISDIR(info.st_mode):
+                    opaque.add(name)
+    return rows, opaque
 
 
 def _windows_names(
@@ -252,15 +251,15 @@ def _ingest_file(
 
 def ingest_folder(inventory: Inventory, capture: Callable[[str, int], dict]) -> dict:
     """Process one ordered walk and keep the completed prefix on a retryable stop."""
-    rows, boundaries, plain_dirs = _enumerate(inventory.root)
+    rows, opaque = _enumerate(inventory.root)
     names, aliases = _windows_names(inventory, rows) if os.name == "nt" else ({}, set())
-    if os.name == "nt":
-        boundaries = {os.path.normcase(name) for name in boundaries}
-    present = boundaries | {os.path.normcase(name) for name in plain_dirs}
+    opaque = {os.path.normcase(name) for name in opaque}
+    present = opaque | {os.path.normcase(name) for name, row in rows.items()
+                        if row is None or row["status"] != "missing"}
     for name in inventory.captured.keys() - rows.keys() - aliases:
         parts = PurePosixPath(name).parents
         if (os.path.normcase(name) not in present
-                and not any(os.path.normcase(parent.as_posix()) in boundaries for parent in parts)):
+                and not any(os.path.normcase(parent.as_posix()) in opaque for parent in parts)):
             rows[name] = {"status": "missing"}
 
     published_revisions: dict[str, int] = {}

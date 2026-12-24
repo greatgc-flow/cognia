@@ -371,7 +371,7 @@ def _folder(args: Namespace, request_id: str, root: Path) -> dict:
             raise
         return _failure(request_id, "TIMEOUT", _PC_BUSY, retryable=True)
     except PermissionError as exc:
-        if _dispatch_storage_text(exc) is not None:
+        if exc.errno is not None or _dispatch_storage_text(exc) is not None:
             raise
         return _failure(request_id, "DENIED", _DENIED_TEXT)
 
@@ -501,8 +501,12 @@ def run(args: Namespace) -> int:
     except Exception as exc:
         result = _local_failure(request_id, exc)
         if result is None:
-            print("error PERMANENT_FAILURE: Evidence dispatch failed.", file=sys.stderr)
-            result = _failure(request_id, "PERMANENT_FAILURE", "Evidence dispatch failed.")
+            message = "Evidence dispatch failed."
+            if (args.operation == "capture" and args.relative_path is None
+                    and isinstance(exc, PermissionError) and exc.errno is not None):
+                message = "Could not read this folder."
+            print(f"error PERMANENT_FAILURE: {message}", file=sys.stderr)
+            result = _failure(request_id, "PERMANENT_FAILURE", message)
         line = json.dumps(result)
 
     print(line)
