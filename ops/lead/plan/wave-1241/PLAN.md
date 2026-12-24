@@ -16,6 +16,8 @@ Merged in dev. L7 consumes the shipped manifest, explicit rebind and direct-rena
 
 ### README — lane L7: install, find a note and recover it
 
+Merged in dev `8913d81` (4,111 passed, 9 skipped). HONEST keeps `README.md` and `tests/kb_user/test_readme.py` unchanged.
+
 | Item | Paths |
 |---|---|
 | Owned | `tests/kb_user/test_readme.py`, `README.md` |
@@ -39,6 +41,8 @@ Capture the three reds on staged README. For green, the lane applies the DESIGN 
 **Exact focused paths:** `tests/kb_user/test_quickstart.py`, `tests/kb_user/test_readme.py`.
 
 ### HONEST — lane L6: show and prove the working commands
+
+Ready HONEST: score 100, base 8913d81, carried kb-folder kb-backup readme-kb
 
 | Item | Paths |
 |---|---|

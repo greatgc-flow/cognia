@@ -85,6 +85,8 @@ Selected on 2026-12-23 from 1,156 recorded reviewer lines (2026-12-12 to 2026-12
 | 54 | Low | VERIFIED | `src/cognia/application/kb_folder.py` folder capture | A file edited between the check and the capture skips the size and type check of the folder command. | Check the captured bytes again or accept it and say so. | A file grown over the limit between the two steps is refused. |
 | 55 | Low | VERIFIED | `src/cognia/cli/evidence.py` `run` (folder) | An access failure of the evidence store can be reported as an unreadable import folder. | Tell the two places apart in the message. | Store without access: the message names the store. |
 | 56 | Low | VERIFIED | `src/cognia/application/kb_folder.py` `_windows_names` | One extra `lstat` per file even when the name matches exactly. | Skip it for exact matches; measure with 1,000 files first. | Existing tests. |
+| 57 | Low | VERIFIED | `tests/kb_user/test_readme.py` negative test | It changes the README by raw text replacement, so another JSON layout or trailing spaces in the README make this test fail although the examples are right. | Change the parsed MCP arguments and the ingest line inside its `bat` block. | The test still passes with reflowed JSON and trailing spaces. |
+| 58 | Low | NOT_RUN | `tests/kb_user/test_readme.py` negative test | No recorded run shows this test failing when the checker skips a malformed example. | Make the checker skip one example for a moment and record the red run. | - |
 
 ## Also noted (check before a release)
 
