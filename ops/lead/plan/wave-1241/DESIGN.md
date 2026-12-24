@@ -1,100 +1,194 @@
 # Wave 1241 design
 
-Use the base described in ANALYSIS (`D:/Engram2/workspace/_pkg/plan/wave-1241/ANALYSIS.md`). CLAIM, MEASURE, ANSWERS and STORAGE are merged. ROOTS — Merged handover in ANALYSIS. TIE-ORDER — approved on this base, with integration still pending.
+## Exact README replacement
 
-## Local CLI contract
+The README lane replaces README.md lines 5–44 with the contents of the fence below. Keep the opening title and paragraph, then the Documents and License sections. The only `console` fence is the existing manual example.
 
-| Command | Route |
+````markdown
+Cognia includes a local AI workbench and is in development on `dev`. The Windows quickstart uses its knowledge-base tools to add UTF-8 text files, search them and trace hits back to their sources.
+
+## Quickstart (Windows)
+
+Use Command Prompt (cmd) on your own PC. Start in the Cognia source folder containing `pyproject.toml`. Install Python 3.13 with the Windows Python launcher if needed. Cognia supports Python 3.12 through 3.14. The following creates a virtual environment in the source folder and installs Cognia and its Python dependencies.
+
+```bat
+py -3.13 -m venv .venv
+".venv\Scripts\python.exe" -m pip install .
+call ".venv\Scripts\activate.bat"
+```
+
+Setup creates a private `service` folder and a `documents` folder with its import marker. Use a new or empty plain folder under your Windows profile. Keep the knowledge base outside the source folder and use a local folder with private permissions. Setup writes the knowledge base entry to `%LOCALAPPDATA%\cognia\service.toml` unless `COGNIA_SERVICE_CONFIG` selects a different file.
+
+```bat
+cognia kb setup "%USERPROFILE%\CogniaKB"
+```
+
+Look for `"status": "OK"` and the paths in `data.service_root` and `data.documents`. Set the service path in this cmd window, then create a sample note and add the folder.
+
+```bat
+set "COGNIA_HOME=%USERPROFILE%\CogniaKB\service"
+echo Check the watermark.>"%USERPROFILE%\CogniaKB\documents\notes.txt"
+cognia kb ingest --root-id documents
+cognia kb search watermark
+```
+
+Look for `notes.txt` marked `added` in `data.files`, `data.counts.added` equal to 1, and a hit in `data.hits` with a source anchor. The default search is `fts` (word search) and returns up to 20 hits. Search hits carry IDs and anchors. The manual example below shows how to use IDs with job status and trace. For help, run `cognia kb --help`. Repeat the virtual environment activation and set `COGNIA_HOME` to the current service folder in each new cmd window. If this Windows account already uses a different Cognia knowledge base, switching requires an explicit `kb rebind` for the new service folder.
+
+Put your own files in `documents` or its subfolders, then repeat folder ingest. It reads nonempty plain UTF-8 files up to 1 MiB, including Korean and English text. PDF, Office, UTF-16 and CP949 are outside this workflow. The walk skips hidden entries, links and junctions, hard-linked files, unsafe names and non-plain entries. Repeat the same command after editing a file. Expect `updated` for an indexed edit and `unchanged` for an identical published file. A deleted source file can be reported as `missing` while the captured text remains searchable. `kb remove` drops an add from search and keeps the captured history. Review `failed` and `not_run` rows even when the envelope says `OK`. The exit code is 1 if either count is nonzero. If Cognia says the PC is busy, run the same command again. During a writer or storage error, follow the printed advice before retrying.
+
+### Local web page and read-only MCP
+
+With the same environment and service folder selected, start the local web page.
+
+```bat
+cognia serve
+```
+
+Expect `Cognia WebUI: http://127.0.0.1:8765/`. Open the Knowledge link and search for `watermark`. The server listens on this PC only. If the port is in use, choose a free port with `--port`. Press Ctrl+C in cmd to stop the server before switching folders or updating the program.
+
+For a local MCP client that accepts an `mcpServers` entry, use the installed executable and the full service path. Replace both example paths with yours. The client starts a stdio process and can list the read-only search, read, trace, context and capability tools. Use the `service` folder of the knowledge base you want the client to read.
+
+```json
+{
+  "mcpServers": {
+    "cognia": {
+      "command": "C:\\src\\cognia\\.venv\\Scripts\\cognia.exe",
+      "args": ["--data-root", "C:\\Users\\YourName\\CogniaKB\\service", "kb", "mcp"]
+    }
+  }
+}
+```
+
+### Backup and restore
+
+Keep the backup outside the knowledge base in a separate, absent or empty folder on a writable local drive. The backup includes your documents and every captured version still in history, including removed versions. The backup is unencrypted. Anyone who can read the backup folder can read those contents. Keep access private and leave the manifest and files together. Local lab job history, model/runtime files and host configuration outside the knowledge roots belong to the original installation.
+
+```bat
+cognia kb backup "%USERPROFILE%\CogniaBackup"
+```
+
+A successful backup returns `"status": "OK"` with `data.backup`, `data.files`, `data.bytes` and `data.contains`. The backup folder contains `cognia-backup.json`.
+
+Restore to a different absent or empty **private** folder. Verify that restore succeeds before setting the new service path or running rebind. Keep the old files and the backup until you have checked the restored results. Restore verifies the backup files against the manifest and reports `data.service_root`, `data.import_roots` and `data.next`. If it reports damage, use a known good backup. Restore creates the copy. The explicit rebind is the step that switches this account’s knowledge-base binding.
+
+```bat
+cognia kb restore "%USERPROFILE%\CogniaBackup" "%USERPROFILE%\CogniaRestored"
+```
+
+```bat
+set "COGNIA_HOME=%USERPROFILE%\CogniaRestored\service"
+cognia kb rebind
+cognia kb search watermark
+```
+
+After rebind, expect `"status": "OK"`, the restored `data.service_root`, and a search hit again. Once switched, a write to the previously bound copy can give `CONFLICT` and rebind advice. Use the restored `documents` folder for subsequent adds.
+
+For a direct rename on the same PC, stop Cognia web and MCP processes and close files in the old folder first. The following example renames the entire restored layout. Use an unused name under the same private parent. Run the remaining commands after the rename succeeds.
+
+```bat
+ren "%USERPROFILE%\CogniaRestored" "CogniaMoved"
+set "COGNIA_HOME=%USERPROFILE%\CogniaMoved\service"
+cognia kb rebind --from "%USERPROFILE%\CogniaRestored\service"
+cognia kb search watermark
+```
+
+The previously configured service path must be gone. Use `--from` for the direct rename. For a verified backup restore, use rebind without `--from`. Update the service selector in any client you restart.
+
+### Optional search by meaning
+
+Word search is available from setup. Meaning mode requires `semantic_profile = "e5-small"` in the selected `[[evidence]]` entry and the optional Transformers runtime and verified pinned model for that service. An owner can run the following after those prerequisites are in place.
+
+```bat
+cognia kb embed
+cognia kb search watermark --mode meaning
+```
+
+Embed reports `embedded`, `skipped`, `failed` and `remaining` under `data`. Meaning mode combines word search with matches from local vectors when available. It can return word-only results with warnings if the model or vectors are unavailable. Without semantic configuration, meaning mode and embed report `UNSUPPORTED_CAPABILITY`. Word search remains available.
+
+### Updating Cognia
+
+Make a verified backup and stop Cognia web and MCP processes. From the newer source folder with the existing Cognia virtual environment active, update the installed program.
+
+```bat
+python -m pip install --upgrade .
+```
+
+Keep your `service.toml` and the knowledge folders outside the program folder. Select your current service folder again and run the same search to check the update.
+
+## Manual setup and single-file commands
+
+The following alternative example uses the source template and illustrates a single-file capture. Use private folders under your control and a Windows account whose local namespace is available for this example.
+
+1. Copy `src\cognia\application\service.example.toml` to `%LOCALAPPDATA%\cognia\service.toml` for a fresh manual setup.
+2. Uncomment the `[[evidence]]` block. The steps below use its two example folders, `D:/Cognia/service`
+   and `D:/Cognia/documents`. If you choose others, change them here and in the commands (`/` in this file).
+3. Create both folders. In the import folder, make the folder `회의 자료` and save a UTF-8 text file
+   `notes.txt` in it that has the word `watermark` on one line.
+4. Open Command Prompt with the Cognia virtual environment active. The first line tells Cognia which service folder to use
+   (repeat it in each new window). The second creates the marker file `.cognia-root`. `kb ingest` prints
+   the values for the placeholders. Use `data.job_id` and the `id` and `revision` in `data.source_ref`.
+   Substitute the values, including removing each pair of angle brackets, before running those lines.
+
+```console
+set COGNIA_HOME=D:\Cognia\service
+echo cognia> D:\Cognia\documents\.cognia-root
+cognia kb ingest --root-id documents --relative-path "회의 자료/notes.txt" --idempotency-key first
+cognia kb search watermark --mode fts
+cognia kb job status <job_id>
+cognia kb trace <source_id> --kind source_version --revision <revision>
+cognia kb remove --root-id documents --relative-path "회의 자료/notes.txt"
+```
+
+Use a new `--idempotency-key` for each new add. Reuse a key only to retry the same add. After the source is searchable, job status reports `data.state` as `SUCCEEDED` and trace returns `data.root` with the source ref. The last command drops `notes.txt` from search and keeps your file and the captured copy. A hit you already have still traces. Run single-file ingest with a new key to add the file again. A hit from an import file that is gone carries a `SOURCE_FILE_MISSING` warning. A renamed file you add under its new name can appear under both names until you remove the old path.
+
+````
+
+### Command and output evidence
+
+Paths in the table are relative to `product/`. The install, environment, file creation and rename commands are Windows/Python operations. The package and CLI dependencies they use are cited with each group.
+
+| README command | Evidence |
 |---|---|
-| `cognia kb ingest --root-id documents` | FOLDER. Use both `--relative-path` and `--idempotency-key` for the existing single-file route. |
-| `cognia kb backup <destination>` | BACKUP. Use the selected service, configured owner and all registered import roots. |
-| `cognia kb restore <backup> <destination>` | BACKUP. Verify and copy into a private layout, without selecting it. |
-| `cognia --data-root <new-service> kb rebind [--from <old-service>]` | BACKUP. Switch this account’s evidence binding. `--from` is for a directly renamed layout. |
+| `py -3.13 -m venv .venv`, `".venv\Scripts\python.exe" -m pip install .`, `call ".venv\Scripts\activate.bat"`, `python -m pip install --upgrade .` | `pyproject.toml:1–16,21–22,31–39` defines the supported Python range, dependencies, wheel and console entry point. |
+| `cognia kb setup` | `src/cognia/cli/product.py:29,174–184,200–204` and `src/cognia/application/kb_setup.py:183–226,230–266` prove layout, marker, default identity and result. `src/cognia/application/policy_config.py:77–83` proves config selection. |
+| All `set` forms, `--data-root` and both `echo` forms | `src/cognia/cli/main.py:180–183` consumes the selector. `src/cognia/application/kb_setup.py:198–215,259–263` proves the marker and note placement. `tests/kb_user/test_quickstart.py:23–41` checks the manual marker and example paths. The new ASCII echo note is also valid UTF-8. |
+| Folder and single-file `kb ingest` | `src/cognia/cli/evidence.py:20–21,37–44,336–389,412–440,512–519`, `src/cognia/application/kb_folder.py:34,73–89,179–207,217–284` and `src/cognia/application/evidence.py:574–644`. The deadline is 120 seconds per interactive capture. |
+| All `kb search` examples and the `--mode`/`--top-k` options | `src/cognia/cli/evidence.py:58–63,95–100` and `src/cognia/application/evidence.py:661–710,721–759,796–890` prove default FTS, exact unit-ID matching, hybrid mode, hit anchors and missing-file/fallback warnings. |
+| `cognia kb --help` | `src/cognia/cli/main.py:159–170,180–183,224–236` creates and invokes the argparse help route. L6 adds the equivalent bare `help` command. |
+| `cognia serve` and `--port` | `src/cognia/cli/main.py:93–121,197–201`, `src/cognia/web/server.py:12–17,29–48` and `src/cognia/web/app.py:229–236,263–264` prove service selection, default port, localhost URL and Knowledge link. |
+| MCP executable/args | `pyproject.toml:21–22` and `src/cognia/cli/main.py:180–183` for executable and global option placement. `src/cognia/cli/evidence.py:85–87,444–472` and `src/cognia/mcp/stdio.py:38,199–204` prove stdio and the tool list. The outer JSON object is a client convention. |
+| `kb backup` | `src/cognia/cli/product.py:55,146–171,185–187` and `src/cognia/application/kb_backup.py:35–51,123–129,149–174,406–434` prove the signature, inventory, output fields and history disclosure. |
+| `kb restore` | `src/cognia/cli/product.py:56–58,156–157` and `src/cognia/application/kb_backup.py:477–551` prove byte verification, private destination and output fields. |
+| `kb rebind`, `ren` and `kb rebind --from` | `src/cognia/cli/product.py:59–60,158–159`, `src/cognia/application/kb_backup.py:554–562,581–624` and `src/cognia/application/facade.py:33–34,228–231` prove selector transfer, direct-rename constraints and stale-write advice. |
+| `kb embed` | `src/cognia/cli/evidence.py:34–35,273–297,516–519`, `src/cognia/application/evidence.py:346–365,371–398`, `src/cognia/application/evidence_config.py:148–160` and `src/cognia/application/semantic_model.py:81–108` prove the optional config, pinned model and report. `pyproject.toml:18–19` supplies the optional runtime. |
+| `kb job status`, `kb trace` and `kb remove` | `src/cognia/cli/evidence.py:46–56,65–71,300–333` and `src/cognia/application/evidence.py:465–513,892–904,1030–1097` prove the syntax, retained capture and result shapes. |
 
-New aggregate/product results use `cli/evidence._result/_failure` and validate `envelope.result`. `FAILED` exits 1. A completed folder walk with per-file failures has `OK` aggregate data and exits 1 as described below. Keep current argparse failure behavior, evidence/product fallbacks and ROOTS advice. Apply the existing secret redactor and control-character escaping to new displayed file/path strings, bound displayed paths to 700 characters, and use machine codes and fixed messages for errors. Emit JSON with the existing encoding fallback. Backup manifests store exact paths and settings for restoration and are private user data even when copied to a writable external folder. They are never a remote response.
+## HONEST help design
 
-## FOLDER (F1–F10)
+Use the existing registration point at `src/cognia/cli/evidence.py:24–87` and collaborate with `product.register`, which runs during the call to `parser.add_subparsers`. Add `evidence.add_kb_verb(group, name, *, summary=None, **kwargs)`. When a summary is supplied, pass it to argparse as `help` and set `_kb_public=True` on the returned parser. For compatibility-only choices call argparse without a `help` keyword and omit the marker. Return the child parser so existing argument and operation defaults stay in place. Use the helper for top-level product and evidence verbs. Nested parsers keep their current construction. At the end of `evidence.register`, set `commands.metavar` to braces around the comma-joined names from `commands.choices.items()` whose parser has `get_default("_kb_public") is True`, in registration order. The metavar controls usage and the group label, and the same registration supplies argparse’s help rows. The product keeps one registration per command and one source of visibility. Preserve all parser choices, existing child help and argparse’s product error mapping. Omit the `help` keyword for hidden verbs, since argparse can display a row even for `help=SUPPRESS`.
 
-### Entry, authorization and inventory
+Register `help` as a public evidence verb with `operation="help"` and a `kb_help_parser` default referring to the parent `kb` parser. In `evidence.run` handle it before the MCP check and before request ID generation. Call `args.kb_help_parser.print_help()` and return 0. Stdout is the same argparse text as `kb --help`, which retains its normal `SystemExit(0)` behavior. Neither form opens evidence or reads config. No `main.py` edit. Direct invocation of a compatibility route and argparse invalid-choice diagnostics keep existing behavior.
 
-1. In `cli/evidence.register` make `--relative-path` and `--idempotency-key` optional and keep their help text. Both present means the existing single-file path spelling, CKS validation, facade dispatch and result validation. Exactly one present gives nonretryable `INVALID_REQUEST`, `Give both --relative-path and --idempotency-key, or neither.` Neither invokes new `application/kb_folder.py` via `cli/evidence._dispatch`. Keep `--root-id` required.
-2. Validate the selectors using a normal capture envelope with a harmless placeholder relative name and key. Validate the representative request before opening the facade and give `INVALID_REQUEST`, `Invalid evidence request.` on contract failure. Use one clock for this guard; retain the canonical retryable timeout and use the F10 text if it expires. On no config return the ROOTS unconfigured result, including the diagnostic. Use a local `LocalEvidence.folder_inventory(request)` method beside `legacy_paths`. Call the existing `guard.forward("capture", ...)` with bound identity, policy, current epoch, `latest`, and a no-op send after the ordinary ROOTS open and before any marker, inventory or walk access. That preserves schema, namespace, scope and operation permission checks. Map unauthorized to canonical nonretryable `DENIED`, `Access denied. Use only the actions, namespace, scope_ids, snapshots and refs granted by this server.` As in `_capture`, a root ID other than the selected entry's `root_id` gives canonical `NOT_FOUND`, `Not found.` Replace the context’s scopes with the request’s authorized scopes. Call `ingest.qualify_import_root` once for the walk. A marker refusal uses `refusal.explain`; required probe or DB errors go to the regular CLI storage mapper.
-3. In the qualified `capture.sqlite` reader (`evidence._existing_database`), select the latest revision/hash and source ID per path using `source JOIN source_version` on source ID and the greatest revision. Use `capture._scope(ctx)` for the exact namespace and sorted-set scope filter, and `origin_kind='path'` and selected `root_id`. Check `publish._managed_exists` first; only a genuinely absent database means empty inventory. Authorize refs with `_allowed`. Record only this partition’s paths. Using `_publisher("capture")`, get `current(ctx, view="evidence")`, replace ctx snapshot, pin once and read `_pinned` once. Use the exact `(source ID, revision)` pairs in its current artifacts. Intersect with refs from the authorized capture partition, then remove suppressed/denied refs using `suppressed_many` on the qualified import publication DB (the helper batches `(kind, id, revision)` internally) and `_allowed`. With no current generation, the published map is empty. If the pin lapses or the pointer changed before pinning, discard the map and perform normal dispatch for candidates. A classified required read failure escapes the walk. Skip decisions use a current evidence manifest and are not a disk-integrity audit.
-4. Keep CKS path spelling. On Windows, if no stored spelling matches exactly and one prior spelling resolves via the same plain file (compare normalized path plus same-file identity), use the stored spelling for capture and inventory matching. When multiple pre-existing spellings match, prefer the exact path, otherwise the lexicographically first safe matching stored spelling. Omit the other physically present aliases from missing. Linux paths remain case-sensitive. Ordinary rename to a different name is a new origin.
+Use these exact row summaries in parser registration order.
 
-### Walk and outcomes
-
-Enumerate using `os.scandir` and non-following metadata; for the link count of a regular file call `os.lstat` / `Path.lstat` (on Windows `DirEntry.stat(follow_symlinks=False)` reports `st_nlink == 0`). Sort considered names by canonical relative path using ordinal comparison. Do not descend into a rejected directory. Exclude at the import root the marker, `capture.sqlite` and `publication.sqlite` and their exact `-wal/-shm/-journal` sidecars, `projections`, `.capture-import` and the namespace lock/binding files, including their stages. Compare managed basenames case-insensitively. Root infrastructure is omitted from results. For other entries use this first-match order.
-
-| Condition | Outcome and reason |
+| Verb | Summary |
 |---|---|
-| Symlink, junction or reparse point | `skipped`, `link` |
-| Dot name or Windows hidden attribute | `skipped`, `hidden` |
-| `refusal.spell` rejects the actual relative spelling or changes it | `skipped`, `name` |
-| Plain directory | Descend |
-| Other non-regular entry | `skipped`, `not_plain` |
-| Regular file with link count other than one | `skipped`, `hard_link` |
-| Bounded read is empty, exceeds 1,048,576 bytes, or fails strict UTF-8 decoding | `skipped`, `empty`, `too_large` or `not_utf8` |
-| File disappeared | `missing` |
-| Otherwise | Consider the content for capture |
+| setup | set up a private knowledge base |
+| backup | back up the selected knowledge base |
+| restore | verify and restore a knowledge base |
+| rebind | select a restored or moved knowledge base (use --from for a direct rename) |
+| doctor | check the selected knowledge base |
+| reindex | re-capture sources indexed before Korean matching |
+| embed | prepare search by meaning (requires optional configuration and a pinned model) |
+| ingest | add a folder with --root-id, or one file with both single-file options |
+| remove | drop one added file from search; the captured copy stays |
+| job | check a capture job with job status JOB_ID |
+| search | search by words (default), exact unit ID or meaning (optional model configuration) |
+| trace | trace a captured source or span with --kind source_version or --kind span |
+| read | read a captured span |
+| context | collect passages for a word query |
+| capabilities | show the selected knowledge base's capabilities |
+| mcp | serve the read-only evidence tools over stdio |
+| help | show the available knowledge-base commands |
 
-Use the qualified reader returned by `qualify_import_root`, reading at most 1,048,577 bytes. Check size again after read and use the current bytes for the hash. A previously captured path physically absent under a plain prefix is `missing`, including when an ordinary parent disappeared. Rejected subtrees are represented by their boundary result, with no descendant probes. Do not remove a source. Do not list unrelated directories.
-
-For each eligible path, equal bytes to the latest captured hash **and** the exact latest authorized revision present in the pinned generation means `unchanged`. No dispatch or receipt. Otherwise use a fresh normal capture envelope with key `folder:<run-request-id>-<ordinal>` and a fresh request ID. Open once for the walk and dispatch through that same facade. Per-file validation and authorization still run. Determine success from the returned source ref and pre-walk state. Use `added` for a new source or a known absent current publication (including a removed or interrupted source), `updated` if the returned revision exceeds the prior revision of a currently published source, otherwise `unchanged`. For an unavailable publication map, use capture revision comparison for `added`/ `updated`/ `unchanged` and allow normal dispatch to repair unpublished state. A legacy index that is current can be upgraded through `kb reindex`. Healthy current-format capture publishes once per new version, re-add or previously unpublished version.
-
-Results use `data = {"files": [...], "counts": {...}}` with all seven status keys initialized at zero. Rows have `path`, `status` and optional `reason` and `error`. Ordinary capture failures have `reason` equal to CKS code and `error` equal to the already-safe CKS error object. Capture’s typed file-missing refusal (or an actual missing read) is `missing`. Unclassified ordinary file access errors become per-file `PERMANENT_FAILURE`, `Could not read this file.`; known denials keep canonical text. An ordinary unclassified directory enumeration failure emits a failed row at that directory's relative path with reason `PERMANENT_FAILURE` and error `safe_message` "Could not read this folder.", does not descend, and exits 1. Classify probe/enumeration faults with the same helper before ordinary fallbacks. A classified failure before the ordered inventory exists uses the normal whole-command envelope. Once ordered rows exist, on the first busy or one of the four classified storage texts from PLAN (including from a file read), mark that row and every not-yet-processed row `not_run` with the same cause and stop. Other failures, including `UNFINISHED_TEXT` and timeout, do not stop healthy siblings. Exit 1 if any row is `failed` or `not_run`, otherwise 0. Rows already emitted and publication receipts stay usable on retry.
-
-### F10 deadline
-
-Use one local interactive capture duration, 120,000 ms. Add an explicit ceiling to `_deadline(milliseconds=30_000, ceiling=30_000)` and an opt-in on `_request` used by the single-file ingest route and folder per-file capture builder. Pass the duration and ceiling positionally to keep the existing test clock seam. The 30,000 ms default/clamp and query SLO remain for other commands, including reindex. Rewrite only an interactive capture `TIMEOUT.safe_message` to `The PC is busy. Run the same command again.` Keep its retryable flag. Keep the envelope and durable bytes/key. An already-published capture remains accepted if an optional semantic batch overruns the deadline. A blocking filesystem call is not forcibly cancelled.
-
-In the capture workflow boundary in `LocalEvidence._capture`, map the known `ValueError("DEADLINE")` lease rejection and the runtime dispatch `LabError` for `STALE_FENCE` with `The dispatch deadline has expired.` to `TimeoutError("TIMEOUT")`. An `IncompleteReceipt` becomes timeout only when the real request clock has expired. For a healthy unswapped publish result with reason `lease` or `cas`, convert only past the request deadline. Do this before the existing generic `UNAVAILABLE` branch, after explicit removal refusal and available inventory-failure evidence. Retain existing typed storage errors, incomplete-receipt guidance before expiry and valid already-completed results. Facade API timeout advice stays as shipped. No changes to leases, receipts, publication ordering or automatic retry.
-
-## BACKUP (B1–B12)
-
-### Entry points and errors
-
-In `cli/product.py` replace the placeholder backup and restore parsers and remove relocate. Remove those cases from `_payload` and the revision/idempotency argument loops. Add help to the three working verbs. Branch before CKS operation dispatch as setup does. Put implementation in new `application/kb_backup.py`. Backup opens through `open_product`, keep its ROOTS unconfigured result, and pass the selected local facade/config to the application. For backup and rebind require the configured owner and matching namespace. With explicit `--scope-id` require the complete configured grant; omission selects that owner’s full grant for this local filesystem operation. These verbs access the account’s private on-disk knowledge base, including retained versions under prior scopes. The CLI request selectors never expand the configured identity, and these operations are not added to running transports or CKS. Restore is an operator filesystem action and opens no application facade or destination DB.
-
-| Condition | Local error |
-|---|---|
-| Unsupported layout, overlap, occupied destination, malformed path/schema, inconsistent move or different existing selection | Nonretryable `INVALID_REQUEST`. Use respectively `Choose plain, separate folders for the knowledge base and backup.`, `Choose an absent or empty destination folder.`, `Backup manifest is invalid or contains an unsafe path.`, `Use --from with the old service folder of this moved knowledge base.` or `This service_root already has different settings. Choose a new folder.` |
-| Refused private folder or missing marker | ROOTS `FolderNotPrivate` and `_local_failure`. For a missing or empty primary marker use `refusal.explain(Refused("ROOT_UNMARKED", root_id=...))`; for an unsafe marker fail closed as an invalid layout. Preserve `SetupRefused`’s message, code and retryable flag. |
-| Owner or selector refused | Nonretryable `DENIED` with canonical facade text. |
-| Busy or native storage fault | Retryable `UNAVAILABLE` with `BUSY_TEXT` or `classified_storage_text`. Classify the exception before an ordinary OS/SQLite fallback. |
-| Source walk encounters an alias, hard link or non-plain file | Nonretryable `INVALID_REQUEST`, `Backup refused: a source entry is not a plain file or folder.` |
-| Missing, extra, changed or unsafe physical entry in the backup payload | Nonretryable `PERMANENT_FAILURE`, `Backup is damaged: <safe relative path>.` |
-| Unclassified copy or switch failure | Nonretryable `PERMANENT_FAILURE`, `Could not complete the knowledge base operation. Check the folders and run the command again.` |
-| Valid forward binding belongs to another location during backup or CLI capture | Nonretryable `CONFLICT`, `This folder is not the current knowledge base of this account. To use this folder, run: cognia kb rebind` |
-
-### Manifest and bytes
-
-Format 1 layout is `cognia-backup.json`, `service/` and `roots/<root-id>/`. Restored layout is `service/` and sibling `<root-id>/` directories. JSON fields are `format: 1`, `entry` and `files: [{"path", "size", "sha256"}]`. Sort file paths. `entry` has every per-entry field other than `service_root` and `import_roots`, plus `root_names` containing all import keys. Preserve optional semantic field presence. Read the raw selected entry from the same private config TOML, through qualified file reads. Use `evidence_config.scan` with the same policy, SLO and given/resolved config path checks and match the canonical selected root. Compare the parsed identity, roots and semantic values with the opened facade before copying. Global operator policy/SLO, service TOML, model store and lab are outside this bundle. SQLite receipts keep their original actor and scope ownership.
-
-Service allowlist: `publication.sqlite`, `lease.sqlite3`, `evidence-receipts/` and `.capture-import` when present with a completed authority import. Keep the opaque marker and DB row together. Reject an unresolved legacy import on normal claim rather than stripping the marker. Copy all files in each import root, including user files, the marker, databases, projections and semantic artifacts. Exclude exact SQLite sidecars for managed databases, known namespace lock/binding files and stages, semantic `semantic-<fp16>.<uuid>.tmp` files and their SQLite companions (see `semantic_store.py:22–47,104–109`), and this command’s staging artifacts. User files whose names merely contain `-wal` or `lock` still copy. Preserve every root directory, even empty, deriving deeper directories from file paths.
-
-Validate every root name as a CKS `OpaqueId` and a single plain Windows directory component, distinct case-insensitively, with `service` reserved. For every file record require a slash-separated relative path under `service/` in the allowlist or `roots/<known-id>/`, an exact nonnegative integer size, and a 64-character lowercase hexadecimal SHA-256. Reject empty, absolute, traversal, drive/ADS, backslash, reserved device, control, trailing-space or trailing-dot components using Windows rules on all hosts. Reject duplicates, canonical case collisions (including directory names), file-as-parent conflicts and excluded sidecar/binding names. Require the primary root’s marker as a listed file with size 1–4096 bytes. Require the exact `entry` keys and valid config field types/ranges, including the primary root name occurring in `root_names`. Use `parse_policy_slo_config({})` and `scan` on just the proposed entry, with the real external manifest path as the given/resolved config location. A valid entry may be disconnected while the proposed roots are absent. This is structural validation independent of the account’s TOML. Rebind checks the installed private roots and validates against the active operator config. No invoking an SQL file from the backup during restore. Hash verification detects damage to a backup the operator controls. It provides no provenance for someone else’s backup.
-
-### Backup and restore sequencing
-
-1. Check the supplied spellings before resolution. Require an existing plain destination parent and an absent or empty plain destination. Use the no-alias prefix check, including Windows alias spellings, before directory creation. Reject overlap in either direction between source roots, destination, registry and config file where relevant. For backup also require service and import roots to be mutually disjoint, service/import roots to be disjoint from the registry, and proposed root names to fit the format. Verify the private source roots and primary marker with `ingest.qualify_import_root` under the configured owner and full scopes. For a selected config with no recorded entry (including a test-injected facade), fail with the existing unconfigured result before creating a stage. Non-private destinations are allowed for backup. Restore first verifies the backup directory without a privacy requirement, then verifies the private destination prefix using ROOTS and `prepare_data_root` for the stage.
-2. For backup acquire `open_namespace(config.identity.namespace, authorities=[(namespace, service/"publication.sqlite")], import_roots=config.registered_roots)`, and hold it through final commit. It can initialize an unused authority. Preflight precedes the claim; never open or migrate a database on the backup drive. Walk the service allowlist and import roots with non-following metadata. Refuse aliases, hard links and source paths that cannot be represented safely. Keep user output content untouched on refusal.
-3. Use a private per-run stage under service for snapshots. For each present service authority, lease DB, import capture DB, import publication DB or projections catalogue, use `publish._connect(source, create=False)`, a private `publish._connect(snapshot)` and `copy_sqlite_snapshot`; close both, then byte-copy the snapshot to the plain output stage. A genuinely absent optional DB is omitted. Copy immutable projection and finalized semantic files byte-for-byte so product hashes remain valid. Semantic writes can finish after the evidence claim is released and publish by replacing completed sidecars. Ignore their temporary files and verify the selected final bytes as for any copied file. Reroute no SQLite connection to the external destination. Clean up only this run’s private snapshot stage. Use a unique sibling output stage, exclusively created. Hash bytes as they copy, reread to verify size/hash, flush completed files and write the manifest last. Use regular streaming I/O and bounded buffers. Read source metadata again after copying and refuse ordinary changes detected during the read. Use the exact destination name only for the final commit. Return `backup`, `files`, `bytes` and `contains` with `Your documents and every captured version, also removed ones still in history. Not encrypted: anyone who can read this folder can read them.`
-4. Restore reads a plain, single-link manifest and validates the entire schema and inventory before staging. Walk without following links, and account for every source file except the manifest itself. Require each listed file to be plain, single-link, and of the stated size and hash. Unlisted directories may only be empty or ancestors of listed files/root directories. Then create private sibling stage with `service/` and one directory for each root. Copy and verify staged bytes against the manifest. Use normal new mtimes; product rehashes verified projection bytes if the old stamp differs. Stage `service/kb-entry.json` containing the path-independent entry from the manifest, exclusively created, then commit. Return `service_root`, an `import_roots` map and `next` with the PowerShell `COGNIA_HOME` assignment (same literal quoting as setup) and `cognia kb rebind` (adding `--namespace <namespace>` when the restored entry’s namespace is not `local`). No config or registry writes in this operation.
-5. For either commit, if the requested destination exists, recheck it as a plain empty directory and use `rmdir` immediately before rename. This handles Windows’ rename rule. If a normal rename failure occurs after removing an empty directory, restore an empty directory if the name is still absent and clean the stage. Never remove a non-empty destination or a stage owned by another run. All handled copy, verification and replace failures clean up this run’s stages. A process termination can leave a temporary sibling or private stage; the destination already holds a complete copy or has no copied data.
-
-### Rebind sequence
-
-1. Obtain the exact absolute target from the global selector. Require a configured TOML location even when the file is absent; use the writer’s `Set COGNIA_SERVICE_CONFIG to the file to write.` refusal if the location is missing. Choose settings in this order. A restore sidecar means restore: validate its private plain-file form, parse the manifest entry schema, map every root ID to its sibling folder and reject `--from`. With `--from`, require no restore sidecar and an old service path that is absent and differs from the target. Load the raw entry for that canonical old selector from the qualified external config and validate the whole document with `scan`. A disconnected old entry remains valid input for translation. Translate each old import path relative to the old service’s parent into the corresponding path under the new parent. Refuse any old import outside that layout. Without either hint, require a valid already-selected entry at the target and reuse its settings. This also switches to another setup and supports repeated rebind. Give no fallback defaults. For a restored or moved target already having a config entry, require the raw non-path entry fields (including optional semantic field presence) and canonical mapped roots to match the candidate before binding. Honor ROOTS’ selected-entry failures. Check all proposed roots by `private_folders.check_config` on the strict `_entry` result (existing service required), registration overlap rules and the primary marker via `ingest.qualify_import_root`, before writing.
-2. In `storage/namespace.py` add an internal context-managed rebind preparation returning a commit callable. Input is the verified namespace, canonical authority path, registered imports and optional verified old service path for a direct move. Use `_registration` for qualification; hold each target directory and registry key lock, then the global `.claims.lock`, in evidence-then-lab order. Validate the existing reverse digest if present, read valid 32-byte forward records using `_digest`, and reject a different namespace’s reservation of the new authority. Use `_check_authority_namespace` on each existing DB before config writes. Do not create an authority DB just to rebind. For direct move, require the old evidence forward location or the already-rebound target. If forward and reverse evidence records and the authority DB are all absent (an unused setup), allow the first binding. For restore or switch allow an existing evidence forward record at another location, but never replace a conflicting reverse digest at the target. For a moved `lab/` with a reverse binding, derive old and new `lab2:` names as in wiring. Authorize migration of its reverse record only if the reverse has the expected old namespace digest and the old lab forward is the digest of the exact old lab authority path. A reverse already equal to the new namespace is safe for retry; fail closed on any other digest. Verify moved lab authority namespace rows for the new name (ordinary lab claim DB contains no such rows), and check competing forward reservations as above. Preserve the old lab forward at the old location. An unmoved or freshly restored lab needs no special write.
-3. Under those locks call **`kb_setup.write_entry(target, rendered_entry, new_file_prefix=template_bytes)`**. Render the validated entry as one `[[evidence]]` table and inline `import_roots` with individually quoted keys, absolute forward-slash path strings, `json.dumps(..., ensure_ascii=False)` with TOML-safe escaping as in `kb_setup._entry_text`, the original string arrays, integer epoch and float floor. Use the shipped `application/service.example.toml` bytes only for a new config. Reload through the application opener with the two ROOTS flags and verify the raw fields and canonical roots again, and require the opened facade to resolve the expected settings, whether the writer returns true or false. Capture the writer bool as `config_written`. Writer refusal or compare failure commits no binding and retains the sidecar. Prior config bytes survive writer refusal.
-4. Commit changed binding records with `_record` forward then reverse for evidence, then for the moved lab when applicable. An unsuccessful switch after a successful append may leave a selectable config entry. A retry with the same command finishes from the original/target forward and validated reverse records. On success remove the private restore sidecar if present. A removal error gives the ordinary classified or unclassified failure; retry validates the same entry and binding before trying cleanup again. Return `{"service_root", "rebound", "config_written"}`, with `rebound` true if any binding was changed. Keep the stale old TOML entry. A normal web open claims the new lab identically to the built-in startup.
-5. In `namespace._claim` distinguish a well-formed mismatching forward record from malformed/unqualified binding state for evidence only. Raise `NamespaceMoved(NotFound)` only for that mismatch. Catch it before `NotFound` in `Facade.execute`; use the conflict from the table only for CLI capture, otherwise the canonical miss. Backup catches the same typed error locally. Reverse collisions, malformed records, ACL failures, lab claims and running transports retain existing behavior.
-
-Direct move example: close Cognia, rename the setup parent directory, then run `cognia --data-root D:/Moved/service kb rebind --from D:/Original/service`. Use backup/restore for layouts whose import roots are in different parent folders. Restore and rebind example: `cognia --data-root D:/Original/service kb backup E:/Copy`, `cognia kb restore E:/Copy D:/Recovered`, `cognia --data-root D:/Recovered/service kb rebind`.
-
-## README and HONEST carry-forward
-
-README follows FOLDER and BACKUP. Keep the existing manual `console` workflow, including ingest, search, job status, trace and remove, because `tests/kb_user/test_quickstart.py:14–68` runs it after fixture substitution. New setup, whole-folder ingest, web, backup/restore/rebind and move examples go in parser-checked `bat` blocks; the read-only MCP entry goes in a parser-checked `json` block. Show install, the setup-emitted PowerShell selector, skip/missing behavior, meaning search with an optional model, and backup contents and encryption disclosure. Use the final command signatures above.
-
-HONEST follows README. Its baseline already has setup help and merged remove and embed. `cli/main._Parser.add_subparsers` calls `product.register` as `cli/evidence.register` starts the `kb` subparsers. Build the displayed choices at the end of `cli/evidence.register`, after both sets of verbs are added. Keep legacy unsupported compile, proposal read, approve, wiki open, correct and audit parseable without help rows. The placeholder relocate route is removed by BACKUP. Give every public working verb a sample as already planned, including doctor and the installed backup verbs.
+Hide `init`, `compile`, `proposal`, `approve`, `wiki`, `correct` and `audit` from both the rows and the visible metavar. ANALYSIS records all current states. `embed` stays visible with its prerequisite and `reindex` remains useful for legacy sources. Help is static across homes. Use configuration-independent command registration and a qualified semantic fixture for the advertised optional command.

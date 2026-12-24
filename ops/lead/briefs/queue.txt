@@ -5,15 +5,11 @@
 # A block starts only when its plan has 91 points or more and every lane it names is merged.
 # Product code: 2 reviewers. Tests or documents only: 1.
 # Copy each block's quoted predecessor list into its plan's Ready line as carried.
-# BACKUP, README and HONEST wait for STORAGE through ROOTS.
+# README and HONEST wait for STORAGE through ROOTS.
 
 
 P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "private-folders tie-order" <<'E'
 FOLDER|kb-folder|cx.effort|2|tests/kb_user/test_folder.py tests/cli/test_evidence.py tests/kb_user/test_start_messages.py tests/cli/test_kb_read.py tests/application/test_evidence.py tests/application/test_source_remove.py tests/application/test_storage_full.py|feat(kb): add a whole folder with one command
-E
-
-P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "private-folders tie-order" <<'E'
-BACKUP|kb-backup|cx.effort|2|tests/kb_user/test_backup.py tests/cli/test_product.py tests/storage/test_namespace.py tests/application/test_facade.py tests/application/test_evidence_config.py tests/kb_user/test_setup.py|feat(kb): back up, restore and move a knowledge base
 E
 
 # After private-folders, kb-backup and kb-folder: the README, before the help lane.
