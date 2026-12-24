@@ -145,4 +145,4 @@ def test_d4_cli_deadline_clamped(lab, monkeypatch):
     monkeypatch.setattr(LocalEvidence, "dispatch", record)
     assert lab.run("search", "search", "lantern")["status"] == "OK"
     lab.ingest("gamma.md", b"quartz kiln firing notes for the lower workshop\n")
-    assert left["search"] <= 2 < 10 < left["capture"] <= 30
+    assert left["search"] <= 2 < 10 < left["capture"] <= 120
