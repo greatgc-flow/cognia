@@ -81,6 +81,10 @@ Selected on 2026-12-23 from 1,156 recorded reviewer lines (2026-12-12 to 2026-12
 | 50 | Low | VERIFIED | `src/cognia/storage/publish.py` `search_semantic` | At the depth limit, equal scores inside one file are ordered by the text of the start byte, not by its number. | Pad or compare the number. | Equal lines at bytes 9 and 10 around the limit |
 | 51 | Low | VERIFIED | `tests/kb_user/test_setup.py` access tests | The branch where resolving the path fails but reading the prefix works has no test of its own. | Add a resolution-only case for CLI, web and MCP. | Exact advice, web store closed, no server call |
 | 52 | Low | NOT_RUN | private service folder and tie-order lanes | Static type check (pyright) is not installed in the project environment; the red runs of the first fix round on its base commit were not recorded. | Run the type check when the tool is available. | - |
+| 53 | Low | VERIFIED | `src/cognia/application/kb_folder.py` `_enumerate` | Names are compared without case, so in a folder that Windows treats as case-sensitive a deleted file can be hidden by another file whose name differs only in case. | Compare exact names when the folder is case-sensitive. | Two names that differ only in case, one deleted: one `missing` row. |
+| 54 | Low | VERIFIED | `src/cognia/application/kb_folder.py` folder capture | A file edited between the check and the capture skips the size and type check of the folder command. | Check the captured bytes again or accept it and say so. | A file grown over the limit between the two steps is refused. |
+| 55 | Low | VERIFIED | `src/cognia/cli/evidence.py` `run` (folder) | An access failure of the evidence store can be reported as an unreadable import folder. | Tell the two places apart in the message. | Store without access: the message names the store. |
+| 56 | Low | VERIFIED | `src/cognia/application/kb_folder.py` `_windows_names` | One extra `lstat` per file even when the name matches exactly. | Skip it for exact matches; measure with 1,000 files first. | Existing tests. |
 
 ## Also noted (check before a release)
 
