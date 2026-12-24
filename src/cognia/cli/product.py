@@ -52,17 +52,16 @@ def register(commands) -> None:
     audit = add(commands, "audit", "audit")
     audit.add_argument("--scope", action="append", dest="audit_scopes")
 
-    backup = add(commands, "backup", "backup")
-    restore = add(commands, "restore", "restore")
-    relocate = add(commands, "relocate", "relocate")
-    for command in (backup, restore, relocate):
-        command.add_argument("--destination-id", required=True)
-    restore.add_argument("ref_id", metavar="backup")
-    restore.add_argument("--verify-only", action="store_true", required=True)
+    add(commands, "backup", "backup", help="back up the selected knowledge base").add_argument("destination", type=Path)
+    restore = add(commands, "restore", "restore", help="verify and restore a knowledge base")
+    restore.add_argument("backup", type=Path)
+    restore.add_argument("destination", type=Path)
+    add(commands, "rebind", "rebind", help="select a restored or moved knowledge base").add_argument(
+        "--from", dest="old_service", type=Path)
 
-    for command in (compile_source, wiki_open, correct, restore):
+    for command in (compile_source, wiki_open, correct):
         command.add_argument("--revision", type=int, default=1)
-    for mutation in (compile_source, approve, correct, audit, backup, restore, relocate):
+    for mutation in (compile_source, approve, correct, audit):
         mutation.add_argument("--idempotency-key", required=True)
 
 
@@ -109,14 +108,6 @@ def _payload(args: Namespace) -> dict:
             return _correction(args)
         case "audit":
             return {"mode": "structural", "full": False}
-        case "backup" | "relocate":
-            return {"destination_id": args.destination_id}
-        case "restore":
-            return {
-                "destination_id": args.destination_id,
-                "backup_ref": _ref(args, "backup"),
-                "verify_only": True,
-            }
         case _:
             raise InvalidRequest
 
@@ -152,6 +143,34 @@ def invalid_request() -> int:
     return 1
 
 
+def _knowledge_files(args: Namespace, request_id: str) -> dict:
+    from cognia.application import kb_backup
+
+    root = Path(args.data_root)
+    try:
+        if args.operation == "backup":
+            facade = open_product(root)
+            if isinstance(facade, evidence._UnconfiguredFacade):
+                return facade.init(request_id)
+            data = kb_backup.backup(facade, root, args.destination, args.namespace, args.scope_ids)
+        elif args.operation == "restore":
+            data = kb_backup.restore(args.backup, args.destination)
+        else:
+            data = kb_backup.rebind(root, args.old_service, args.namespace, args.scope_ids)
+    except kb_backup.Unconfigured:
+        return evidence._unconfigured(request_id, root)
+    except Exception as exc:
+        error = kb_backup.failure(exc)
+        if error is None:
+            local = evidence._local_failure(request_id, exc)
+            if local is not None:
+                return local
+            raise
+        code, message, retryable = error
+        return evidence._failure(request_id, code, message, retryable=retryable)
+    return evidence._result(request_id, "OK", data, None)
+
+
 def run(args: Namespace) -> int:
     request_id = uuid4().hex
     try:
@@ -162,6 +181,9 @@ def run(args: Namespace) -> int:
                 result = evidence._result(request_id, "OK", setup(args.folder), None)
             except SetupRefused as exc:
                 result = evidence._failure(request_id, exc.code, str(exc), retryable=exc.retryable)
+            cks.validate("envelope.result", result)
+        elif args.operation in {"backup", "restore", "rebind"}:
+            result = _knowledge_files(args, request_id)
             cks.validate("envelope.result", result)
         else:
             result = _dispatch(args, request_id)
@@ -175,5 +197,8 @@ def run(args: Namespace) -> int:
             result = evidence._failure(request_id, "PERMANENT_FAILURE", "Product dispatch failed.")
         line = json.dumps(result)
 
-    print(line)
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        print(json.dumps(result, ensure_ascii=True, allow_nan=False))
     return 1 if result["status"] in ("FAILED", "CANCELLED") else 0

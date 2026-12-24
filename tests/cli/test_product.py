@@ -7,7 +7,7 @@ from io import BytesIO, StringIO, TextIOWrapper
 
 import pytest
 
-from cognia.cli import product
+from cognia.cli import evidence, product
 
 from .test_evidence import VECTORS, _kb_args, _result, cli, contracts
 
@@ -15,7 +15,6 @@ from .test_evidence import VECTORS, _kb_args, _result, cli, contracts
 KEY = "caller-key-71"
 DIGEST = "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
 EXPIRY = "2099-12-13T00:00:00Z"
-DESTINATION = "registered-local-destination"
 ROUTES = {
     "compile": ("compile", "S1", "--profile-id", "fake"),
     "proposal_read": ("proposal", "read", "P1"),
@@ -23,11 +22,8 @@ ROUTES = {
     "read": ("wiki", "open", "W1"),
     "correct": ("correct", "S1", "--from", "-"),
     "audit": ("audit", "--scope", "software"),
-    "backup": ("backup", "--destination-id", DESTINATION),
-    "restore": ("restore", "B1", "--destination-id", DESTINATION, "--verify-only"),
-    "relocate": ("relocate", "--destination-id", DESTINATION),
 }
-MUTATIONS = ("compile", "approve", "correct", "audit", "backup", "restore", "relocate")
+MUTATIONS = ("compile", "approve", "correct", "audit")
 ASYNC_OPERATIONS = {"compile", "correct"}
 
 
@@ -78,7 +74,7 @@ class FakeFacade:
         if self.outcome == "exception":
             raise RuntimeError("private diagnostic from the fake port")
         if self.outcome == "failure":
-            result = _result(operation, "valid_failed")
+            result = evidence._failure(request["request_id"], "NOT_FOUND", "Not found.")
         elif operation == "status":
             result = self.status.read(request)
         else:
@@ -91,8 +87,6 @@ class FakeFacade:
 
 @pytest.fixture
 def product_cli(cli, monkeypatch, tmp_path, capsys):
-    from cognia.cli import evidence
-
     facade = FakeFacade()
 
     def open_facade(root):
@@ -146,11 +140,13 @@ def test_dto05_key(product_cli, operation):
     )
 
 
-def test_cli_restore_requires_verify_only(product_cli):
+def test_cli_legacy_backup_flags_cannot_publish(product_cli, tmp_path):
     invoke, facade = product_cli
-    code, _ = invoke((*ROUTES["restore"][:-1], "--idempotency-key", KEY))
+    destination = tmp_path / "registered-local-destination"
+    code, output = invoke(("backup", "--destination-id", destination.name, "--idempotency-key", KEY))
 
-    assert (code != 0, facade.calls) == (True, [])
+    assert (code, json.loads(output.out)["error"]["code"], facade.calls) == (1, "INVALID_REQUEST", [])
+    assert not destination.exists()
 
 
 @pytest.mark.parametrize("stdin_kind", ["strict", "surrogateescape", "bytes", "text"])
@@ -208,7 +204,7 @@ def test_cli_lag(product_cli, contracts):
 def test_cli_json(product_cli, contracts, outcome):
     invoke, facade = product_cli
     facade.outcome = outcome
-    command = ROUTES["backup"]
+    command = ROUTES["audit"]
     if outcome == "missing-value":
         command = (*command, "--idempotency-key")
     elif outcome != "missing-key":
@@ -225,10 +221,14 @@ def test_cli_json(product_cli, contracts, outcome):
 
     assert (
         code == 0, result["status"], (result["error"] or {}).get("code"),
-        contracts.errors("backup.result", result), len(facade.calls),
+        contracts.errors("audit.result", result), len(facade.calls),
         facade.results == [result] if outcome in {"success", "failure"} else facade.results == [],
         "private diagnostic" in output.err,
     ) == (
         outcome == "success", "OK" if outcome == "success" else "FAILED", expected_error,
         [], 0 if outcome in {"missing-key", "missing-value"} else 1, True, False,
     )
+    if outcome == "failure":
+        assert result["error"] == {
+            "code": "NOT_FOUND", "safe_message": "Not found.", "retryable": False,
+        }

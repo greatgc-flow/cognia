@@ -26,10 +26,12 @@ from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
 from cognia.runtime.dispatch import IncompleteReceipt
 from cognia.storage.faults import QualifiedCaptureIOError, storage_fault
-from cognia.storage.namespace import NamespaceBusy
+from cognia.storage.namespace import NamespaceBusy, NamespaceMoved
 
 
 BUSY_TEXT = "The knowledge base is busy (another cognia command is writing). Retry when it has finished."
+MOVED_TEXT = ("This folder is not the current knowledge base of this account. "
+              "To use this folder, run: cognia kb rebind")
 STORAGE_FULL_TEXT = (
     "A drive used by the knowledge base is full or over its quota. Free space, then retry the same request."
 )
@@ -223,6 +225,10 @@ class Facade:
             return _failure(request, *explain(exc))
         except NamespaceBusy:  # before NotFound, its base class
             return _failure(request, "UNAVAILABLE", BUSY_TEXT)
+        except NamespaceMoved:
+            if client == "cli" and operation == "capture":
+                return _failure(request, "CONFLICT", MOVED_TEXT)
+            return _failure(request, "NOT_FOUND")
         except NotFound:
             return _failure(request, "NOT_FOUND")
         except IncompleteReceipt:
