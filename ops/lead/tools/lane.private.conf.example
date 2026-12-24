@@ -1,0 +1,62 @@
+# Ask the owner for values. This file is an inventory of overridable settings.
+# REV_PROFILES_CC_REST — review seats when the cc review seat is paused
+# SEAT_IMPLEMENT — implementer seat choices
+# SEAT_FIX — fix-round seat choices
+# SEAT_REVIEW — ordered reviewer seat choices
+# SEAT_REVIEW_FALLBACK — replacement reviewer seat
+# CC_ONLY_UNTIL — end of the cc-only window (this PC keeps it and PACE_LINE_cc in tools/lane.local.conf, read before this file)
+# CC_ONLY_SEAT_IMPLEMENT — implementer seats inside that window
+# CC_ONLY_SEAT_FIX — fixer seats inside that window
+# CC_ONLY_SEAT_REVIEW — reviewer seats inside that window
+# CC_ONLY_SEAT_REVIEW_FALLBACK — replacement reviewer inside that window
+# POOL_cc — default cc quota pool
+# POOL_cx — default cx quota pool
+# POOL_ag — default ag quota pool
+# POOL_ag_opus — pool override for the ag opus profile
+# POOL_ag_sonnet — pool override for the ag sonnet profile
+# POOL_<family>_<profile> — additional per-profile pool override
+# MIN_LEFT_cc — minimum remaining cc quota
+# MIN_LEFT_cx — minimum remaining cx quota
+# MIN_LEFT_ag — minimum remaining ag quota
+# NEED_STATE_cc — required cc pool state
+# CC_ONLY_MIN_LEFT_cc — cc quota minimum inside the window
+# CC_ONLY_NEED_STATE_cc — cc pool state requirement inside the window
+# PACE_LINE_cc — time and quota milestones for cc
+# PACE_SLACK_cc — allowed distance below the cc pace line
+# CX_PACE_CAP — cx admission pace ceiling
+# CX_ADMIT_GAP — seconds between cx admissions
+# COMMIT_TRAILER — attribution trailer for lane commits
+# HEAVY_LOCK — shared suite lock folder, used by suite_gap.sh
+# REVIEW_PASS — score required for a passing review
+# MERGE_CLASSES — configured change classes
+# MERGE_PATH_tests — test path classifier
+# MERGE_PATH_documents — documentation path classifier
+# MERGE_PATH_release_tooling — release and tooling path classifier
+# MERGE_PATH_stored_data — stored-data path classifier
+# MERGE_PATH_security — security path classifier
+# MERGE_PATH_product — product path classifier
+# MERGE_COUNT_tests — approvals for test changes
+# MERGE_COUNT_documents — approvals for documentation changes
+# MERGE_COUNT_release_tooling — approvals for release and tooling changes
+# MERGE_COUNT_stored_data — approvals for stored-data changes
+# MERGE_COUNT_security — approvals for security changes
+# MERGE_COUNT_product — approvals for product changes
+# MERGE_DEFAULT_CLASS — class for paths without a specific match
+# MERGE_STATUS_INTERVAL — seconds between merge status messages
+# MERGE_WAIT_MAX — seconds without a living merge request before a wait gives up
+# CI_WAIT_MAX — seconds a train waits for running lane checks
+# MERGE_LOCK_GRACE — seconds before a queue lock without an owner is taken over
+# SUITE_SHARDS — parallel parts of a full suite
+# GAP_MIN_FREE_GB — free commit (GB) needed to open a suite gap
+# GAP_MAX_CPU — CPU load (percent) a suite gap stays below
+# GAP_LOAD_RETRY — seconds between load readings of a suite gap
+# ROUTE_TZ — timezone used for routing
+# SEAT_DOCUMENT — document implementer seats
+# SEAT_GATE_AUTHOR — gate author seats
+# SEAT_GATE_SCORER — gate scorer seats
+# SEAT_GATE_SCORER_FALLBACK — replacement gate scorer seats
+# CC_ONLY_SEAT_DOCUMENT — document implementer seats inside the window
+# CC_ONLY_SEAT_GATE_AUTHOR — gate author seats inside the window
+# CC_ONLY_SEAT_GATE_SCORER — gate scorer seats inside the window
+# CC_ONLY_SEAT_GATE_SCORER_FALLBACK — replacement gate scorer seats inside the window
+# CX_FALLBACK_POOL — quota pool for cx fallback routing

@@ -5,7 +5,7 @@ Base: cognia `dev` = `a584734276533e31df7814556c6e6b17c9b39389` (`.git/refs/head
 **Lead update after the score (93 PASS, 2026-12-23), wins over older text here, in ANALYSIS and in DESIGN:** `dev` = `2a3d045` contains 1238 ORDER. `origins` in `evidence.py` came with ORDER; 1237 CAPTRUTH, ORIGIN, REMOVE and STARTMSG are still not merged (`_ACCEPTED_UNSWAPPED` is older code). Line numbers of `evidence.py` and `publish.py` moved by 4 to 20 lines: find code by name. Order on these two files: wave-1240 lanes up to STAMP, then 1237, then L4 and L5b here. L1 starts first; L2 and L3 start right after L1 merges and import from it (no local stubs).
 
 Conventions
-- `<WT>` = the lane's worktree; `<PY>` = `D:/Engram2/workspace/cognia/.venv/Scripts/python.exe`.
+- `<WT>` = the lane's worktree; `<PY>` = `{{REPOSITORY}}/.venv/Scripts/python.exe`.
 - Focused command form (same as waves 1234/1237/1238): `PYTHONPATH=<WT>/src <PY> -m pytest -q -p no:cacheprovider -m "not live" --rootdir <WT> <files>`. The full suite is run once by the lead at integration, not by lanes.
 - Size: S ≤ 150 changed lines incl. tests, M ≤ 400, L ≤ 700.
 - Reviewers: 2 for product code and for stored data, security or data loss; 1 for tests or documents only (`docs/WORKING-INSTRUCTIONS.md`). SEMCORE, SEMWIN and SEMCLI were planned with 1. SEMWIN and SEMCLI got their second review on 2026-12-23: SEMWIN approved after its merge, SEMCLI changed (fcb0150) before its merge.

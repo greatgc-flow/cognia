@@ -162,7 +162,7 @@ Also fixed: the base commit (`.git/refs/heads/dev` = `a584734`, RANK merged) and
 
 ## 10. Benchmark on the open practice set (2026-12-23, `_pkg/tools/semantic_bench.py`)
 
-Set: 48 invented documents, 2,434 lines, 72 questions with 97 expected places, made for tuning (`<practice set folder>`). Tuned on topics P01-P04, looked at once on P05-P06. Word hits come from the shipped `kb search`; joining was simulated with the rules of DESIGN section 5. Slots follow the rules of the set (10 slots of 5 lines, each hit widened by 2 lines). e5-small on the CPU. Figures are missed places out of 97, lower is better.
+Set: 48 invented documents, 2,434 lines, 72 questions with 97 expected places, made for tuning (`{{PRACTICE_HOST}}/workspace/kb-practice/set`). Tuned on topics P01-P04, looked at once on P05-P06. Word hits come from the shipped `kb search`; joining was simulated with the rules of DESIGN section 5. Slots follow the rules of the set (10 slots of 5 lines, each hit widened by 2 lines). e5-small on the CPU. Figures are missed places out of 97, lower is better.
 
 | Unit and cut-off | Question alone | Up to 5 search terms + question, each joined | Vectors | Build at 100 % CPU load |
 |---|---|---|---|---|

@@ -69,7 +69,7 @@ if not owned:
     sys.exit("NO_OWNED_FILES")
 nl = "\n"
 out = ROOT / "briefs" / f"w8-{wp}.block.txt"
-out.write_text(f"""w8-{wp} block: lane/{suffix} in D:/Engram2/workspace/cognia/.worktrees/{suffix} (R={r}, {prof}). Base dev = full dev SHA at dispatch.
+out.write_text(f"""w8-{wp} block: lane/{suffix} in {{REPOSITORY}}/.worktrees/{suffix} (R={r}, {prof}). Base dev = full dev SHA at dispatch.
 Work package: {wp} = Lane {lane} of {wave}. Implement Lane {lane} only; the other lanes in the package below belong to other workers.
 {nl.join('Owned: ' + p for p in owned)}
 Tier: {prof}

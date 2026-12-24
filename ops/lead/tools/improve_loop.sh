@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# improve_loop.sh : synthesis (cx.astra) -> two independent cx.astra audits until score >= 91, max 4 rounds
+# improve_loop.sh : synthesis (cx.astra) -> two independent cx.astra audits until score >= REVIEW_PASS, max 4 rounds
 source "$(dirname -- "$0")/peer_common.sh" || exit 2
 W=$root/_pkg/an-repo;  # independent clone: lane commits must not trip read-only asks
-P=$root/_pkg/plan; target=91; max=4
+P=$root/_pkg/plan; max=4
+target=$(route_value REVIEW_PASS); [[ $target =~ ^([1-9][0-9]?|100)$ ]] || die "REVIEW_PASS in lane.conf is not a score: $target"
 for s in arch code proc ag; do [[ -s $B/an-$s.out.md ]] || die "Missing analysis an-$s"; done
 rubric='Rubric (100): 1 Evidence/traceability of each finding to code, docs, git or reports (15); 2 Prioritization by impact x confidence with explicit rationale (15); 3 Integration with the existing wave plan (PLAN_DETAILED, STATUS_SCHEDULE): dependencies, WIP<=2, lane file ownership, no conflict with running lanes E2a/F4 (15); 4 Concrete, TDD-ready actions (owned paths, red tests, steps) (15); 5 Measurable numeric acceptance criteria (10); 6 Risks, owner gates and NOT_RUN honesty (10); 7 Feasibility under env constraints and peer quota (cx sandbox pytest ACL, Windows host, PACE) (10); 8 Internal consistency (10).'
 present() { [[ -e $1 || -L $1 ]]; }
@@ -64,7 +65,7 @@ synthesis_prompt() {
 }
 
 audit_prompt() {
-  echo "Independent audit (you did not write this plan). Read-only. Plan: $P/IMPROVE_PLAN.r$i.md.out.md. Verify claims against the repo D:/Engram2/workspace/cognia (dev), $P/PLAN_DETAILED.md and the four analyses $B/an-{arch,code,proc,ag}.out.md, by sampling. Ignore the author's self-score."
+  echo "Independent audit (you did not write this plan). Read-only. Plan: $P/IMPROVE_PLAN.r$i.md.out.md. Verify claims against the repo {{REPOSITORY}} (dev), $P/PLAN_DETAILED.md and the four analyses $B/an-{arch,code,proc,ag}.out.md, by sampling. Ignore the author's self-score."
   (( i > 1 )) && echo "Previous audits: $P/IMPROVE_SCORE.r$((i-1)).md.out.md and $P/IMPROVE_SCORE.r$((i-1)).b.md.out.md (same rubric; check whether deductions were fixed)."
   echo "$rubric"
   echo "Reply: first line exactly 'TOTAL: <n>/100', then a score table (criterion, max, given). Then for EVERY criterion: (a) score rationale with concrete evidence (file:line, plan section, report path) for each point given and each point deducted; (b) detailed improvement actions: what to change, where, how to verify, and the expected points regained. End with the top 5 improvements ranked by points regained x effort. Max ~200 lines."

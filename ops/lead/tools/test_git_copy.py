@@ -1,0 +1,283 @@
+"""Offline tests for copying, privacy validation and portable restore."""
+from pathlib import Path
+
+import pytest
+
+import git_copy as copy
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def sample(tmp_path):
+    workspace = tmp_path / "original"
+    pkg = workspace / "_pkg"
+    lead = tmp_path / "repo" / "ops" / "lead"
+    manifest = copy.Manifest(write(pkg / "tools" / "manifest",
+                                   "tools/manifest\ntools/tool.py\nworkspace AGENTS.md\n"
+                                   "local tools/notes.txt | local notes\n"))
+    workspace_root = workspace.as_posix()
+    windows = "J" + ":/sample/resource"
+    literal = copy.styled(windows, "backslash")
+    escaped = copy.styled(windows, "escaped")
+    slash = chr(92)
+    body = f"open {workspace_root}/present\n{literal}{slash}file\n{escaped}{slash * 2}file\n"
+    write(pkg / "tools" / "tool.py", body)
+    write(workspace / "AGENTS.md", workspace_root + "/present\n")
+    return pkg, lead, manifest, {"WORKSPACE": workspace_root, "SYSTEM": windows}
+
+
+def test_manifest_roundtrip(sample, tmp_path, capsys):
+    pkg, lead, manifest, roots = sample
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    write(pkg / "tools" / "notes.txt", "local")
+    assert copy.mirror(pkg, lead, manifest, roots, rules, (), False) == 0
+    tracked = (lead / "tools" / "tool.py").read_text(encoding="utf-8")
+    token = lambda name: "{" * 2 + name + "}" * 2
+    assert tracked.splitlines() == [
+        "open " + token("WORKSPACE") + "/present",
+        token("SYSTEM:backslash") + "\\file",
+        token("SYSTEM:escaped") + "\\\\file",
+    ]
+    destination = tmp_path / "target with spaces" / "_pkg"
+    new_roots = {"WORKSPACE": destination.parent.as_posix(),
+                 "SYSTEM": (tmp_path / "another system").as_posix()}
+    assert copy.restore(destination, lead, manifest, new_roots, rules) == 0
+    assert (destination.parent / "AGENTS.md").read_text(encoding="utf-8") == (
+        new_roots["WORKSPACE"] + "/present\n"
+    )
+    assert copy.mirror(destination, lead, manifest, new_roots, rules, (), True) == 0
+    assert not (lead / "tools" / "notes.txt").exists()
+    write(destination.parent / "AGENTS.md", "local edits")
+    assert copy.restore(destination, lead, manifest, new_roots, rules) == 0
+    assert "KEPT workspace/AGENTS.md" in capsys.readouterr().out
+
+
+def test_copy_preflight_blocks_unlisted_and_private_data(sample, capsys):
+    pkg, lead, manifest, roots = sample
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    write(pkg / "tools" / "unlisted.py", "unknown tool")
+    sensitive = ["Q" + ":/unmapped", "synthetic" + "@" + "made-up-mail.com",
+                 "session" + "_" + "a" * 18]
+    write(pkg.parent / "AGENTS.md", "\n".join(sensitive) + "\n")
+    assert copy.mirror(pkg, lead, manifest, roots, rules, (), False) == 1
+    output = capsys.readouterr().out
+    assert "UNLISTED tools/unlisted.py" in output
+    for number, (kind, value) in enumerate(zip(("drive_path", "email", "session"), sensitive), 1):
+        assert f"PRIVATE_DATA workspace/AGENTS.md:{number} {kind} {value}" in output
+    assert not lead.exists()
+
+
+def test_email_allow_rules_and_decorators():
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    allowed_domains = ("example.com", "EXAMPLE.ORG", "example.net", "sample.invalid",
+                       "sample.example", "sample.test", "users.noreply.github.com")
+    allowed = ["demo" + "@" + domain for domain in allowed_domains]
+    allowed.append("noreply" + "@" + "anthropic.com")
+    non_addresses = ["@pytest.mark.live", "`@pytest.mark.live`", "**@someone.team**",
+                     "demo" + "@" + "sample.c", "demo" + "@" + "sample.c0m"]
+    assert not list(copy.findings("sample", " ".join(allowed + non_addresses), rules))
+
+    blocked = ["first.last+tag" + "@" + "example.com.au", "demo" + "@" + "anthropic.com"]
+    line = f"{blocked[0]}, {allowed[0]}, {blocked[1]}."
+    assert list(copy.findings("sample", line, rules)) == [
+        f"PRIVATE_DATA sample:1 email {address}" for address in blocked
+    ]
+
+
+def test_drive_path_allow_rules_apply_to_exact_prefix_components():
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    examples = ("Users/you", "Users/YourName", "src/cognia", "Cognia",
+                "cognia-backup-1", "path/to", "...")
+    for example in examples:
+        allowed = "Q" + ":/" + example + "/file"
+        for style in (None, "backslash", "escaped"):
+            assert not list(copy.findings("sample", copy.styled(allowed, style), rules))
+
+    allowed = "Q" + ":/Users/you/file"
+    blocked = ["Q" + ":/Users/young/file", "Q" + ":/CogniaActual/file",
+               "Q" + ":/work/Cognia/file"]
+    assert list(copy.findings("sample", " ".join([allowed, *blocked]), rules)) == [
+        f"PRIVATE_DATA sample:1 drive_path {path}" for path in blocked
+    ]
+    spaced = "Q" + ":/Cognia Private/file"
+    assert list(copy.findings("sample", f'"{spaced}"', rules)) == [
+        f"PRIVATE_DATA sample:1 drive_path {spaced}"
+    ]
+
+
+def test_finding_preview_is_at_most_40_characters():
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    path = "Q" + ":/" + "x" * 37
+    line = f"{path} {path}-longer"
+    assert list(copy.findings("sample", line, rules)) == [
+        f"PRIVATE_DATA sample:1 drive_path {path}",
+        f"PRIVATE_DATA sample:1 drive_path {path[:37]}...",
+    ]
+
+
+def test_restore_refuses_unlisted_files_without_writing(sample, tmp_path):
+    pkg, lead, manifest, roots = sample
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    assert copy.mirror(pkg, lead, manifest, roots, rules, (), False) == 0
+    write(lead / "tools" / "unlisted.py", "unknown tool")
+    target = tmp_path / "restore"
+    with pytest.raises(ValueError, match="unlisted clone file"):
+        copy.restore(target / "_pkg", lead, manifest, roots, rules)
+    assert not target.exists()
+
+
+def test_encoder_prefers_specific_root_and_observes_boundaries():
+    prefix = "J" + ":/sample"
+    convert = copy.encoder({"HOST": prefix, "WORKSPACE": prefix + "/work"})
+    expected = "{" * 2 + "WORKSPACE" + "}" * 2
+    assert convert(prefix + "/work/script") == expected + "/script"
+    assert convert(prefix + "-backup") == prefix + "-backup"
+
+
+def test_hint_only_root_gets_a_portable_bootstrap_path(tmp_path):
+    specs = copy.template(HERE / "git_copy.roots.example")
+    pkg = tmp_path / "_pkg"
+    roots = copy.default_roots(pkg, tmp_path / "repo", specs)
+    assert roots["PRACTICE_HOST"] == tmp_path / ".local" / "practice-host"
+
+
+def test_manifest_does_not_walk_excluded_private_directory(sample, monkeypatch):
+    pkg, _, _, _ = sample
+    manifest = copy.Manifest(write(pkg / "manifest",
+                                   "plan/audit/*\nlocal plan/audit/_private* | owner-only\n"))
+    write(pkg / "plan" / "audit" / "report", "sample")
+    excluded = pkg / "plan" / "audit" / "_private-test"
+    excluded.mkdir()
+    original = Path.iterdir
+
+    def checked_iterdir(path):
+        assert path != excluded
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", checked_iterdir)
+    selected, problems = manifest.source(pkg)
+    assert "plan/audit/report" in selected
+    # No tools are copied by this fixture's manifest.
+    assert all(problem.startswith("UNLISTED tools/") for problem in problems)
+
+
+STYLES = (None, "backslash", "escaped", "msys", "dashed")
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_every_spelling_of_a_root_is_tokenized_and_restored(style):
+    roots = {"HOST": "J" + ":/Sample", "WORKSPACE": "J" + ":/Sample/work.area"}
+    spelled = copy.styled(roots["WORKSPACE"], style)
+    lead_in = "x/projects/" if style == "dashed" else "x "
+    token = "{" * 2 + "WORKSPACE" + (f":{style}" if style else "") + "}" * 2
+    encode = copy.encoder(roots)
+    text = f"{lead_in}{spelled}/file"
+    assert encode(text) == f"{lead_in}{token}/file"
+    assert encode(text.upper()) == f"{lead_in.upper()}{token}/FILE"
+    assert copy.expand_tokens(encode(text), roots) == text
+    moved = {"HOST": "K" + ":/", "WORKSPACE": "K" + ":/new place"}
+    assert copy.expand_tokens(token, moved) == copy.styled(moved["WORKSPACE"], style)
+
+
+def test_a_short_root_has_no_dashed_spelling():
+    encode = copy.encoder({"HOST": "/srv"})
+    assert encode("run-srv /srv/x") == "run-srv " + "{" * 2 + "HOST" + "}" * 2 + "/x"
+
+
+@pytest.mark.parametrize("kind, parts", [
+    ("drive_path", ("file:///J", ":/invented/place")),
+    ("shell_drive_path", ("/j", "/invented/place")),
+    ("shell_drive_path", ("/mnt/", "j/invented")),
+    ("shell_drive_path", ("/cygdrive/", "j/invented")),
+    ("home_path", ("/home", "/invented")),
+    ("home_path", ("/Users", "/invented")),
+    ("home_path", ("~inv", "ented/")),
+    ("dashed_path", ("projects/J-", "-invented-place")),
+    ("unc_path", (chr(92) * 2 + "invented", chr(92) + "share")),
+    ("unc_path", (chr(92) * 4 + "invented", chr(92) * 2 + "share")),
+    ("unc_path", ("//inv", "ented/share")),
+    ("credential", ("AK" + "IA", "ABCDEFGHIJKLMNOP")),
+    ("credential", ("AI" + "za", "b" * 35)),
+    ("credential", ("gl" + "pat-", "c" * 20)),
+    ("credential", ("-----BEGIN RSA PRI", "VATE KEY-----")),
+    ("quota_figure", ("37", "% left")),
+    ("quota_figure", ("used: ", "12.5%")),
+    ("quota_figure", ("Max ", "20x")),
+    ("quota_figure", ("plan", ": pro")),
+    ("quota_figure", ("2030-01-02 03:04", " 55;")),
+])
+def test_unknown_private_shapes_are_reported(kind, parts):
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    found = list(copy.findings("sample", "see '" + "".join(parts) + "'", rules))
+    assert found and found[0].startswith(f"PRIVATE_DATA sample:1 {kind} ")
+
+
+def test_ordinary_text_is_not_a_private_shape():
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    text = "$DIR/d/x a/b/c https://example.com/d/x ~/file s/d/e/g wide--dash -c--x /home/you 80% done 1//2"
+    assert not list(copy.findings("sample", text, rules))
+
+
+def test_allowed_path_must_not_climb():
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    climbing = "Q" + ":/Cognia/../invented"
+    assert list(copy.findings("sample", climbing, rules)) == [
+        f"PRIVATE_DATA sample:1 drive_path {climbing}"]
+
+
+def test_deny_list_reports_label_and_line_but_not_the_term(sample, tmp_path, capsys):
+    pkg, lead, manifest, roots = sample
+    deny = copy.deny_rules(write(tmp_path / "deny", (
+        "# invented\nperson = Zorba Quill\nnative = \uac00\ub098\ub2e4\nseats ~ seat [0-9]+\n")))
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    write(pkg.parent / "AGENTS.md",
+          "zorba.quill\nZorbaQuill\nxzorba quill\n\uac00\ub098\ub2e4\uac00\nseat 12\nzorba\nquill\n")
+    assert copy.mirror(pkg, lead, manifest, roots, rules, deny, False) == 1
+    output = capsys.readouterr().out
+    expected = [(1, "person", 2), (2, "person", 2), (6, "person", 2), (4, "native", 3), (5, "seats", 4)]
+    assert [line for line in output.splitlines() if not line.startswith("STALE ")] == [
+        f"PRIVATE_DATA workspace/AGENTS.md:{line} deny:{label} (deny list line {source})"
+        for line, label, source in expected]
+    assert not lead.exists()
+
+
+def test_deny_list_covers_file_names(sample, tmp_path, capsys):
+    pkg, lead, _, roots = sample
+    manifest = copy.Manifest(write(pkg / "tools" / "manifest",
+                                   "tools/manifest\ntools/tool.py\nplan/*.txt\nworkspace AGENTS.md\n"))
+    write(pkg / "plan" / "zorba_quill.txt", "plain")
+    deny = copy.deny_rules(write(tmp_path / "deny", "person = Zorba Quill\n"))
+    assert copy.mirror(pkg, lead, manifest, roots, [], deny, False) == 1
+    output = capsys.readouterr().out
+    assert "PRIVATE_DATA <manifest filename> plan/***.txt deny:person" in output
+    assert "zorba" not in output.lower() and not lead.exists()
+
+
+@pytest.mark.parametrize("text, message", [
+    (None, "missing or empty"), ("", "missing or empty"), ("# only a comment\n\n", "missing or empty"),
+    ("example", "still an entry of the example"), ("no separator\n", "line 1 needs"),
+    ("label ~ x*\n", "line 1 matches everything"),
+])
+@pytest.mark.parametrize("mode", [["--check"], []])
+def test_nothing_is_published_without_a_deny_list(tmp_path, capsys, text, message, mode):
+    deny = tmp_path / "deny"
+    if text is not None:
+        write(deny, (HERE / "git_copy.deny.example").read_text(encoding="utf-8") if text == "example" else text)
+    assert copy.main([*mode, "--deny", str(deny), "--tree", str(tmp_path / "repo")]) == 2
+    output = capsys.readouterr().out.splitlines()
+    assert len(output) == 1 and output[0].startswith("GIT_COPY_ERROR ") and message in output[0]
+    assert not (tmp_path / "repo").exists()
+
+
+def test_default_deny_list_is_in_the_private_folder(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(copy, "PKG", tmp_path / "_pkg")
+    assert copy.main(["--check", "--tree", str(tmp_path / "repo"), "--list", str(HERE / "git_copy.list")]) == 2
+    assert str(Path("_pkg/private/git_copy.deny")) in capsys.readouterr().out

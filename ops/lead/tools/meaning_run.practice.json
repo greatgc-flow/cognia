@@ -1,5 +1,5 @@
 {
-  "product_dir": "D:/Engram2/workspace/cognia/.worktrees/meaning-freeze",
+  "product_dir": "{{REPOSITORY}}/.worktrees/meaning-freeze",
   "product_commit": "6981904c887e2af41f9f78a201af23c7bb513b80",
   "model_data_root": "%USERPROFILE%/.cognia",
   "work_root": "%LOCALAPPDATA%/cognia-tests",

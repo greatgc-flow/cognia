@@ -97,6 +97,20 @@ The index saves time only when most files cannot match. A word that is in every 
 | Ingest `_carry` handles / ACL / SQL (`S=3 / 30`, `d=6`, `w=3`) | Counted from code (`wave-1240`), verified by tests | Handles `132 / 1,806 -> 8 / 8`; ACL under `projections/` `4 / 58 -> 0 / 0`; `suppressed` SQL `2 / 29 -> 1 / 1` | Implemented (`CARRY`) | `wave-1240/DESIGN.md` §10 |
 | Search handles / ACL / hashes (`S=3 / 30`, `d=6`, `w=3`) | Counted from code (`wave-1240`) | Handles `232 / 2,176 -> 32 / 167` (SCOPE) `-> 27 / 81` (STAMP) `-> 26 / 26` (INDEX); ACL `54 / 378 -> 18 / 72 -> 17 / 17`; `file_digest` `9 / 90 -> 2 / 2`; `capture.sqlite` opens `5 / 32 -> 2 / 2` (VISBATCH) | L1–L6, INDEX (`e500028`) and RANKIDX (`0159783`) merged | `wave-1240/DESIGN.md` §10 |
 
+### 2.4 Whole user path on Windows cmd (one run)
+- Setting: 2026-12-25 00:08, `dev` `4bf7472`, **one run on one PC**, invented text, no model, no GPU, 127.0.0.1 only. Host load was not recorded.
+- Run: the README steps after the install (setup, ingest, search, web, MCP, backup, restore, move), with the mistakes a user can make.
+- Total **155 s**. Main steps (s): setup 0.89, first ingest 1.8, first search 1.48, folder ingest 3.89, web start 2.5, MCP tools 4.94, backup 1.58, restore 1.22, rebind 1.28, rebind after a move 1.03. These times include the start of the process.
+
+| Question | Result | Decision | Source |
+|---|---|---|---|
+| Can a cmd user follow the README and recover from mistakes? | **64 pass, 16 fail, 3 not run**. Every step of the main path passed; the known answers were the same after restore and after the move | Main path accepted | `ops/lead/plan/user-path/user_path.py` |
+| What failed in the product | 15 steps: A01-A03, B07, B10, B11, C10-C12, W05, F02, F03, F05, F12, F13. 13 refusals do not give the complete next command; two printed `COGNIA_HOME` lines are for PowerShell only | Fix in `wave-1244` | Same |
+| What else failed | M04 (diagnostic): the old MCP handshake is refused and the supported version is named | No change | Same |
+| What was not run | B00 install, G03 upgrade, G04 external drive | Not measured | Same |
+
+Second run, 2026-12-25 01:55, after `wave-1244` (`dev` `6ed7e60`, same script, one run, 149 s): **79 pass, 1 fail, 3 not run**. The one is M04 (diagnostic, old MCP handshake); install, upgrade and the external drive are still not run.
+
 ## 3. Models and GPU
 
 Reference host (`docs/DECISIONS.md`, M-O01): Windows 11 Pro for Workstations, RTX 3060 12 GiB (driver 610.88), 32 GiB RAM, 12 logical cores, D: NTFS, Python 3.12.16, `torch 2.11+cu128`.
@@ -153,6 +167,16 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `548202f` (install-lease) | 3,789 | 9 | 283 s | merge receipt |
 | `9707b6a` (wave 1243 ANSWERS) | 3,868 | 9 | 363 s beside other load; 28 deselected | merge receipt |
 | `3eb5841` (wave 1243 STORAGE) | 3,970 | 9 | 414.75 s beside other load, 4 shards; 28 deselected | merge receipt |
+| `cc89b04` (wave 1241 BACKUP) | 4,078 | 9 | 370 s | `merge-kb-backup.full.log` |
+| `6ed7e60` (wave 1244 NEXTCMD) | 4,142 | 9 | 303.89 s, 4 shards (28 deselected) | `merge-next-command.full.log` |
+
+### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
+
+- `ops/lead/tools/merge_selftest.sh`: 276 passed, 0 failed (run by the fixer, 7 min 24 s, and again by one reviewer).
+- `peer_route_test.sh`: 63 passed, 0 failed. `test_env_check.py` + `test_git_copy.py`: 84 passed. `bash -n`: 36 scripts, no error.
+- `git_copy.py --check` passes for the lead copy under `ops/lead/` refreshed at the lane tip.
+- Re-review scores, two reviewers: 85 and 87 first, 97 and 94 after round 1d.
+- NOT_RUN: a real merge, gap or dependency sync with the fixed tools, `clone_proof.py`, the real suite-stop path.
 
 ## 5. Delivery (scores, review rounds, quota)
 
@@ -213,6 +237,7 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 |---|---|---|
 | Meaning search unit/floor/weight sweep | `ops/lead/tools/semantic_bench.py SET_DIR RUNNER_PY MODEL_DIR CACHE_DIR [--threads 4] [--units ...] [--floors 0,.82,.84] [--weights 1,.5]` | Open synthetic set (`corpus/*.md`, `questions.jsonl`, `terms.json`, `lengths.json`, `answers.jsonl`, `compare.py`), `run_cognia.py`, pinned `e5-small` dir. Never point at the sealed set. |
 | Scale ingest & search (80–1,000 files) | `PYTHONPATH=<WT>/src <PY> ops/lead/tools/bench/kb_scale.py N STEP [profile] [again] [LINES]` | Synthetic generated text (seed 7, default 60 lines/file). Writes under `%LOCALAPPDATA%\cognia-search-run\<uuid>` and cleans up. |
+| Whole user path (Windows only, 600 s limit) | `<PY> -B _pkg/plan/user-path/user_path.py` (copy from `ops/lead/plan/user-path/`); exit 0 pass, 1 fail, 2 incomplete, 3 not started | Invented text; makes one new folder in the user's profile and keeps it. |
 | Full non-live suite (sharded) | `<PY> ops/lead/tools/pt_shards.py --root <WT> --log <LOG> --shards 3 tests` | Test tree + `ops/lead/tools/pt_durations.json` for balancing. |
 | Dense scan (`D8a`) | Copy `ops/lead/plan/wave-1227/evidence/bench_dense.py` / `bench_hybrid.py` (3,000 x 384; 5,000 units) | `numpy` float32, dim 384. |
 | Semantic sidecar scan (manual, 1k & 100k rows) | `PYTHONPATH=<WT>/src <PY> tests/storage/bench_semantic_scan.py` | No model needed; CPU only; synthetic unit-norm 384-d vectors. |
@@ -222,7 +247,7 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 
 ## 8. Not measured yet
 
-- **Sealed C2 semantic search run**: after the practice run and freeze, use the owner-supplied scorer once. Keep raw results private and report only approved aggregates.
+- **Sealed C2 semantic search run**: done once and scored privately. Keep raw results private; report aggregates only after the owner's yes.
 - **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` on an idle PC (busy PC, section 2.1: a rare word meets it with 0.72 s, a word in every file does not with 4.89 s).
 - **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.
 - **Cold disk read of `e5-small` weights** (~470 MiB) in `read_arm_pins` (`wave-1239` PLAN M6): only in-memory SHA-256 (~0.34 s) was measured.

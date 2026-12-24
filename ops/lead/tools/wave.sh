@@ -81,7 +81,7 @@ Reply <=15 lines with verdict, files, runner, exact commands, counts, red causes
 END
     printf 'The launcher saves evidence to %s. Use this phase contract and report path for older dispatches.\n' "$prefix.p2.out.md" >> "$F"
     # cc seats cannot read _pkg/briefs, and a resumed lane may start without its phase-1 context: send both texts inline.
-    if [[ -n ${WAVE_P2_FRESH:-} || ${WAVE_PROFILE:-cx} == cc.* ]]; then
+    if [[ -n ${WAVE_P2_FRESH:-} || $WAVE_PROFILE == cc.* ]]; then
         fresh=(--fresh)
         { printf '\n=== Work package (phase 1 instructions in it are done) ===\n'; cat "$prefix.md"
           printf '\n=== Phase 1 report ===\n'; cat "$prefix.p1.out.md"; printf '\n=== End phase 1 report ===\n'; } >> "$F"
@@ -89,7 +89,7 @@ END
     [[ -n ${WAVE_P2_NOTE:-} ]] && { printf 'Lead note: %s\n' "$WAVE_P2_NOTE" | iconv -c -f UTF-8 -t UTF-8 || :; } >> "$F"  # iconv drops a character that a byte cut split, and then returns 1
 fi
 profile=()
-profile=(-p "${WAVE_PROFILE:-cx.effort}")
+profile=(-p "$WAVE_PROFILE")
 paths=$(IFS=,; echo "${owned[*]}")
-ask "$prefix.$phase" "${WAVE_PEER:-cx}" "${profile[@]}" --query-file "$F" --stream "${WAVE_STREAM:-$wave-$S-cx}" "${fresh[@]}" \
+ask "$prefix.$phase" "$WAVE_PEER" "${profile[@]}" --query-file "$F" --stream "${WAVE_STREAM:-$wave-$S-${WAVE_PROFILE%%.*}}" "${fresh[@]}" \
     --class implement --writable -w "$W" --expect-paths "$paths"

@@ -16,23 +16,23 @@ n=1000 ingest 0.89s cpu 0.78s | search 3.19s cpu 3.08s OK | disk 19 MB | total 1
 
    ncalls  tottime  percall  cumtime  percall filename:lineno(function)
      5027    0.917    0.000    0.917    0.000 {method 'execute' of 'sqlite3.Connection' objects}
-     2066    0.432    0.000    0.520    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_ownership.py:40(_windows_private)
+     2066    0.432    0.000    0.520    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\_ownership.py:40(_windows_private)
     14120    0.383    0.000    0.398    0.000 {built-in method nt.stat}
      1006    0.195    0.000    0.217    0.000 {built-in method _sqlite3.connect}
      2079    0.092    0.000    0.092    0.000 {built-in method _winapi.CreateFile}
      1006    0.088    0.000    0.088    0.000 {method 'fetchall' of 'sqlite3.Cursor' objects}
-    10265    0.081    0.000    0.083    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\application\evidence.py:376(<lambda>)
-     4158    0.062    0.000    0.224    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:315(_windows_handle)
+    10265    0.081    0.000    0.083    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\application\evidence.py:376(<lambda>)
+     4158    0.062    0.000    0.224    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\publish.py:315(_windows_handle)
      1006    0.057    0.000    0.057    0.000 {method 'close' of 'sqlite3.Connection' objects}
-    31373    0.054    0.000    0.084    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:358(__init__)
-    10407    0.052    0.000    0.057    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_win32.py:58(sid_string)
-    61416    0.051    0.000    0.059    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:484(_str_normcase)
+    31373    0.054    0.000    0.084    0.000 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:358(__init__)
+    10407    0.052    0.000    0.057    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\_win32.py:58(sid_string)
+    61416    0.051    0.000    0.059    0.000 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:484(_str_normcase)
     10269    0.046    0.000    0.046    0.000 {method 'findall' of 're.Pattern' objects}
-    31355    0.044    0.000    0.194    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:380(with_segments)
+    31355    0.044    0.000    0.194    0.000 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:380(with_segments)
      3083    0.042    0.000    0.042    0.000 {built-in method _winapi.CloseHandle}
-    10267    0.042    0.000    0.042    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\decoder.py:344(raw_decode)
-    31373    0.039    0.000    0.123    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:1157(__init__)
-    13090    0.036    0.000    0.645    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:470(_qualify)
+    10267    0.042    0.000    0.042    0.000 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\decoder.py:344(raw_decode)
+    31373    0.039    0.000    0.123    0.000 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\pathlib.py:1157(__init__)
+    13090    0.036    0.000    0.645    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\publish.py:470(_qualify)
 
 
 == ingest at n=1000
@@ -43,21 +43,21 @@ n=1000 ingest 0.89s cpu 0.78s | search 3.19s cpu 3.08s OK | disk 19 MB | total 1
 
    ncalls  tottime  percall  cumtime  percall filename:lineno(function)
       250    0.057    0.000    0.057    0.000 {method 'execute' of 'sqlite3.Connection' objects}
-      203    0.033    0.000    0.043    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_ownership.py:40(_windows_private)
+      203    0.033    0.000    0.043    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\_ownership.py:40(_windows_private)
        34    0.027    0.001    0.027    0.001 {method 'close' of 'sqlite3.Connection' objects}
-      210    0.025    0.000    0.029    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\gettext.py:224(_expand_lang)
+      210    0.025    0.000    0.029    0.000 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\gettext.py:224(_expand_lang)
       378    0.016    0.000    0.016    0.000 {built-in method _winapi.CreateFile}
        12    0.014    0.001    0.014    0.001 {method '__exit__' of 'sqlite3.Connection' objects}
       420    0.012    0.000    0.012    0.000 {built-in method nt._path_exists}
-    65065    0.009    0.000    0.009    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:210(<genexpr>)
-      756    0.009    0.000    0.045    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\publish.py:315(_windows_handle)
+    65065    0.009    0.000    0.009    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\publish.py:210(<genexpr>)
+      756    0.009    0.000    0.045    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\publish.py:315(_windows_handle)
      1027    0.009    0.000    0.019    0.000 {built-in method builtins.all}
        34    0.009    0.000    0.010    0.000 {built-in method _sqlite3.connect}
       308    0.009    0.000    0.010    0.000 {built-in method nt.stat}
-       47    0.007    0.000    0.007    0.000 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\encoder.py:205(iterencode)
-     1246    0.006    0.000    0.006    0.000 D:\Engram2\workspace\_pkg\tmp\scale-src\src\cognia\storage\_win32.py:58(sid_string)
+       47    0.007    0.000    0.007    0.000 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\encoder.py:205(iterencode)
+     1246    0.006    0.000    0.006    0.000 {{PACKAGE:backslash}}\tmp\scale-src\src\cognia\storage\_win32.py:58(sid_string)
       378    0.005    0.000    0.005    0.000 {built-in method _winapi.CloseHandle}
-        3    0.005    0.002    0.005    0.002 D:\Engram2\_sys\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\decoder.py:344(raw_decode)
+        3    0.005    0.002    0.005    0.002 {{SYSTEM:backslash}}\env\python-versions\3.12\pbs-818490831-4bbc06ce85\Lib\json\decoder.py:344(raw_decode)
      3916    0.005    0.000    0.007    0.000 <frozen ntpath>:180(splitroot)
        42    0.004    0.000    0.004    0.000 {built-in method nt._getfinalpathname}
 

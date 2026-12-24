@@ -1,113 +1,50 @@
-# Cognia handoff (canonical progress record)
+# Cognia handoff
 
-Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough to continue from a clone. Check Git for merged work and use "Now" and "To do" for current steps. The copied tracker and briefs may be older.
+## State
 
-## Start from a clone
+- Merged source of truth is Git and merge receipts. `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README, HONEST and NEXTCMD (`6ed7e60`). Full non-live suite passed there; counts and timing are in `docs/MEASUREMENTS.md` §4.2. `pyright` and live tests are NOT_RUN; nothing released.
+- Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains. Install, upgrade and external-drive checks are NOT_RUN.
+- Meaning-search practice measurement and one sealed run are complete; sealed results remain private. Publish figures only with owner approval.
+- External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
+- `lane/docs-readme` and `lane/deps-update` remain unmerged until step 1 of "Next steps" is complete. The docs lane includes shorter startup docs, this handoff and the lead copy. The dependency lane changes only `uv.lock` (httpcore2/httpx2 2.18.2, regex 2026.12.23). It passed 544 focused tests and two reviews at 92 and 95 outside the lane tools. Its full suite is NOT_RUN.
+- Lead tools changed on 2026-12-25: merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check. Two fix rounds, then an independent re-review by two reviewers approved them at 97 and 94 (first pass 85 and 87). Self-tests pass (counts in `docs/MEASUREMENTS.md` §4.3). The gate to run real lanes and merges with these tools is open. NOT_RUN with the fixed tools: a real merge, gap or dependency sync, `clone_proof.py`, the real suite-stop path. The lead copy under `ops/lead/` was refreshed at the lane tip and passes the copy check. Follow-ups: `docs/BACKLOG.md` 60-68.
 
-1. **Work on `dev`.** It is the default branch on GitHub, so a clone opens it (check with `git branch --show-current`). `main` still holds the first baseline of 2026-12-12 and an old copy of this file; it stays unchanged until a release.
-2. Follow `ops/lead/README.md`: what to install, how to restore the lead's working files to `_pkg/`, what is not in Git and how to get it. In all documents `_pkg/X` is `ops/lead/X` in the clone.
-3. Read "Now" and "To do" below, then `ops/lead/briefs/resume.txt` and `ops/lead/plan/TRACKER.md`.
-4. Read `docs/WORKING-INSTRUCTIONS.md` before starting a lane, and `docs/LESSONS.md` before changing a rule or a tool.
-5. Go on with the first open step of "To do". Do not ask again for what is approved in "State" and `docs/DECISIONS.md`.
+## How to continue
 
-## Now
+1. Clone/check out `dev`; confirm current branch and compare Git history to this state. `main` remains the 2026-12-12 baseline and is not changed absent release approval.
+2. Follow `ops/lead/README.md` to install/restore lead files. In clone, `_pkg/X` maps to `ops/lead/X`; local private files are not in Git.
+3. Read `ops/lead/briefs/resume.txt`, then open work and handover steps in `ops/lead/plan/TRACKER.md`. Read working rules before a lane; consult decisions, measurements or backlog only as needed.
+4. Continue first open authorized step. No prior approval needs repeating. New work requires written handover, refreshed plan, score >=91 and Ready line. Before full suite, follow tracker pre-suite check and coordinate host/GPU.
+5. On Windows, use Python 3.12+, Git/Git Bash and uv. Install/restore and test commands are in `ops/lead/README.md`; downloads are required for optional torch/model checks.
 
-- Code: `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER and BACKUP. Last recorded full non-live suite: `cc89b04`, 4,078 passed and 9 skipped in 370 s. Not released.
-- Wave 1243 is complete. Of wave 1241, ROOTS (`kb setup` makes private folders, refusals name the command to run), TIE-ORDER (equal search scores keep one order after a rebuild) and BACKUP (back up a knowledge base and restore it) are merged. FOLDER is held back: three old deadline tests assumed the former 30 s capture limit, which the lane raises to 120 s by design; it follows with the next suite.
-- Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). The runner for the sealed set is finished; its last practice run built the index twice with equal results. The one sealed run is still to do, on the frozen commit `6981904`.
+## Decisions
 
-## Done
-
-One line per theme; lanes, scores, commits and test counts are in the tracker, measured results in `docs/MEASUREMENTS.md`.
-
-| Theme | Waves | Result |
-|---|---|---|
-| Lab: install models and datasets, chat, compare | before 1226 | Built on `dev`; history in Git and `docs/DECISIONS.md` |
-| Audit repairs | 1226 to 1230, 1232, 1233 | Repeated capture, hanging comparison, retry after failure, download resume, memory estimate, damaged runtime and damaged index repaired, with tests for the reproduced faults |
-| Korean word search | 1229, 1238 | Nouns are found with particles attached; the results of all sources have one comparable order |
-| Read-only access for people and agents | 1234, 1236 | CLI, web page and MCP return the same evidence; citations also as ranges and lists |
-| Import and freeze gate | 1235 | Tests hold the engine boundaries and keep fakes equal to real adapters |
-| Set up, fill, check and correct a knowledge base | 1237 | `cognia kb` commands with plain messages, also to remove and re-add a source |
-| Search by meaning (opt-in, CPU, offline) | 1239 | Built and merged, with its commands. The one report-only measurement is still to do |
-| Speed with 1,000 files | 1240 | Rare word 0.72 s (target 1 s met); a word in every file 4.89 s on a busy PC (missed) |
-| Agent answers | 1243 SURFACE, PYRANGE, ANSWERS, STORAGE | Merged. |
-| Lab install | install-lease | If an already registered artifact’s lease is busy, a repeat install waits briefly for cleanup and can still return `BUSY` when that wait expires. If cleanup removes the lease folder between creation and opening, the installer retries. |
-| One data folder, comparable numbers | 1241 CLAIM, MEASURE, ROOTS, TIE-ORDER | Merged; four lanes are open |
-| External canon reader and its gold set | 1231 CSNAP `828c27e`, GOLD31 `cb1e104` | Merged, synthetic snapshots only; the other lanes are on hold |
-| Checker for staged gathering | 1242 | Merged |
-
-## Why it is built this way
-
-| Decision | Reason | Where |
-|---|---|---|
-| An external knowledge canon is the only authority; Cognia reads and proposes | Two authorities would drift apart. This stopped K5, I2a, I2, V1, V2, D7, R08 and C17 to C22 | `docs/DECISIONS.md`, "External canon", "Approved recommendations" |
-| Meaning search uses `multilingual-e5-small`, one line with its neighbours (`near3-v1`), floor 0.82, equal-weight rank fusion | Fewer misses than one-line vectors on the open practice set, runs on CPU; rejected options are listed with their figures | `docs/DECISIONS.md`, "Search by meaning"; `docs/MEASUREMENTS.md` 1.1 and 6 |
-| The sealed comparison set is run once, after the settings are frozen, and only reported | Tuning on it would make the result worthless | `ops/lead/plan/wave-1239/` |
-| Dependent lanes run strictly one after another, and a plan needs 91 of 100 on the current `dev` | Plans written before an earlier lane was merged were out of date at their start (5 of 12 owned files had changed) and had to be rewritten | `docs/WORKING-INSTRUCTIONS.md`; enforced by `ops/lead/tools/lane_ready.py` |
-| Two reviewers for product code, stored data and security, one for tests and documents | Review effort follows the damage a defect can do | `docs/WORKING-INSTRUCTIONS.md` |
-| Waiting lanes share one full suite (merge train) | A full suite per lane made every lane wait for the others | tracker, "Procedure tools" |
-| No more speed work before a timing on an idle PC | The missed figure was measured while the PC was busy | `docs/BACKLOG.md` 44 |
+- External canon authority and approved recommendations: `docs/DECISIONS.md`, “External canon” and “Approved recommendations”.
+- Meaning search settings and frozen-run policy: `docs/DECISIONS.md`, “Search by meaning”; evidence in `docs/MEASUREMENTS.md` §§1.1, 6 and `ops/lead/plan/wave-1239/`.
+- Lane ordering, 91-point Ready gate and review counts: `docs/WORKING-INSTRUCTIONS.md` and `ops/lead/plan/TRACKER.md`.
+- Search speed work waits for an idle-PC measurement: `docs/BACKLOG.md` 44.
 
 ## Open issues
 
-1. **Backup on an external drive** is not checked on a real drive yet (step 6).
-2. **Common-word search misses its target** (4.89 s at 1,000 files, `docs/BACKLOG.md` 44).
-3. **`README.md` is behind the code**, for example it says "Not yet: embeddings". Lane README of wave-1241 rewrites it.
-4. Smaller reviewer follow-ups: `docs/BACKLOG.md`. Not measured yet: `docs/MEASUREMENTS.md` section 8.
+- External-drive backup, install and upgrade checks remain NOT_RUN.
+- Common-word search measured 4.89 s on a busy PC at 1,000 files; target and follow-up are in `docs/BACKLOG.md` 44.
+- Browser walkthrough time pending; smaller reviewer follow-ups are in `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
+- Local model trial needs the lead PC installation and idle GPU. Hermes trial steps 1–2 wait on search comparison; step 3 is done. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
+- Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 
-Waiting for the owner; nothing in "To do" needs these answers:
+- Clone proof on `lane/docs-readme` (2026-12-25, before the tool fixes): 7 steps pass, 1 fails. The cause in `peer_route_test.sh` (only the workspace path was rewritten into its sandbox) is fixed; rerun the proof in the clone step of Next steps. The full suite was not part of the proof.
 
-| Item | Recommendation |
-|---|---|
-| Reading or importing real knowledge-base files, private documents (M-O03) | NOT approved. Needs an explicit yes, after the comparison in step 2 has been completed and reported; the yes must name the allowed classes, the backup place and the way to withdraw a document |
-| Local-model access to real knowledge-base documents | On hold pending owner approval |
+- Host paths of the lead PC still stand in repository docs outside `ops/lead/` (`AGENTS.md`, `docs/DECISIONS.md`, `docs/MEASUREMENTS.md`, `docs/contracts/`, `docs/design/`); they were published before the privacy gate existed and the gate checks only the lead copy. Extend the gate to the whole tree and replace them with placeholders as a docs lane.
 
-## To do
+## Next steps
 
-Strict order: a step starts when the step it waits for is merged and handed over (tracker, "Hand-over of a merged lane"). The times in the tracker are estimates; the order counts.
+Strict order; each step finishes before the next starts.
 
-| # | Step | Waits for | Done when |
-|---|---|---|---|
-| 1 | Wave-1243 ANSWERS | - | Done: merged at `9707b6a` |
-| 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time; needs inputs from the owner (note below) | Raw results kept, freeze hashes recorded before the sealed run, report to the owner and record only approved aggregates in `docs/MEASUREMENTS.md` |
-| 3 | Wave-1243 STORAGE | 1 | Done: merged at `3eb5841` after two approvals |
-| 4 | Refresh and rescore wave-1241 on the `dev` that includes STORAGE | 3 | Done for ROOTS, FOLDER and BACKUP; README and HONEST get their own refresh before they start |
-| 5 | Lanes ROOTS (done, `6bb90b3`), BACKUP (done, `cc89b04`), FOLDER (test fix in review), then README, then HONEST | 4 | Each merged and handed over |
-| 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Every row of its pass table met; raw result kept, figures in `docs/MEASUREMENTS.md`. Without an external drive that one row is `NOT_RUN`: the step is done, and "backup on an external drive: not checked" stays in State as an open check |
+1. Review and merge `lane/docs-readme`, then `lane/deps-update` (its two reviews must be re-issued in the gate's receipt form), through `tools/suite_gap.sh` under the shared host lock with one full suite; push `dev`; remove both worktrees. Never merge over a reviewer's "changes".
+2. Run `python -B ops/lead/tools/clone_proof.py . dev` from a fresh clone after the merge and record the result in `docs/MEASUREMENTS.md`.
+3. Apply retention (`tools/retention.py`, dry run first; 146 merged lanes were eligible) and clear the temporary folders the environment check names. Move the session guard hook source into the lead tools and its list.
+4. Update uv tools and global npm tools; leave provider CLIs, Git and PeerHub as they are.
+5. Owner decisions still open: publishing sealed-run aggregate figures (recommended no), knowledge-base read through snapshot export only, torch upgrade as its own lane with a GPU test, next search step, install/upgrade/external-drive checks.
+6. Then the waiting items in `ops/lead/plan/TRACKER.md`.
 
-Beside this chain, whenever the PC is free: the idle-PC timing of the 1,000-file search, a rebuild timing with about 50 MB of invented text, the local model trial (script only on the lead's PC). The Hermes trial (`ops/lead/plan/hermes-trial/PLAN.md`) waits for the comparison in step 2; of its steps, 3 is done, 1 and 2 are open.
-
-### Notes to the steps
-
-**Step 2, runner written, three controls passed.** Keep `semantic_bench.py` for sweeps on practice data. The runner takes a set folder, an output folder and a settings file, and uses only shipped commands in a new, empty service: `cognia kb ingest` for each document, `cognia kb embed`, `cognia kb search --mode meaning` for each question; it writes the hits and a file with commit, hashes of script, settings and inputs, warnings and times, and stops at any status that is not complete.
-A complete status is not enough: without a model or vectors the search answers with word hits only. So the run counts only if
-- `kb embed` reports `failed` empty and `remaining` 0 before the first question; `skipped` is recorded and explained;
-- every answer has `coverage.routing` = `sem.<first 12 characters of the model fingerprint>.f820` (the 820 is the floor 0.82) and an empty `coverage.missing`;
-- no answer has the warning `LEXICAL_ONLY` or `CHANNEL_UNAVAILABLE`.
-
-Otherwise stop, keep the output as a failed run and do not report a figure. Prove the stop first, with two control runs on an invented fixture, each in its own disposable service: (a) no model pin from the start: the run stops at `kb embed`; (b) embed with the pin, take the pin out of that service, then `kb search --mode meaning`: the search answers with word hits, and the same function that judges the answers of the real run must reject it. Run (a) alone proves nothing about that function, because no answer is ever judged.
-The service config needs `semantic_profile = "e5-small"`, the data root needs the model pin `qw2/pins/e5-small.json`. The lead's `run_cognia.py` does all this for the word search.
-Start with the open practice set and pinned model files. The existing word-search runner is optional. Compare the practice results with `docs/MEASUREMENTS.md` §1.1, then freeze the commit, runner and settings. Record the hashes before requesting the owner-supplied scorer and access for the one sealed run. Keep the raw results and hashes private. Publish only owner-approved aggregates.
-
-## State (max 5 lines)
-
-- Source of truth for merges: Git and merge receipts. Suite counts and times are in `docs/MEASUREMENTS.md`.
-- The browser walkthrough time is pending. X-REVIEWER: peers substitute provisionally (DECISIONS.md 2026-12-21).
-- Flow: `_pkg/tools/lane.conf`, `lane_go.sh`, `fix_round.sh`, `lane_reseat.sh`; tests run through `pt_shards.py` (parallel shards). Do not run a full suite while a reviewer starts: a CPU at 100% fails its start check. R=1 for tests and documents; R=2 for product code, stored data, security or data loss.
-- Grants: reviewed lane merges to `dev` and push are approved; `main`, releases, real data and every transfer to the outside (also measurement results, beyond a scope already approved) need owner approval. PROVISIONAL safety decisions stay synthetic-only.
-- External canon: read and propose only (DECISIONS.md 2026-12-23). K5, I2a, I2, V1, V2 and D7 are stopped.
-
-## Who reads what
-
-| Role | Start | Work and checkpoints | Close |
-|---|---|---|---|
-| Lead | Now and State above, then the resume brief | `docs/WORKING-INSTRUCTIONS.md` (delivery gate, efficient delivery, temporary rules); tracker, "Checklist per package" | Update the tracker, Now and the resume brief. Record lessons and measured results, prepare the PeerHub issue, follow the clean-up rule in Efficient delivery, then refresh the copy in git (`_pkg/tools/git_copy.py`) |
-| Planner, scorer | The ask, the design files it names, the delivery gate in `docs/WORKING-INSTRUCTIONS.md` | The planner checks the package against `_pkg/tools/design_selfcheck.md`; an independent scorer applies the gate in one pass | Planner: requirements, analysis, design and plan. Scorer: the score, with a reason and a concrete fix per deduction |
-| Implementer | The lane brief, `AGENTS.md` | COMMON and the relevant cases of `docs/WORKING-INSTRUCTIONS.md`; the phase and the tests that the brief names | Reply format in `AGENTS.md`; no Git writes |
-| Reviewer | The review brief, `AGENTS.md` | COMMON and the relevant cases of `docs/WORKING-INSTRUCTIONS.md`; the exact revision and evidence in scope, realistic paths only | Reply format in `AGENTS.md`: verdict, severity, file:line, impact and fix, checks not run |
-
-Every role can propose a rule or tool change in its reply. The lead decides within existing grants, updates the canonical rule or tool, and records it as Efficient delivery says.
-
-## Older entries
-
-Earlier public Cognia decisions and measurements are summarized in docs/DECISIONS.md and docs/MEASUREMENTS.md.
+After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

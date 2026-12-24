@@ -1,0 +1,14 @@
+# Deny list of git_copy.py: private names and account identifiers that must never reach the repository copy.
+# Install the real list as _pkg/private/git_copy.deny (UTF-8 text). It is never copied, and git_copy.py publishes nothing
+# while it is missing, empty or still holds one of the invented entries below.
+#
+# One entry per line, matched in file names and file content without regard to case:
+#   LABEL = TERM     plain text. "Alex Invented" also finds alex.invented, alex_invented and AlexInvented.
+#   LABEL ~ REGEX    a Python regular expression, for figures and number shapes.
+# A finding names the file line, LABEL and the line of this list, not the term. So LABEL must say nothing private.
+person = Alex Invented
+login = alexinvented77
+organization = Invented Works
+project = Invented Side Project
+account = acct-invented-0001
+figure ~ \binvented plan \d+ seats\b

@@ -3,7 +3,7 @@
 Base: cognia `dev` with 1238 ORDER merged (REQUIREMENTS, Base). Each lane branches from `dev` when it starts. Expected numbers are hand-derived (DESIGN §10); nothing was run.
 
 Focused command form (`<form>`; WT = the lane worktree):
-`PYTHONPATH=<WT>/src D:/Engram2/workspace/cognia/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider -m "not live" --rootdir <WT> <files>`
+`PYTHONPATH=<WT>/src {{REPOSITORY}}/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider -m "not live" --rootdir <WT> <files>`
 
 Fixtures: `Lab`/`lab`/`inputs` (`tests/storage/test_publish.py:48-112`), `_commit` (`tests/storage/test_generation.py:19`), `config`/`kb` (`tests/application/test_evidence.py`). Counters are monkeypatch wrappers that call through: `publish._file`, `publish.file_digest`, `publish._private`, `publish._windows_handle`, `evidence._existing_database`, the Lab `visible_refs`, `ctypes.WinDLL`. Handle tests are `nt`-only (Windows is the only supported host). Red tests assert the S=3 value and the S=30 − S=3 slope; where w may vary (ACL), only the slope plus the value at w=3.
 

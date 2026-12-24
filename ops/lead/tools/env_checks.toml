@@ -1,0 +1,462 @@
+# Checks of env_check.py. One [[check]] per table; see ENV-CHECK.md. {NAME} is replaced from [vars],
+# {NAME:dashed} by the same path written as one folder name.
+utc_offset_hours = 9
+line_cap = 12
+zones = { KST = 9, UTC = 0, PT = -8, PST = -8 }
+
+[vars]
+W = "{{WORKSPACE}}"
+PKG = "{W}/_pkg"
+T = "{PKG}/tools"
+Q = "{PKG}/tmp/mergeq"
+B = "{PKG}/briefs"
+R = "{W}/cognia"
+C = "{{CLAUDE_CONFIG}}"
+M = "{C}/projects/{W:dashed}/memory"
+SYS = "{{SYSTEM}}"
+PS = "{{GIT_INSTALL}}/usr/bin/ps.exe"
+
+# --- timed holds and dates ---
+
+[[check]]
+id = "hold-epoch"
+kind = "epoch"
+severity = "HIGH"
+targets = ["{Q}/hold", "{Q}/ask-hold"]
+optional = true
+warn_hours = 6
+fix = "Tell the holder; remove the file if the hold is over, or write the new epoch second (suites and asks wait on it silently)."
+
+[[check]]
+id = "lane-conf-date"
+kind = "date"
+severity = "MED"
+targets = ["{T}/lane.conf", "{T}/lane.local.conf"]
+optional = true   # a restored package has no lane.local.conf
+pattern = '''^\s*(?:export\s+)?\w*(?:UNTIL|EXPIRES)\w*=["']?(?:\$\{\w+:-)?(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)'''
+warn_days = 2
+fix = "Confirm the routing that applies after this date, then update or remove the line in lane.local.conf."
+
+[[check]]
+id = "memory-expired"
+kind = "date"
+severity = "MED"
+targets = ["{M}/*.md"]
+pattern = '(?:until|valid (?:until|through|till|by)|expires?(?: unused)?(?: on| at)?)\W{0,3}(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)(?: (KST|UTC|PT|PST)\b)?'
+warn_days = 0
+fix = "Delete the expired order from the memory file (keep standing rules) and update its MEMORY.md line."
+
+[[check]]
+id = "expired-markers"
+kind = "date"
+severity = "LOW"
+targets = ["{T}/*.sh", "{T}/*.py", "{T}/lane.conf", "{R}/docs/WORKING-INSTRUCTIONS.md"]
+exclude = ["env_check.py"]
+pattern = '(?:REMOVE|valid until|expires?(?: on)?)\W{0,3}(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)(?: (KST|UTC|PT|PST)\b)?'
+warn_days = 0
+fix = "Remove the temporary special case or rule, or give it a new date."
+
+# --- locks and leftovers ---
+
+[[check]]
+id = "merge-locks"
+kind = "lock"
+severity = "HIGH"
+targets = ["{Q}/lock", "{Q}/*-slot.*"]
+max_age_minutes = 180
+no_pid_minutes = 10
+pid_style = "msys"
+ps = "{PS}"
+fix = "Check the owner; if no merge or ask is running, remove the lock folder."
+
+[[check]]
+id = "lane-locks"
+kind = "lock"
+severity = "MED"
+targets = ["{B}/.*.lock"]
+max_age_minutes = 360
+pid_style = "msys"
+ps = "{PS}"
+fix = "If no lane or ask is running for it, remove the lock folder (the lane stays 'busy' otherwise)."
+
+[[check]]
+id = "mergeq-leftovers"
+kind = "leftover"
+severity = "MED"
+targets = ["{Q}/*.req", "{Q}/*.deps", "{Q}/*.done", "{Q}/candidate*"]
+max_age_hours = 6
+fix = "Check that no merge train is running, then delete them (a stale candidate can satisfy a waiting lane)."
+
+[[check]]
+id = "rev-exports"
+kind = "leftover"
+severity = "LOW"
+targets = ["{PKG}/tmp/rev/*"]
+max_age_hours = 72
+fix = "Check whether the export is still needed. Use the tmp retention preview before cleanup."
+
+[[check]]
+id = "old-backups"
+kind = "leftover"
+severity = "LOW"
+targets = ["{C}/backups/*", "{C}/hooks/*.bak*"]
+max_age_hours = 336
+fix = "Delete backups older than 14 days."
+
+[[check]]
+id = "guard-state-files"
+kind = "size"
+severity = "LOW"
+targets = ["{SYS}/data/temp/cc-guard-v2"]
+max_files = 200
+fix = "Delete cc-guard-v2 state files older than 7 days."
+
+# --- size ---
+
+[[retention]]
+id = "briefs-size"
+path = "briefs"
+mode = "files"
+match = ["*"]
+max_age_days = 30
+action = "archive"
+archive_target = "briefs/archive"
+keep = [
+  ".*", "resume.txt", "queue.txt", "wave-1243-score4.md",
+  "w[0-9]*-*", "*.block.txt", "rev-*", "*.gate.sh", "*.merge.run.log", "go-*", "lane-go.*", "merge-*",
+  "*-design.md", "*-score.md", "an-*.out.md", "imp-*.md",
+]
+max_mb = 100
+max_files = 3000
+
+[[retention]]
+id = "tmp-size"
+path = "tmp"
+mode = "entries"
+match = ["*"]
+max_age_days = 7
+action = "delete"
+keep = [".*", "mergeq", "env-audit", "env-check", "rev", "user-path*", "lane-scratch"]
+max_mb = 200
+max_files = 5000
+
+[[retention]]
+id = "stray-retention"
+path = "."
+mode = "tree"
+match = ["*.new", "*.bak", "*.orig"]
+directory_match = ["__pycache__"]
+max_age_days = 7
+action = "delete"
+keep = [
+  "briefs", "archive", "plan", ".git", ".agents", ".aws", ".codex",
+  "tmp/mergeq", "tmp/env-audit", "tmp/env-check", "tmp/user-path*",
+]
+
+[[check]]
+id = "claude-dir-size"
+kind = "size"
+severity = "LOW"
+targets = ["{C}/backups", "{C}/daemon.log", "{C}/*.csv", "{C}/*.log"]
+max_mb = 5
+fix = "Trim or delete old backups and logs in the Claude config folder."
+
+# --- files must parse and compile, named paths must exist ---
+
+[[check]]
+id = "config-parse"
+kind = "parse"
+severity = "HIGH"
+targets = ["{C}/settings.json", "{W}/.claude/settings.local.json", "{C}/plugins/known_marketplaces.json", "{T}/*.json", "{T}/env_checks.toml", "{R}/pyproject.toml"]
+fix = "Fix the syntax; a broken settings file silently drops its rules and hooks."
+
+[[check]]
+id = "hooks-compile"
+kind = "pycompile"
+severity = "HIGH"
+targets = ["{C}/hooks/*.py", "{SYS}/tools/devbin/*.py", "{T}/*.py"]
+fix = "Fix the syntax error; the guard hook fails open, so a broken one protects nothing."
+
+[[check]]
+id = "settings-paths"
+kind = "config_paths"
+severity = "MED"
+targets = ["{C}/settings.json", "{W}/.claude/settings.local.json"]
+keys = ["permissions.allow", "permissions.ask", "permissions.deny", "hooks"]
+fix = "Delete the rule or hook, or repoint it to a file that exists (not under a temp folder)."
+
+[[check]]
+id = "marketplace-paths"
+kind = "config_paths"
+severity = "LOW"
+targets = ["{C}/plugins/known_marketplaces.json"]
+optional = true
+keys = ["*.installLocation"]
+under = "{C}"
+fix = "Remove the marketplace, or add it again so it lives in this config folder."
+
+[[check]]
+id = "doc-paths"
+kind = "doc_paths"
+severity = "MED"
+targets = ["{R}/AGENTS.md", "{R}/docs/WORKING-INSTRUCTIONS.md", "{R}/docs/HANDOFF.md", "{R}/docs/LESSONS.md", "{R}/ops/lead/README.md", "{B}/resume.txt", "{B}/queue.txt", "{M}/*.md"]
+extensions = ["py", "sh", "ps1", "md", "toml", "conf", "json", "txt", "list", "yml", "exe"]
+bare_extensions = ["py", "sh", "ps1", "conf"]
+bases = ["{W}", "{PKG}", "{R}", "{R}/docs", "{R}/ops/lead", "{T}", "{B}", "{PKG}/plan", "{M}", "{{HOST_HOME}}", "{SYS}/env/venv/Lib/site-packages"]
+# A line that says so may name files of a project that is not on this disk.
+skip_lines = 'not cloned'
+search_dirs = ["{T}", "{R}", "{C}/hooks", "{SYS}/tools", "{PKG}/plan"]
+# Placeholders such as wave-WAVE, rev-S or go-SUFFIX are not files.
+ignore = ['(^|[/_.-])(WAVE|SUFFIX|LANE|NAME|SHA|TAG|DIR|FILE|S|N|R|X)([/_.-]|$)', 'NNN', 'YYYY',
+  '^qw2/',            # model pins live in a data root, not in the workspace
+  '^nd_\d+',         # quoted as an example of a removed per-wave script
+  '^run_cognia\.py$', # lives under _pkg/private, which is never listed
+]
+fix = "Correct or drop the mention, or restore the named file."
+
+# --- copies, git ---
+
+[[check]]
+id = "tools-copy-drift"
+kind = "git_copy"
+severity = "MED"
+repo = "{R}"
+fix = "Resolve the file and line findings, then refresh the lead copy with git_copy.py."
+
+[[check]]
+id = "merged-worktrees"
+kind = "git_worktrees"
+severity = "LOW"
+repo = "{R}"
+base = "dev"
+branches = "lane/*"
+fix = "After an unsaved-work check, the lead removes the worktree and deletes the merged branch."
+
+[[check]]
+id = "dev-unpushed"
+kind = "git_ahead"
+severity = "MED"
+repo = "{R}"
+ref = "dev"
+upstream = "origin/dev"
+fix = "A push failed or is pending: check the merge log before the next train, then push dev."
+
+[[check]]
+id = "resume-stale"
+kind = "git_ref_lag"
+severity = "MED"
+targets = ["{B}/resume.txt"]
+repo = "{R}"
+ref = "dev"
+pattern = 'head\s+`?([0-9a-f]{7,40})\b'
+max_behind = 3
+fix = "Update the head, finished items and next action in resume.txt and the handoff."
+
+# --- memory, contradictions, forbidden text ---
+
+[[check]]
+id = "memory-index"
+kind = "memory_index"
+severity = "LOW"
+folder = "{M}"
+fix = "Add the missing MEMORY.md line, or remove the line whose file is gone."
+
+[[check]]
+id = "guard-above-compact"
+kind = "compare"
+severity = "MED"
+relation = "below_product"
+factor = 0.01
+values = [
+  { file = "{C}/hooks/guard.toml", pattern = '^context_notice_tokens\s*=\s*([\d_]+)' },
+  { file = "{C}/settings.json", pattern = '"CLAUDE_CODE_AUTO_COMPACT_WINDOW"\s*:\s*"(\d+)"' },
+  { file = "{W}/.claude/settings.local.json", pattern = '"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"\s*:\s*"(\d+)"' },
+]
+fix = "Owner: lower the guard thresholds or raise the compact override; the context warning can never fire."
+
+[[check]]
+id = "output-limit-pair"
+kind = "compare"
+severity = "LOW"
+relation = "equal"
+values = [
+  { file = "{C}/settings.json", pattern = '"BASH_MAX_OUTPUT_LENGTH"\s*:\s*"(\d+)"' },
+  { file = "{C}/settings.json", pattern = '"bashOutputMaxChars"\s*:\s*(\d+)' },
+]
+fix = "Set the two output limits to one value, or remove one."
+
+[[check]]
+id = "score-gate-pair"
+kind = "compare"
+severity = "MED"
+relation = "equal"
+values = [
+  { file = "{T}/lane.conf", pattern = '^(REVIEW_PASS)=\d+' },
+  { file = "{T}/lane_ready.py", pattern = '^GATE = shared_pass\("(\w+)"\)' },
+  { file = "{T}/doc_gate.sh", pattern = '^pass=\$(\w+)$' },
+]
+fix = "Read the pass score from REVIEW_PASS in lane.conf in both scripts; keep no number in a script."
+
+[[check]]
+id = "lane-crlf"
+kind = "forbid"
+severity = "HIGH"
+targets = ["{T}/*.sh", "{T}/lane.conf"]
+pattern = '\r$'
+fix = "Convert the file to LF line endings; bash fails on CRLF."
+
+[[check]]
+id = "private-conf"
+kind = "exists"
+severity = "MED"
+targets = ["{PKG}/private/lane.private.conf"]
+fix = "Restore the local pacing values; without them lane.conf defaults block cx admission."
+
+# --- slow, only with --quota ---
+
+[[check]]
+id = "quota"
+kind = "quota"
+severity = "MED"
+command = ["peerhub", "diag", "--plan", "--json", "--brief"]
+version = "2"   # major version of the JSON plan; fields are read by the names in pool_cols
+min_left = { "^quota:cc:" = 15, "^quota:cx:" = 10, "^quota:ag:" = 5 }
+fix = "Stop launching on this pool until its reset; route to another peer."
+
+
+# Default clone proof runs Python tests and these fully stubbed shell self-tests.
+[proof]
+shell_tests = ["peer_route_test.sh", "merge_selftest.sh"]
+shell_timeout_seconds = 1200   # merge_selftest.sh took 610 s on a busy PC
+
+[[prerequisite]]
+id = "git"
+command = ["git", "--version"]
+minimum = "2.36"
+required = true
+hint = "Install Git 2.36 or later and put it on PATH."
+
+[[prerequisite]]
+id = "gh"
+command = ["gh", "--version"]
+minimum = "2.0"
+required = true
+hint = "Install GitHub CLI and put it on PATH."
+
+[[prerequisite]]
+id = "uv"
+command = ["uv", "--version"]
+minimum = "0.7"
+required = true
+hint = "Install uv and put it on PATH."
+
+[[prerequisite]]
+id = "python"
+command = ["{python}", "--version"]
+minimum = "3.12"
+required = true
+hint = "Run this check with Python 3.12 or later."
+
+[[prerequisite]]
+id = "bash"
+command = ["bash", "--version"]
+minimum = "4.4"
+required = true
+hint = "Install Bash. On Windows put Git Bash on PATH."
+
+[[prerequisite]]
+id = "peerhub"
+command = ["peerhub", "--version"]
+minimum = "0.47.17"
+required = false
+hint = "Ask the owner for PeerHub setup."
+
+[[prerequisite]]
+id = "claude"
+command = ["claude", "--version"]
+minimum = "2.0"
+required = false
+hint = "Ask the owner for the Claude CLI setup."
+
+[[prerequisite]]
+id = "codex"
+command = ["codex", "--version"]
+minimum = "0.1"
+required = false
+hint = "Ask the owner for the Codex CLI setup."
+
+[[prerequisite]]
+id = "antigravity"
+command = ["antigravity", "--version"]
+minimum = "1.0"
+required = false
+hint = "Ask the owner for the Antigravity CLI setup."
+
+[[prerequisite]]
+id = "hooks"
+paths = ["{C}/hooks/guard.py"]
+required = false
+hint = "Ask the owner for the hooks and their setup."
+
+[[prerequisite]]
+id = "settings"
+paths = ["{C}/settings.json", "{W}/.claude/settings.local.json"]
+required = false
+hint = "Ask the owner for the settings and their setup."
+
+[[start_budget]]
+id = "workspace-agents-bytes"
+path = "{W}/AGENTS.md"
+bytes = 2500
+
+[[start_budget]]
+id = "repository-agents-bytes"
+path = "{R}/AGENTS.md"
+bytes = 7000
+
+[[start_budget]]
+id = "resume-bytes"
+path = "{B}/resume.txt"
+bytes = 3000
+
+[[start_budget]]
+id = "tracker-bytes"
+path = "{PKG}/plan/TRACKER.md"
+bytes = 8000
+
+[[start_budget]]
+id = "instructions-bytes"
+path = "{R}/docs/WORKING-INSTRUCTIONS.md"
+bytes = 12000
+
+[[start_budget]]
+id = "handoff-bytes"
+path = "{R}/docs/HANDOFF.md"
+bytes = 9000
+
+[[start_budget]]
+id = "memory-index-bytes"
+path = "{M}/MEMORY.md"
+bytes = 2000
+
+[[start_budget]]
+id = "memory-folder-bytes"
+path = "{M}"
+bytes = 15000
+
+[[retention]]
+id = "merged-lanes"
+policy = "merged_lane"
+action = "archive"
+max_age_days = 0
+archive_target = "briefs/archive/merged"
+source = { kind = "git", repo = "{R}", base = "refs/heads/dev", ref_prefix = "refs/heads/lane/", merge_subject = '^merge: [A-Z][A-Z0-9-]* (?P<lane>[a-z0-9][a-z0-9_-]*): .+ \(lane [a-f0-9]{7,40}\)$' }
+artifacts = [
+  { path = "briefs", action = "archive", pattern = 'rev-(?P<lane>[a-z0-9][a-z0-9_-]*)\..+' },
+  { path = "briefs", action = "archive", pattern = 'w[0-9]+-(?P<lane>[a-z0-9][a-z0-9_-]*)\.(?!block\.txt$).+' },
+  { path = "briefs", action = "archive", pattern = '(?:go-|merge-|lane-go\.)(?P<lane>[a-z0-9][a-z0-9_-]*)\.(?:start|log|full\.log)' },
+  { path = "briefs", action = "archive", pattern = '(?P<lane>[a-z0-9][a-z0-9_-]*)\.(?:fix[0-9]+\.start|merge\.run\.log)' },
+  { path = "tmp/rev", action = "delete", pattern = '(?P<lane>[a-z0-9][a-z0-9_-]*?)(?:-[0-9]+-[0-9]+-[0-9]+)?' },
+  { path = "tmp/user-path", action = "delete", pattern = '(?P<lane>[a-z0-9][a-z0-9_-]*)' },
+  { path = "tmp/lane-scratch", action = "delete", pattern = '(?P<lane>[a-z0-9][a-z0-9_-]*)' },
+]

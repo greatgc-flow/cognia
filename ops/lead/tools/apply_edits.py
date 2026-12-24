@@ -3,8 +3,8 @@ import json, os, sys, tempfile
 from pathlib import Path
 
 ALLOWED = (
-    Path("D:/Engram2/workspace/_pkg").resolve(),
-    Path("D:/Engram2/workspace/cognia/.worktrees").resolve(),
+    Path("{{PACKAGE}}").resolve(),
+    Path("{{REPOSITORY}}/.worktrees").resolve(),
 )
 
 

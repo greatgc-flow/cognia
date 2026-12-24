@@ -9,16 +9,69 @@ written, --keep names, and existing destination zips. `delete` rows are only lis
 """
 import argparse
 import hashlib
+import json
+import os
 import re
 import sys
+import tempfile
 import zipfile
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+INDEX = "_index.json"
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def verify_zip(path, sums):
+    with zipfile.ZipFile(path) as archive:
+        return sorted(archive.namelist()) == sorted(sums) and all(
+            digest(archive.read(name)) == expected for name, expected in sums.items()
+        )
+
+
+def read_index(path):
+    with zipfile.ZipFile(path) as archive:
+        sums = json.loads(archive.read(INDEX))
+        checksums = {**sums, INDEX: digest(archive.read(INDEX))}
+    if INDEX in sums or not verify_zip(path, checksums):
+        raise ValueError(f"invalid archive index in {path}")
+    return sums
+
+
+def archive_month(target, sources):
+    """Merge named source files into a verified monthly ZIP, then publish it."""
+    sums = read_index(target) if target.exists() else {}
+    if INDEX in sources:
+        raise ValueError(f"reserved archive member {INDEX}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".zip", delete=False) as f:
+        staged = Path(f.name)
+    try:
+        with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
+            if sums:
+                with zipfile.ZipFile(target) as previous:
+                    for name in sums:
+                        archive.writestr(previous.getinfo(name), previous.read(name))
+            for name, path in sources.items():
+                data = path.read_bytes()
+                checksum = digest(data)
+                if name in sums:
+                    if sums[name] != checksum:
+                        raise ValueError(f"archive member has different content: {name}")
+                    continue
+                archive.writestr(name, data)
+                sums[name] = checksum
+            archive.writestr(INDEX, json.dumps(sums, indent=2, sort_keys=True) + "\n")
+        if read_index(staged) != sums:
+            raise ValueError(f"archive verification failed: {target}")
+        os.replace(staged, target)
+        return sums
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def main():
@@ -68,9 +121,7 @@ def main():
                 data = path.read_bytes()
                 sums[rel] = digest(data)
                 z.writestr(zipfile.ZipInfo.from_file(path, rel), data, zipfile.ZIP_DEFLATED)
-        with zipfile.ZipFile(target) as z:
-            good = sorted(z.namelist()) == sorted(sums) and all(digest(z.read(r)) == s for r, s in sums.items())
-        if not good:
+        if not verify_zip(target, sums):
             failed += 1
             print(f"VERIFY_FAIL {target}; originals kept")
             continue

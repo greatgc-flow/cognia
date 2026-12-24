@@ -7,6 +7,9 @@ B=$root/_pkg/briefs
 R=$root/cognia
 dispatch_lock=
 . "$root/_pkg/tools/peer_slot.sh"
+# Seats by date from lane.conf (cc-only window): the profile env of wave.sh, lane_fix.sh and lane_review.sh is set here when the caller left it unset.
+. "$root/_pkg/tools/peer_route.sh"
+route_defaults || exit 2
 die() { echo "$*" >&2; exit 2; }
 valid() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 != *..* && $1 != *. ]] || die "Invalid name: $1"; }
 unused() {
@@ -21,8 +24,11 @@ ask() {
     unused "$prefix.out.md" "$prefix.log"
     (set -C; : > "$prefix.log") || die "Log busy"
     # tmp/mergeq/ask-hold holds an epoch second: no new ask starts before it (a gap for a PeerHub upgrade; remove the file to end it).
-    local h=D:/Engram2/workspace/_pkg/tmp/mergeq/ask-hold
-    while [[ -s $h ]] && (( $(date +%s) < $(tr -dc 0-9 < "$h" 2>/dev/null || echo 0) )); do sleep 10; done
+    local h=$root/_pkg/tmp/mergeq/ask-hold
+    while [[ -s $h ]] && (( $(date +%s) < $(tr -dc 0-9 < "$h" 2>/dev/null || echo 0) )); do
+        echo "ASK_HOLD $prefix: waits for the epoch in $h. Update or remove that file to release it sooner."
+        sleep 60
+    done
     slot_take "$1"
     peerhub ask "$@" --final-only --response-out "$prefix.out.md" >> "$prefix.log" 2>&1 || rc=$?
     slot_free
@@ -209,7 +215,7 @@ verified() {
 # excluding earlier commits. A previous delta alone does not cover them.
 prior_reports() {
     local stem=$1 tip=$2 base=$dev
-    local brief=$stem.md hash k prefix id sum request
+    local brief=$stem.md hash k prefix id sum request kind
     [[ $N =~ ^[12]$ ]] || exit 1
     if grep -Eq 'R=2([^0-9]|$)' "$IB" && [[ $N != 2 ]]; then exit 1; fi
     build_candidate
@@ -231,13 +237,9 @@ prior_reports() {
         fi
         [[ $id == "REVIEW rev-$S-astra$k-$request $hash" ]] || exit 1
         tail -n+3 "$prefix.md" | cmp -s "$brief" - || exit 1
-        awk -v id="$id" '
-            { sub(/\r$/, "") }
-            NR == 1 && $0 != id { exit 1 }
-            NR == 2 && $0 != "VERDICT approve" && $0 != "VERDICT changes" { exit 1 }
-            NR > 2 && toupper($0) ~ /VERDICT|^REVIEW / { exit 1 }
-            END { if (NR < 2) exit 1 }
-        ' "$prefix.out.md" || exit 1
+        # The shared reader is loaded in a subshell: it also loads lane.conf. Either verdict is a report.
+        kind=$(. "$root/_pkg/tools/merge_gate.sh" >&2 && mg_parse "$prefix.out.md" "$id") || exit 1
+        [[ $kind == approve\ * || $kind == changes\ * ]] || exit 1
         sum=$(digest "$prefix.out.md")
         echo "$k $sum"
     done
@@ -265,6 +267,7 @@ base_landed() {
             git -C "$R" merge-base --is-ancestor "$b" refs/heads/dev && return 0
             echo "BASE_LOST $b"; return 1
         fi
+        echo "BASE_WAIT $b: waiting for the train to land the candidate on dev. If the train drops it, resume from dev."
         sleep 10
     done
 }

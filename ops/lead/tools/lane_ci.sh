@@ -42,7 +42,7 @@ rc=0
 unset PYTEST_ADDOPTS
 targets=("$W/tests"); if [[ ${LANE_FULL:-1} == 0 ]]; then mapfile -t ft < <(git -C "$W" diff --diff-filter=d --name-only "$dev...$tip" -- tests | grep -E "(^|/)test_[^/]*\.py$"); ((${#ft[@]})) && targets=("${ft[@]/#/$W/}"); fi  # LANE_FULL=0 (owner 2026-12-20): focused lane CI; merge_lane.sh full suite on dev gates the push
 if [[ -n $synced && ${LANE_FULL:-1} == 0 && -n ${SYNC_TESTS:-} ]]; then read -ra ft <<< "$SYNC_TESTS"; targets=("${ft[@]/#/$W/}"); fi  # combined code: the lane's whole focused set again
-g1=$W/tests/qualification/test_g1.py; [[ ${targets[0]} == "$W/tests" || " ${targets[*]} " == *" $g1 "* || ! -f $g1 ]] || targets+=("$g1")  # import layering: 5 s here, a failed merge train without it (REMOVE 2026-12-23)
+g1=$W/tests/qualification/test_g1.py; [[ ${targets[0]} == "$W/tests" || " ${targets[*]} " == *" $g1 "* || ! -f $g1 ]] || targets+=("$g1")  # import layering: 5 s here, a failed merge train without it
 "$PY" "$(dirname -- "$0")/pt_shards.py" --root "$W" --log "$L" "${targets[@]}" > /dev/null 2>&1 || rc=$?
 echo "FULL $S $tip rc=$rc scope=$( [[ ${targets[0]} == "$W/tests" ]] && echo full || echo focused:${#targets[@]} ) $(tail -n1 "$L")"
 (( rc == 0 )) || exit "$rc"

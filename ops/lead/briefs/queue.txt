@@ -1,23 +1,12 @@
 # Lanes that are not merged yet, in the order of real need. Each block is ONE background Bash call.
 # Start a block only when no process of it runs and its lanes are not merged; delete a block when its lanes are merged.
 # Plans: plan/<wave>/PLAN.md. Before a block: export REV_PROFILES="cx.effort cc.standard" FIX_PROFILE=cx.effort.
+# On the lead PC, `CC_ONLY_UNTIL` in `tools/lane.local.conf` sets cc-only routing through 2027-01-04 09:00 KST.
+# That file is never copied, so the key is empty in a clone and normal routing applies.
+# Use two different cc profiles when two reviews are required during the window. See WORKING-INSTRUCTIONS.
 
 # A block starts only when its plan has 91 points or more and every lane it names is merged.
 # Product code: 2 reviewers. Tests or documents only: 1.
 # Copy each block's quoted predecessor list into its plan's Ready line as carried.
-# README and HONEST wait for STORAGE through ROOTS.
 
-
-P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "private-folders tie-order" <<'E'
-FOLDER|kb-folder|cx.effort|2|tests/kb_user/test_folder.py tests/cli/test_evidence.py tests/kb_user/test_start_messages.py tests/cli/test_kb_read.py tests/application/test_evidence.py tests/application/test_source_remove.py tests/application/test_storage_full.py|feat(kb): add a whole folder with one command
-E
-
-# After private-folders, kb-backup and kb-folder: the README, before the help lane.
-P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "private-folders kb-backup kb-folder" <<'E'
-README|readme-kb|cx.standard|1|tests/kb_user/test_quickstart.py tests/kb_user/test_readme.py|docs(kb): from an empty folder to a backup
-E
-
-# After kb-folder, kb-backup and readme-kb.
-P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "kb-folder kb-backup readme-kb" <<'E'
-HONEST|honest-help|cx.effort|2|tests/kb_user tests/cli tests/qualification/test_g1.py|fix(cli): kb help lists the commands that work
-E
+# Empty: wave 1241 (2026-12-24) and wave-1244 NEXTCMD (merged 6ed7e60, 2026-12-25) are complete. The next block comes from a plan scored 91 or more.

@@ -2,7 +2,7 @@
 # peer_slot.sh (sourced): limits how many asks of one provider run at the same time, over all lanes and design asks.
 # CX_SLOTS or AG_SLOTS=<n> in lane.conf or private/lane.private.conf; no value = no limit. Read again while waiting, so a change works at once.
 # slot_take PROVIDER sets SLOT_DIR (empty without a limit); slot_free gives it back. A slot whose shell is gone is taken over.
-SLOT_ROOT=${SLOT_ROOT:-D:/Engram2/workspace/_pkg/tmp/mergeq}; SLOT_CONF=${SLOT_CONF:-D:/Engram2/workspace/_pkg/tools/lane.conf}; SLOT_DIR=
+SLOT_ROOT=${SLOT_ROOT:-{{PACKAGE}}/tmp/mergeq}; SLOT_CONF=${SLOT_CONF:-{{PACKAGE}}/tools/lane.conf}; SLOT_DIR=
 slot_take() {
     local name=${1^^}_SLOTS n i d pid; SLOT_DIR=
     while :; do
