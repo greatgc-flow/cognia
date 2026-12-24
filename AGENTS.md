@@ -4,7 +4,7 @@ Your brief is the task; a subagent's task is the prompt that launched it. Read o
 
 ## Hard rules
 
-- Hard limits, whatever the brief omits: never open `D:/Engram2/workspace/Keys`; never open or inspect the sealed comparison set or its answers (only the owner-supplied scorer reads them); no real knowledge-base files or private documents (invented data only); no merge to `main`, no release and no transfer outside this PC without the owner's approval (the repository is public).
+- Hard limits, whatever the brief omits: never open the owner's key folder (`Keys` in the workspace root); never open or inspect the sealed comparison set or its answers (only the owner-supplied scorer reads them); no real knowledge-base files or private documents (invented data only); no merge to `main`, no release and no transfer outside this PC without the owner's approval (the repository is public).
 - Apply `docs/WORKING-INSTRUCTIONS.md` COMMON and the relevant cases. Use COMMON §§6–7 for status words and finding classes. Cognia normally uses CASE A and adds CASE C for data, sync or external operations.
 
 - Follow the phase in the brief. Before implementation, the assigned runner observes the specified red cause. Stop on unexpected causes or setup errors. Implement minimally, run green, refactor and rerun. Explain test corrections and show red again for new behavior.

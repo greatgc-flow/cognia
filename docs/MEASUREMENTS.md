@@ -167,12 +167,14 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `548202f` (install-lease) | 3,789 | 9 | 283 s | merge receipt |
 | `9707b6a` (wave 1243 ANSWERS) | 3,868 | 9 | 363 s beside other load; 28 deselected | merge receipt |
 | `3eb5841` (wave 1243 STORAGE) | 3,970 | 9 | 414.75 s beside other load, 4 shards; 28 deselected | merge receipt |
+| `cc89b04` (wave 1241 BACKUP) | 4,078 | 9 | 370 s | `merge-kb-backup.full.log` |
+| `6ed7e60` (wave 1244 NEXTCMD) | 4,142 | 9 | 303.89 s, 4 shards (28 deselected) | `merge-next-command.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
 - `ops/lead/tools/merge_selftest.sh`: 276 passed, 0 failed (run by the fixer, 7 min 24 s, and again by one reviewer).
 - `peer_route_test.sh`: 63 passed, 0 failed. `test_env_check.py` + `test_git_copy.py`: 84 passed. `bash -n`: 36 scripts, no error.
-- `git_copy.py --check`: stale lead-copy files only, no private data (refresh pending).
+- `git_copy.py --check` passes for the lead copy under `ops/lead/` refreshed at the lane tip.
 - Re-review scores, two reviewers: 85 and 87 first, 97 and 94 after round 1d.
 - NOT_RUN: a real merge, gap or dependency sync with the fixed tools, `clone_proof.py`, the real suite-stop path.
 

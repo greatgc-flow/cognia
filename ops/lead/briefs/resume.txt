@@ -2,8 +2,8 @@ Cognia lead start page. Paths are relative to `{{PACKAGE}}`; lead copies live un
 
 CURRENT STATE
 - `dev` / `origin/dev` is `6ed7e60`; wave 1244 merged; last full non-live suite 4,142 passed, 9 skipped.
-- `lane/docs-readme` (docs, handoff, lead copy) and `lane/deps-update` (`uv.lock` only) are pushed as branches, not merged.
-- Lead tools changed 12-25 (merge gate, routing, repository copy, clone proof, retention, environment check); re-review done: 97 and 94, self-tests pass. Gate open. Real merge and clone proof with them NOT_RUN; lead copy needs refresh.
+- `lane/docs-readme` and `lane/deps-update` remain unmerged until step 1 of "Next steps" in `docs/HANDOFF.md` is complete.
+- Lead tools changed 12-25 (merge gate, routing, repository copy, clone proof, retention, environment check); re-review done: 97 and 94, self-tests pass. Gate open. Real merge and clone proof with them NOT_RUN. The lead copy under `ops/lead/` was refreshed at the lane tip and passes the copy check.
 - Order: merge both lanes with one full suite, clone proof, retention and clean-up, tool updates (HANDOFF Next steps).
 - No dependent lane is open. Start only after written handover, refreshed plan, score >=91 and Ready line.
 - Meaning-search sealed run is done and privately scored; retain raw results privately, no reporting without owner approval.
@@ -11,22 +11,22 @@ CURRENT STATE
 - `pyright` and live tests: NOT_RUN.
 
 START
-1. Read `docs/HANDOFF.md` for current state and next steps.
-2. On the lead PC, read `_pkg/private/running.md`; check existing jobs and restart only a missing job that still needs work.
-3. Check Git history against HANDOFF Now. Review/merge the docs lane before dependent work.
+1. Read "State" and "Next steps" in `docs/HANDOFF.md`.
+2. On the lead PC only, read `_pkg/private/running.md`. Check existing jobs and restart only a missing job that still needs work. In a clone, skip this step and go to step 3.
+3. Check Git history against "State" in `docs/HANDOFF.md`. Follow "Next steps" there before dependent work.
 4. Before a full suite, follow the pre-suite check in `plan/TRACKER.md`; coordinate shared host and GPU.
 
 READ ONLY WHEN
-| File | When | Size (bytes) |
-|---|---|---:|
-| `plan/TRACKER.md` | Need open package, next work or handover checklist | 3,351 |
-| `plan/archive/TRACKER-2026-12.md` | Need closed package/history or prior resume details | 28,053 |
-| `docs/WORKING-INSTRUCTIONS.md` | Need procedure or delivery rule | 17,924 |
-| `docs/DECISIONS.md` | Need an owner decision | 30,849 |
-| `docs/MEASUREMENTS.md` | Need results or repeat instructions | 25,756 |
-| `docs/BACKLOG.md` | Need recorded follow-ups | 28,038 |
-| `plan/hermes-trial/PLAN.md` | Continuing the Hermes trial | not measured |
-| `tools/lane.conf` | Need current routing/pace settings | not checked (tools excluded) |
-| `briefs/queue.txt` | Selecting the next queued package | not measured |
+| File | When |
+|---|---|
+| `plan/TRACKER.md` | Need open package, next work or handover checklist |
+| `plan/archive/TRACKER-2026-12.md` | Need closed package/history or prior resume details |
+| `docs/WORKING-INSTRUCTIONS.md` | Need procedure or delivery rule |
+| `docs/DECISIONS.md` | Need an owner decision |
+| `docs/MEASUREMENTS.md` | Need results or repeat instructions |
+| `docs/BACKLOG.md` | Need recorded follow-ups |
+| `plan/hermes-trial/PLAN.md` | Continuing the Hermes trial |
+| `tools/lane.conf` | Need current routing/pace settings |
+| `briefs/queue.txt` | Selecting the next queued package |
 
 The tracker archive preserves historical content verbatim. Private running state stays on the lead PC.

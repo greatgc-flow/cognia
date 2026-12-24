@@ -32,7 +32,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 | Review follow-ups | `docs/BACKLOG.md`, with every follow-up or reason |
 | Changed files and interface facts | waiting package PLAN/DESIGN against `git diff --name-only BASE dev` |
 | Measurements | `docs/MEASUREMENTS.md` and this tracker equal evidence |
-| Queue, resume and HANDOFF Now | updated with the new `dev` |
+| Queue, resume and "State" in `docs/HANDOFF.md` | updated with the new `dev` |
 | Shared host | GPU and full-suite runs coordinated before heavy work |
 
 ## Open package rows

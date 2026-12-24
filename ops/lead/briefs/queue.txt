@@ -1,7 +1,9 @@
 # Lanes that are not merged yet, in the order of real need. Each block is ONE background Bash call.
 # Start a block only when no process of it runs and its lanes are not merged; delete a block when its lanes are merged.
 # Plans: plan/<wave>/PLAN.md. Before a block: export REV_PROFILES="cx.effort cc.standard" FIX_PROFILE=cx.effort.
-# Until 2027-01-04 09:00 KST: cc profiles only, two different ones for two reviews (WORKING-INSTRUCTIONS temporary rule).
+# On the lead PC, `CC_ONLY_UNTIL` in `tools/lane.local.conf` sets cc-only routing through 2027-01-04 09:00 KST.
+# That file is never copied, so the key is empty in a clone and normal routing applies.
+# Use two different cc profiles when two reviews are required during the window. See WORKING-INSTRUCTIONS.
 
 # A block starts only when its plan has 91 points or more and every lane it names is merged.
 # Product code: 2 reviewers. Tests or documents only: 1.
