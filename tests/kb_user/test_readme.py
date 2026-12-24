@@ -37,8 +37,8 @@ BACKUP_DISCLOSURE = (
 )
 
 
-def _workflow():
-    blocks = FENCE.findall(README.read_text(encoding="utf-8"))
+def _workflow(readme):
+    blocks = FENCE.findall(readme)
     bat = [body for kind, body in blocks if kind == "bat"]
     assert bat, "README has no bat block"
     mcp = [body for kind, body in blocks if kind == "json"]
@@ -61,7 +61,8 @@ def _argv(line, root):
 
 def _parse(parser, argv):
     args, leftovers = parser.parse_known_args(argv)
-    assert not leftovers, (argv, leftovers)
+    if leftovers:
+        raise AssertionError((argv, leftovers))
     return args
 
 
@@ -89,13 +90,13 @@ def _check_workflow(lines, mcp, root):
     assert entry["command"].endswith(r"\.venv\Scripts\cognia.exe")
     args = entry["args"]
     assert isinstance(args, list) and all(isinstance(arg, str) for arg in args)
-    assert args == ["--data-root", MCP_SERVICE, "kb", "mcp"]
     parsed_mcp = _parse(parser, args)
+    assert args == ["--data-root", MCP_SERVICE, "kb", "mcp"]
     assert (parsed_mcp.operation, parsed_mcp.data_root) == ("mcp", MCP_SERVICE)
 
 
 def test_readme_examples_parse_with_the_real_cli():
-    lines, mcp = _workflow()
+    lines, mcp = _workflow(README.read_text(encoding="utf-8"))
     _check_workflow(lines, mcp, ROOT)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert project["scripts"]["cognia"] == "cognia.cli.main:main"
@@ -103,24 +104,26 @@ def test_readme_examples_parse_with_the_real_cli():
 
 
 def test_readme_rejects_invalid_cli_examples():
-    lines, mcp = _workflow()
+    readme = README.read_text(encoding="utf-8")
+    lines, mcp = _workflow(readme)
     _check_workflow(lines, mcp, ROOT)
-    parser = cli.make_parser()
     ingest = next(line for line in lines if line.startswith("cognia kb ingest "))
-    bad_ingest = _argv(ingest, ROOT) + ["--bogus-readme-option"]
+    bad_ingest = f"{ingest} --bogus-readme-option"
     args = mcp["cognia"]["args"]
     bad_mcp = args[2:] + args[:2]
-    for command, leftovers in (
-        (bad_ingest, ["--bogus-readme-option"]),
-        (bad_mcp, ["--data-root", MCP_SERVICE]),
+    for example, command, leftovers in (
+        (readme.replace(ingest + "\n", bad_ingest + "\n", 1),
+         _argv(bad_ingest, ROOT), ["--bogus-readme-option"]),
+        (readme.replace(json.dumps(args), json.dumps(bad_mcp), 1),
+         bad_mcp, ["--data-root", MCP_SERVICE]),
     ):
         with pytest.raises(AssertionError) as rejected:
-            _parse(parser, command)
-        assert repr((command, leftovers)) in str(rejected.value)
+            _check_workflow(*_workflow(example), ROOT)
+        assert rejected.value.args == ((command, leftovers),)
 
 
 def test_readme_quickstart_finds_a_note_after_restore_and_move(monkeypatch, capsys, request):
-    lines, mcp = _workflow()
+    lines, mcp = _workflow(README.read_text(encoding="utf-8"))
     # Check the README before requesting a private filesystem fixture.
     root = request.getfixturevalue("publication_root")
     _check_workflow(lines, mcp, root)
@@ -176,6 +179,12 @@ def test_readme_quickstart_finds_a_note_after_restore_and_move(monkeypatch, caps
     assert {"path": "notes.txt", "status": "added"} in added["files"]
     assert added["counts"]["added"] == 1
     expected_hit = find(first_search)
+    span, source = expected_hit
+    # A span trace links the source reference to its import origin.
+    traced = run(f'cognia kb trace {span["id"]} --kind span --revision {span["revision"]}')
+    assert traced["nodes"] == [span, source]
+    origin = traced["origin"]
+    assert (origin["root_id"], origin["relative_path"]) == ("documents", "notes.txt")
 
     copied = run(backup)
     archive = root / "CogniaBackup"
