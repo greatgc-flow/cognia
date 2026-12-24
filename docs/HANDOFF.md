@@ -7,7 +7,7 @@
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private. Publish figures only with owner approval.
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
 - Unmerged branches (2026-12-25): `lane/docs-readme` (shorter startup docs, this handoff, the lead copy under `ops/lead/`; not yet reviewed as a lane) and `lane/deps-update` (`uv.lock` only: httpcore2/httpx2 2.18.2, regex 2026.12.23; 544 focused tests passed; two reviews approved at 92 and 95 outside the lane tools; full suite NOT_RUN).
-- Lead tools changed on 2026-12-25: merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check. Self-tests pass (shell syntax 36/36, routing 62, merge self-test 184, Python 39). The reviews before the fixes scored 83 and 84; the independent re-review is NOT_RUN. Run no real lane or merge with these tools before that re-review passes.
+- Lead tools changed on 2026-12-25: merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check. Two fix rounds, then an independent re-review by two reviewers approved them at 97 and 94 (first pass 85 and 87). Self-tests pass (counts in `docs/MEASUREMENTS.md` §4.3). The gate to run real lanes and merges with these tools is open. NOT_RUN with the fixed tools: a real merge, gap or dependency sync, `clone_proof.py`, the real suite-stop path. The lead copy under `ops/lead/` is stale until refreshed (the copy check reports no private data). Follow-ups: `docs/BACKLOG.md` 60-68.
 
 ## How to continue
 
@@ -32,7 +32,7 @@
 - Local model trial needs the lead PC installation and idle GPU. Hermes trial steps 1–2 wait on search comparison; step 3 is done. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 
-- Clone proof on `lane/docs-readme` (2026-12-25): 7 steps pass, 1 fails. `peer_route_test.sh` gives 61 of 62 after a restore because it rewrites only the workspace path into its sandbox, not the repository path; fix it in step 1 of Next steps. The full suite was not part of the proof.
+- Clone proof on `lane/docs-readme` (2026-12-25, before the tool fixes): 7 steps pass, 1 fails. The cause in `peer_route_test.sh` (only the workspace path was rewritten into its sandbox) is fixed; rerun the proof in the clone step of Next steps. The full suite was not part of the proof.
 
 - Host paths of the lead PC still stand in repository docs outside `ops/lead/` (`AGENTS.md`, `docs/DECISIONS.md`, `docs/MEASUREMENTS.md`, `docs/contracts/`, `docs/design/`); they were published before the privacy gate existed and the gate checks only the lead copy. Extend the gate to the whole tree and replace them with placeholders as a docs lane.
 
@@ -40,12 +40,11 @@
 
 Strict order; each step finishes before the next starts.
 
-1. Re-review the changed lead tools (changes only; two reviewers because merge tooling is included; pass from 91). Known findings to settle: `doc_gate.sh` does not use the score gate of `lane_ready.py`; `lane_complete.sh` still has the old verdict parser; recovery after a kill during a merge gap or a dependency sync is not handled.
-2. Review and merge `lane/docs-readme`, then `lane/deps-update` (its two reviews must be re-issued in the gate's receipt form), through `tools/suite_gap.sh` under the shared host lock with one full suite; push `dev`; remove both worktrees. Never merge over a reviewer's "changes".
-3. Run `python -B ops/lead/tools/clone_proof.py . dev` from a fresh clone after the merge and record the result in `docs/MEASUREMENTS.md`.
-4. Apply retention (`tools/retention.py`, dry run first; 146 merged lanes were eligible) and clear the temporary folders the environment check names. Move the session guard hook source into the lead tools and its list.
-5. Update uv tools and global npm tools; leave provider CLIs, Git and PeerHub as they are.
-6. Owner decisions still open: publishing sealed-run aggregate figures (recommended no), knowledge-base read through snapshot export only, torch upgrade as its own lane with a GPU test, next search step, install/upgrade/external-drive checks.
-7. Then the waiting items in `ops/lead/plan/TRACKER.md`.
+1. Review and merge `lane/docs-readme`, then `lane/deps-update` (its two reviews must be re-issued in the gate's receipt form), through `tools/suite_gap.sh` under the shared host lock with one full suite; push `dev`; remove both worktrees. Never merge over a reviewer's "changes".
+2. Run `python -B ops/lead/tools/clone_proof.py . dev` from a fresh clone after the merge and record the result in `docs/MEASUREMENTS.md`.
+3. Apply retention (`tools/retention.py`, dry run first; 146 merged lanes were eligible) and clear the temporary folders the environment check names. Move the session guard hook source into the lead tools and its list.
+4. Update uv tools and global npm tools; leave provider CLIs, Git and PeerHub as they are.
+5. Owner decisions still open: publishing sealed-run aggregate figures (recommended no), knowledge-base read through snapshot export only, torch upgrade as its own lane with a GPU test, next search step, install/upgrade/external-drive checks.
+6. Then the waiting items in `ops/lead/plan/TRACKER.md`.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.
