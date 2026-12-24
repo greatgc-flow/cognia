@@ -21,10 +21,12 @@ class InvalidRequest(ValueError):
 
 
 def register(commands) -> None:
-    def add(group, name, operation=None):
-        parser = group.add_parser(name, allow_abbrev=False)
+    def add(group, name, operation=None, **kwargs):
+        parser = group.add_parser(name, allow_abbrev=False, **kwargs)
         parser.set_defaults(product_command=True, operation=operation)
         return parser
+
+    add(commands, "setup", "setup", help="set up a private knowledge base").add_argument("folder", type=Path)
 
     compile_source = add(commands, "compile", "compile")
     compile_source.add_argument("ref_id", metavar="source")
@@ -153,13 +155,24 @@ def invalid_request() -> int:
 def run(args: Namespace) -> int:
     request_id = uuid4().hex
     try:
-        result = _dispatch(args, request_id)
+        if args.operation == "setup":
+            from cognia.application.kb_setup import SetupRefused, setup
+
+            try:
+                result = evidence._result(request_id, "OK", setup(args.folder), None)
+            except SetupRefused as exc:
+                result = evidence._failure(request_id, exc.code, str(exc), retryable=exc.retryable)
+            cks.validate("envelope.result", result)
+        else:
+            result = _dispatch(args, request_id)
         line = json.dumps(result, allow_nan=False)
     except InvalidRequest:
         result = _invalid(request_id)
         line = json.dumps(result)
-    except Exception:
-        result = evidence._failure(request_id, "PERMANENT_FAILURE", "Product dispatch failed.")
+    except Exception as exc:
+        result = evidence._local_failure(request_id, exc)
+        if result is None:
+            result = evidence._failure(request_id, "PERMANENT_FAILURE", "Product dispatch failed.")
         line = json.dumps(result)
 
     print(line)
