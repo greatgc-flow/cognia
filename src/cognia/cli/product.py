@@ -21,12 +21,15 @@ class InvalidRequest(ValueError):
 
 
 def register(commands) -> None:
-    def add(group, name, operation=None, **kwargs):
-        parser = group.add_parser(name, allow_abbrev=False, **kwargs)
+    def add(group, name, operation=None, *, summary=None):
+        if group is commands:
+            parser = evidence.add_kb_verb(group, name, summary=summary, allow_abbrev=False)
+        else:
+            parser = group.add_parser(name, allow_abbrev=False)
         parser.set_defaults(product_command=True, operation=operation)
         return parser
 
-    add(commands, "setup", "setup", help="set up a private knowledge base").add_argument("folder", type=Path)
+    add(commands, "setup", "setup", summary="set up a private knowledge base").add_argument("folder", type=Path)
 
     compile_source = add(commands, "compile", "compile")
     compile_source.add_argument("ref_id", metavar="source")
@@ -52,12 +55,14 @@ def register(commands) -> None:
     audit = add(commands, "audit", "audit")
     audit.add_argument("--scope", action="append", dest="audit_scopes")
 
-    add(commands, "backup", "backup", help="back up the selected knowledge base").add_argument("destination", type=Path)
-    restore = add(commands, "restore", "restore", help="verify and restore a knowledge base")
+    backup = add(commands, "backup", "backup", summary="back up the selected knowledge base")
+    backup.add_argument("destination", type=Path)
+    restore = add(commands, "restore", "restore", summary="verify and restore a knowledge base")
     restore.add_argument("backup", type=Path)
     restore.add_argument("destination", type=Path)
-    add(commands, "rebind", "rebind", help="select a restored or moved knowledge base").add_argument(
-        "--from", dest="old_service", type=Path)
+    rebind = add(commands, "rebind", "rebind",
+                 summary="select a restored or moved knowledge base (use --from for a direct rename)")
+    rebind.add_argument("--from", dest="old_service", type=Path)
 
     for command in (compile_source, wiki_open, correct):
         command.add_argument("--revision", type=int, default=1)

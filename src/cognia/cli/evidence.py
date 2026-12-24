@@ -21,20 +21,29 @@ _INTERACTIVE_CAPTURE_MS = 120_000
 _PC_BUSY = "The PC is busy. Run the same command again."
 
 
+def add_kb_verb(group, name, *, summary=None, **kwargs) -> ArgumentParser:
+    if summary is None:
+        return group.add_parser(name, **kwargs)
+    parser = group.add_parser(name, help=summary, **kwargs)
+    parser.set_defaults(_kb_public=True)
+    return parser
+
+
 def register(parser: ArgumentParser) -> None:
     parser.add_argument("--namespace", default="local")
     parser.add_argument("--scope-id", action="append", dest="scope_ids")
     commands = parser.add_subparsers(required=True)
 
-    init = commands.add_parser("init", help="return a local stub initialization receipt")
-    init.set_defaults(operation="init")
-    commands.add_parser("doctor").set_defaults(operation="doctor")
-    commands.add_parser("reindex", help="re-capture sources indexed before Korean matching").set_defaults(
+    add_kb_verb(commands, "init").set_defaults(operation="init")
+    add_kb_verb(commands, "doctor", summary="check the selected knowledge base").set_defaults(operation="doctor")
+    add_kb_verb(commands, "reindex", summary="re-capture sources indexed before Korean matching").set_defaults(
         operation="reindex")
-    commands.add_parser("embed", help="prepare captured sources for search by meaning").set_defaults(
-        operation="embed")
+    embed = add_kb_verb(commands, "embed",
+                        summary="prepare search by meaning (requires optional configuration and a pinned model)")
+    embed.set_defaults(operation="embed")
 
-    ingest = commands.add_parser("ingest")
+    ingest = add_kb_verb(commands, "ingest",
+                         summary="add a folder with --root-id, or one file with both single-file options")
     ingest.set_defaults(operation="capture")
     ingest.add_argument("--root-id", required=True,
                         help="Import root id from service.toml [[evidence]] (for example documents).")
@@ -43,26 +52,28 @@ def register(parser: ArgumentParser) -> None:
     ingest.add_argument("--idempotency-key",
                         help="Any new text for each new add; reuse only to repeat the same add.")
 
-    remove = commands.add_parser("remove", help="drop one added file from search; the captured copy stays")
+    remove = add_kb_verb(commands, "remove", summary="drop one added file from search; the captured copy stays")
     remove.set_defaults(operation="remove")
     remove.add_argument("--root-id", required=True,
                         help="Import root id the file was added from.")
     remove.add_argument("--relative-path", required=True,
                         help="Path the file was added with; the file may already be gone.")
 
-    job = commands.add_parser("job")
+    job = add_kb_verb(commands, "job", summary="check a capture job with job status JOB_ID")
     status = job.add_subparsers(required=True).add_parser("status")
     status.set_defaults(operation="status")
     status.add_argument("job_id")
 
-    search = commands.add_parser("search")
+    search = add_kb_verb(commands, "search",
+                         summary="search by words (default), exact unit ID or meaning (optional model configuration)")
     search.set_defaults(operation="search")
     search.add_argument("query")
     search.add_argument("--mode", choices=("exact", "fts", "meaning"), default="fts")
     search.add_argument("--strict", action="store_true")
     search.add_argument("--top-k", type=int, choices=range(1, 101), metavar="N", default=20)
 
-    trace = commands.add_parser("trace")
+    trace = add_kb_verb(commands, "trace",
+                        summary="trace a captured source or span with --kind source_version or --kind span")
     trace.set_defaults(operation="trace")
     trace.add_argument("ref_id")
     trace.add_argument("--kind", required=True, choices=(
@@ -70,21 +81,26 @@ def register(parser: ArgumentParser) -> None:
     ))
     trace.add_argument("--revision", type=int, default=1)
 
-    read = commands.add_parser("read")
+    read = add_kb_verb(commands, "read", summary="read a captured span")
     read.set_defaults(operation="read")
     read.add_argument("ref_id")
     read.add_argument("--kind", choices=("span",), default="span")
     read.add_argument("--revision", type=int, default=1)
 
-    context = commands.add_parser("context")
+    context = add_kb_verb(commands, "context", summary="collect passages for a word query")
     context.set_defaults(operation="context")
     context.add_argument("query")
     context.add_argument("--max-tokens", type=int, default=2000)
     context.add_argument("--strict", action="store_true")
 
-    commands.add_parser("capabilities").set_defaults(operation="capabilities")
-    commands.add_parser("mcp", help="serve the read-only evidence tools over stdio").set_defaults(
-        operation="mcp")
+    add_kb_verb(commands, "capabilities", summary="show the selected knowledge base's capabilities").set_defaults(
+        operation="capabilities")
+    add_kb_verb(commands, "mcp", summary="serve the read-only evidence tools over stdio").set_defaults(operation="mcp")
+    add_kb_verb(commands, "help", summary="show the available knowledge-base commands").set_defaults(
+        operation="help", kb_help_parser=parser)
+
+    public_names = [name for name, child in commands.choices.items() if child.get_default("_kb_public") is True]
+    commands.metavar = "{" + ",".join(public_names) + "}"
 
 
 def _payload(args: Namespace) -> dict:
@@ -488,6 +504,9 @@ def _local_failure(request_id: str, exc: Exception) -> dict | None:
 
 
 def run(args: Namespace) -> int:
+    if args.operation == "help":
+        args.kb_help_parser.print_help()
+        return 0
     if args.operation == "mcp":
         return _serve_mcp(args)
     request_id = uuid4().hex
