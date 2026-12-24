@@ -102,5 +102,11 @@ Can the next operator continue from the canonical record without reconstructing 
 - Follow the local pacing settings. An independent score or cross-check may come from a reviewer with a different profile, except where `docs/DECISIONS.md` asks for different model families.
 - Prepare first what other work waits for: analysis, design and planning, then implementation, tests, documentation and cleanup.
 - Do not wait for the owner on work that needs no approval: take the recommended option, continue, and collect owner decisions in one list. `main`, releases, real data and external transfers still need the owner's approval.
-- When the context is about 60% full, write the complete end-of-session handoff first, then let it compact and continue from the handoff.
+- When the context is about 60% full, or at the first context notice of the session if that comes sooner, write the complete end-of-session handoff first, then let it compact and continue from the handoff.
 - After the end date the normal routing applies again; delete this section.
+
+## Temporary rule: all peers on cc (owner, 2026-12-25; ends 2027-01-04 09:00 KST)
+
+- During the cc 2x usage event all peer work goes to cc, in parallel where the order rules above allow. Work that normally needs another model family (second reviewer, cross-model check, scorer) may be cc with cc, in a fresh session and with a different profile.
+- Review counts, the 91-point gate and the owner's approval limits do not change.
+- The tools read the end time from `CC_ONLY_UNTIL` in `_pkg/tools/lane.conf`. After it the normal routing returns; delete this section.

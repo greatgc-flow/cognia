@@ -109,6 +109,8 @@ The index saves time only when most files cannot match. A word that is in every 
 | What else failed | M04 (diagnostic): the old MCP handshake is refused and the supported version is named | No change | Same |
 | What was not run | B00 install, G03 upgrade, G04 external drive | Not measured | Same |
 
+Second run, 2026-12-25 01:55, after `wave-1244` (`dev` `6ed7e60`, same script, one run, 149 s): **79 pass, 1 fail, 3 not run**. The one is M04 (diagnostic, old MCP handshake); install, upgrade and the external drive are still not run.
+
 ## 3. Models and GPU
 
 Reference host (`docs/DECISIONS.md`, M-O01): Windows 11 Pro for Workstations, RTX 3060 12 GiB (driver 610.88), 32 GiB RAM, 12 logical cores, D: NTFS, Python 3.12.16, `torch 2.11+cu128`.
@@ -235,7 +237,7 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 
 ## 8. Not measured yet
 
-- **Sealed C2 semantic search run**: after the practice run and freeze, use the owner-supplied scorer once. Keep raw results private and report only approved aggregates.
+- **Sealed C2 semantic search run**: done once and scored privately. Keep raw results private; report aggregates only after the owner's yes.
 - **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` on an idle PC (busy PC, section 2.1: a rare word meets it with 0.72 s, a word in every file does not with 4.89 s).
 - **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.
 - **Cold disk read of `e5-small` weights** (~470 MiB) in `read_arm_pins` (`wave-1239` PLAN M6): only in-memory SHA-256 (~0.34 s) was measured.

@@ -1,9 +1,10 @@
 # Cognia lane rules (all implementers and reviewers)
 
-Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` sections only when the brief points to them. `docs/HANDOFF.md` is the lead's state record: do not read it unless the brief says so. Normative design: `docs/design/package/` (immutable; never edit). Code, comments, docs and commit messages in English.
+Your brief is the task; a subagent's task is the prompt that launched it. Read only the files it names; open `docs/DECISIONS.md` sections only when the brief points to them. `docs/HANDOFF.md` is the lead's state record: do not read it unless the brief says so (the lead session starts there). Normative design: `docs/design/package/` (immutable; never edit). Code, comments, docs and commit messages in English.
 
 ## Hard rules
 
+- Hard limits, whatever the brief omits: never open `D:/Engram2/workspace/Keys`; never open or inspect the sealed comparison set or its answers (only the owner-supplied scorer reads them); no real knowledge-base files or private documents (invented data only); no merge to `main`, no release and no transfer outside this PC without the owner's approval (the repository is public).
 - Apply `docs/WORKING-INSTRUCTIONS.md` COMMON and the relevant cases. Use COMMON §§6–7 for status words and finding classes. Cognia normally uses CASE A and adds CASE C for data, sync or external operations.
 
 - Follow the phase in the brief. Before implementation, the assigned runner observes the specified red cause. Stop on unexpected causes or setup errors. Implement minimally, run green, refactor and rerun. Explain test corrections and show red again for new behavior.
@@ -34,11 +35,13 @@ Your brief is the task. Read only the files it names; open `docs/DECISIONS.md` s
 - Use a writable implementation ask for tests. Run focused tests by default. Run full or live checks only as assigned and authorized.
 - Lead orchestration uses generic scripts driven by `_pkg/tools/lane.conf` (`fix_round.sh` for fix rounds, `ask_doc.sh` for design asks); never create per-wave or per-task scripts.
 
-## Reply (at most 20 lines)
+## Reply
 
-Give verdict, files, exact commands, counts, red causes, test changes and contract proposals. Label reported evidence by runner. List unexecuted checks as `NOT_RUN` with reasons. Preserve actual failures. Use the assigned report path for longer notes.
+Write the full result to the file the brief names and reply in at most 3 lines (`RESULT`, `ERROR`, `NEXT`). Where the brief or launcher sets another reply form (a phase report, a full review), follow it.
 
-Review independently against the supplied scope and revision. Report severity, file:line, impact and fix. For re-review, check the delta and unresolved findings. Flag missing context or a scope change.
+The result gives verdict, files, exact commands, counts, red causes, test changes and contract proposals. Label reported evidence by runner. List unexecuted checks as `NOT_RUN` with reasons. Preserve actual failures. Use the assigned report path for longer notes.
+
+Review independently against the supplied scope and revision. Report severity, file:line, impact and fix. Line 1 of a review is `VERDICT approve` or `VERDICT changes` (below a `REVIEW` header when the brief supplies one). For re-review, check the delta and unresolved findings. Flag missing context or a scope change.
 
 ## File and document discipline (owner rule, mandatory)
 

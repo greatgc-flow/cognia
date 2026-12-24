@@ -2,21 +2,21 @@
 
 One row per package. A step is done only when its evidence file exists; a result here must equal the number in that file.
 
-## Plan for the next 24 hours (written 2026-12-23 18:20)
+## Plan for the next 24 hours (written 2026-12-23 18:20; closed 2026-12-25, kept as record)
 Dependencies in the table set the order. The meaning-search measurement can run separately from the lane chain, outside full-suite runs. Later estimates depend on the STORAGE handover.
 
 | # | Step | Waits for | Expected (KST) | Finished when | State |
 |---|---|---|---|---|---|
 | 1 | SEMCLI: full suite, merge, hand-over | - | 18:25-19:15 | hand-over table filled | done 18:30: dev bc6b723, 3,782 passed in 301 s; open point (agents not told of `hybrid`) carried into ANSWERS as A7 |
 | 2 | ANSWERS: package refreshed and scored | 1 | - | 91 or more, Ready line | Scored 91 on `b6ab506` after the split. See `plan/wave-1243/PLAN.md` for the `Ready ANSWERS` line and `docs/MEASUREMENTS.md` §5.1 for the earlier scores. |
-| 3 | Frozen meaning-search measurement, once, report only | no other step | outside full-suite runs | raw result and freeze hashes kept private. Only approved aggregates reported | Runner written; its three controls passed. Practice run, then review, then freeze. See `docs/HANDOFF.md`, "Notes to the steps". |
+| 3 | Frozen meaning-search measurement, once, report only | no other step | outside full-suite runs | raw result and freeze hashes kept private. Only approved aggregates reported | done: sealed run made once and scored privately; numbers stay out of the repo until the owner says yes |
 | 4 | ANSWERS: red, green, 2 reviews, suite, merge, hand-over | 2 | 21:00-01:00 | hand-over table filled | done 22:54: dev `9707b6a`, 3,868 passed, 9 skipped, 363 s beside other load |
 | 4a | STORAGE: refresh, score, Ready line, implementation, two reviews, full suite, merge and handover | 4 | - | merged, pushed and handed over | done 2026-12-24 00:36: dev `3eb5841`, 3,970 passed, 9 skipped, 415 s beside other load; one fix round (native lock cause kept) |
 | 5 | Refresh and rescore wave-1241 after STORAGE is merged, pushed and handed over | 4a | - | 91 or more, Ready lines | ROOTS scored 100 on 2026-12-24 (base 3eb5841); FOLDER, BACKUP, README and HONEST get their own refresh after ROOTS |
 | 6 | ROOTS and TIE-ORDER, then hand-over | 5 | - | hand-over table filled | done 2026-12-24 09:55: dev `6bb90b3`, 4,047 passed, 9 skipped, 195 s; merged code equals the reviewed preview |
 | 7 | FOLDER and BACKUP (no common file), then hand-over | 6 | after row 6 | both merged | done: BACKUP `cc89b04`, FOLDER `9474a23` (4,108 passed, 9 skipped) |
 | 8 | README, then HONEST, each with hand-over | 7 | after row 7 | both merged | done 2026-12-24: README `8913d81`, HONEST `4bf7472` (4,114 passed, 9 skipped, 237 s) |
-| 9 | Whole user path run once on the merged product; numbers into MEASUREMENTS | 8 | 2026-12-25 morning | raw result file | - |
+| 9 | Whole user path run once on the merged product; numbers into MEASUREMENTS | 8 | 2026-12-25 00:11, again after wave 1244 | `tmp/user-path/20261225-000833/`: 64 pass, 16 fail (15 product texts), 3 not run; `tmp/user-path/20261225-015523/` on `6ed7e60`: 79 pass, 1 diagnostic (M04), 3 not run | done; install, upgrade, external drive not run |
 | 10 | Buffer: rework, clean-up, next audit | - | 17:00-18:20 | - | - |
 
 Beside this chain, keep the public lead copy current, run the local model trial and do clean-up.
@@ -43,6 +43,7 @@ Beside this chain, keep the public lead copy current, run the local model trial 
 | wave-1241 | Keep, reach and fill your data: one folder for CLI and web, private folders, backup/restore/move, folder add, honest help and README | input: v1-gap (REPORT.md: High 5, Medium 7, Low 7; 6 of 6 repro tests confirmed on the host at 7abb388, repro/HOST-RESULT.txt); design done 12:40; scored 75, rescore 81; all points closed by the lead 14:05; refresh and rescore after STORAGE is merged, pushed and handed over (step 5) | - | CLAIM, MEASURE merged; then ROOTS, FOLDER + BACKUP, README, HONEST | - | - | - | CLAIM (one-data-root) and MEASURE (kb-measure) merged; ANSWERS and STORAGE (wave-1243) block ROOTS and FOLDER; queue: briefs/queue.txt |
 | audit-1225 | Second audit: data over its whole life, agent surface | High 1, Medium 4, Low 6 | - | no lane; H1, M1 -> wave-1241; M2-M4 -> wave-1243 | - | - | - | DONE. 38 repro tests on the host: 11 failed as expected, 27 passed (repro/HOST-RESULT.txt) |
 | wave-1243 | Actionable answers and storage faults | Lead contract merged in `337dc6d` | ANSWERS 91, STORAGE 100 | - | - | - | SURFACE, PYRANGE (`0baef96`), ANSWERS (`9707b6a`), STORAGE (`3eb5841`) | DONE. Follow-ups: docs/BACKLOG.md |
+| wave-1244 | NEXTCMD: the CLI's advice texts give the complete next command (user path findings) | done | 94 | NEXTCMD merged | full suite 4,142 passed, 9 skipped | approve x2 (0fc4202) | 6ed7e60, pushed | DONE. Not run: pyright, live tests. |
 | wave-1242 | Checker for staged gathering: quotes, unread lines, changed sources (cut from plan/layered-gather) | REQUIREMENTS, DESIGN, PLAN by the lead | 60, then 90; the six small points closed by the lead (no third score) | GCHECK, branch gather-check, started 11:50, done and approved 12:28 | - | 3,522 passed, 8 skipped | done: merged 4556981; unread total of the first pass merged 337dc6d |
 | at27-orders | Run each revocation order once: test_publish.py 494 s to 61 s | done: merged 4ca7957 (3,174 passed, 8 skipped, 622 s on a busy PC) | - | test only | 84 passed | approve | - | - |
 | kb-fit | KB canonical, Cognia reads and proposes | done | 82, 83, 93 PASS | see wave-1231 | - | - | - | Option A taken 2026-12-22 (owner approved Option A). |
@@ -64,7 +65,7 @@ Beside this chain, keep the public lead copy current, run the local model trial 
 2. Independent score with reason and fix per deduction; 91 or more, no exception. Below: repair and score again with the earlier deductions in the brief.
 3. Hand-over from every predecessor (table below), then the `Ready LANE: score N, base SHA, carried SUFFIXES` line in PLAN.md. `lane_after.sh` starts nothing without it. Lane brief cut from PLAN.md.
 4. Red run on the host fails for the stated reason; then green.
-5. Focused CI passes; review R=1 (R=2 for core or safety).
+5. Focused CI passes; review R=1 for tests or documents only; R=2 for product code, stored data, security or data loss.
 6. Merge to `dev` through `merge_after.sh merge_lane SUFFIX "title"`. Waiting lanes share one full suite (merge train, table below); push only when green.
 7. Measured numbers copied into the package docs and here; docs that name the old value corrected.
 8. HANDOFF Now and the resume brief updated; `git_copy.py` run, so git alone is enough to go on (`ops/lead/README.md`).

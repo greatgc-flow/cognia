@@ -12,9 +12,9 @@ Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough
 
 ## Now
 
-- Code: `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README and HONEST. Last recorded full non-live suite: `4bf7472`, 4,114 passed and 9 skipped in 237 s. Not released.
-- Waves 1243 and 1241 are complete. Of wave 1241, ROOTS (`kb setup` makes private folders, refusals name the command to run), TIE-ORDER (equal search scores keep one order after a rebuild) and BACKUP (back up a knowledge base and restore it) are merged. FOLDER (add a whole folder, `9474a23`) and README (from an empty folder to a backup, `8913d81`) and HONEST (`kb help` lists the commands that work, `4bf7472`) followed. Next is the whole user path, run once on the merged product.
-- Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). The runner for the sealed set is finished; its last practice run built the index twice with equal results. The one sealed run is still to do, on the frozen commit `6981904`.
+- Code: `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README, HONEST and NEXTCMD (`6ed7e60`: the CLI's advice texts give the complete next command). The full non-live suite passed on `6ed7e60` (counts in the tracker). Not run: pyright, live tests. Not released.
+- Waves 1243, 1241 and 1244 are complete. The whole user path was run on the merged product (`docs/MEASUREMENTS.md` 2.4); after NEXTCMD the one item left is the diagnostic step M04 (old MCP handshake). Install, upgrade and the external drive are still not run.
+- Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). The one sealed run is done, on the frozen commit `6981904`, and scored privately; its figures stay out of the repository until the owner says yes.
 
 ## Done
 
@@ -28,11 +28,12 @@ One line per theme; lanes, scores, commits and test counts are in the tracker, m
 | Read-only access for people and agents | 1234, 1236 | CLI, web page and MCP return the same evidence; citations also as ranges and lists |
 | Import and freeze gate | 1235 | Tests hold the engine boundaries and keep fakes equal to real adapters |
 | Set up, fill, check and correct a knowledge base | 1237 | `cognia kb` commands with plain messages, also to remove and re-add a source |
-| Search by meaning (opt-in, CPU, offline) | 1239 | Built and merged, with its commands. The one report-only measurement is still to do |
+| Search by meaning (opt-in, CPU, offline) | 1239 | Built and merged, with its commands. The one report-only run is done; its figures are private |
 | Speed with 1,000 files | 1240 | Rare word 0.72 s (target 1 s met); a word in every file 4.89 s on a busy PC (missed) |
 | Agent answers | 1243 SURFACE, PYRANGE, ANSWERS, STORAGE | Merged. |
+| Complete next command in the CLI's advice | 1244 NEXTCMD | Merged |
 | Lab install | install-lease | If an already registered artifact’s lease is busy, a repeat install waits briefly for cleanup and can still return `BUSY` when that wait expires. If cleanup removes the lease folder between creation and opening, the installer retries. |
-| One data folder, comparable numbers | 1241 CLAIM, MEASURE, ROOTS, TIE-ORDER | Merged; four lanes are open |
+| One data folder, comparable numbers | 1241 CLAIM, MEASURE, ROOTS, TIE-ORDER | Merged |
 | External canon reader and its gold set | 1231 CSNAP `828c27e`, GOLD31 `cb1e104` | Merged, synthetic snapshots only; the other lanes are on hold |
 | Checker for staged gathering | 1242 | Merged |
 
@@ -69,17 +70,17 @@ Strict order: a step starts when the step it waits for is merged and handed over
 | # | Step | Waits for | Done when |
 |---|---|---|---|
 | 1 | Wave-1243 ANSWERS | - | Done: merged at `9707b6a` |
-| 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time; needs inputs from the owner (note below) | Raw results kept, freeze hashes recorded before the sealed run, report to the owner and record only approved aggregates in `docs/MEASUREMENTS.md` |
+| 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time | Done: run once and scored privately; only owner-approved aggregates go into `docs/MEASUREMENTS.md` |
 | 3 | Wave-1243 STORAGE | 1 | Done: merged at `3eb5841` after two approvals |
 | 4 | Refresh and rescore wave-1241 on the `dev` that includes STORAGE | 3 | Done for every lane |
 | 5 | Lanes ROOTS (`6bb90b3`), BACKUP (`cc89b04`), FOLDER (`9474a23`), README (`8913d81`) and HONEST (`4bf7472`) | 4 | Done: each merged and handed over |
-| 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Every row of its pass table met; raw result kept, figures in `docs/MEASUREMENTS.md`. Without an external drive that one row is `NOT_RUN`: the step is done, and "backup on an external drive: not checked" stays in State as an open check |
+| 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Done: `docs/MEASUREMENTS.md` 2.4. Install, upgrade and backup on an external drive are `NOT_RUN` and stay open checks |
 
 Beside this chain, whenever the PC is free: the idle-PC timing of the 1,000-file search, a rebuild timing with about 50 MB of invented text, the local model trial (script only on the lead's PC). The Hermes trial (`ops/lead/plan/hermes-trial/PLAN.md`) waits for the comparison in step 2; of its steps, 3 is done, 1 and 2 are open.
 
 ### Notes to the steps
 
-**Step 2, runner written, three controls passed.** Keep `semantic_bench.py` for sweeps on practice data. The runner takes a set folder, an output folder and a settings file, and uses only shipped commands in a new, empty service: `cognia kb ingest` for each document, `cognia kb embed`, `cognia kb search --mode meaning` for each question; it writes the hits and a file with commit, hashes of script, settings and inputs, warnings and times, and stops at any status that is not complete.
+**Step 2, done: the notes below record how the run was made.** Never open the sealed set or its answers; only the owner-supplied scorer reads them. Keep `semantic_bench.py` for sweeps on practice data. The runner takes a set folder, an output folder and a settings file, and uses only shipped commands in a new, empty service: `cognia kb ingest` for each document, `cognia kb embed`, `cognia kb search --mode meaning` for each question; it writes the hits and a file with commit, hashes of script, settings and inputs, warnings and times, and stops at any status that is not complete.
 A complete status is not enough: without a model or vectors the search answers with word hits only. So the run counts only if
 - `kb embed` reports `failed` empty and `remaining` 0 before the first question; `skipped` is recorded and explained;
 - every answer has `coverage.routing` = `sem.<first 12 characters of the model fingerprint>.f820` (the 820 is the floor 0.82) and an empty `coverage.missing`;
@@ -104,6 +105,7 @@ Start with the open practice set and pinned model files. The existing word-searc
 | Lead | Now and State above, then the resume brief | `docs/WORKING-INSTRUCTIONS.md` (delivery gate, efficient delivery, temporary rules); tracker, "Checklist per package" | Update the tracker, Now and the resume brief. Record lessons and measured results, prepare the PeerHub issue, follow the clean-up rule in Efficient delivery, then refresh the copy in git (`_pkg/tools/git_copy.py`) |
 | Planner, scorer | The ask, the design files it names, the delivery gate in `docs/WORKING-INSTRUCTIONS.md` | The planner checks the package against `_pkg/tools/design_selfcheck.md`; an independent scorer applies the gate in one pass | Planner: requirements, analysis, design and plan. Scorer: the score, with a reason and a concrete fix per deduction |
 | Implementer | The lane brief, `AGENTS.md` | COMMON and the relevant cases of `docs/WORKING-INSTRUCTIONS.md`; the phase and the tests that the brief names | Reply format in `AGENTS.md`; no Git writes |
+| Subagent | The launching prompt, `AGENTS.md` | What the prompt names; write only there | The reply form the prompt sets |
 | Reviewer | The review brief, `AGENTS.md` | COMMON and the relevant cases of `docs/WORKING-INSTRUCTIONS.md`; the exact revision and evidence in scope, realistic paths only | Reply format in `AGENTS.md`: verdict, severity, file:line, impact and fix, checks not run |
 
 Every role can propose a rule or tool change in its reply. The lead decides within existing grants, updates the canonical rule or tool, and records it as Efficient delivery says.

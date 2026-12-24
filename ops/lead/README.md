@@ -11,7 +11,7 @@ A copy of the files that the lead needs to continue the work: tools, plans of op
 2. Restore the files from the root of the clone (the script is part of the clone): `python -B ops/lead/tools/git_copy.py --restore D:/Engram2/workspace/_pkg`. Files that exist are kept. The tools expect the folders `D:/Engram2/workspace/_pkg` and `D:/Engram2/workspace/cognia`; for other folders search and replace these two paths in `tools/`, `briefs/` and `plan/`.
 3. `tools/lane.conf` has public defaults. Put local pacing settings or a custom `COMMIT_TRAILER` in `private/lane.private.conf`, which it reads last. The tools copy the trailer into public commits, so use public attribution only.
 4. Read "Now", "To do" and "State" in `docs/HANDOFF.md` for the current next step. Use `briefs/resume.txt` and `plan/TRACKER.md` for supporting details.
-5. Check whether ANSWERS has merged. If it has, complete its handover. If an unmerged `lane/agent-answers` branch exists, fetch it, create a local worktree and continue from the last phase supported by evidence. Repeat any phase whose evidence is missing. If the branch is absent, check the ANSWERS block in `briefs/queue.txt` with `LANE_CHECK_ONLY=1`, then start it from phase 1. Use `LANE_RESUME=1` only with the original worktree and phase 1 files.
+5. Check `git log dev` against the "Now" section of `docs/HANDOFF.md` before starting a lane.
 6. Work that needs something from outside Git waits until it is there: see the next section.
 
 Peers (Claude, Codex, Antigravity) are called through PeerHub (`greatgc-flow/peerhub`); install it and log in to each of them first.

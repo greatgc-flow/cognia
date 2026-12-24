@@ -1,22 +1,22 @@
 Resume brief of the Cognia lead (updated at each handover). Paths are relative to D:/Engram2/workspace/_pkg and are copied to ops/lead/ in the repository.
 NEXT ACTION: follow `docs/HANDOFF.md`. On the lead PC, `private/running.md` lists the jobs that run now: check them and restart only a missing one that still needs work.
-BASE: `dev` includes every lane of wave 1241 (HONEST last), head `4bf7472` (4,114 passed, 9 skipped, 237 s). Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
-IN PROGRESS: the meaning-search measurement (step 2); then the whole user path (step 3).
+BASE: `dev` = `origin/dev` = `6ed7e60` (wave 1241 and NEXTCMD merged; full suite 4,142 passed, 9 skipped). NOT_RUN: pyright, live tests. Use a quiet PC for the full suite. `tmp/mergeq/hold` delays the next run.
+IN PROGRESS: branch `lane/docs-readme` (docs) is not reviewed or merged yet: review it (1 reviewer), then merge.
 ORDER RULE: dependent work is strictly serial (docs/WORKING-INSTRUCTIONS.md "Efficient delivery"): merged, handed over in writing, next plan refreshed and scored 91 or more, Ready line, start. tools/lane_ready.py refuses anything else; LANE_CHECK_ONLY=1 only checks.
-NEXT, in this order (table with states: plan/TRACKER.md "Plan for the next 24 hours"):
-1. BACKUP and FOLDER are merged (`9474a23`). The first shared suite with FOLDER failed only under heavy PC load; the repeat on a quieter PC passed completely. Start every full suite with `tools/suite_gap.sh HHMM 15`: it takes the shared lock, checks memory and CPU, opens and closes `tmp/mergeq/hold`, and prints IN or OUT of dev for each lane.
+NEXT (step numbers are those of docs/HANDOFF.md "To do"; states: plan/TRACKER.md). No step of the chain is open; a new lane needs a plan scored 91 or more.
+1. Start every full suite with `tools/suite_gap.sh HHMM 15`: it takes the shared lock, checks memory and CPU, opens and closes `tmp/mergeq/hold`, and prints IN or OUT of dev for each lane.
 1b. Install fix: merged in 548202f. Follow-up: docs/BACKLOG.md (lease file outside the staging tree, POSIX only). PeerHub 0.47.17 is out: upgrade the venv when no ask runs, then test one ask; plain --json now prints warnings on stderr.
-2. Meaning search: the measurement tool (tools/meaning_run.py) and its checks are finished. The practice run found that equal scores changed places after a rebuild; lane `tie-order` fixes it. The practice run on its tip ended with exit 0 (two builds gave the same results); the freeze file is written and its values were sent to the owner of the sealed set. Next, in the agreed time slot (private/running.md item 2): the one sealed run with no full suite beside it. Keep raw results and hashes private; publish only owner-approved aggregates.
-3. Wave 1241 is complete. Next: the whole user path run once on the merged product, numbers into docs/MEASUREMENTS.md (TRACKER row 9); not beside the measurement.
+2. Step 2, meaning search: the one sealed run is done and scored privately. Its numbers stay out of the repo until the owner says yes. Keep raw results and hashes private.
+3. Step 6, whole user path: run on `6ed7e60`, 79 pass and 1 diagnostic (M04, old MCP handshake); install, upgrade and external drive still not run.
 BESIDE IT (nothing above reads it):
 - Model trial (no result yet): pwsh -NoProfile -File tools/llm_trial.ps1 -Profiles gemma4-12b,gemma4-12b-std -DeadlineMin 90; run it only when the GPU is free. Then KURE-v3 on the practice set.
 - Timing of a 1,000-file search on 138e84a and bc6b723 on an idle PC (word in every file: 4.89 s, target 1 s) before any speed work.
 - After 1240: time a full rebuild of about 50 MB of invented text and record the result in docs/MEASUREMENTS.md. Obtain owner approval before any external transfer beyond an already approved scope.
-- Hermes trial: plan/hermes-trial/PLAN.md, waits for the search comparison (NEXT 2); step 3 is done, steps 1 and 2 are open and need no model. The real link is NOT approved.
+- Hermes trial: plan/hermes-trial/PLAN.md, waits for the search comparison (NEXT 2) to be reported; of its steps, 3 is done, 1 and 2 are open and need no model. The real link is NOT approved.
 - Tools: Codex 0.180.0 and Claude Code 2.1.357 are installed. On the lead PC, the Git 2.56.1.2 update is pending until no process is using that installation. On hold: torch, tokenizers, llama.cpp.
 Since 2026-12-23, `dev` has been the GitHub default branch, and `main` stays unchanged until a separately approved release.
-PACE: follow the local pacing settings.
-STANDING RESULTS: See the completed C2 lexical comparison in plan/TRACKER.md. The meaning-search evaluation is pending. Keep raw comparison artifacts private and held-out inputs and answers out of tuning. Never inspect the sealed answers directly.
+PACE: until 2027-01-04 09:00 KST all peer work goes to cc in parallel; a second reviewer, cross-check or scorer may be cc in a fresh session with a different profile (docs/WORKING-INSTRUCTIONS.md, temporary rule; `CC_ONLY_UNTIL` in tools/lane.conf). Afterwards the normal routing and the local pacing settings apply.
+STANDING RESULTS: See the completed C2 lexical comparison in plan/TRACKER.md. The sealed meaning-search run is done and scored privately. Keep raw comparison artifacts private and held-out inputs and answers out of tuning. Never inspect the sealed answers directly.
 LANE STOPS: log briefs/go-SUFFIX.log. CI failed and the lead committed a fix: tools/lane_rejoin.sh SUFFIX R LANE NOTE. Reviewer "changes": tools/fix_round.sh. Test defect: fix it in the worktree, then LANE_RESUME=1 (from red) or + LANE_FROM=green; WAVE_P2_NOTE names the fix. BASE_LOST: the comment in tools/peer_common.sh. Lead contract or docs edits: tools/hand_lane.sh SUFFIX TAG R paths subject title.
 Shared host: coordinate GPU use and full-suite runs before starting.
 OWNER DECISIONS: the table at the end of plan/TRACKER.md.
