@@ -87,6 +87,7 @@ Selected on 2026-12-23 from 1,156 recorded reviewer lines (2026-12-12 to 2026-12
 | 56 | Low | VERIFIED | `src/cognia/application/kb_folder.py` `_windows_names` | One extra `lstat` per file even when the name matches exactly. | Skip it for exact matches; measure with 1,000 files first. | Existing tests. |
 | 57 | Low | VERIFIED | `tests/kb_user/test_readme.py` negative test | It changes the README by raw text replacement, so another JSON layout or trailing spaces in the README make this test fail although the examples are right. | Change the parsed MCP arguments and the ingest line inside its `bat` block. | The test still passes with reflowed JSON and trailing spaces. |
 | 58 | Low | NOT_RUN | `tests/kb_user/test_readme.py` negative test | No recorded run shows this test failing when the checker skips a malformed example. | Make the checker skip one example for a moment and record the red run. | - |
+| 59 | Low | VERIFIED | `src/cognia/cli/product.py` `add` | A summary given to a command inside a command group is dropped without a message; no caller passes one today. | Pass it on as help, or refuse it for grouped commands. | A grouped command added with a summary shows it in the group's help. |
 
 ## Also noted (check before a release)
 

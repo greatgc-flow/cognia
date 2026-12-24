@@ -12,8 +12,8 @@ Written 2026-12-23. This file, the documents it names and `ops/lead/` are enough
 
 ## Now
 
-- Code: `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER and README. Last recorded full non-live suite: `8913d81`, 4,111 passed and 9 skipped in 217 s. Not released.
-- Wave 1243 is complete. Of wave 1241, ROOTS (`kb setup` makes private folders, refusals name the command to run), TIE-ORDER (equal search scores keep one order after a rebuild) and BACKUP (back up a knowledge base and restore it) are merged. FOLDER (add a whole folder, `9474a23`) and README (from an empty folder to a backup, `8913d81`) followed. HONEST (`kb help` lists the commands that work) is the last lane of the wave.
+- Code: `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README and HONEST. Last recorded full non-live suite: `4bf7472`, 4,114 passed and 9 skipped in 237 s. Not released.
+- Waves 1243 and 1241 are complete. Of wave 1241, ROOTS (`kb setup` makes private folders, refusals name the command to run), TIE-ORDER (equal search scores keep one order after a rebuild) and BACKUP (back up a knowledge base and restore it) are merged. FOLDER (add a whole folder, `9474a23`) and README (from an empty folder to a backup, `8913d81`) and HONEST (`kb help` lists the commands that work, `4bf7472`) followed. Next is the whole user path, run once on the merged product.
 - Meaning search was measured on the practice set (`docs/MEASUREMENTS.md` 1.1). The runner for the sealed set is finished; its last practice run built the index twice with equal results. The one sealed run is still to do, on the frozen commit `6981904`.
 
 ## Done
@@ -72,7 +72,7 @@ Strict order: a step starts when the step it waits for is merged and handed over
 | 2 | Meaning search: measure the shipped search on the practice set, freeze, run the sealed set once, only report | no other step, but no full suite at the same time; needs inputs from the owner (note below) | Raw results kept, freeze hashes recorded before the sealed run, report to the owner and record only approved aggregates in `docs/MEASUREMENTS.md` |
 | 3 | Wave-1243 STORAGE | 1 | Done: merged at `3eb5841` after two approvals |
 | 4 | Refresh and rescore wave-1241 on the `dev` that includes STORAGE | 3 | Done for every lane |
-| 5 | Lanes ROOTS (`6bb90b3`), BACKUP (`cc89b04`), FOLDER (`9474a23`) and README (`8913d81`) are merged; HONEST is next | 4 | Each merged and handed over |
+| 5 | Lanes ROOTS (`6bb90b3`), BACKUP (`cc89b04`), FOLDER (`9474a23`), README (`8913d81`) and HONEST (`4bf7472`) | 4 | Done: each merged and handed over |
 | 6 | Walk the whole user path once on the merged product, as in `ops/lead/plan/wave-1241/DESIGN.md` section 7 (new, disposable, invented folders only) | 5 | Every row of its pass table met; raw result kept, figures in `docs/MEASUREMENTS.md`. Without an external drive that one row is `NOT_RUN`: the step is done, and "backup on an external drive: not checked" stays in State as an open check |
 
 Beside this chain, whenever the PC is free: the idle-PC timing of the 1,000-file search, a rebuild timing with about 50 MB of invented text, the local model trial (script only on the lead's PC). The Hermes trial (`ops/lead/plan/hermes-trial/PLAN.md`) waits for the comparison in step 2; of its steps, 3 is done, 1 and 2 are open.

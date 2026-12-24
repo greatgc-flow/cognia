@@ -6,7 +6,4 @@
 # Product code: 2 reviewers. Tests or documents only: 1.
 # Copy each block's quoted predecessor list into its plan's Ready line as carried.
 
-# After kb-folder, kb-backup and readme-kb.
-P=D:/Engram2/workspace/_pkg; bash $P/tools/lane_after.sh wave-1241 "kb-folder kb-backup readme-kb" <<'E'
-HONEST|honest-help|cx.effort|2|tests/kb_user tests/cli tests/qualification/test_g1.py|fix(cli): kb help lists the commands that work
-E
+# Empty: wave 1241 is complete (2026-12-24). The next block comes from a plan scored 91 or more.

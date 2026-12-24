@@ -42,7 +42,7 @@ Capture the three reds on staged README. For green, the lane applies the DESIGN 
 
 ### HONEST — lane L6: show and prove the working commands
 
-Ready HONEST: score 100, base 8913d81, carried kb-folder kb-backup readme-kb
+Merged in dev `4bf7472` (4,114 passed, 9 skipped, 237 s). Every lane of this wave is merged.
 
 | Item | Paths |
 |---|---|
