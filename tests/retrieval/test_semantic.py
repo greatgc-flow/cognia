@@ -111,6 +111,15 @@ def test_fuse_channels_tie_prefers_literal():
     assert [h.evidence_unit_key for h in plain] == ["a|u1", "z|u9"]
 
 
+def test_fuse_channels_swapped_ranks_follow_the_word_order_not_the_id():
+    for first, second in (("a|u1", "z|u9"), ("z|u9", "a|u1")):
+        lexical = (RankedRow(1, evidence_unit_key=first), RankedRow(2, evidence_unit_key=second))
+        dense = (RankedRow(1, evidence_unit_key=second), RankedRow(2, evidence_unit_key=first))
+        hits = semantic.fuse_channels(lexical, dense, {first, second})
+        assert hits[0].score == hits[1].score
+        assert [h.evidence_unit_key for h in hits] == [first, second]
+
+
 def test_with_neighbours_uses_previous_and_next_lines_in_source_order():
     rows = [("u9", "first\n"), ("u2", "middle\n"), ("u1", "last\n")]
 

@@ -1946,17 +1946,24 @@ class Publisher:
     def search_semantic(
         self, ctx: AuthorityContext, token: str, qvec: Sequence[float], fp: str, k: int,
         *, fallback_on_vector_error: bool = False,
+        source_order: Callable[[RefV1], tuple[str, ...]] = lambda ref: (),
     ) -> SemanticLookup:
-        """Return the `k` nearest units of the visible sources (read-only, no pin renewal)."""
+        """Return the `k` nearest units of the visible sources (read-only, no pin renewal).
+
+        Equal scores follow `source_order`, so a new index with new source ids keeps the same `k`.
+        """
         pinned = self._pinned(ctx, token)
         if pinned is None:
             return SemanticLookup((), (), True)
         root, pin, artifacts = pinned
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
         fp16 = fp[:16]
-        best: dict[str, memoryview] = {}  # "<key>|<unit_id>" -> vector, the top k of the batches so far
+        served = [key for key, artifact in artifacts.items() if _ref_key(artifact["source"]) in visible]
+        served.sort(key=lambda key: (source_order(artifacts[key]["source"]), key))
+        places = {key: f"{place:08}|" for place, key in enumerate(served)}  # the scan breaks ties by row id
+        best: dict[str, memoryview] = {}  # "<place>|<unit_id>" -> vector, the top k of the batches so far
         ranked: tuple[tuple[str, float], ...] = ()
-        found: dict[str, tuple[str, LexicalHit]] = {}  # "<key>|<unit_id>" -> (key, hit)
+        found: dict[str, tuple[str, LexicalHit]] = {}  # "<place>|<unit_id>" -> (key, hit)
         absent: list[RefV1] = []
 
         def nearest(rows: Mapping[str, memoryview]) -> tuple[tuple[str, float], ...]:
@@ -1967,8 +1974,9 @@ class Publisher:
 
         for key, artifact in artifacts.items():
             ref = artifact["source"]
-            if _ref_key(ref) not in visible or not self._servable(root, key, artifact):
+            if key not in places or not self._servable(root, key, artifact):
                 continue
+            place = places[key]
             with _vector_read(fallback_on_vector_error):
                 valid = _sidecar_valid(root, key, artifact, fp16, fp)
             if not valid:
@@ -1976,19 +1984,19 @@ class Publisher:
                 continue
             with closing(_vector_batches(_sidecar(root, key, fp16), root, fallback_on_vector_error)) as batches:
                 for batch in batches:
-                    rows = {f"{key}|{unit_id}": vector for unit_id, vector in batch.items()}
+                    rows = {f"{place}{unit_id}": vector for unit_id, vector in batch.items()}
                     # Rescore both sides together: a lone row and a tied row can differ by one ulp
                     # between scans, so merging by score alone would break the unit-id tie order.
                     # Copies let the batch buffer go.
                     pool = best | {row_id: memoryview(bytes(rows[row_id])).cast("f") for row_id, _ in nearest(rows)}
                     ranked = nearest(pool)
                     best = {row_id: pool[row_id] for row_id, _ in ranked}
-            mine = [row_id for row_id in best if row_id.startswith(f"{key}|")]
+            mine = [row_id for row_id in best if row_id.startswith(place)]
             if not mine:
                 continue
             with _connect(root / _PROJECTIONS / key / _LEXICAL, root=root, create=False) as db:
                 for row_id in mine:
-                    unit_id = row_id[len(key) + 1:]
+                    unit_id = row_id[len(place):]
                     row = db.execute(
                         "SELECT anchor FROM lexical_units WHERE generation = ? AND unit_id = ?", (key, unit_id),
                     ).fetchone()

@@ -128,7 +128,8 @@ def fuse_channels(
     dense: Sequence[RankedRow],
     lexical_keys: set[str],
 ) -> tuple[FusedHit, ...]:
-    """Fuse two channels, then apply the literal-first tie rule (DESIGN §5.1 step 6)."""
+    """Fuse two channels; ties go to literal hits in word order (DESIGN §5.1 step 6), never to a random id."""
+    word_rank = {row.evidence_unit_key: row.rank for row in lexical}
     limit = len(lexical) + len(dense)
     lex_shard = RankedShard(("lexical", "fts"), "lexical", "fts", tuple(lexical))
     dense_shard = RankedShard(("dense", "fp16"), "dense", "fp16", tuple(dense))
@@ -139,6 +140,7 @@ def fuse_channels(
             not hit.exact_identifier,
             -hit.score,
             (hit.evidence_unit_key or "") not in lexical_keys,
+            word_rank.get(hit.evidence_unit_key, limit + 1),
             hit.evidence_unit_key or "",
         ),
     )

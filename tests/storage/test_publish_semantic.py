@@ -82,6 +82,22 @@ def hide_a(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lab, "visible", lambda ctx, refs: tuple(ref for ref in refs if ref["id"] != "A"))
 
 
+@pytest.mark.parametrize("backwards", [False, True])
+def test_equal_scores_at_the_depth_limit_keep_the_first_files(lab: Lab, backwards: bool) -> None:
+    publisher = lab.open()
+    generation = None
+    for number, name in enumerate("ABCD", 1):
+        generation, _ = publish_source(publisher, lab, number, name, generation)
+    write_all(publisher, generation)
+    names = "DCBA" if backwards else "ABCD"
+
+    with publisher.pin(CTX, generation, view="evidence") as token:
+        found = publisher.search_semantic(
+            CTX, token, onehot(1), FP, 2, source_order=lambda ref: (str(names.index(ref["id"])),))
+
+    assert [hit.anchor["source"]["id"] for _, hit, _ in found.hits] == list(names[:2])
+
+
 def test_targets_list_only_visible_verified_artifacts(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     writer = lab.open()
     first, _ = publish_source(writer, lab, 1, "A", None)
