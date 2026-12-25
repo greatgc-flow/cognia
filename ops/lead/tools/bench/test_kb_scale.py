@@ -603,6 +603,20 @@ def test_worker_ignores_stale_source_bytecode(tmp_path, monkeypatch):
     assert result["cache"] and not Path(result["cache"]).exists()
     assert cache.is_file()
 
+    storage = package / "storage"
+    storage.mkdir()
+    (storage / "catalogue.py").write_text("VALUE = 'fresh'\n", encoding="utf-8")
+    (storage / "catalogue").mkdir()
+    for relative in ("storage/catalogue/__init__.pyc", "storage/orphan.pyc"):
+        bytecode = package / relative
+        shutil.copyfile(cache, bytecode)
+        refused = subprocess.run(direct.args, capture_output=True, text=True, check=False)
+        assert refused.returncode == 1
+        assert not refused.stdout
+        assert refused.stderr == f"kb_scale: imported source tree contains sourceless bytecode: {relative}\n"
+        assert not (tmp_path / "unused").exists()
+        bytecode.unlink()
+
 
 def test_compare_end_to_end_provenance(run_root, tmp_path, monkeypatch, capsys):
     harness = runpy.run_path(str(BENCH))
@@ -619,8 +633,9 @@ def test_compare_end_to_end_provenance(run_root, tmp_path, monkeypatch, capsys):
             destination = repo / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checkout / relative, destination)
+        (repo / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
         git(repo, "init")
-        git(repo, "add", "--force", "--", *fixture_paths)
+        git(repo, "add", "--force", "--", *fixture_paths, ".gitignore")
         git(repo, "commit", "-m", "Initial benchmark source")
 
     baseline_rev = git(baseline, "rev-parse", "HEAD")
@@ -719,6 +734,13 @@ def test_compare_end_to_end_provenance(run_root, tmp_path, monkeypatch, capsys):
     dirty_file.write_text("Invented local change\n", encoding="utf-8")
     assert_refusal("candidate source folder is dirty", unexpected_worker)
     dirty_file.unlink()
+    for side, source in (("baseline", baseline_src), ("candidate", candidate_src)):
+        relative = "cognia/storage/orphan.pyc"
+        bytecode = source / relative
+        bytecode.write_bytes(b"standalone bytecode pathname")
+        assert_refusal(f"^{side} source tree contains sourceless bytecode: {re.escape(relative)}$",
+                       unexpected_worker)
+        bytecode.unlink()
     git(candidate, "checkout", "--detach", candidate_initial)
     assert_refusal("source trees must differ", unexpected_worker, candidate_rev=candidate_initial)
     git(candidate, "checkout", "--detach", candidate_rev)

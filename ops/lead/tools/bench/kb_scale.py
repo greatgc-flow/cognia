@@ -10,11 +10,24 @@ import stat
 import subprocess
 from collections import Counter
 from hashlib import file_digest, sha256
+from importlib.util import find_spec
 from pathlib import Path
 from statistics import mean, median
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
+
+
+class Refusal(ValueError):
+    pass
+
+
+def refuse_sourceless_bytecode(source, *, label="imported"):
+    for path in source.rglob("*.pyc", case_sensitive=False):
+        relative = path.relative_to(source)
+        if "__pycache__" not in relative.parts[:-1] and path.is_file():
+            raise Refusal(f"{label} source tree contains sourceless bytecode: {relative.as_posix()}")
+
 
 sys.dont_write_bytecode = True
 
@@ -25,6 +38,15 @@ if __name__ == "__main__" and not (
 ):
     _cli_cache = TemporaryDirectory(prefix="kb-scale-pycache-")
     sys.pycache_prefix = _cli_cache.name
+
+if __name__ == "__main__" and sys.argv[1:2] in (["prepare"], ["measure"], ["profile"], ["compare"]):
+    # Resolve the top-level package without executing its initializer.
+    spec = find_spec("cognia")
+    if spec is not None and spec.has_location and spec.origin is not None:
+        try:
+            refuse_sourceless_bytecode(Path(spec.origin).parent)
+        except Refusal as error:
+            raise SystemExit(f"kb_scale: {error}") from None
 
 import cognia
 from cognia.application.evidence import LocalEvidence
@@ -96,10 +118,6 @@ PROTOCOL_LINES = 60
 PROTOCOL_SEED = 7
 SS3_BASELINE_REV = "79afa1a"
 SS3_QUERY = "rare00"
-
-
-class Refusal(ValueError):
-    pass
 
 
 class PublicParser(argparse.ArgumentParser):
@@ -1064,6 +1082,8 @@ def run_compare(root, args, runner=run_compare_worker):
     require(args.baseline_src.resolve() != args.candidate_src.resolve(),
             "baseline and candidate source folders must differ")
     require(args.baseline_rev and args.candidate_rev, "both expected revisions are required")
+    refuse_sourceless_bytecode(args.baseline_src.resolve(), label="baseline")
+    refuse_sourceless_bytecode(args.candidate_src.resolve(), label="candidate")
     baseline_prov = source_provenance(args.baseline_src, args.baseline_rev, label="baseline")
     candidate_prov = source_provenance(args.candidate_src, args.candidate_rev, label="candidate")
     require(baseline_prov["tree_id"] != candidate_prov["tree_id"],
