@@ -7,7 +7,10 @@ import pytest
 
 from cognia.application.evidence_config import _LocalEvidenceConfig
 from cognia.contracts import cks
-from tests.application.test_evidence import config as config, ingest_args, kb as kb, success, trace_args
+from cognia.domain.anchors import make_anchor
+from cognia.storage.capture import SQLiteCaptureStore
+from cognia.storage.publish import Publisher
+from tests.application.test_evidence import FTS, config as config, failed_read, ingest_args, kb as kb, success, trace_args
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
@@ -17,7 +20,7 @@ def capture(config, kb, path, raw):
     target = config.import_root / path
     target.parent.mkdir(exist_ok=True)
     target.write_bytes(raw)
-    success(kb(ingest_args(path, f"origin-{target.stem}")), "ACCEPTED")
+    return success(kb(ingest_args(path, f"origin-{target.stem}")), "ACCEPTED")["data"]["source_ref"]
 
 
 def search(kb):
@@ -68,6 +71,85 @@ def test_each_hit_names_its_own_file_and_line(config, kb):
     assert sorted((a["origin"] for a in anchors), key=lambda o: (o["relative_path"], o["line_start"])) == [
         origin(2, 2, "minutes/review.txt"), origin(1, 1), origin(3, 3),
     ]
+
+
+@pytest.mark.parametrize("case", ["batch-hit", "batch-miss", "denied"])
+def test_ranked_search_reuses_resolved_origins(config, kb, monkeypatch, case):
+    paths = ("audit.txt", "minutes.txt", "notes.txt") if case == "batch-hit" else ("notes.txt",)
+    expected_anchors = []
+    for path in paths:
+        raw = f"heading\nwatermark {path}\n".encode()
+        source = capture(config, kb, path, raw)
+        anchor = make_anchor(source, raw, len(b"heading\n"), len(raw), config.parser_fp)
+        expected_anchors.append({**anchor, "origin": origin(2, 2, path)})
+
+    last_source = expected_anchors[-1]["source"]
+    warnings = [{"code": "LEXICAL_ONLY", "ref": None}]
+    if case == "batch-hit":
+        (config.import_root / paths[-1]).unlink()
+        warnings.append({
+            "code": "SOURCE_FILE_MISSING",
+            "ref": last_source["id"],
+            "safe_message": "File notes.txt is no longer in import root documents; run kb remove to drop it.",
+        })
+    if case == "denied":
+        # Ranking checks the source. Deny the span so it still reaches decoration.
+        [hit] = search(kb)
+        config.policy.denied_ref = hit["target"]
+
+    def ref_key(ref):
+        return ref["namespace"], ref["kind"], ref["id"], ref["revision"]
+
+    selected = {ref_key(anchor["source"]) for anchor in expected_anchors}
+    search_pinned = Publisher.search_pinned
+    resolve_sources = SQLiteCaptureStore.resolve_sources
+    resolve_source = SQLiteCaptureStore.resolve_source
+    get = SQLiteCaptureStore.get
+
+    def finish_ranking(publisher, ctx, token, query, *, rank=None, select=None):
+        nonlocal ranked
+        assert rank is not None
+        found = search_pinned(publisher, ctx, token, query, rank=rank, select=select)
+        ranked = True
+        return found
+
+    def record_batch(store, ctx, refs):
+        found = resolve_sources(store, ctx, refs)
+        # Leave the publisher's visibility batches intact.
+        if ranked:
+            if omit_from_batch:
+                del found[ref_key(last_source)]
+            batches.append(({ref_key(ref) for ref in refs}, set(found)))
+        return found
+
+    def record_single(store, ctx, ref):
+        singles.append(ref_key(ref))
+        return resolve_source(store, ctx, ref)
+
+    def record_read(store, ctx, ref, byte_range):
+        reads.append(ref)
+        return get(store, ctx, ref, byte_range)
+
+    monkeypatch.setattr(Publisher, "search_pinned", finish_ranking)
+    monkeypatch.setattr(SQLiteCaptureStore, "resolve_sources", record_batch)
+    monkeypatch.setattr(SQLiteCaptureStore, "resolve_source", record_single)
+    monkeypatch.setattr(SQLiteCaptureStore, "get", record_read)
+
+    for omit_from_batch in ((False, True) if case == "denied" else (case == "batch-miss",)):
+        ranked = False
+        batches, singles, reads = [], [], []
+        response = kb(FTS)
+        if case == "denied":
+            failed_read(response, "DENIED")
+            assert reads == []
+        else:
+            result = success(response)
+            cks.validate_result("search", result)
+            assert [anchor for hit in result["data"]["hits"] for anchor in hit["anchors"]] == expected_anchors
+            assert result["warnings"] == warnings
+
+        assert batches == [(selected, set() if omit_from_batch else selected)]
+        assert singles == ([ref_key(last_source)] if case == "batch-miss" else [])
 
 
 def test_multi_line_span_names_first_and_last_line(config, kb):

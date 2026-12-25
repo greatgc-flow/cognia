@@ -29,7 +29,9 @@ from cognia.application.warnings import make_room
 from cognia.compiler.spans import SpanBatch, parse_spans
 from cognia.contracts import cks
 from cognia.contracts.lab import HostCapabilities, LabError
-from cognia.contracts.ports import AuthorityContext, CaptureEvent, HandlerSpec, IdempotencyConflict, NotFound, RefV1
+from cognia.contracts.ports import (
+    AuthorityContext, CaptureEvent, HandlerSpec, IdempotencyConflict, NotFound, RefV1, SourceVersion,
+)
 from cognia.domain.anchors import Anchor, trace_anchor
 from cognia.retrieval.fusion import RankedRow
 from cognia.retrieval.lexical import LexicalHit, legacy_differs
@@ -676,8 +678,8 @@ class LocalEvidence:
         else:
             found, coverage, warnings, status = self._search_hits(ctx, snapshot, payload, limit, "search")
             channels = ["lexical"] * len(found)
-        self._warn_missing_files(ctx, found, warnings)
-        anchors = self._with_origin(ctx, "search", found)
+        resolved = self._warn_missing_files(ctx, found, warnings)
+        anchors = self._with_origin(ctx, "search", found, resolved=resolved if payload["mode"] != "exact" else None)
         hits = [{"unit_id": hit.unit_id, "target": _target(hit), "partition": "evidence",
                  "channel": "exact" if hit.unit_id == payload["query"] else channel,
                  "rank": rank, "anchors": [anchor]}
@@ -686,11 +688,13 @@ class LocalEvidence:
             "hits": hits, "coverage": coverage, "next_cursor": None,
         }, status=status, snapshot=snapshot, warnings=warnings)
 
-    def _warn_missing_files(self, ctx: AuthorityContext, hits: Sequence[LexicalHit], warnings: list[dict]) -> None:
-        """Mark each source of these hits whose file is gone from the import root."""
+    def _warn_missing_files(
+        self, ctx: AuthorityContext, hits: Sequence[LexicalHit], warnings: list[dict],
+    ) -> dict[tuple, SourceVersion]:
+        """Mark missing import files and return the resolved source versions."""
         refs = tuple({hit.anchor["source"]["id"]: hit.anchor["source"] for hit in hits}.values())
         if not refs:
-            return
+            return {}
         gone = []
         resolved = self._capture_reader().resolve_sources(ctx, refs)
         for ref in refs:
@@ -717,6 +721,7 @@ class LocalEvidence:
             warnings.append({"code": "SOURCE_FILE_MISSING", "ref": None, "safe_message":
                              f"{len(gone)} files are no longer in import root {root_id}; "
                              "run kb remove to drop them."})
+        return resolved
 
     def _search_hits(self, ctx: AuthorityContext, snapshot: str, payload: dict, limit: int,
                      action: str, *, warning_limit: int = 100) -> tuple[list[LexicalHit], dict, list[dict], str]:
@@ -939,7 +944,10 @@ class LocalEvidence:
         store = self._capture_reader()
         return trace_anchor(ctx, hit.anchor, self._config.parser_fp, store, store)
 
-    def _with_origin(self, ctx: AuthorityContext, action: str, hits: Sequence[LexicalHit]) -> list[Anchor]:
+    def _with_origin(
+        self, ctx: AuthorityContext, action: str, hits: Sequence[LexicalHit], *,
+        resolved: Mapping[tuple, SourceVersion] | None = None,
+    ) -> list[Anchor]:
         """A copy of each verified hit's anchor that names the imported file and lines of its bytes.
 
         A source that was not imported from a path, or a ref the actor may not use, gets no origin.
@@ -955,7 +963,11 @@ class LocalEvidence:
                 continue
             key = (source["id"], source["revision"])
             if key not in files:
-                version = reader.resolve_source(ctx, source)
+                version = None
+                if resolved is not None:
+                    version = resolved.get((source["namespace"], source["kind"], source["id"], source["revision"]))
+                if version is None:
+                    version = reader.resolve_source(ctx, source)
                 files[key] = None
                 if version.origin.kind == "path":
                     raw = reader.get(ctx, version.raw_ref, None)
