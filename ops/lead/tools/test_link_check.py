@@ -40,7 +40,7 @@ def test_repository_reference_uses_each_checkout(tmp_path, monkeypatch, capsys):
     absolute = (live / "cognia/docs/deleted.md").as_posix()
     for tree in (old, new):
         (tree / "docs").mkdir(parents=True)
-        (tree / "docs/guide.md").write_text("\n".join(f"[Guide]({ref})" for ref in refs), encoding="utf-8")
+        (tree / "docs/guide.md").write_text("\n".join(f"See {ref}" for ref in refs), encoding="utf-8")
     (old / "docs/deleted.md").touch()
     (live / "cognia/docs").mkdir(parents=True)
     (live / "cognia/docs/deleted.md").touch()
@@ -84,7 +84,7 @@ def test_dot_relative_link_resolves_from_its_document_only(tmp_path, monkeypatch
     for tree in (old, new):
         (tree / "docs/sub").mkdir(parents=True)
         (tree / "README.md").touch()
-        (tree / "docs/guide.md").write_text("[Near](./README.md) [Up](../README.md) [Root](README.md)", encoding="utf-8")
+        (tree / "docs/guide.md").write_text("[Near](./README.md) [Up](../README.md)", encoding="utf-8")
         (tree / "docs/sub/deep.md").write_text("[Up](../README.md)", encoding="utf-8")
     (old / "docs/README.md").touch()
     checkout(tmp_path, monkeypatch, {old: ["docs/guide.md", "docs/sub/deep.md"], new: ["docs/guide.md", "docs/sub/deep.md"]})
@@ -94,3 +94,31 @@ def test_dot_relative_link_resolves_from_its_document_only(tmp_path, monkeypatch
     assert capsys.readouterr().out.splitlines() == ["docs/guide.md: ./README.md", "docs/sub/deep.md: ../README.md", "2 newly missing"]
     monkeypatch.setattr(link_check, "BASES", (new,))
     assert [ref for _, ref in link_check.missing(new / "docs/guide.md")] == ["./README.md"]
+
+
+def test_dot_relative_checkout_alias_is_document_relative(tmp_path, monkeypatch):
+    tree = tmp_path / "cognia"
+    (tree / "docs").mkdir(parents=True)
+    (tree / "README.md").touch()
+    guide = tree / "docs/guide.md"
+    ref = "./cognia/README.md"
+    guide.write_text(f"[Guide]({ref})", encoding="utf-8")
+    checkout(tmp_path, monkeypatch, {tree: ["docs/guide.md", "README.md"]})
+    monkeypatch.setattr(link_check, "BASES", (tmp_path, tree))
+
+    assert not link_check.checkout_exists(tree.resolve(), guide.parent, ref)
+    assert link_check.broken(tree) == {("docs/guide.md", ref)}
+    assert list(link_check.missing(guide)) == [(1, ref)]
+
+
+def test_markdown_destination_does_not_use_prose_lookup(tmp_path, monkeypatch):
+    tree = tmp_path / "cognia"
+    (tree / "docs").mkdir(parents=True)
+    (tree / "README.md").touch()
+    guide = tree / "docs/guide.md"
+    guide.write_text("[Root](README.md) [Alias](cognia/README.md)\nSee cognia/README.md\n", encoding="utf-8")
+    checkout(tmp_path, monkeypatch, {tree: ["docs/guide.md", "README.md"]})
+    monkeypatch.setattr(link_check, "BASES", (tmp_path, tree))
+
+    assert link_check.broken(tree) == {("docs/guide.md", "README.md"), ("docs/guide.md", "cognia/README.md")}
+    assert list(link_check.missing(guide)) == [(1, "README.md"), (1, "cognia/README.md")]

@@ -256,7 +256,7 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 ## 8. Not measured yet
 
 - **Sealed C2 semantic search run**: done once and scored privately. Raw results stay private and aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
-- **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` as the in-process CPU median of five or more samples, with wall time reported beside it (reading recorded in `ops/lead/plan/search-speed/PLAN.md`, section 5; no separate idle-PC run, `docs/DECISIONS.md`, 2026-12-25). Wall time on a busy PC (section 2.1): a rare word meets it with 0.72 s, a word in every file does not with 4.89 s.
+- **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` as the in-process CPU median of five or more samples, with wall time reported beside it (reading recorded in `ops/lead/plan/search-speed/PLAN.md`, section 5; no separate idle-PC run, `docs/DECISIONS.md`, 2026-12-25). Not yet measured against that criterion. Historical wall times on a busy PC (section 2.1, three samples, not the criterion): 0.72 s for a rare word and 4.89 s for a word in every file.
 - **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.
 - **Cold disk read of `e5-small` weights** (~470 MiB) in `read_arm_pins` (`wave-1239` PLAN M6): only in-memory SHA-256 (~0.34 s) was measured.
 - **Real `e5-small` throughput, RAM peak, and cosine gap** on `tests/application/semantic_calibration.json` (live test).

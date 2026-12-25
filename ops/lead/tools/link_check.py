@@ -5,8 +5,8 @@ Reads .md, .txt, .sh, .ps1, .py, .conf, .json. A reference is a path with a know
 
 link_check.py --tree NEW --against OLD: compare two checkouts of the repository (tracked .md and .txt files) and report only the
 references that are missing in NEW and were not missing in the same file of OLD. A path that the repository ignores and no
-checkout tracks (an environment) is looked up in the working checkout, since a lane checkout has no copy of it. A link that
-starts with ./ or ../ is resolved from its document's folder only.
+checkout tracks (an environment) is looked up in the working checkout, since a lane checkout has no copy of it. Relative
+Markdown destinations and references starting with ./ or ../ are resolved from their document's folder only.
 """
 import os
 import re
@@ -29,17 +29,19 @@ def files(args):
 
 def missing(path, exists=None):
     if exists is None:
-        def exists(ref):
-            return any((base / ref).exists() for base in (path.parent, *(() if ref.startswith(("./", "../")) else BASES)))
+        def exists(ref, markdown):
+            bases = (path.parent,) if markdown or ref.startswith(("./", "../")) else (path.parent, *BASES)
+            return any((base / ref).exists() for base in bases)
     for number, line in enumerate(path.read_text("utf-8", "replace").splitlines(), 1):
         for match in REF.finditer(line):
-            if match.group(2) and path.suffix.lower() != ".md":
+            markdown = match.group(2) is not None
+            if markdown and path.suffix.lower() != ".md":
                 continue
             ref = match.group(1) or match.group(2)
             after = line[match.end():match.end() + 1]
             if after in "*{$<%" and after or re.search(r"[A-Z]{4,}(?:/|$)|NNN|XXXX", ref):
                 continue
-            if not exists(ref):
+            if not exists(ref, markdown):
                 yield number, ref
 
 
@@ -51,7 +53,7 @@ def local_only(tree, live_repo, relative):
             and git(live_repo, "ls-files", "--error-unmatch") != 0)
 
 
-def checkout_exists(tree, parent, ref):
+def checkout_exists(tree, parent, ref, markdown=False):
     target = Path(ref)
     live_repo = WORK / "cognia"
     if target.is_absolute():
@@ -62,13 +64,13 @@ def checkout_exists(tree, parent, ref):
             candidates = (tree / target.relative_to(live_repo),)
         else:
             return not target.resolve().is_relative_to(live_repo.resolve()) and target.exists()
+    elif markdown or ref.startswith(("./", "../")):
+        candidates = (parent / target,)
     elif target.parts and target.parts[0].lower() == "cognia":
         candidates = (tree.joinpath(*target.parts[1:]),)
     elif target.parts and target.parts[0].lower() == "_pkg":
         external = (WORK / target).resolve()
         return external.is_relative_to((WORK / "_pkg").resolve()) and external.exists()
-    elif ref.startswith(("./", "../")):
-        candidates = (parent / target,)
     else:
         candidates = (parent / target, tree / target)
     inside = [candidate.resolve() for candidate in candidates if candidate.resolve().is_relative_to(tree)]
@@ -87,7 +89,7 @@ def broken(tree):
                             capture_output=True, encoding="utf-8", check=True).stdout
     return {(name, ref) for name in listed.split("\0") if Path(name).suffix.lower() in {".md", ".txt"}
             and (tree / name).resolve().is_relative_to(tree) and (tree / name).is_file()
-            for _, ref in missing(tree / name, lambda ref: checkout_exists(tree, (tree / name).parent, ref))}
+            for _, ref in missing(tree / name, lambda ref, markdown: checkout_exists(tree, (tree / name).parent, ref, markdown))}
 
 
 def main(args):

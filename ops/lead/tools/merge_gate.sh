@@ -260,7 +260,7 @@ mg_recover(){
 
 # Unclassified paths use the default class. A path can contribute to several classes. Rules match in any letter case (README.md, Dockerfile).
 mg_policy(){
-  local tip=$1 path c key rc=1 matched nocase lead document non_document
+  local tip=$1 path c key rc=1 matched nocase lead document non_document documents_only=1
   local -A found=() count=() pattern=()
   MG_MIN=0; MG_CLASSES_HIT=; MG_LINE=; MG_DOCS_ONLY=1
   for c in $MERGE_CLASSES; do
@@ -301,7 +301,7 @@ mg_policy(){
       found[$MERGE_DEFAULT_CLASS]=1
       [[ $MERGE_DEFAULT_CLASS != documents ]] || document=1
     fi
-    [[ $document && ! $non_document ]] || MG_DOCS_ONLY=
+    [[ $document && ! $non_document ]] || documents_only=
   done < <(git -C "$MG_R" diff --no-renames --name-only -z "refs/heads/dev...$tip" -- 2>/dev/null; printf '\0%s\0' "$?")
   $nocase
   if [[ $rc != 0 ]]; then
@@ -310,7 +310,7 @@ mg_policy(){
   # Grant the lead document classification only once the entire lane qualifies.
   if [[ -z ${found[*]:-} ]]; then
     found[$MERGE_DEFAULT_CLASS]=1
-  elif [[ $MG_DOCS_ONLY ]]; then
+  elif [[ $documents_only && ${count[documents]:-} ]]; then
     found=([documents]=1)
   fi
   for c in $MERGE_CLASSES; do
@@ -322,7 +322,7 @@ mg_policy(){
     MG_LINE="MERGE_NEED_BAD $MERGE_NEED: set a count from 1 to 9 or unset MERGE_NEED"; return 1
   fi
   (( ${MERGE_NEED:-0} <= MG_MIN )) || MG_MIN=$MERGE_NEED
-  [[ $MG_CLASSES_HIT =~ ^documents=[1-9]$ ]] || MG_DOCS_ONLY=
+  [[ $documents_only && $MG_CLASSES_HIT =~ ^documents=[1-9]$ ]] || MG_DOCS_ONLY=
 }
 
 mg_digest(){ local sum; sum=$(sha256sum < "$1" 2>/dev/null) && printf '%s\n' "${sum%% *}"; }
