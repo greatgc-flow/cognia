@@ -146,6 +146,17 @@ def test_two_file_reuse(run_root, tmp_path):
     memory = run("_memory-worker", "--root", run_root, "--query", "morado")
     assert memory.returncode == 0, memory.stderr
     assert json.loads(memory.stdout)["peak_working_set_mib"] > 0
+    measured_r1 = run("measure", "--root", run_root, "--smoke", "--samples", 2, "--repeats", 1)
+    assert measured_r1.returncode == 0, measured_r1.stderr
+    assert assert_public_records(measured_r1, run_root, "run") == fixture_id
+    r1_records = [json.loads(line) for line in measured_r1.stdout.splitlines()]
+    assert [set(row) for row in r1_records] == [set(row) for row in records]
+    assert "repeats" not in r1_records[0]
+    measured_r2 = run("measure", "--root", run_root, "--smoke", "--samples", 1, "--repeats", 2)
+    assert measured_r2.returncode == 0, measured_r2.stderr
+    assert assert_public_records(measured_r2, run_root, "run") == fixture_id
+    r2_records = [json.loads(line) for line in measured_r2.stdout.splitlines()]
+    assert r2_records[0]["repeats"] == 2
     assert inventory(run_root) == before
 
 
@@ -195,3 +206,114 @@ def test_rejects_partial_root_without_writes(run_root):
             assert result.returncode != 0
             assert not re.search(r"[A-Za-z]:[\\/]", result.stderr)
             assert inventory(run_root) == before
+
+
+def test_compare_verdict_rules():
+    harness = runpy.run_path(str(BENCH))
+    verdict = harness["compare_verdict"]
+    order = harness["round_orders"](7, "baseline")
+    step10 = harness["CPU_CLOCK_STEP_S"] / 10
+    step20 = harness["CPU_CLOCK_STEP_S"] / 20
+    cutoff = 1.10 * 0.300
+
+    passed = verdict([0.300] * 7, [0.320] * 7, order, 10)
+    assert passed["verdict"] == "pass"
+    assert passed["cutoff_cpu_s"] == pytest.approx(cutoff)
+    assert passed["effective_clock_step_s"] == pytest.approx(step10)
+
+    failed = verdict([0.300] * 7, [0.340] * 7, order, 10)
+    assert failed["verdict"] == "fail"
+
+    # Clock-step boundary at K = 10 and K = 20 (clock-step cause alone).
+    for offset in (-0.9 * step10, 0.9 * step10):
+        near = verdict([0.300] * 7, [cutoff + offset] * 7, order, 10)
+        assert near["verdict"] == "inconclusive"
+        assert near["reason"] == "within_clock_step"
+    assert verdict([0.300] * 7, [cutoff - 1.1 * step10] * 7, order, 10)["verdict"] == "pass"
+    assert verdict([0.300] * 7, [cutoff + 1.1 * step10] * 7, order, 10)["verdict"] == "fail"
+
+    assert verdict([0.300] * 7, [cutoff - 0.9 * step10] * 7, order, 20)["verdict"] == "pass"
+    for offset in (-0.9 * step20, 0.9 * step20):
+        near = verdict([0.300] * 7, [cutoff + offset] * 7, order, 20)
+        assert near["verdict"] == "inconclusive"
+        assert near["reason"] == "within_clock_step"
+        assert near["effective_clock_step_s"] == pytest.approx(step20)
+    assert verdict([0.300] * 7, [cutoff + 1.1 * step20] * 7, order, 20)["verdict"] == "fail"
+
+    # Order groups disagree alone.
+    order_split = verdict([1.0] * 7, [1.05, 1.15, 1.05, 1.15, 1.05, 1.15, 1.05], order, 10)
+    assert order_split["verdict"] == "inconclusive"
+    assert order_split["reason"] == "order_groups_disagree"
+    assert order_split["order_group_ratios"]["baseline_first"] <= 1.10
+    assert order_split["order_group_ratios"]["candidate_first"] > 1.10
+
+    # Ratio of medians and median of per-round ratios disagree alone.
+    ratio_split = verdict([1.00, 1.00, 1.00, 1.50, 2.00, 2.00, 2.00],
+                          [1.15, 1.15, 1.15, 1.70, 1.90, 1.50, 1.90], order, 10)
+    assert ratio_split["verdict"] == "inconclusive"
+    assert ratio_split["reason"] == "ratio_estimators_disagree"
+    assert ratio_split["ratio_of_cpu_medians"] <= 1.10 < ratio_split["median_of_cpu_ratios"]
+    assert all(value <= 1.10 for value in ratio_split["order_group_ratios"].values())
+
+
+def test_compare_order_and_group_sizes(tmp_path, monkeypatch):
+    harness = runpy.run_path(str(BENCH))
+    order = harness["round_orders"](7, "candidate")
+    assert [pair[0] for pair in order] == ["candidate", "baseline", "candidate", "baseline",
+                                           "candidate", "baseline", "candidate"]
+    assert sum(pair[0] == "candidate" for pair in order) == 4
+    assert sum(pair[0] == "baseline" for pair in order) == 3
+
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    base.mkdir()
+    cand.mkdir()
+    monkeypatch.setitem(harness, "host_load", lambda: {"busy_fraction": 0.0, "interval_s": 0.1, "logical_cpus": 4})
+    seen = []
+
+    def fake_runner(root, source_dir, query, repeats):
+        side = "baseline" if source_dir == base.resolve() else "candidate"
+        seen.append(side)
+        return {"cpu_s": 0.30 if side == "baseline" else 0.31, "wall_s": 0.32,
+                "output": "a" * 64, "package_dir": str(source_dir / "cognia")}
+
+    results = harness["compare_queries"](tmp_path, base, cand, 7, 10, "candidate", ["rare00"], runner=fake_runner)
+    assert seen == [side for pair in order for side in pair]
+    assert results["rare00"]["order"] == [list(pair) for pair in order]
+    assert results["rare00"]["rounds"] == 7 and results["rare00"]["repeats"] == 10
+    assert results["rare00"]["verdict"] == "pass"
+
+
+def test_compare_refusals(tmp_path, monkeypatch):
+    harness = runpy.run_path(str(BENCH))
+    compare_queries = harness["compare_queries"]
+    refusal = harness["Refusal"]
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    base.mkdir()
+    cand.mkdir()
+    monkeypatch.setitem(harness, "host_load", lambda: {"busy_fraction": 0.0, "interval_s": 0.1, "logical_cpus": 4})
+
+    def ok_runner(root, source_dir, query, repeats):
+        return {"cpu_s": 0.30, "wall_s": 0.31, "output": "a" * 64, "package_dir": str(source_dir / "cognia")}
+
+    with pytest.raises(refusal, match="at least 5"):
+        compare_queries(tmp_path, base, cand, 4, 10, "baseline", ["rare00"], runner=ok_runner)
+    with pytest.raises(refusal, match="repeats"):
+        compare_queries(tmp_path, base, cand, 5, 0, "baseline", ["rare00"], runner=ok_runner)
+    with pytest.raises(refusal, match="missing"):
+        compare_queries(tmp_path, tmp_path / "missing", cand, 5, 10, "baseline", ["rare00"], runner=ok_runner)
+    with pytest.raises(refusal, match="must differ"):
+        compare_queries(tmp_path, base, base, 5, 10, "baseline", ["rare00"], runner=ok_runner)
+
+    def wrong_import(root, source_dir, query, repeats):
+        pkg = tmp_path / "other" / "cognia" if source_dir == cand.resolve() else source_dir / "cognia"
+        return {"cpu_s": 0.30, "wall_s": 0.31, "output": "a" * 64, "package_dir": str(pkg)}
+
+    with pytest.raises(refusal, match="wrong folder"):
+        compare_queries(tmp_path, base, cand, 5, 10, "baseline", ["rare00"], runner=wrong_import)
+
+    def differing_outputs(root, source_dir, query, repeats):
+        digest = "a" * 64 if source_dir == base.resolve() else "b" * 64
+        return {"cpu_s": 0.30, "wall_s": 0.31, "output": digest, "package_dir": str(source_dir / "cognia")}
+
+    with pytest.raises(refusal, match="output digest mismatch"):
+        compare_queries(tmp_path, base, cand, 5, 10, "baseline", ["rare00"], runner=differing_outputs)

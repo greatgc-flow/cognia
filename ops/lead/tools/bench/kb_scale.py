@@ -79,6 +79,8 @@ NAMESPACE = "local"
 FORMAT = 1
 RECORD_FORMAT = 2
 PREPARE_PROGRESS_INTERVAL = 100
+COMPARE_LIMIT_MULTIPLIER = 1.10
+CPU_CLOCK_STEP_S = 1.0 / 64.0
 
 
 class Refusal(ValueError):
@@ -116,11 +118,16 @@ def fixture_identifier(metadata):
     return fingerprint(["legacy-fixture", metadata["generation"], metadata["inventory"]])
 
 
-def tested_revision():
-    source = Path(cognia.__file__).resolve().parent
-    return subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
-    ).strip()
+def tested_revision(source=None, *, optional=False):
+    target = Path(cognia.__file__).resolve().parent if source is None else Path(source).resolve()
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(target), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        if optional:
+            return None
+        raise
 
 
 def path_kind(path):
@@ -217,6 +224,24 @@ def publication(root):
 
 def search(root, query):
     return call("--data-root", root / "service", "kb", "search", "--mode", "fts", "--top-k", 20, "--", query)
+
+
+def search_batch(root, query, repeats):
+    if repeats == 1:
+        wall, cpu, result = search(root, query)
+        return wall, cpu, [result]
+    argv = ["--data-root", str(root / "service"), "kb", "search", "--mode", "fts", "--top-k", "20", "--", query]
+    results = []
+    wall, cpu = time.perf_counter(), time.process_time()
+    for _ in range(repeats):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(argv)
+        result = json.loads(out.getvalue())
+        if code:
+            raise ValueError(result["error"])
+        results.append(result)
+    return (time.perf_counter() - wall) / repeats, (time.process_time() - cpu) / repeats, results
 
 
 def output_digest(result, generation):
@@ -375,15 +400,16 @@ def timings(pairs):
                 wall_cpu_samples_s=pairs)
 
 
-def measure(root, metadata, samples):
+def measure(root, metadata, samples, repeats=1):
     pairs = {query: [] for query in QUERIES}
     for query in QUERIES:
         check_output(metadata, query, search(root, query)[2])
     for index in range(samples):
         start = index % len(QUERIES)
         for query in QUERIES[start:] + QUERIES[:start]:
-            wall, cpu, result = search(root, query)
-            check_output(metadata, query, result)
+            wall, cpu, results = search_batch(root, query, repeats)
+            for result in results:
+                check_output(metadata, query, result)
             pairs[query].append((wall, cpu))
     return {query: timings(pairs[query]) for query in QUERIES}
 
@@ -401,6 +427,7 @@ PROFILE_ROOTS = (
     (publish, "_stamped_index", "source_qualification", "retained", "context entry and exit"),
     (publish, "_qualified_path", "source_qualification", "retained", "context entry and exit"),
     (publish, "_managed_exists", "path_and_stamp_checks", "retained", "call"),
+    (publish, "_managed_stat", "path_and_stamp_checks", "retained", "call"),
     (publish, "_stamp_matches", "path_and_stamp_checks", "retained", "call"),
     (publish.Publisher, "_visible_set", "initial_visibility", "retained", "first visibility call"),
     (publish.Publisher, "_visible_set", "final_visibility", "retained", "later visibility calls"),
@@ -502,13 +529,14 @@ def profile_method():
                  "inherits the active root or goes to other. Source folder and file qualification "
                  "(source_qualification) stays in the retained group although the design drops it "
                  "for members outside the selected page, so the removable total is a lower bound; "
-                 "path_and_stamp_checks holds the member probes. C1 estimation still needs "
-                 "allowances for new catalogue work and page-selected opens and reads.",
+                 "path_and_stamp_checks counts helper calls, not file-system probes. C1 estimation "
+                 "still needs allowances for new catalogue work and page-selected opens and reads.",
         "function_buckets": [
             {"function": f"{owner.__module__ if isinstance(owner, type) else owner.__name__}."
                          f"{owner.__name__ + '.' if isinstance(owner, type) else ''}{name}",
              "bucket": bucket, "group": group, "scope": scope}
             for owner, name, bucket, group, scope in PROFILE_ROOTS
+            if scope == "later visibility calls" or hasattr(owner, name)
         ],
     }
 
@@ -569,6 +597,185 @@ def memory_worker(root, query):
         for _ in range(2):
             check_output(metadata, query, search(root, query)[2])
     record(root, peak_working_set_mib=windows_peak_mib())
+
+
+def compare_worker(root, query, repeats):
+    require(repeats >= 1, "repeats must be positive")
+    metadata, _ = load_marker(root)
+    require((root / "service.toml").read_text(encoding="utf-8") == config_text(root), "wrong service config")
+    configure(root)
+    with query_only():
+        check_output(metadata, query, search(root, query)[2])
+        wall, cpu, results = search_batch(root, query, repeats)
+        digests = {check_output(metadata, query, result) for result in results}
+        require(len(digests) == 1, f"output fingerprint changed: {query}")
+    record(root, wall_s=wall, cpu_s=cpu, output=next(iter(digests)),
+           package_dir=str(Path(cognia.__file__).resolve().parent))
+
+
+def round_orders(rounds, first="baseline"):
+    require(first in ("baseline", "candidate"), "first must be baseline or candidate")
+    other = "candidate" if first == "baseline" else "baseline"
+    return [(first, other) if index % 2 == 0 else (other, first) for index in range(rounds)]
+
+
+def compare_verdict(baseline_cpu, candidate_cpu, order, repeats):
+    require(len(baseline_cpu) >= 5 and len(baseline_cpu) == len(candidate_cpu) == len(order),
+            "compare verdict requires at least 5 aligned rounds")
+    require(repeats >= 1, "repeats must be positive")
+    require(all(value > 0 for value in baseline_cpu), "baseline CPU must be positive")
+    baseline_median = median(baseline_cpu)
+    candidate_median = median(candidate_cpu)
+    cutoff = COMPARE_LIMIT_MULTIPLIER * baseline_median
+    step = CPU_CLOCK_STEP_S / repeats
+    ratio_of_medians = candidate_median / baseline_median
+    median_of_ratios = median(cand / base for base, cand in zip(baseline_cpu, candidate_cpu))
+    first_sides = [item if isinstance(item, str) else item[0] for item in order]
+    base_first = [index for index, side in enumerate(first_sides) if side == "baseline"]
+    cand_first = [index for index, side in enumerate(first_sides) if side == "candidate"]
+    require(base_first and cand_first, "both order groups must be non-empty")
+    base_first_ratio = median(candidate_cpu[i] for i in base_first) / median(baseline_cpu[i] for i in base_first)
+    cand_first_ratio = median(candidate_cpu[i] for i in cand_first) / median(baseline_cpu[i] for i in cand_first)
+    reasons = []
+    if abs(candidate_median - cutoff) <= step:
+        reasons.append("within_clock_step")
+    if (base_first_ratio <= COMPARE_LIMIT_MULTIPLIER) != (cand_first_ratio <= COMPARE_LIMIT_MULTIPLIER):
+        reasons.append("order_groups_disagree")
+    if (ratio_of_medians <= COMPARE_LIMIT_MULTIPLIER) != (median_of_ratios <= COMPARE_LIMIT_MULTIPLIER):
+        reasons.append("ratio_estimators_disagree")
+    if reasons:
+        verdict, reason = "inconclusive", "; ".join(reasons)
+    elif candidate_median <= cutoff:
+        verdict, reason = "pass", "candidate_median_within_cutoff"
+    else:
+        verdict, reason = "fail", "candidate_median_above_cutoff"
+    return {
+        "verdict": verdict,
+        "reason": reason,
+        "baseline_cpu_median_s": baseline_median,
+        "candidate_cpu_median_s": candidate_median,
+        "ratio_of_cpu_medians": ratio_of_medians,
+        "median_of_cpu_ratios": median_of_ratios,
+        "order_group_ratios": {"baseline_first": base_first_ratio, "candidate_first": cand_first_ratio},
+        "cutoff_cpu_s": cutoff,
+        "effective_clock_step_s": step,
+        "limit_multiplier": COMPARE_LIMIT_MULTIPLIER,
+    }
+
+
+def run_compare_worker(root, source_dir, query, repeats):
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(source_dir)
+    worker = subprocess.run(
+        [sys.executable, "-B", __file__, "_compare-worker",
+         "--root", str(root), "--query", query, "--repeats", str(repeats)],
+        capture_output=True, text=True, check=False, env=env,
+    )
+    require(worker.returncode == 0, f"compare worker failed for {query}")
+    lines = [line for line in worker.stdout.splitlines() if line.strip()]
+    require(len(lines) == 1, f"compare worker produced unexpected output for {query}")
+    return json.loads(lines[0])
+
+
+def compare_queries(root, baseline_src, candidate_src, rounds, repeats, first, queries,
+                    runner=run_compare_worker):
+    require(rounds >= 5, "rounds must be at least 5")
+    require(repeats >= 1, "repeats must be positive")
+    require(baseline_src.is_dir(), "baseline source folder missing")
+    require(candidate_src.is_dir(), "candidate source folder missing")
+    baseline_dir, candidate_dir = baseline_src.resolve(), candidate_src.resolve()
+    require(baseline_dir != candidate_dir, "baseline and candidate source folders must differ")
+    sides = {"baseline": baseline_dir, "candidate": candidate_dir}
+    order = round_orders(rounds, first)
+    results = {}
+    for query in queries:
+        load_start = host_load()
+        base_cpu, base_wall, cand_cpu, cand_wall = [], [], [], []
+        expected_digest = None
+        for pair in order:
+            round_data = {}
+            for side in pair:
+                payload = runner(root, sides[side], query, repeats)
+                package_dir = payload.get("package_dir")
+                require(isinstance(package_dir, str) and
+                        Path(package_dir).resolve() == (sides[side] / "cognia").resolve(),
+                        f"{side} imported cognia from wrong folder")
+                round_data[side] = payload
+            require(round_data["baseline"]["output"] == round_data["candidate"]["output"],
+                    f"output digest mismatch between baseline and candidate: {query}")
+            digest = round_data["baseline"]["output"]
+            if expected_digest is None:
+                expected_digest = digest
+            else:
+                require(digest == expected_digest, f"output fingerprint changed: {query}")
+            base_cpu.append(round_data["baseline"]["cpu_s"])
+            base_wall.append(round_data["baseline"]["wall_s"])
+            cand_cpu.append(round_data["candidate"]["cpu_s"])
+            cand_wall.append(round_data["candidate"]["wall_s"])
+        load_end = host_load()
+        summary = compare_verdict(base_cpu, cand_cpu, order, repeats)
+        results[query] = dict(
+            repeats=repeats, rounds=rounds, order=[list(pair) for pair in order],
+            baseline_cpu_samples_s=base_cpu, baseline_wall_samples_s=base_wall,
+            candidate_cpu_samples_s=cand_cpu, candidate_wall_samples_s=cand_wall,
+            baseline_wall_median_s=median(base_wall), candidate_wall_median_s=median(cand_wall),
+            host_load_start=load_start, host_load_end=load_end, output=expected_digest, **summary,
+        )
+    return results
+
+
+def append_results(path, root, output):
+    require(not path.resolve().is_relative_to(root), "results file must be outside the fixture")
+    if os.path.lexists(path):
+        info = path_kind(path)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "invalid results file")
+    with path.open("a+b") as stream:
+        prefix = b""
+        if stream.tell():
+            stream.seek(-1, io.SEEK_END)
+            if stream.read(1) != b"\n":
+                prefix = b"\n"
+        stream.write(prefix + output.encode("utf-8"))
+
+
+def run_compare(root, args, runner=run_compare_worker):
+    metadata, marker = load_marker(root)
+    before = inventory(root)
+    require(all(metadata[key] == value for key, value in before.items()), "prepared file inventory changed")
+    generation, artifacts = publication(root)
+    require(generation == metadata["generation"] and len(artifacts) == metadata["files"] and
+            all(artifact["source"]["namespace"] == NAMESPACE for artifact in artifacts.values()),
+            "prepared publication changed")
+    require((root / "service.toml").read_text(encoding="utf-8") == config_text(root), "wrong service config")
+    baseline_commit = tested_revision(args.baseline_src, optional=True)
+    candidate_commit = tested_revision(args.candidate_src, optional=True)
+    try:
+        results = compare_queries(root, args.baseline_src, args.candidate_src,
+                                  args.rounds, args.repeats, args.first, args.queries, runner=runner)
+    finally:
+        after = inventory(root)
+        require(after == before and publication(root)[0] == generation and
+                load_marker(root)[1] == marker, "compare run changed the prepared fixture")
+    first_query, last_query = args.queries[0], args.queries[-1]
+    rows = [dict(event="run", mode="compare", baseline_commit=baseline_commit, candidate_commit=candidate_commit,
+                 python=platform.python_version(), sqlite=sqlite3.sqlite_version, os=platform.platform(),
+                 host_load_start=results[first_query]["host_load_start"],
+                 host_load_end=results[last_query]["host_load_end"],
+                 rounds=args.rounds, repeats=args.repeats, first=args.first, queries=list(args.queries),
+                 limit_multiplier=COMPARE_LIMIT_MULTIPLIER, search_mode="fts", top_k=20, format=FORMAT,
+                 namespace=NAMESPACE, build_commit=metadata["build_commit"], files=metadata["files"],
+                 lines=metadata["lines"], seed=metadata["seed"], generation=generation,
+                 outputs=metadata["outputs"], **before)]
+    for query, result in results.items():
+        rows.append(dict(event="query", query=query, baseline_commit=baseline_commit,
+                         candidate_commit=candidate_commit, **result))
+    rows.append(dict(event="verified", files=metadata["files"], unchanged=True, generation=generation,
+                     service_bytes=before["service_bytes"], service_bytes_after=after["service_bytes"]))
+    fixture_id = fixture_identifier(metadata)
+    output = "\n".join(encode_record(fixture_id, row) for row in rows) + "\n"
+    if args.results_file is not None:
+        append_results(args.results_file, root, output)
+    print(output, end="", flush=True)
 
 
 def memory_queries(root, samples):
@@ -717,7 +924,7 @@ def run_queries(root, args):
                 budget = catalogue_budget(args.results_file, metadata)
                 probe = catalogue_probe(root, artifacts, args.samples)
             else:
-                results = measure(root, metadata, args.samples)
+                results = measure(root, metadata, args.samples, args.repeats)
             if mode != "catalogue-check":
                 counters = {query: diagnostics(root, query, metadata, smoke) for query in QUERIES}
     finally:
@@ -733,6 +940,8 @@ def run_queries(root, args):
                  samples=args.samples, search_mode="fts", top_k=20, format=FORMAT, namespace=NAMESPACE,
                  build_commit=metadata["build_commit"], files=metadata["files"], lines=metadata["lines"],
                  seed=metadata["seed"], generation=generation, outputs=metadata["outputs"], **before)]
+    if mode == "measure" and args.repeats > 1:
+        rows[0]["repeats"] = args.repeats
     if mode == "profile":
         rows[0]["profile_method"] = profile_method()
     for query, result in results.items():
@@ -745,18 +954,7 @@ def run_queries(root, args):
     fixture_id = fixture_identifier(metadata)
     output = "\n".join(encode_record(fixture_id, row) for row in rows) + "\n"
     if args.results_file is not None and mode in {"measure", "profile"}:
-        path = args.results_file
-        require(not path.resolve().is_relative_to(root), "results file must be outside the fixture")
-        if os.path.lexists(path):
-            info = path_kind(path)
-            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "invalid results file")
-        with path.open("a+b") as stream:
-            prefix = b""
-            if stream.tell():
-                stream.seek(-1, io.SEEK_END)
-                if stream.read(1) != b"\n":
-                    prefix = b"\n"
-            stream.write(prefix + output.encode("utf-8"))
+        append_results(args.results_file, root, output)
     print(output, end="", flush=True)
 
 
@@ -769,16 +967,28 @@ def command():
     build.add_argument("--seed", type=int, default=7)
     measure_mode = modes.add_parser("measure")
     profile_mode = modes.add_parser("profile")
+    compare_mode = modes.add_parser("compare")
     worker = modes.add_parser("_memory-worker")
     worker.add_argument("--query", choices=QUERIES, required=True)
+    cmp_worker = modes.add_parser("_compare-worker")
+    cmp_worker.add_argument("--query", choices=QUERIES, required=True)
+    cmp_worker.add_argument("--repeats", type=int, default=1)
     measure_mode.add_argument("--smoke", action="store_true")
+    measure_mode.add_argument("--repeats", type=int, default=1)
     options = measure_mode.add_mutually_exclusive_group()
     options.add_argument("--memory", action="store_true")
     options.add_argument("--catalogue-check", action="store_true")
     measure_mode.add_argument("--results-file", type=Path,
                               help="append verified measure records, or read baseline records for catalogue-check")
     profile_mode.add_argument("--results-file", type=Path, help="append verified profile records")
-    for mode in (build, measure_mode, profile_mode, worker):
+    compare_mode.add_argument("--baseline-src", type=Path, required=True)
+    compare_mode.add_argument("--candidate-src", type=Path, required=True)
+    compare_mode.add_argument("--rounds", type=int, default=7)
+    compare_mode.add_argument("--repeats", type=int, default=10)
+    compare_mode.add_argument("--first", choices=("baseline", "candidate"), default="baseline")
+    compare_mode.add_argument("--queries", nargs="+", choices=QUERIES, default=list(QUERIES))
+    compare_mode.add_argument("--results-file", type=Path, help="append verified compare records")
+    for mode in (build, measure_mode, profile_mode, compare_mode, worker, cmp_worker):
         mode.add_argument("--root", type=Path, required=True)
     measure_mode.add_argument("--samples", type=int)
     profile_mode.add_argument("--samples", type=int, default=3)
@@ -791,9 +1001,25 @@ def command():
         elif args.mode == "_memory-worker":
             require(os.name == "nt", "peak working set requires Windows")
             memory_worker(root, args.query)
+        elif args.mode == "_compare-worker":
+            require(args.repeats >= 1, "repeats must be positive")
+            compare_worker(root, args.query, args.repeats)
+        elif args.mode == "compare":
+            require(args.rounds >= 5, "rounds must be at least 5")
+            require(args.repeats >= 1, "repeats must be positive")
+            require(len(set(args.queries)) == len(args.queries), "duplicate query")
+            require(args.baseline_src.is_dir(), "baseline source folder missing")
+            require(args.candidate_src.is_dir(), "candidate source folder missing")
+            require(args.baseline_src.resolve() != args.candidate_src.resolve(),
+                    "baseline and candidate source folders must differ")
+            run_compare(root, args)
         else:
-            if args.mode == "measure" and args.samples is None:
-                args.samples = 3 if args.memory else 7
+            if args.mode == "measure":
+                if args.samples is None:
+                    args.samples = 3 if args.memory else 7
+                require(args.repeats >= 1, "repeats must be positive")
+                require(args.repeats == 1 or (not args.memory and not args.catalogue_check),
+                        "--repeats applies only to measure runs")
             require(args.mode != "measure" or not args.memory or os.name == "nt",
                     "peak working set requires Windows")
             require(args.mode != "measure" or not args.memory or args.results_file is None,
