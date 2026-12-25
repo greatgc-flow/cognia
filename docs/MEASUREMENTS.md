@@ -173,6 +173,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `cadac54` (lock update: httpcore2, httpx2, regex) | 4,142 | 9 | 204.88 s, 4 shards (28 deselected) | `merge-deps-update.full.log` |
 | `8294fcd` (docs-state lane) | 4,142 | 9 | 206.96 s, 4 shards (28 deselected) | `merge-docs-state.full.log` |
 | `3a67dc8` (docs-step2 lane) | 4,142 | 9 | 295.45 s, 4 shards (28 deselected) | `merge-docs-step2.full.log` |
+| `01ce4da` (docs-step3 lane) | 4,142 | 9 | 276.09 s, 4 shards (28 deselected) | `merge-docs-step3.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
