@@ -171,6 +171,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `6ed7e60` (wave 1244 NEXTCMD) | 4,142 | 9 | 303.89 s, 4 shards (28 deselected) | `merge-next-command.full.log` |
 | `89f86bd` (docs-readme lane) | 4,142 | 9 | 234.14 s, 4 shards (28 deselected) | `merge-docs-readme.full.log` |
 | `cadac54` (lock update: httpcore2, httpx2, regex) | 4,142 | 9 | 204.88 s, 4 shards (28 deselected) | `merge-deps-update.full.log` |
+| `8294fcd` (docs-state lane) | 4,142 | 9 | 206.96 s, 4 shards (28 deselected) | `merge-docs-state.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
