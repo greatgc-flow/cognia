@@ -280,8 +280,10 @@ mg_policy(){
   while IFS= read -rd '' path; do
     if [[ -z $path ]]; then IFS= read -rd '' rc; break; fi
     matched=; lead=; document=; non_document=
-    if [[ ! ${count[documents]:-} || ! ${MERGE_SUITE_FREE:-} || ! $path =~ $MERGE_SUITE_FREE ||
-          ( ${MERGE_SUITE_REQUIRED:-} && $path =~ $MERGE_SUITE_REQUIRED ) ]]; then
+    if [[ ! ${count[documents]:-} || ! ${MERGE_SUITE_FREE:-} || ! $path =~ $MERGE_SUITE_FREE ]]; then
+      documents_only=
+      MG_DOCS_ONLY=
+    elif [[ ${MERGE_SUITE_REQUIRED:-} && $path =~ $MERGE_SUITE_REQUIRED ]]; then
       MG_DOCS_ONLY=
     fi
     # A path with an empty or dot segment is never taken for a lead document.
