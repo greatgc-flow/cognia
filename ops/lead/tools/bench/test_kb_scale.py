@@ -185,6 +185,63 @@ def test_shared_helper_cpu_follows_the_active_root():
     assert sum(timer.cpu.values()) == ticks
 
 
+def test_profile_counts_only_single_resolves_repeated_after_warnings(monkeypatch):
+    harness = runpy.run_path(str(BENCH))
+    profile_queries = harness["profile_queries"]
+    settings = profile_queries.__globals__
+    ticks = 0
+    source = dict(namespace="local", kind="source_version", id="path", revision=1)
+    fallback = dict(source, revision=2)
+    reader = harness["SQLiteCaptureStore"](lambda: None)
+    evidence = object.__new__(harness["LocalEvidence"])
+
+    def batch_resolve(store, ctx, refs):
+        nonlocal ticks
+        ticks += 10
+        return {(ref["namespace"], ref["kind"], ref["id"], ref["revision"]): object() for ref in refs}
+
+    def single_resolve(store, ctx, ref):
+        nonlocal ticks
+        ticks += 20
+
+    def warn(evidence):
+        reader.resolve_sources(None, (source,))
+
+    def decorate(evidence):
+        nonlocal ticks
+        reader.resolve_source(None, source)
+        reader.resolve_source(None, fallback)
+        ticks += 30  # Raw read and line mapping stay in display_resolution.
+
+    def search(root, query):
+        reader.resolve_sources(None, (source, fallback))  # Earlier visibility lookup.
+        reader.resolve_source(None, source)  # Outside display.
+        evidence._warn_missing_files()
+        evidence._with_origin()
+        return 0, 0, {}
+
+    monkeypatch.setattr(type(reader), "resolve_sources", batch_resolve)
+    monkeypatch.setattr(type(reader), "resolve_source", single_resolve)
+    monkeypatch.setattr(type(evidence), "_warn_missing_files", warn)
+    monkeypatch.setattr(type(evidence), "_with_origin", decorate)
+    monkeypatch.setitem(settings, "search", search)
+    monkeypatch.setitem(settings, "BucketTimer", partial(harness["BucketTimer"], clock=lambda: ticks))
+    monkeypatch.setitem(settings, "measure", lambda *args: {"rare00": {"cpu_median_s": 110e-9}})
+    monkeypatch.setitem(settings, "check_output", lambda *args: None)
+    monkeypatch.setitem(settings, "QUERIES", ("rare00",))
+
+    profile = profile_queries(None, None, 3)["rare00"]["profile"]
+    duplicate = profile["duplicate_origin_resolution"]
+    assert duplicate["calls"] == 3
+    assert duplicate["exclusive_cpu_s"] == pytest.approx(20e-9)
+    assert duplicate["samples"] == [{"calls": 1, "exclusive_cpu_s": 20e-9}] * 3
+    display = profile["buckets"]["display_resolution"]
+    assert display["root_calls"] == 6
+    assert display["exclusive_cpu_s"] == pytest.approx(80e-9)
+    assert profile["retained_cpu_s"] == pytest.approx(80e-9)
+    assert profile["total_cpu_s"] == pytest.approx(110e-9)
+
+
 def test_legacy_baseline_matches_by_fixture_fingerprints(tmp_path):
     harness = runpy.run_path(str(BENCH))
     path = tmp_path / "results.jsonl"
@@ -374,7 +431,7 @@ def test_ss3_gate_protocol_and_retry(tmp_path, monkeypatch, capsys):
     pinned_tree = baseline_tree
     args = dict(baseline_src=baseline, candidate_src=candidate, baseline_rev=baseline_revision,
                 candidate_rev=candidate_revision, allow_nonprotocol_fixture=True, rounds=7, repeats=10,
-                first="baseline", queries=["rare00"], results_file=None, gate="ss3", retry_of=None)
+                first="baseline", queries=None, results_file=None, gate="ss3", retry_of=None)
     seen = []
 
     def fake_worker(root, source, query, repeats):
@@ -404,6 +461,24 @@ def test_ss3_gate_protocol_and_retry(tmp_path, monkeypatch, capsys):
     refuse("requires K=10 baseline first", first="candidate")
     refuse("requires K=10 baseline first", repeats=20)
     refuse("requires --retry-of", repeats=20, first="candidate")
+    refuse("requires --queries rare00", queries=["morado"])
+    refuse("requires --queries rare00", queries=["rare00", "morado"])
+    refuse("results file must be outside the fixture", results_file=fixture_root / "results.jsonl")
+    refuse("invalid results file directory", results_file=tmp_path / "missing" / "results.jsonl")
+    refuse("invalid results file", results_file=baseline)
+    refuse("results file must be outside the source folders", results_file=baseline / "results.jsonl")
+    denied = tmp_path / "denied.jsonl"
+    open_path = Path.open
+
+    def deny_append(path, mode="r", *args, **kwargs):
+        if path == denied and mode == "a+b":
+            raise PermissionError
+        return open_path(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as denied_open:
+        denied_open.setattr(Path, "open", deny_append)
+        refuse("results file is not writable", results_file=denied)
+    assert not denied.exists() and not (fixture_root / "results.jsonl").exists()
     prior = tmp_path / "k10.jsonl"
     refuse("--retry-of requires SS-3 K=20", retry_of=prior)
     refuse("--retry-of requires SS-3 K=20", gate=None, retry_of=prior)
@@ -411,55 +486,103 @@ def test_ss3_gate_protocol_and_retry(tmp_path, monkeypatch, capsys):
     refuse("SS-3 baseline", baseline_rev=baseline_revision)
     pinned_tree = baseline_tree
 
-    generic = run_records(gate=None, rounds=5, repeats=1)
+    generic = run_records(gate=None, queries=["morado"], rounds=5, repeats=1)
     assert generic[0]["protocol_fixture"] is True and generic[0]["gate_mode"] is None
-    assert generic[1]["verdict"] == "not_a_gate_run"
+    assert generic[1]["query"] == "morado" and generic[1]["verdict"] == "not_a_gate_run"
+    generic_default = run_records(gate=None, rounds=5, repeats=1)
+    assert generic_default[0]["queries"] == list(harness["QUERIES"])
     initial = run_records(results_file=prior)
     assert seen[0] == baseline
     assert initial[0]["gate_mode"] == "ss3" and initial[0]["retry_of"] is None
+    assert initial[0]["queries"] == ["rare00"] and initial[1]["query"] == "rare00"
     assert initial[1]["verdict"] == "inconclusive"
 
     retry_args = dict(repeats=20, first="candidate", retry_of=prior)
+    refuse("retry must use its parent results file", results_file=tmp_path / "other.jsonl", **retry_args)
     for row_index, field, value in (
         (0, "gate_mode", None), (0, "rounds", 5), (0, "repeats", 20), (0, "first", "candidate"),
         (0, "baseline_tree_id", candidate_tree), (0, "candidate_tree_id", baseline_tree),
+        (0, "top_k", 10), (1, "candidate_source_clean", False),
         (0, "queries", ["morado"]), (1, "verdict", "pass"), (1, "order", []), (2, "unchanged", False),
+        (0, "inventory", "other"), (0, "generation", "other"), (2, "generation", "other"),
+        (0, "outputs", dict.fromkeys(harness["QUERIES"], "b" * 64)), (1, "output", "b" * 64),
+        (1, "baseline_cpu_samples_s", [0.3] * 6), (1, "candidate_cpu_samples_s", [True] * 7),
+        (1, "baseline_cpu_samples_s", [0.0] * 7),
+        (1, "candidate_wall_samples_s", [float("inf")] * 7),
+        (1, "baseline_wall_samples_s", [float("nan")] * 7),
+        # The saved label still says inconclusive when the actual samples pass or fail.
+        (1, "candidate_cpu_samples_s", [0.32] * 7), (1, "candidate_cpu_samples_s", [0.35] * 7),
     ):
         rows = [dict(row) for row in initial]
         rows[row_index][field] = value
         prior.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
         refuse("SS-3 retry requires", **retry_args)
+    rows = [dict(row, fixture_id="1" * 32) for row in initial]
+    prior.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    refuse("complete verified run", **retry_args)
+    query_without_samples = dict(initial[1])
+    del query_without_samples["candidate_cpu_samples_s"]
+    prior.write_text("\n".join(map(json.dumps, [initial[0], query_without_samples, initial[2]])), encoding="utf-8")
+    refuse("seven valid CPU and wall sample pairs", **retry_args)
     prior.write_text("not JSONL", encoding="utf-8")
     refuse("cannot read SS-3 retry record", **retry_args)
     prior.write_text("\n".join(map(json.dumps, generic + initial)), encoding="utf-8")
-    retried = run_records(**retry_args)
+    original = prior.read_bytes()
+    parent = harness["fingerprint"](initial)
+
+    def during_retry(*worker_args):
+        if not seen:
+            # The claim must already be visible before the first retry worker.
+            refuse("parent has already been retried", **retry_args)
+        return fake_worker(*worker_args)
+
+    seen.clear()
+    run_compare(fixture_root, SimpleNamespace(**(args | retry_args)), runner=during_retry)
+    retried = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert seen[0] == candidate
-    assert retried[0]["retry_of"] == retried[1]["retry_of"] == harness["fingerprint"](initial)
+    assert retried[0]["retry_of"] == retried[1]["retry_of"] == parent
     assert retried[0]["gate_mode"] == "ss3" and retried[0]["first"] == "candidate"
     assert retried[1]["verdict"] == "pass"
+    assert prior.read_bytes().startswith(original + b"\n")
+    history = [json.loads(line) for line in prior.read_text(encoding="utf-8").splitlines()]
+    assert history[:6] == generic + initial
+    assert history[6]["event"] == "retry_started" and history[6]["retry_of"] == parent
+    assert history[7:] == retried
+    refuse("parent has already been retried", **retry_args)
+    with prior.open("a", encoding="utf-8") as stream:
+        stream.write("\n".join(map(json.dumps, initial)) + "\n")
+    refuse("parent has already been retried", **retry_args)
 
 
 def test_worker_ignores_stale_source_bytecode(tmp_path, monkeypatch):
     harness = runpy.run_path(str(BENCH))
     run_compare_worker = harness["run_compare_worker"]
     source = tmp_path / "src"
-    package = source / "cache_probe"
+    package = source / "cognia"
     package.mkdir(parents=True)
     module = package / "__init__.py"
-    module.write_bytes(b"VALUE = 'stale'\n")
+    # A direct invocation reports which package source its first import executed.
+    probe = (
+        "import json, sys\n"
+        "VALUE = {!r}\n"
+        "if sys.argv[1:2] == ['prepare']:\n"
+        "    print(json.dumps(dict(value=VALUE, cache=sys.pycache_prefix)))\n"
+        "    raise SystemExit(0)\n"
+    )
+    module.write_bytes(probe.format("stale").encode())
     stamp = module.stat()
     with monkeypatch.context() as compile_env:
         compile_env.setattr(sys, "pycache_prefix", None)
         cache = Path(py_compile.compile(str(module), doraise=True,
                                         invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP))
-    module.write_bytes(b"VALUE = 'fresh'\n")
+    module.write_bytes(probe.format("fresh").encode())
     os.utime(module, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     driver = tmp_path / "worker.py"
     driver.write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
         "sys.path.insert(0, str(Path(__file__).parent / 'src'))\n"
-        "from cache_probe import VALUE\n"
+        "from cognia import VALUE\n"
         "print(json.dumps(dict(value=VALUE, cache=sys.pycache_prefix)))\n",
         encoding="utf-8",
     )
@@ -468,6 +591,14 @@ def test_worker_ignores_stale_source_bytecode(tmp_path, monkeypatch):
     assert json.loads(control.stdout)["value"] == "stale"
     monkeypatch.setitem(run_compare_worker.__globals__, "__file__", str(driver))
     result = run_compare_worker(tmp_path, source, "rare00", 1)
+    assert result["value"] == "fresh"
+    assert result["cache"] and not Path(result["cache"]).exists()
+    monkeypatch.setenv("PYTHONPATH", str(source))
+    direct = subprocess.run(
+        [sys.executable, "-B", str(BENCH), "prepare", "--root", str(tmp_path / "unused"), "--files", "1"],
+        capture_output=True, text=True, check=True,
+    )
+    result = json.loads(direct.stdout)
     assert result["value"] == "fresh"
     assert result["cache"] and not Path(result["cache"]).exists()
     assert cache.is_file()

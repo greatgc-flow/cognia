@@ -18,10 +18,19 @@ from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
+# Keep the private prefix active for lazy product imports throughout a CLI run.
+# Worker launches already supply their own private prefix with -X.
+if __name__ == "__main__" and not (
+    sys.argv[1:2] in (["_compare-worker"], ["_memory-worker"]) and "pycache_prefix" in sys._xoptions
+):
+    _cli_cache = TemporaryDirectory(prefix="kb-scale-pycache-")
+    sys.pycache_prefix = _cli_cache.name
+
 import cognia
 from cognia.application.evidence import LocalEvidence
 from cognia.cli.main import main
 from cognia.storage import catalogue, migrations, namespace, publish
+from cognia.storage.capture import SQLiteCaptureStore
 WORDS = [f"{a}{b}" for a in ("mor", "tel", "san", "quo", "rim", "bel", "dax", "fen") for b in ("ado", "ick", "une", "ora", "ist", "ell")]
 
 def document_text(rng, index, lines):
@@ -86,6 +95,7 @@ PROTOCOL_FILES = 1000
 PROTOCOL_LINES = 60
 PROTOCOL_SEED = 7
 SS3_BASELINE_REV = "79afa1a"
+SS3_QUERY = "rare00"
 
 
 class Refusal(ValueError):
@@ -545,10 +555,13 @@ class TimedContext:
 
 def profile_sample(root, query):
     visibility_calls = 0
+    display_root = None
+    warned_versions = {}
+    duplicate_calls = duplicate_cpu_ns = 0
 
-    def wrap(original, bucket, scope):
+    def wrap(original, name, bucket, scope):
         def wrapped(*args, **kwargs):
-            nonlocal visibility_calls
+            nonlocal visibility_calls, display_root
             if scope == "first visibility call":
                 visibility_calls += 1
                 active_bucket = bucket if visibility_calls == 1 else "final_visibility"
@@ -557,6 +570,12 @@ def profile_sample(root, query):
             if timer.stack[-1] in {"initial_visibility", "final_visibility", "served_verification",
                                    "pin_and_manifest", "display_resolution"}:
                 return original(*args, **kwargs)
+            if bucket == "display_resolution":
+                display_root = name
+                try:
+                    return timer.call(bucket, original, *args, **kwargs)
+                finally:
+                    display_root = None
             if scope == "context entry and exit":
                 return TimedContext(timer, bucket, original(*args, **kwargs))
             if scope == "lexical source only":
@@ -568,20 +587,48 @@ def profile_sample(root, query):
             return timer.call(bucket, original, *args, **kwargs)
         return wrapped
 
+    def resolve_sources(store, ctx, refs):
+        nonlocal warned_versions
+        versions = batch_resolve(store, ctx, refs)
+        if display_root == "_warn_missing_files":
+            warned_versions = versions
+        return versions
+
+    def resolve_source(store, ctx, ref):
+        nonlocal duplicate_calls, duplicate_cpu_ns
+        if display_root != "_with_origin" or (
+            ref["namespace"], ref["kind"], ref["id"], ref["revision"]
+        ) not in warned_versions:
+            return single_resolve(store, ctx, ref)
+        duplicate_calls += 1
+        timer.charge()
+        start = timer.last
+        try:
+            return single_resolve(store, ctx, ref)
+        finally:
+            # Record a subset of display_resolution without moving its CPU or calls.
+            timer.charge()
+            duplicate_cpu_ns += timer.last - start
+
+    batch_resolve = SQLiteCaptureStore.resolve_sources
+    single_resolve = SQLiteCaptureStore.resolve_source
     with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(SQLiteCaptureStore, "resolve_sources", resolve_sources))
+        stack.enter_context(patch.object(SQLiteCaptureStore, "resolve_source", resolve_source))
         for owner, name, bucket, _, scope in PROFILE_ROOTS:
             if scope == "later visibility calls":
                 continue  # The first entry installs the shared dispatcher.
             if not hasattr(owner, name):
                 continue  # A root that only one of the measured revisions has.
-            wrapped = wrap(getattr(owner, name), bucket, scope)
+            wrapped = wrap(getattr(owner, name), name, bucket, scope)
             if isinstance(vars(owner)[name], staticmethod):
                 wrapped = staticmethod(wrapped)
             stack.enter_context(patch.object(owner, name, wrapped))
         timer = BucketTimer()
         _, _, result = search(root, query)
         timer.charge()
-    return result, {bucket: ns / 1e9 for bucket, ns in timer.cpu.items()}, timer.calls
+    duplicate = {"exclusive_cpu_s": duplicate_cpu_ns / 1e9, "calls": duplicate_calls}
+    return result, {bucket: ns / 1e9 for bucket, ns in timer.cpu.items()}, timer.calls, duplicate
 
 
 def profile_method():
@@ -604,6 +651,9 @@ def profile_method():
             for owner, name, bucket, group, scope in PROFILE_ROOTS
             if scope == "later visibility calls" or hasattr(owner, name)
         ],
+        "duplicate_origin_resolution": "Subset of display_resolution. Times resolve_source in "
+                                       "_with_origin only for refs returned by _warn_missing_files' "
+                                       "resolve_sources. CPU is averaged per query; calls are summed.",
     }
 
 
@@ -612,11 +662,13 @@ def profile_queries(root, metadata, samples):
     for query in QUERIES:
         runs = []
         calls = Counter()
+        duplicates = []
         for _ in range(samples):
-            result, cpu, root_calls = profile_sample(root, query)
+            result, cpu, root_calls, duplicate = profile_sample(root, query)
             check_output(metadata, query, result)
             runs.append(cpu)
             calls.update(root_calls)
+            duplicates.append(duplicate)
         cpu = {bucket: mean(run[bucket] for run in runs) for bucket in PROFILE_GROUPS}
         totals = {group: sum(cpu[bucket] for bucket, classification in PROFILE_GROUPS.items()
                              if classification == group)
@@ -631,6 +683,11 @@ def profile_queries(root, metadata, samples):
                                  "group": PROFILE_GROUPS[bucket]} for bucket, seconds in cpu.items()},
             "cpu_samples_s": runs,
             "total_cpu_samples_s": [sum(run.values()) for run in runs],
+            "duplicate_origin_resolution": {
+                "exclusive_cpu_s": mean(run["exclusive_cpu_s"] for run in duplicates),
+                "calls": sum(run["calls"] for run in duplicates),
+                "samples": duplicates,
+            },
             "residual_estimate_cpu_s": results[query]["cpu_median_s"] * (1 - totals["removable"] / total),
         }
     return results
@@ -811,50 +868,175 @@ def compare_queries(root, baseline_src, candidate_src, rounds, repeats, first, q
     return results
 
 
-def append_results(path, root, output):
-    require(not path.resolve().is_relative_to(root), "results file must be outside the fixture")
+def validate_results_path(path, root, *sources):
+    destination = path.resolve()
+    require(not destination.is_relative_to(root), "results file must be outside the fixture")
     if os.path.lexists(path):
         info = path_kind(path)
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "invalid results file")
-    with path.open("a+b") as stream:
-        prefix = b""
-        if stream.tell():
-            stream.seek(-1, io.SEEK_END)
-            if stream.read(1) != b"\n":
-                prefix = b"\n"
-        stream.write(prefix + output.encode("utf-8"))
+    else:
+        require(path.parent.is_dir(), "invalid results file directory")
+    require(not any(destination.is_relative_to(source.resolve()) for source in sources),
+            "results file must be outside the source folders")
 
 
-def ss3_retry_source(path, queries, baseline_tree, candidate_tree):
-    """Require a complete final run in the JSONL file and fingerprint its records."""
+def preflight_results(path, root, *sources):
+    validate_results_path(path, root, *sources)
+    # Open in the actual append mode so ACL and invalid-name failures surface here.
     try:
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+        with path.open("a+b") as stream, results_lock(stream):
+            pass
+    except OSError:
+        raise Refusal("results file is not writable") from None
+
+
+@contextlib.contextmanager
+def results_lock(stream):
+    """Serialize history updates on the open file, including a retry claim."""
+    if os.name == "nt":
+        import msvcrt
+
+        def lock_byte(mode):
+            fd = stream.fileno()
+            position = os.lseek(fd, 0, io.SEEK_CUR)
+            try:
+                os.lseek(fd, 0, io.SEEK_SET)
+                msvcrt.locking(fd, mode, 1)
+            finally:
+                os.lseek(fd, position, io.SEEK_SET)
+
+        def lock():
+            lock_byte(msvcrt.LK_NBLCK)
+
+        def unlock():
+            lock_byte(msvcrt.LK_UNLCK)
+    else:
+        import fcntl
+
+        def lock():
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def unlock():
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+    try:
+        lock()
+    except OSError:
+        raise Refusal("cannot lock results history") from None
+    try:
+        yield
+    finally:
+        unlock()
+
+
+def write_results(stream, output):
+    prefix = b""
+    if stream.seek(0, io.SEEK_END):
+        stream.seek(-1, io.SEEK_END)
+        if stream.read(1) != b"\n":
+            prefix = b"\n"
+    stream.write(prefix + output.encode("utf-8"))
+    stream.flush()
+
+
+def append_results(path, root, output, *sources):
+    validate_results_path(path, root, *sources)
+    with path.open("a+b") as stream, results_lock(stream):
+        write_results(stream, output)
+
+
+def ss3_retry_source(stream, metadata, baseline_tree, candidate_tree):
+    """Validate the final run in the history against the current protocol inputs."""
+    try:
+        stream.seek(0)
+        history = [json.loads(line) for line in stream.read().decode("utf-8-sig").splitlines() if line.strip()]
     except (OSError, ValueError):
         raise Refusal("cannot read SS-3 retry record") from None
-    require(all(isinstance(row, dict) for row in rows), "invalid SS-3 retry record")
-    start = next((index for index in reversed(range(len(rows))) if rows[index].get("event") == "run"), len(rows))
-    rows = rows[start:]
-    require(len(rows) == len(queries) + 2, "SS-3 retry requires a complete matching run")
-    header, *query_rows, verified = rows
-    expected = dict(gate_mode="ss3", retry_of=None, protocol_fixture=True, rounds=7, repeats=10,
+    require(all(isinstance(row, dict) for row in history), "invalid SS-3 retry record")
+    start = next((index for index in reversed(range(len(history))) if history[index].get("event") == "run"),
+                 len(history))
+    rows = history[start:start + 3]
+    require(len(rows) == 3, "SS-3 retry requires a complete matching run")
+    header, query, verified = rows
+    parent = fingerprint(rows)
+    require(header.get("retry_of") is None and not any(
+        row.get("event") in ("run", "retry_started") and row.get("retry_of") == parent for row in history
+    ), "SS-3 parent has already been retried")
+    require(start + 3 == len(history), "SS-3 retry requires a complete matching run")
+    expected = dict(gate_mode="ss3", retry_of=None, rounds=7, repeats=10,
                     baseline_tree_id=baseline_tree, candidate_tree_id=candidate_tree)
     require(all(header.get(key) == value for key, value in expected.items()) and
+            header.get("protocol_fixture") is True and
+            header.get("baseline_source_clean") is True and header.get("candidate_source_clean") is True and
             header.get("mode") == "compare" and header.get("first") == "baseline" and
-            header.get("queries") == list(queries), "SS-3 retry requires a matching baseline-first K=10 gate run")
+            header.get("search_mode") == "fts" and header.get("top_k") == 20 and
+            header.get("queries") == [SS3_QUERY], "SS-3 retry requires a matching baseline-first K=10 gate run")
+    fixture_id = fixture_identifier(metadata)
     require(verified.get("event") == "verified" and verified.get("unchanged") is True and
-            isinstance(header.get("fixture_id"), str) and
-            all(row.get("record_format") == RECORD_FORMAT and row.get("fixture_id") == header["fixture_id"]
+            all(row.get("record_format") == RECORD_FORMAT and row.get("fixture_id") == fixture_id
                 for row in rows), "SS-3 retry requires a complete verified run")
+    require(all(header.get(key) == metadata[key] for key in
+                ("format", "namespace", "files", "lines", "seed", "build_commit", "generation", "inventory",
+                 "outputs")) and
+            all(verified.get(key) == metadata[key] for key in ("files", "generation", "service_bytes")) and
+            verified.get("service_bytes_after") == metadata["service_bytes"] and
+            query.get("output") == metadata["outputs"][SS3_QUERY],
+            "SS-3 retry requires matching fixture and output fingerprints")
     order = [list(pair) for pair in round_orders(7, "baseline")]
-    require(all(row.get("event") == "query" and row.get("query") == query and
-                row.get("verdict") == "inconclusive" and row.get("order") == order and
-                all(row.get(key) == value for key, value in expected.items())
-                for row, query in zip(query_rows, queries)),
+    require(query.get("event") == "query" and query.get("query") == SS3_QUERY and query.get("order") == order and
+            query.get("protocol_fixture") is True and
+            query.get("baseline_source_clean") is True and query.get("candidate_source_clean") is True and
+            all(query.get(key) == value for key, value in expected.items()),
             "SS-3 retry requires matching inconclusive K=10 query records")
-    return fingerprint(rows)
+    samples = {}
+    for side in ("baseline", "candidate"):
+        for clock in ("cpu", "wall"):
+            values = query.get(f"{side}_{clock}_samples_s")
+            require(isinstance(values, list) and len(values) == 7 and all(
+                type(value) in (float, int) and 0 <= value <= sys.float_info.max and
+                (value > 0 or (side, clock) == ("candidate", "cpu")) for value in values
+            ), "SS-3 retry requires seven valid CPU and wall sample pairs")
+            samples[side, clock] = values
+    verdict = compare_verdict(samples["baseline", "cpu"], samples["candidate", "cpu"], order, 10, gate=True)
+    require(verdict["verdict"] == "inconclusive" and query.get("verdict") == "inconclusive",
+            "SS-3 retry requires an inconclusive K=10 verdict")
+    return parent
+
+
+def claim_ss3_retry(path, root, metadata, baseline_tree, candidate_tree):
+    validate_results_path(path, root)
+    try:
+        stream = path.open("r+b")
+    except OSError:
+        raise Refusal("cannot read SS-3 retry record") from None
+    with stream, results_lock(stream):
+        parent = ss3_retry_source(stream, metadata, baseline_tree, candidate_tree)
+        claim = dict(event="retry_started", mode="compare", gate_mode="ss3", retry_of=parent)
+        write_results(stream, encode_record(fixture_identifier(metadata), claim) + "\n")
+        os.fsync(stream.fileno())
+    return parent
 
 
 def run_compare(root, args, runner=run_compare_worker):
+    gate = args.gate == "ss3"
+    queries = args.queries
+    if queries is None:
+        queries = (SS3_QUERY,) if gate else QUERIES
+    require(len(set(queries)) == len(queries), "duplicate query")
+    if gate:
+        require(tuple(queries) == (SS3_QUERY,), "SS-3 gate requires --queries rare00")
+    results_path = args.results_file
+    if args.retry_of is not None:
+        require(gate and args.repeats == 20, "--retry-of requires SS-3 K=20")
+        if results_path is not None:
+            require(results_path.resolve() == args.retry_of.resolve(),
+                    "SS-3 retry must use its parent results file")
+        else:
+            results_path = args.retry_of
+    sources = (args.baseline_src, args.candidate_src)
+    if results_path is not None:
+        validate_results_path(results_path, root, *sources)
+
     metadata, marker = load_marker(root)
     before = inventory(root)
     require(all(metadata[key] == value for key, value in before.items()), "prepared file inventory changed")
@@ -867,7 +1049,6 @@ def run_compare(root, args, runner=run_compare_worker):
             all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in metadata["outputs"].values()), "invalid fixture fingerprints")
     protocol_fixture = is_protocol_fixture(metadata)
-    gate = args.gate == "ss3"
     retry_source = None
     if gate:
         require(protocol_fixture, "SS-3 gate requires protocol fixture (1000 files, 60 lines, seed 7)")
@@ -875,7 +1056,6 @@ def run_compare(root, args, runner=run_compare_worker):
         require((args.repeats, args.first) in ((10, "baseline"), (20, "candidate")),
                 "SS-3 gate requires K=10 baseline first or K=20 candidate first")
         require(args.repeats != 20 or args.retry_of is not None, "SS-3 K=20 requires --retry-of")
-    require(args.retry_of is None or (gate and args.repeats == 20), "--retry-of requires SS-3 K=20")
     require(protocol_fixture or args.allow_nonprotocol_fixture,
             f"compare requires protocol fixture ({PROTOCOL_FILES} files, {PROTOCOL_LINES} lines, "
             f"seed {PROTOCOL_SEED}); pass --allow-nonprotocol-fixture for non-gate runs")
@@ -893,12 +1073,14 @@ def run_compare(root, args, runner=run_compare_worker):
         require(gate_baseline["head_commit"] == baseline_prov["head_commit"] and
                 gate_baseline["tree_id"] == baseline_prov["tree_id"],
                 "SS-3 baseline source changed during verification")
-        if args.retry_of is not None:
-            retry_source = ss3_retry_source(args.retry_of, args.queries, baseline_prov["tree_id"],
-                                            candidate_prov["tree_id"])
+    if args.retry_of is not None:
+        retry_source = claim_ss3_retry(results_path, root, metadata, baseline_prov["tree_id"],
+                                       candidate_prov["tree_id"])
+    elif results_path is not None:
+        preflight_results(results_path, root, *sources)
     try:
         results = compare_queries(root, args.baseline_src, args.candidate_src,
-                                  args.rounds, args.repeats, args.first, args.queries, runner=runner,
+                                  args.rounds, args.repeats, args.first, queries, runner=runner,
                                   protocol_fixture=protocol_fixture, gate=gate)
     finally:
         after = inventory(root)
@@ -924,14 +1106,14 @@ def run_compare(root, args, runner=run_compare_worker):
         baseline_source_clean=baseline_prov["clean"],
         candidate_source_clean=candidate_prov["clean"],
     )
-    first_query, last_query = args.queries[0], args.queries[-1]
+    first_query, last_query = queries[0], queries[-1]
     rows = [dict(event="run", mode="compare", **provenance_fields, protocol_fixture=protocol_fixture,
                  cpu_clock_step_s=CPU_CLOCK_STEP_S, effective_clock_step_s=CPU_CLOCK_STEP_S / args.repeats,
                  observed_cpu_clock_step_s=observed_step,
                  python=platform.python_version(), sqlite=sqlite3.sqlite_version, os=platform.platform(),
                  host_load_start=results[first_query]["host_load_start"],
                  host_load_end=results[last_query]["host_load_end"],
-                 rounds=args.rounds, repeats=args.repeats, first=args.first, queries=list(args.queries),
+                 rounds=args.rounds, repeats=args.repeats, first=args.first, queries=list(queries),
                  limit_multiplier=COMPARE_LIMIT_MULTIPLIER, search_mode="fts", top_k=20, format=FORMAT,
                  namespace=NAMESPACE, build_commit=metadata["build_commit"], files=metadata["files"],
                  lines=metadata["lines"], seed=metadata["seed"], generation=generation,
@@ -943,8 +1125,8 @@ def run_compare(root, args, runner=run_compare_worker):
                      service_bytes=before["service_bytes"], service_bytes_after=after["service_bytes"]))
     fixture_id = fixture_identifier(metadata)
     output = "\n".join(encode_record(fixture_id, row) for row in rows) + "\n"
-    if args.results_file is not None:
-        append_results(args.results_file, root, output)
+    if results_path is not None:
+        append_results(results_path, root, output, *sources)
     print(output, end="", flush=True)
 
 
@@ -1065,6 +1247,8 @@ def catalogue_budget(path, metadata):
 
 
 def run_queries(root, args):
+    mode = ("profile" if args.mode == "profile" else "memory" if args.memory else
+            "catalogue-check" if args.catalogue_check else "measure")
     metadata, marker = load_marker(root)
     before = inventory(root)
     require(all(metadata[key] == value for key, value in before.items()), "prepared file inventory changed")
@@ -1076,11 +1260,12 @@ def run_queries(root, args):
     smoke = args.smoke if args.mode == "measure" else metadata["files"] == 2
     require(not smoke or metadata["files"] == 2, "smoke requires two prepared files")
     configure(root)
-    provenance = source_provenance(Path(cognia.__file__).resolve().parent, label="tested")
+    source = Path(cognia.__file__).resolve().parent
+    provenance = source_provenance(source, label="tested")
     revision = provenance["head_commit"]
+    if args.results_file is not None and mode in {"measure", "profile"}:
+        preflight_results(args.results_file, root, source)
     load = host_load()
-    mode = ("profile" if args.mode == "profile" else "memory" if args.memory else
-            "catalogue-check" if args.catalogue_check else "measure")
     try:
         with query_only() as attempts:
             if mode == "profile":
@@ -1136,7 +1321,7 @@ def run_queries(root, args):
     fixture_id = fixture_identifier(metadata)
     output = "\n".join(encode_record(fixture_id, row) for row in rows) + "\n"
     if args.results_file is not None and mode in {"measure", "profile"}:
-        append_results(args.results_file, root, output)
+        append_results(args.results_file, root, output, source)
     print(output, end="", flush=True)
 
 
@@ -1169,11 +1354,13 @@ def command():
     compare_mode.add_argument("--candidate-rev", required=True)
     compare_mode.add_argument("--allow-nonprotocol-fixture", action="store_true")
     compare_mode.add_argument("--gate", choices=("ss3",), help="apply the SS-3 acceptance protocol")
-    compare_mode.add_argument("--retry-of", type=Path, help="JSONL results from the inconclusive K=10 gate run")
+    compare_mode.add_argument("--retry-of", type=Path,
+                              help="results history containing the inconclusive K=10 run and receiving the retry")
     compare_mode.add_argument("--rounds", type=int, default=7)
     compare_mode.add_argument("--repeats", type=int, default=10)
     compare_mode.add_argument("--first", choices=("baseline", "candidate"), default="baseline")
-    compare_mode.add_argument("--queries", nargs="+", choices=QUERIES, default=list(QUERIES))
+    compare_mode.add_argument("--queries", nargs="+", choices=QUERIES,
+                              help="queries to compare (SS-3: rare00, otherwise: all queries)")
     compare_mode.add_argument("--results-file", type=Path, help="append verified compare records")
     for mode in (build, measure_mode, profile_mode, compare_mode, worker, cmp_worker):
         mode.add_argument("--root", type=Path, required=True)
@@ -1194,7 +1381,6 @@ def command():
         elif args.mode == "compare":
             require(args.rounds >= 5, "rounds must be at least 5")
             require(args.repeats >= 1, "repeats must be positive")
-            require(len(set(args.queries)) == len(args.queries), "duplicate query")
             require(args.baseline_src.is_dir(), "baseline source folder missing")
             require(args.candidate_src.is_dir(), "candidate source folder missing")
             require(args.baseline_src.resolve() != args.candidate_src.resolve(),
