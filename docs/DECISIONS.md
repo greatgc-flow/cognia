@@ -232,7 +232,7 @@ The owner's standing order to take the recommended option covers the questions b
 The owner approved the lead's recommendations for the open decisions ("go with all recommendations").
 
 - Sealed-run aggregate figures are not published.
-- The real knowledge base is read only through a snapshot export. This sets the access path; a real read still needs its own approval before it starts.
+- The real knowledge base is read only through a snapshot export. This sets the access path; a real read still needs its own approval before it starts. Open export points: `docs/BACKLOG.md` section G.
 - A torch upgrade is its own lane with a GPU test.
 - Next search step: measure the 1,000-file common-word search on an idle PC first (`docs/BACKLOG.md` 44), then decide on speed work.
 - Install, upgrade and external-drive checks run once before a release.

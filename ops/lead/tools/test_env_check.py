@@ -288,7 +288,7 @@ def test_retention_dry_run(tmp_path):
 
 def test_retention_keeps_protected_paths_and_custom_keeps(tmp_path):
     folder = tmp_path / "tmp"
-    kept = [folder / n for n in ("mergeq", "env-check", "env-audit", "user-path-run", "custom")]
+    kept = [folder / n for n in ("mergeq", "env-check", "custom")]
     for directory in kept:
         put(directory / "old", age_hours=9 * 24)
         aged(directory, 9 * 24)

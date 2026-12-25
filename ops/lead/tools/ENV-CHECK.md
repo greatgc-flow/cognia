@@ -77,6 +77,7 @@ The proof uses that flag. Startup reading budgets and the terminal line cap come
 and the path to the full report at `_pkg/tmp/env-check/last.txt`. The mirror drift check
 uses the local roots table. The other environment checks exclude private package paths.
 The session guard hook's source is `tools/guard.py` with its data `tools/guard.toml` (tests: `tools/test_guard.py`); the live copy under `{C}/hooks/` is replaced from that source, both files together, only after the owner's yes, never by the lead alone.
+The hook gives one notice at 90,000 context tokens, in the main session only, and never blocks on context size. Its counters are in the state folder `cc-guard-v2`; counters of an older folder are not imported. It takes one nonblocking state lock with short retries against one 190 ms deadline, then allows the call with one warning. The shipped `guard.toml` turns the prompt-time CSV log on (the built-in default is off; `context_log = ""` turns it off).
 
 Exit codes for the health check are 0 for no HIGH or MED, 1 for any HIGH or MED,
 and 2 for configuration or execution errors.
