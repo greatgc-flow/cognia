@@ -7,11 +7,12 @@ import pytest
 import link_check
 
 
-def checkout(tmp_path, monkeypatch, tracked, ignored=()):
+def checkout(tmp_path, monkeypatch, tracked, ignored=(), *, ignore_in=None):
     def ls_files(args, **kwargs):
-        names = tracked.get(Path(args[2]), [])
+        tree = Path(args[2])
+        names = tracked.get(tree, [])
         if args[3] == "check-ignore":
-            return SimpleNamespace(returncode=0 if args[-1] in ignored else 1)
+            return SimpleNamespace(returncode=0 if args[-1] in ignored and ignore_in in (None, tree) else 1)
         if args[4] == "--error-unmatch":
             return SimpleNamespace(returncode=0 if args[-1] in names else 1)
         assert args[:6] == ["git", "-C", args[2], "ls-files", "-z", "--"]
@@ -130,6 +131,70 @@ def test_ignored_path_is_checked_in_the_working_checkout(tmp_path, monkeypatch):
     assert not link_check.checkout_exists(new.resolve(), new / "docs", (live / "cognia/docs/tracked.md").as_posix())
     assert not link_check.checkout_exists(new.resolve(), new / "docs", (live / "cognia/build/kept.md").as_posix())
     assert not link_check.checkout_exists(new.resolve(), new / "docs", "cognia/build/kept.md")
+
+
+@pytest.mark.parametrize("absolute", [False, True], ids=["repository-root", "absolute-workspace"])
+def test_interpreter_typo_is_newly_missing(tmp_path, monkeypatch, capsys, absolute):
+    workspace = tmp_path / "LABS"
+    old, new = workspace / "cognia", tmp_path / "lane"
+    document = "docs/MEASUREMENTS.md" if absolute else "ops/lead/README.md"
+    interpreter = ".venv/Scripts/python.exe"
+    ref = (old / interpreter).as_posix() if absolute else interpreter
+    typo = ref.replace("python.exe", "pyhton.exe")
+    (old / interpreter).parent.mkdir(parents=True)
+    (old / interpreter).touch()
+    for tree in (old, new):
+        (tree / document).parent.mkdir(parents=True)
+        (tree / document).write_text(f"Run `{ref}`.\n", encoding="utf-8")
+    checkout(tmp_path, monkeypatch, {old: [document], new: [document]}, ignored={".venv/"}, ignore_in=old)
+    # Exercise tree mode before a configured workspace path is available in the lane copy.
+    monkeypatch.setattr(link_check, "WORK", Path("unexpanded-workspace"))
+    args = ["--tree", str(new), "--against", str(old)]
+
+    assert link_check.checkout_exists(new, (new / document).parent, ref, live_repo=old)
+    assert link_check.main(args) == 0
+    assert capsys.readouterr().out.splitlines() == ["0 newly missing"]
+
+    # Even if a local file in the lane happens to match the typo, only the working checkout counts.
+    lane_decoy = new / ".venv/Scripts/pyhton.exe"
+    lane_decoy.parent.mkdir(parents=True)
+    lane_decoy.touch()
+    (new / document).write_text(f"Run `{typo}`.\n", encoding="utf-8")
+    assert link_check.main(args) == 1
+    assert capsys.readouterr().out.splitlines() == [f"{document}: {typo}", "1 newly missing"]
+
+
+def test_tree_discovers_ignored_roots_and_preserves_tracked_deletions(tmp_path, monkeypatch, capsys):
+    old, new = tmp_path / "live" / "cognia", tmp_path / "lane"
+    folders = {"runtime-env", ".worktrees", ".git", ".pytest_cache", "__pycache__", "sample.egg-info", "unignored"}
+    for folder in folders:
+        (old / folder).mkdir(parents=True)
+    tracked_ref = "runtime-env/tracked.txt"
+    (old / tracked_ref).touch()
+    new.mkdir()
+    (old / "guide.md").write_text(f"`{tracked_ref}` and `.worktrees/merge-train`", encoding="utf-8")
+    (new / "guide.md").write_text(
+        f"`{tracked_ref}` and `.worktrees/merge-train`\n"
+        + " ".join(f"`{folder}/absent.txt`" for folder in sorted(folders)), encoding="utf-8")
+    checkout(tmp_path, monkeypatch, {old: ["guide.md", tracked_ref], new: ["guide.md"]},
+             ignored={f"{folder}/" for folder in folders - {"unignored"}}, ignore_in=old)
+
+    assert link_check.main(["--tree", str(new), "--against", str(old)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "guide.md: .worktrees/absent.txt", "guide.md: runtime-env/absent.txt", f"guide.md: {tracked_ref}", "3 newly missing"]
+
+
+def test_leading_dot_root_matches_only_a_whole_first_segment(tmp_path):
+    document = tmp_path / "guide.md"
+    document.write_text(
+        r"`.venv/x.txt` `a.venv/x.txt` `x/.venv/y.txt` `..venv/x.txt` `a+.venv/x.txt` "
+        r"`.venv\Scripts\python.exe` `.venv/Scripts\python.exe` `./lost.txt` `../lost.txt` `lost.txt` `docs/...`",
+        encoding="utf-8")
+    expected = [(1, ".venv/x.txt"), (1, "./lost.txt"), (1, "../lost.txt")]
+
+    assert list(link_check.missing(document, lambda ref, markdown: False)) == expected
+    refs = link_check.compile_ref({".venv"}, workspace=tmp_path)
+    assert list(link_check.missing(document, lambda ref, markdown: False, refs=refs)) == expected
 
 
 def test_dot_relative_link_resolves_from_its_document_only(tmp_path, monkeypatch, capsys):
