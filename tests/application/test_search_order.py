@@ -10,7 +10,7 @@ from cognia.retrieval.lexical import LexicalIndex
 from cognia.storage import catalogue, namespace as namespace_storage
 from tests.application.test_evidence import (  # noqa: F401  (fixtures and helpers)
     ServiceConfiguration, _publication_run, config, ingest_args, kb, legacy_capture, legacy_warnings,
-    make_first_source_legacy, parse_lines, publication_root, success,
+    parse_lines, publication_root, success,
 )
 from tests.storage.test_catalogue import _drop_catalogue
 
@@ -123,11 +123,12 @@ def test_hidden_source_does_not_change_partial(config, kb, monkeypatch):
 
 def test_partial_skips_legacy_source_and_keeps_warning(config, kb, monkeypatch):
     monkeypatch.setattr(config, "render", render)
-    refs = ingest_files(config, kb, [
-        ("old.txt", "watermark old\nfiller zero\n"),
+    # The catalogue must record the file as legacy so its rows stay out of partial counts.
+    with legacy_capture(monkeypatch):
+        refs = ingest_files(config, kb, [("old.txt", "watermark old\nfiller zero\n")])
+    refs.update(ingest_files(config, kb, [
         ("new.txt", "watermark new\nfiller one\nfiller two\nfiller three\n"),
-    ])
-    make_first_source_legacy(config, monkeypatch)
+    ]))
     result = search(kb, "watermark zzzq")
     assert places(result, refs) == [("new.txt", 0)]
     assert [w["ref"] for w in legacy_warnings(result)] == [refs["old.txt"]["id"]]

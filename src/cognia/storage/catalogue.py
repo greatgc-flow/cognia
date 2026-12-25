@@ -127,8 +127,12 @@ def incomplete(db: sqlite3.Connection, hashes: Mapping[str, str]) -> set[str]:
 
 
 def _check_anchor(decoded: object, expected_source: RefV1) -> Anchor:
-    if (not isinstance(decoded, dict) or type(decoded.get("start_byte")) is not int
-            or decoded.get("source") != expected_source):
+    if not isinstance(decoded, dict):
+        raise CatalogueReadError("inconsistent catalogue anchor")
+    start = decoded.get("start_byte")
+    end = decoded.get("end_byte")
+    if (type(start) is not int or type(end) is not int or not 0 <= start <= end
+            or decoded.get("source") != expected_source or not Anchor.__required_keys__.issubset(decoded)):
         raise CatalogueReadError("inconsistent catalogue anchor")
     return cast(Anchor, decoded)
 
@@ -227,21 +231,22 @@ class RankedCatalogue:
         if invalid_count == 0 and member_sum == unit_count == fts_count:
             return candidates
         # Slow path: isolate affected generations in chunks of _CHUNK (400).
-        isolated: dict[str, tuple[int, int]] = {}
+        isolated: dict[str, tuple[int, int, int]] = {}
         for chunk, marks in _chunks(list(candidates)):
-            for gen, u_count, f_count in self.db.execute(f"""
-                SELECT u.gen, COUNT(*), COUNT(f.rowid)
+            for gen, u_count, f_count, docsize_count in self.db.execute(f"""
+                SELECT u.gen, COUNT(*), COUNT(f.rowid), COUNT(d.id)
                 FROM catalogue_units AS u
                 LEFT JOIN catalogue_fts AS f ON f.rowid = u.row_id
+                LEFT JOIN catalogue_fts_docsize AS d ON d.id = u.row_id
                 WHERE u.gen IN ({marks})
                 GROUP BY u.gen
             """, chunk):
-                isolated[gen] = (u_count, f_count)
+                isolated[gen] = (u_count, f_count, docsize_count)
             if on_batch is not None:
                 on_batch()
         return {
             gen: expected for gen, expected in candidates.items()
-            if isolated.get(gen, (0, 0)) == (expected, expected)
+            if isolated.get(gen, (0, 0, 0)) == (expected, expected, expected)
         }
 
     def literal_hits(

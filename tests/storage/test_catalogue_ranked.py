@@ -1080,10 +1080,135 @@ def test_ranked_catalogue_sql_trace_and_no_writes(
         assert normalized == _PARTIAL_SQL_SHAPES
 
 
+def test_ranked_catalogue_common_plus_absent_opens_no_sources(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SS-8: a healthy query with no full hit or partial floor opens no lexical files."""
+    generations = publish_sources(lexical_lab, {
+        1: (("s1a", b"alpha one\n"), ("s1b", b"alpha two\n")),
+        2: _NO_MATCH,
+    })
+    reader = lexical_lab.open(trusted=False)
+    rank = publish.Ranking(10)
+    select = lambda hits: hits[:2]
+    query = "alpha absentterm"
+
+    with reader.pin(CTX, generations[-1]) as token:
+        cat_opened = _catalogue_opens(monkeypatch)
+        opened = _lexical_opens(monkeypatch)
+        indexed = reader.search_pinned(CTX, token, query, rank=rank, select=select)
+        indexed_opens = list(opened)
+        _drop_catalogue(lexical_lab.root)
+        per_source = reader.search_pinned(CTX, token, query, rank=rank, select=select)
+
+    assert cat_opened, "catalogue read did not run"
+    assert indexed == per_source
+    assert not indexed.stale and indexed.searched == len(generations)
+    assert not indexed.hits and indexed.partial == 0
+    assert indexed_opens == []
+
+
+@pytest.mark.parametrize("fault", ["reversed_range", "missing_end_byte"])
+def test_ranked_catalogue_malformed_unselected_anchor_replays(
+    lexical_lab: Lab, fault: str,
+) -> None:
+    """SS-6: reject a malformed anchor before its offset moves the genuine winner off page one."""
+    first_body = b"alpha one\n"
+    generation, = publish_sources(lexical_lab, {
+        1: (("s1a", first_body), ("s1b", b"alpha two\n")),
+    })
+    with closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db, db:
+        raw_anchor, = db.execute(
+            "SELECT anchor FROM catalogue_units WHERE gen = ? AND unit_id = ?", (generation, "s1a")
+        ).fetchone()
+        anchor = json.loads(raw_anchor)
+        # Both hits have equal body ranks. Give the first hit an offset beyond the second's.
+        anchor["start_byte"] = len(first_body) + 1
+        if fault == "missing_end_byte":
+            del anchor["end_byte"]
+        db.execute(
+            "UPDATE catalogue_units SET anchor = ? WHERE gen = ? AND unit_id = ?",
+            (json.dumps(anchor), generation, "s1a"),
+        )
+
+    reader = lexical_lab.open(trusted=False)
+    rank = publish.Ranking(1)
+    select = lambda hits: hits[:1]
+    with reader.pin(CTX, generation) as token:
+        indexed = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
+        _drop_catalogue(lexical_lab.root)
+        per_source = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
+
+    assert [hit.unit_id for _, hit, _ in select(per_source.hits)] == ["s1a"]
+    assert select(indexed.hits) == select(per_source.hits)
+    assert indexed == per_source
+
+
+def test_ranked_catalogue_docsize_row_deleted_isolates_generation(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SS-6: a missing FTS docsize row routes its generation to the source file."""
+    first, damaged = publish_sources(lexical_lab, {
+        1: (("s1a", b"alpha one\n"),),
+        2: (("s2a", b"unrelated two\n"),),
+    })
+    with closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db, db:
+        row_id, = db.execute(
+            "SELECT row_id FROM catalogue_units WHERE gen = ? AND unit_id = ?", (damaged, "s2a")
+        ).fetchone()
+        deleted = db.execute("DELETE FROM catalogue_fts_docsize WHERE id = ?", (row_id,))
+        assert deleted.rowcount == 1
+
+    reader = lexical_lab.open(trusted=False)
+    rank = publish.Ranking(1)
+    select = lambda hits: hits[:1]
+    with reader.pin(CTX, damaged) as token:
+        cat_opened = _catalogue_opens(monkeypatch)
+        opened = _lexical_opens(monkeypatch)
+        indexed = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
+        opened_keys = {path.split("/")[-2] for path in opened}
+        _drop_catalogue(lexical_lab.root)
+        per_source = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
+
+    assert cat_opened, "catalogue read did not run"
+    assert indexed == per_source
+    assert {key for key, _, _ in select(indexed.hits)} == {first}
+    assert damaged in opened_keys
+
+
+def test_ranked_catalogue_partial_part_counts_error_replays(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SS-6: a failed catalogue part-count read replays the paged lookup from the source files."""
+    generations = publish_sources(lexical_lab, {**PARTIAL_PARTS, 3: _NO_MATCH})
+    reader = lexical_lab.open(trusted=False)
+    opened = _lexical_opens(monkeypatch)
+    count_attempts: list[tuple[str, ...]] = []
+
+    def fail_part_counts(db, eligible, clauses, on_batch=None):
+        count_attempts.append(tuple(clauses))
+        raise sqlite3.OperationalError("simulated catalogue part-count read failure")
+
+    monkeypatch.setattr(catalogue, "partial_part_counts", fail_part_counts)
+    rank = publish.Ranking(10)
+    select = lambda hits: hits[:2]
+    query = "alpha gamma"
+    with reader.pin(CTX, generations[-1]) as token:
+        indexed = reader.search_pinned(CTX, token, query, rank=rank, select=select)
+        opened_keys = {path.split("/")[-2] for path in opened}
+        _drop_catalogue(lexical_lab.root)
+        per_source = reader.search_pinned(CTX, token, query, rank=rank, select=select)
+
+    assert len(count_attempts) == 1
+    assert indexed == per_source
+    assert indexed.partial == 2
+    assert opened_keys == set(generations)
+
+
 def test_ranked_catalogue_partial_skips_legacy_member_and_reports_legacy(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Partial tier excludes a legacy member whose catalogue row still has legacy=0 and reports it."""
+    """Partial tier excludes a member recorded as legacy and reports it with file-path parity."""
     old_gen, new_gen = publish_sources(lexical_lab, {
         1: (("old1", b"watermark old\n"), ("old2", b"filler zero\n")),
         2: (
@@ -1101,6 +1226,15 @@ def test_ranked_catalogue_partial_skips_legacy_member_and_reports_legacy(
         return real_legacy(self)
 
     monkeypatch.setattr(LexicalIndex, "legacy", property(mark_old_legacy))
+    source_path = lexical_lab.root / publish._PROJECTIONS / old_gen / publish._LEXICAL
+    with (
+        closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db,
+        closing(sqlite3.connect(source_path)) as source,
+    ):
+        digest, _, _ = catalogue.members(db, [old_gen])[old_gen]
+        catalogue.add(db, old_gen, digest, source)
+        assert catalogue.members(db, [old_gen])[old_gen] == (digest, 0, 1)
+
     reader = lexical_lab.open(trusted=False)
     rank = publish.Ranking(10)
     select = lambda hits: hits[:10]

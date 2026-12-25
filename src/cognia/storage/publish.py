@@ -1665,10 +1665,6 @@ class Publisher:
         ws = weights(n, dfs)
         lowest = floor(ws, n=n, dfs=dfs)
         if lowest is None:
-            if cat_eligible and cat_counts and any(
-                key in cat_counts and not excluded.get(key) for key in cat_eligible
-            ):
-                raise _CatalogueFallback
             return [], (), cat_counts
         informative = tuple(i for i, w in enumerate(ws) if w > 0)
         candidates: list[tuple[str, float, UnitFacts, bool, int]] = []
