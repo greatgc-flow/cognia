@@ -212,3 +212,43 @@ def test_publication_repairs_what_doctor_reports(config, kb, damage):
     assert projections(doctor(kb)) == [failed(f"catalogue:{old}")]
 
     assert_repaired(config, kb, old, before)
+
+
+def cli_view(result):
+    """CLI output fields that must match across catalogue and file search."""
+    return {name: result[name] for name in ("status", "snapshot", "data", "warnings")}
+
+
+@pytest.mark.parametrize("fault", ["intact", "deleted_unit", "deleted_fts"])
+def test_ranked_cli_catalogue_parity(config, kb, monkeypatch, fault):
+    """SS-4/SS-6: ranked CLI FTS matches file search on an intact store and recovers from unit/FTS loss."""
+    import_notes(kb)
+    match_gen = first_key(config)
+    import_notes(kb, "repair-notes.txt", "other")
+    if fault != "intact":
+        with closing(sqlite3.connect(_catalogue_file(config.import_root))) as db, db:
+            if fault == "deleted_unit":
+                db.execute("DELETE FROM catalogue_units WHERE gen = ? AND unit_id = ?", (match_gen, "body"))
+            else:
+                row_id, = db.execute(
+                    "SELECT row_id FROM catalogue_units WHERE gen = ? AND unit_id = ?", (match_gen, "body"),
+                ).fetchone()
+                db.execute("DELETE FROM catalogue_fts WHERE rowid = ?", (row_id,))
+
+    assert match_gen in _members(config.import_root)
+    with closing(sqlite3.connect(_catalogue_file(config.import_root))) as db:
+        cat_hits = db.execute("""
+            SELECT u.unit_id FROM catalogue_fts
+            JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid
+            WHERE catalogue_fts MATCH ? AND u.gen = ?
+        """, ("watermark", match_gen)).fetchall()
+    assert cat_hits == ([("body",)] if fault == "intact" else [])
+
+    opened = _lexical_opens(monkeypatch)
+    ranked = success(kb(FTS))
+    assert {path.split("/")[-2] for path in opened} == {match_gen}
+
+    _drop_catalogue(config.import_root)
+    reference = success(kb(FTS))
+    assert [hit["unit_id"] for hit in reference["data"]["hits"]] == ["body"]
+    assert cli_view(ranked) == cli_view(reference)
