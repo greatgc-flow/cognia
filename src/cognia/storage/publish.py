@@ -18,7 +18,9 @@ from cognia.compiler.spans import SpanBatch
 from cognia.contracts.ports import AuthorityContext, CaptureEvent, Lease, LeaseGuardPort, NotFound, RefV1
 from cognia.domain.anchors import InvalidAnchor
 from cognia.retrieval.exact_dense import scan_exact_dense
-from cognia.retrieval.lexical import LexicalHit, LexicalIndex, UnitFacts, normalize_compact, plan_query
+from cognia.retrieval.lexical import (
+    LexicalHit, LexicalIndex, QueryPlan, UnitFacts, normalize_compact, plan_query, ranked_facts_from_row,
+)
 from cognia.retrieval.ranking import coverage, floor, full_key, partial_key, weights
 from cognia.retrieval.semantic import with_neighbours
 from cognia.runtime.dispatch import IncompleteReceipt
@@ -146,6 +148,35 @@ class _Damaged(Exception):
 
 class _Restamped(_Damaged):
     """A lexical file failed its stamp check and its bytes differ: it changed under the search."""
+
+
+class _CatalogueFallback(Exception):
+    """Abandon the catalogue ranked attempt and replay once from authoritative source files."""
+
+
+_CATALOGUE_READ_TIMEOUT = 0.05  # 50 ms bounded lock wait for ranked catalogue reads
+
+
+@dataclass(frozen=True)
+class _RankedCandidate:
+    key: str
+    hit: LexicalHit
+    tier: str  # "literal", "full", or "partial"
+    from_catalogue: bool
+    facts: UnitFacts | None = None
+    part_mask: int = 0
+
+
+def _anchors_equal(left: object, right: object) -> bool:
+    return left == right and _json(left) == _json(right)
+
+
+def _verified_key(cand: _RankedCandidate, informative: tuple[int, ...]) -> tuple:
+    facts_sig = None if cand.facts is None else (cand.facts.exact, cand.facts.length)
+    return (
+        cand.key, cand.tier, cand.hit.unit_id, _json(cand.hit.anchor),
+        facts_sig, cand.part_mask, informative if cand.tier == "partial" else (),
+    )
 
 
 _Read = TypeVar("_Read", LexicalHit, UnitFacts)
@@ -755,6 +786,89 @@ def _hash_served(path: Path, digest: str) -> bool:
 
 def _catalogue_db(root: Path, *, create: bool = False) -> ContextManager[sqlite3.Connection]:
     return _connect(root / _PROJECTIONS / catalogue.NAME, root=root, create=create)
+
+
+@contextmanager
+def _catalogue_ranked_db(root: Path) -> Iterator[sqlite3.Connection]:
+    """Open the qualified catalogue for a bounded-wait read-only ranked snapshot."""
+    path = root / _PROJECTIONS / catalogue.NAME
+    with _qualified_path(path, create=False, root=root):
+        target = path.as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(target, uri=True, isolation_level=None, timeout=_CATALOGUE_READ_TIMEOUT)) as conn:
+            conn.execute("BEGIN DEFERRED")
+            try:
+                yield conn
+            finally:
+                if conn.in_transaction:
+                    with suppress(sqlite3.Error):
+                        conn.execute("ROLLBACK")
+
+
+def _verify_catalogue_row(
+    index: LexicalIndex,
+    key: str,
+    expected_source: RefV1,
+    query: str,
+    plan: QueryPlan | None,
+    partial_plan: QueryPlan | None,
+    informative: tuple[int, ...],
+    cand: _RankedCandidate,
+) -> bool:
+    """Verify one catalogue-selected row against the authoritative source index."""
+    if cand.tier == "literal":
+        auth = index.literal_hit(key, query)
+        return (auth is not None and auth.unit_id == cand.hit.unit_id
+                and _anchors_equal(auth.anchor, cand.hit.anchor)
+                and auth.anchor.get("source") == expected_source)
+    if cand.tier == "full":
+        if plan is None or cand.facts is None or cand.facts.unit_id == query:
+            return False
+        rows = index._db.execute("""
+            SELECT u.unit_id, u.anchor, lexical_fts.body
+            FROM lexical_fts JOIN lexical_units AS u ON u.row_id = lexical_fts.rowid
+            WHERE lexical_fts MATCH ? AND u.generation = ? AND u.unit_id = ?
+        """, (plan.full, key, cand.facts.unit_id)).fetchall()
+        if len(rows) != 1:
+            return False
+        auth_facts = ranked_facts_from_row(rows[0], plan.parts)
+        return (auth_facts.unit_id == cand.facts.unit_id
+                and auth_facts.exact == cand.facts.exact
+                and auth_facts.length == cand.facts.length
+                and _anchors_equal(auth_facts.anchor, cand.facts.anchor)
+                and auth_facts.anchor.get("source") == expected_source)
+    if cand.tier == "partial":
+        if partial_plan is None or cand.facts is None or cand.facts.unit_id == query:
+            return False
+        if index._db.execute("""
+            SELECT 1 FROM lexical_fts JOIN lexical_units AS u ON u.row_id = lexical_fts.rowid
+            WHERE lexical_fts MATCH ? AND u.generation = ? AND u.unit_id = ?
+        """, (partial_plan.full, key, cand.facts.unit_id)).fetchone() is not None:
+            return False
+        rows = index._db.execute("""
+            SELECT u.row_id, u.unit_id, u.anchor, f.body
+            FROM lexical_units AS u JOIN lexical_fts AS f ON f.rowid = u.row_id
+            WHERE u.generation = ? AND u.unit_id = ?
+        """, (key, cand.facts.unit_id)).fetchall()
+        if len(rows) != 1:
+            return False
+        auth_rowid, u_id, u_anchor, u_body = rows[0]
+        parts = partial_plan.parts[:_PARTIAL_MAX_PARTS]
+        auth_facts = ranked_facts_from_row((u_id, u_anchor, u_body), parts)
+        if not (auth_facts.unit_id == cand.facts.unit_id
+                and auth_facts.exact == cand.facts.exact
+                and auth_facts.length == cand.facts.length
+                and _anchors_equal(auth_facts.anchor, cand.facts.anchor)
+                and auth_facts.anchor.get("source") == expected_source):
+            return False
+        auth_mask = 0
+        for i in informative:
+            if index._db.execute(
+                "SELECT 1 FROM lexical_fts WHERE rowid = ? AND lexical_fts MATCH ?",
+                (auth_rowid, partial_plan.clauses[i]),
+            ).fetchone() is not None:
+                auth_mask |= 1 << i
+        return auth_mask == cand.part_mask
+    return False
 
 
 def _catalogued_hashes(artifacts: Mapping[str, Artifact], visible: Set[tuple]) -> dict[str, str]:
@@ -1572,14 +1686,371 @@ class Publisher:
         candidates.sort(key=lambda item: partial_key(item[2], item[1], rank.source_order(artifacts[item[0]]["source"])))
         return candidates[:free + 1]
 
-    def _search_ranked(
-        self, ctx: AuthorityContext, token: str, query: str, rank: Ranking, select: _Select | None,
+    def _partial_tier_mixed(
+        self, root: Path, artifacts: dict[str, Artifact], file_eligible: list[str],
+        cat_eligible: dict[str, int], cat_session: catalogue.RankedCatalogue,
+        cat_counts_cache: dict[str, tuple[int, ...]] | None,
+        plan: QueryPlan, query: str, rank: Ranking, free: int,
+        excluded: dict[str, set[str]], file_counted: dict[str, tuple],
+        failed: set[str], confirmed: set[str], hold: _Hold,
+        order_idx: Mapping[str, int],
+    ) -> tuple[list[tuple[str, float, UnitFacts, bool, int]], tuple[int, ...], dict[str, tuple[int, ...]] | None]:
+        """Return (best free+1 partial candidates, informative part indices, cached catalogue counts)."""
+        parts = plan.parts[:_PARTIAL_MAX_PARTS]
+        clauses = plan.clauses[:_PARTIAL_MAX_PARTS]
+        n, dfs = 0, [0] * len(parts)
+        if cat_eligible:
+            if cat_counts_cache is None:
+                try:
+                    _, _, cat_counts_cache = cat_session.part_counts(cat_eligible, clauses, on_batch=hold.renew)
+                except (sqlite3.Error, OSError, NotFound, catalogue.CatalogueReadError) as exc:
+                    raise _CatalogueFallback from exc
+            for key, rows in cat_eligible.items():
+                n += rows
+                per_part = cat_counts_cache.get(key)
+                if per_part is not None:
+                    dfs = [a + b for a, b in zip(dfs, per_part)]
+        file_counts: dict[str, tuple[int, ...]] = {}
+        known_failed = len(failed)
+        for key in file_eligible:
+            if key not in file_counted:
+                try:
+                    with self._reopened(root, key, artifacts[key], confirmed, hold) as index:
+                        file_counted[key] = index.part_counts(key, parts)
+                except _Damaged:
+                    failed.add(key)
+                    continue
+            total, per_part = file_counted[key]
+            file_counts[key] = per_part
+            n += total
+            dfs = [a + b for a, b in zip(dfs, per_part)]
+        if len(failed) > known_failed:
+            return [], (), cat_counts_cache
+        ws = weights(n, dfs)
+        lowest = floor(ws, n=n, dfs=dfs)
+        if lowest is None:
+            return [], (), cat_counts_cache
+        informative = tuple(i for i, w in enumerate(ws) if w > 0)
+        candidates: list[tuple[str, float, UnitFacts, bool, int]] = []
+        if cat_eligible and cat_counts_cache is not None:
+            cat_informative = tuple(
+                i for i in informative
+                if any(key in cat_counts_cache and cat_counts_cache[key][i] > 0 for key in cat_eligible)
+            )
+            if cat_informative:
+                try:
+                    cat_masks = cat_session.part_masks(
+                        cat_eligible.keys(), clauses, cat_informative, query, on_batch=hold.renew)
+                except (sqlite3.Error, OSError, NotFound, catalogue.CatalogueReadError) as exc:
+                    raise _CatalogueFallback from exc
+                for key in cat_eligible:
+                    gen_masks = cat_masks.get(key)
+                    if not gen_masks:
+                        continue
+                    ref = artifacts[key]["source"]
+                    groups: dict[float, list[int]] = {}
+                    for rowid, mask in gen_masks.items():
+                        c = coverage(mask, ws)
+                        if c >= lowest:
+                            groups.setdefault(c, []).append(rowid)
+                    kept_cat: list[tuple[float, UnitFacts, int]] = []
+                    seen_ids: set[str] = set()
+                    for c in sorted(groups, reverse=True):
+                        try:
+                            fetched = cat_session.facts_for_rowids(
+                                key, sorted(groups[c]), parts, ref, on_batch=hold.renew)
+                        except (sqlite3.Error, OSError, NotFound, catalogue.CatalogueReadError) as exc:
+                            raise _CatalogueFallback from exc
+                        for rowid, f in fetched:
+                            if f.unit_id in seen_ids:
+                                raise _CatalogueFallback
+                            seen_ids.add(f.unit_id)
+                            if f.unit_id not in excluded[key]:
+                                kept_cat.append((c, f, gen_masks[rowid]))
+                        if len(kept_cat) >= free + 1:
+                            break
+                    order = rank.source_order(ref)
+                    kept_cat.sort(key=lambda item: partial_key(item[1], item[0], order))
+                    candidates.extend((key, c, f, True, mask) for c, f, mask in kept_cat[:free + 1])
+        for key in file_eligible:
+            file_inf = [i for i in informative if key in file_counts and file_counts[key][i] > 0]
+            if not file_inf:
+                continue
+            ref = artifacts[key]["source"]
+            masks: dict[int, int] = {}
+            kept_file: list[tuple[float, UnitFacts]] = []
+            try:
+                with self._reopened(root, key, artifacts[key], confirmed, hold) as index:
+                    for i in file_inf:
+                        for rowid in index.part_rowids(key, parts[i], query):
+                            masks[rowid] = masks.get(rowid, 0) | 1 << i
+                    groups = {}
+                    for rowid, mask in masks.items():
+                        c = coverage(mask, ws)
+                        if c >= lowest:
+                            groups.setdefault(c, []).append(rowid)
+                    for c in sorted(groups, reverse=True):
+                        kept_file.extend((c, f) for f in map(_typed, index.facts_for(sorted(groups[c]), parts))
+                                         if f.anchor["source"] == ref and f.unit_id not in excluded[key])
+                        if len(kept_file) >= free + 1:
+                            break
+            except _Damaged:
+                failed.add(key)
+                continue
+            order = rank.source_order(ref)
+            kept_file.sort(key=lambda item: partial_key(item[1], item[0], order))
+            candidates.extend((key, c, f, False, 0) for c, f in kept_file[:free + 1])
+        candidates.sort(
+            key=lambda item: (partial_key(item[2], item[1], rank.source_order(artifacts[item[0]]["source"])),
+                              order_idx[item[0]])
+        )
+        return candidates[:free + 1], informative, cat_counts_cache
+
+    def _confirm_selected(
+        self, root: Path, artifacts: dict[str, Artifact], ordered: list[_RankedCandidate],
+        select: _Select, query: str, plan: QueryPlan | None, partial_plan: QueryPlan | None,
+        informative: tuple[int, ...], confirmed: set[str], verified_cat_rows: set[tuple], hold: _Hold,
+    ) -> set[str]:
+        """Verify selected hits: hash file sources, and open/hash/verify selected catalogue rows."""
+        numbered = tuple((c.key, c.hit, n) for n, c in enumerate(ordered, 1))
+        selected_cands: list[_RankedCandidate] = []
+        for key, hit, rank_pos in select(numbered):
+            if 1 <= rank_pos <= len(ordered) and ordered[rank_pos - 1].key == key and ordered[rank_pos - 1].hit == hit:
+                selected_cands.append(ordered[rank_pos - 1])
+            else:
+                match = next((c for c in ordered if c.key == key and c.hit == hit), None)
+                if match is not None:
+                    selected_cands.append(match)
+        by_key: dict[str, list[_RankedCandidate]] = {}
+        for cand in selected_cands:
+            by_key.setdefault(cand.key, []).append(cand)
+        bad: set[str] = set()
+        for key, cands in by_key.items():
+            cat_cands = [c for c in cands if c.from_catalogue]
+            if not cat_cands:
+                if key in confirmed:
+                    continue
+                if _hash_served(root / _PROJECTIONS / key / _LEXICAL, artifacts[key]["lexical_hash"]):
+                    confirmed.add(key)
+                else:
+                    bad.add(key)
+                hold.renew()
+                continue
+            pending = [(c, _verified_key(c, informative)) for c in cat_cands]
+            if key in confirmed and all(vkey in verified_cat_rows for _, vkey in pending):
+                continue
+            staged = self._source_folder(root, key)
+            if staged is None:
+                bad.add(key)
+                hold.renew()
+                continue
+            try:
+                failed_hash = False
+                with _search_index(staged.lexical_path, artifacts[key], root) as (index, hashed):
+                    if hashed:
+                        confirmed.add(key)
+                    elif key not in confirmed:
+                        if not _hash_served(staged.lexical_path, artifacts[key]["lexical_hash"]):
+                            bad.add(key)
+                            failed_hash = True
+                        else:
+                            confirmed.add(key)
+                    if not failed_hash:
+                        if index.legacy:
+                            raise _CatalogueFallback
+                        expected_source = artifacts[key]["source"]
+                        for cand, vkey in pending:
+                            if vkey in verified_cat_rows:
+                                continue
+                            if not _verify_catalogue_row(
+                                index, key, expected_source, query, plan, partial_plan, informative, cand,
+                            ):
+                                raise _CatalogueFallback
+                            verified_cat_rows.add(vkey)
+            except _Restamped:
+                raise _StaleRank from None
+            except _Damaged:
+                bad.add(key)
+            hold.renew()
+        return bad
+
+    def _search_ranked_catalogue(
+        self, ctx: AuthorityContext, root: Path, artifacts: dict[str, Artifact], hold: _Hold,
+        query: str, rank: Ranking, select: _Select,
     ) -> PinnedLookup:
-        pinned = self._pinned(ctx, token)
-        if pinned is None:
+        """Rank a paged lookup directly from one catalogue snapshot, verifying selected rows against files."""
+        plan = plan_query(query)
+        partial_plan = plan if plan is not None and len(plan.parts) >= 2 else None
+        visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
+        hashes = _catalogued_hashes(artifacts, visible)
+        order_idx = {key: i for i, key in enumerate(artifacts)}
+        sources = {key: artifact["source"] for key, artifact in artifacts.items()}
+        try:
+            db_cm = _catalogue_ranked_db(root)
+            cat_db = db_cm.__enter__()
+        except (sqlite3.Error, OSError, NotFound) as exc:
+            raise _CatalogueFallback from exc
+        try:
+            cat_session = catalogue.RankedCatalogue(cat_db)
+            try:
+                cat_valid = cat_session.eligible(hashes, on_batch=hold.renew)
+            except (sqlite3.Error, OSError, NotFound, catalogue.CatalogueReadError) as exc:
+                raise _CatalogueFallback from exc
+            cat_eligible: dict[str, int] = {}
+            for key in artifacts:
+                rows = cat_valid.get(key)
+                if rows is None:
+                    continue
+                folder = root / _PROJECTIONS / key
+                path = folder / _LEXICAL
+                with suppress(OSError, NotFound):
+                    if (_managed_exists(folder, directory=True)
+                            and _managed_exists(path)
+                            and _stamp_matches(os.lstat(path), artifacts[key].get("lexical_stat"))):
+                        cat_eligible[key] = rows
+            literal: list[tuple[str, LexicalHit, bool]] = []
+            full: list[tuple[str, UnitFacts, bool]] = []
+            missing: list[RefV1] = []
+            legacy: list[RefV1] = []
+            file_eligible: list[str] = []
+            confirmed: set[str] = set()
+            searched = len(cat_eligible)
+            if cat_eligible:
+                try:
+                    for key, hit in cat_session.literal_hits(list(cat_eligible), query, sources, on_batch=hold.renew):
+                        literal.append((key, hit, True))
+                    if plan is not None:
+                        for key, f in cat_session.full_facts(
+                            cat_eligible.keys(), query, plan, sources, on_batch=hold.renew,
+                        ):
+                            full.append((key, f, True))
+                except (sqlite3.Error, OSError, NotFound, catalogue.CatalogueReadError) as exc:
+                    raise _CatalogueFallback from exc
+            routed = {key: artifact for key, artifact in artifacts.items() if key not in cat_eligible}
+
+            def read(key: str, ref: RefV1, index: LexicalIndex):
+                hit = index.literal_hit(key, query)
+                if hit is not None:
+                    hit = _typed(hit)
+                return (index.legacy, hit if hit is not None and hit.anchor["source"] == ref else None,
+                        [f for f in map(_typed, index.full_facts(key, query, plan)) if f.anchor["source"] == ref])
+
+            for key, ref, found in self._scan(root, routed, visible, hold, read, confirmed):
+                if found is None:
+                    missing.append(ref)
+                    continue
+                is_legacy, hit, facts = found
+                if is_legacy:
+                    legacy.append(ref)
+                else:
+                    file_eligible.append(key)
+                if hit is not None:
+                    literal.append((key, hit, False))
+                full.extend((key, f, False) for f in facts)
+                searched += 1
+
+            def source(key: str) -> tuple[str, ...]:
+                return rank.source_order(artifacts[key]["source"])
+
+            literal.sort(key=lambda item: (source(item[0]), item[1].anchor["start_byte"], item[1].unit_id,
+                                           order_idx[item[0]]))
+            full.sort(key=lambda item: (full_key(item[1], source(item[0])), order_idx[item[0]]))
+            failed: set[str] = set()
+            file_part_counts: dict[str, tuple] = {}
+            cat_counts_cache: dict[str, tuple[int, ...]] | None = None
+            verified_cat_rows: set[tuple] = set()
+            informative: tuple[int, ...] = ()
+            ordered: list[_RankedCandidate] = []
+            counted = False
+            while True:
+                known = len(failed)
+                literal = [item for item in literal if item[0] not in failed]
+                full = [item for item in full if item[0] not in failed]
+                file_eligible = [key for key in file_eligible if key not in failed]
+                if failed:
+                    cat_eligible = {key: rows for key, rows in cat_eligible.items() if key not in failed}
+                free = rank.fill - len(literal) - len(full)
+                partial: list[tuple[str, float, UnitFacts, bool, int]] = []
+                counted = False
+                informative = ()
+                if free > 0 and partial_plan is not None and (file_eligible or cat_eligible):
+                    excluded: dict[str, set[str]] = {key: set() for key in (*file_eligible, *cat_eligible)}
+                    for key, hit, _ in literal:
+                        excluded.setdefault(key, set()).add(hit.unit_id)
+                    for key, f, _ in full:
+                        excluded.setdefault(key, set()).add(f.unit_id)
+                    partial, informative, cat_counts_cache = self._partial_tier_mixed(
+                        root, artifacts, file_eligible, cat_eligible, cat_session, cat_counts_cache,
+                        partial_plan, query, rank, free, excluded, file_part_counts, failed, confirmed, hold, order_idx,
+                    )
+                    counted = True
+                    if len(failed) > known:
+                        continue
+                ordered = (
+                    [_RankedCandidate(key, hit, "literal", from_cat) for key, hit, from_cat in literal]
+                    + [_RankedCandidate(key, LexicalHit(f.unit_id, f.anchor), "full", from_cat, f)
+                       for key, f, from_cat in full]
+                    + [_RankedCandidate(key, LexicalHit(f.unit_id, f.anchor), "partial", from_cat, f, mask)
+                       for key, _, f, from_cat, mask in partial]
+                )
+                bad = self._confirm_selected(
+                    root, artifacts, ordered, select, query, plan, partial_plan,
+                    informative, confirmed, verified_cat_rows, hold,
+                )
+                if not bad:
+                    break
+                failed |= bad
+        except _StaleRank:
+            db_cm.__exit__(None, None, None)
             return PinnedLookup((), (), True)
-        root, pin, artifacts = pinned
-        hold = _Hold(self, token, pin)
+        except BaseException as exc:
+            db_cm.__exit__(type(exc), exc, exc.__traceback__)
+            raise
+        else:
+            db_cm.__exit__(None, None, None)
+
+        missing, legacy = _without(failed, artifacts, missing, legacy)
+        searched -= len(failed)
+        with self._visibility_guard():
+            if not hold.held():
+                return PinnedLookup((), (), True)
+            stats_keys = (set(file_eligible) | set(cat_eligible)) if counted else set()
+            keys = {c.key for c in ordered} | stats_keys
+            allowed = self._visible_set(
+                ctx, [*(artifacts[key]["source"] for key in keys), *missing, *legacy])
+
+            def permitted(key: str) -> bool:
+                return _ref_key(artifacts[key]["source"]) in allowed
+
+            if not all(permitted(key) for key in stats_keys):
+                return PinnedLookup((), (), True)
+            kept_cands: list[_RankedCandidate] = []
+            hits: list[tuple[str, LexicalHit, int]] = []
+            partial_count = 0
+            for cand in ordered:
+                if permitted(cand.key):
+                    kept_cands.append(cand)
+                    hits.append((cand.key, cand.hit, len(hits) + 1))
+                    partial_count += cand.tier == "partial"
+            final_hits = tuple(hits)
+            for key, hit, rank_pos in select(final_hits):
+                if not (1 <= rank_pos <= len(kept_cands)):
+                    return PinnedLookup((), (), True)
+                cand = kept_cands[rank_pos - 1]
+                if cand.key != key or cand.hit != hit or key not in confirmed:
+                    return PinnedLookup((), (), True)
+                if cand.from_catalogue:
+                    if _verified_key(cand, informative) not in verified_cat_rows:
+                        return PinnedLookup((), (), True)
+            return PinnedLookup(
+                final_hits, tuple(ref for ref in missing if _ref_key(ref) in allowed), False,
+                tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched, partial_count,
+            )
+
+    def _search_ranked_files(
+        self, ctx: AuthorityContext, root: Path, artifacts: dict[str, Artifact], hold: _Hold,
+        query: str, rank: Ranking, select: _Select | None, *, use_catalogue: bool,
+    ) -> PinnedLookup:
         plan = plan_query(query)
         literal: list[tuple[str, LexicalHit]] = []
         full: list[tuple[str, object]] = []
@@ -1588,23 +2059,24 @@ class Publisher:
         eligible: list[str] = []
         visible = self._visible_set(ctx, (artifact["source"] for artifact in artifacts.values()))
         confirmed: set[str] = set()
-        hashes = _catalogued_hashes(artifacts, visible)
         partial_plan = plan if plan is not None and len(plan.parts) >= 2 else None
-        expression = None if plan is None else plan.full
-        if partial_plan is not None:
-            expression = " OR ".join((f"({partial_plan.full})", *partial_plan.clauses[:_PARTIAL_MAX_PARTS]))
         nonmatches: dict[str, int] = {}
-        try:
-            with _catalogue_db(root) as db:
-                candidates = catalogue.nonmatches(db, hashes, query, expression)
-        except (sqlite3.Error, OSError, NotFound, RuntimeError):
-            candidates = {}
-        # Leave absent, changed and unstamped files to _scan: it hashes them and reports the missing ones.
-        for key, rows in candidates.items():
-            path = root / _PROJECTIONS / key / _LEXICAL
-            with suppress(OSError, NotFound):
-                if _managed_exists(path) and _stamp_matches(os.lstat(path), artifacts[key].get("lexical_stat")):
-                    nonmatches[key] = rows
+        if use_catalogue:
+            hashes = _catalogued_hashes(artifacts, visible)
+            expression = None if plan is None else plan.full
+            if partial_plan is not None:
+                expression = " OR ".join((f"({partial_plan.full})", *partial_plan.clauses[:_PARTIAL_MAX_PARTS]))
+            try:
+                with _catalogue_db(root) as db:
+                    candidates = catalogue.nonmatches(db, hashes, query, expression)
+            except (sqlite3.Error, OSError, NotFound, RuntimeError):
+                candidates = {}
+            # Leave absent, changed and unstamped files to _scan: it hashes them and reports the missing ones.
+            for key, rows in candidates.items():
+                path = root / _PROJECTIONS / key / _LEXICAL
+                with suppress(OSError, NotFound):
+                    if _managed_exists(path) and _stamp_matches(os.lstat(path), artifacts[key].get("lexical_stat")):
+                        nonmatches[key] = rows
         nonmatching_rows = sum(nonmatches.values())
         searched = len(nonmatches)
         routed = {key: artifact for key, artifact in artifacts.items() if key not in nonmatches}
@@ -1696,6 +2168,27 @@ class Publisher:
                 tuple(hits), tuple(ref for ref in missing if _ref_key(ref) in allowed), False,
                 tuple(ref for ref in legacy if _ref_key(ref) in allowed), searched, partial_count,
             )
+
+    def _search_ranked(
+        self, ctx: AuthorityContext, token: str, query: str, rank: Ranking, select: _Select | None,
+    ) -> PinnedLookup:
+        pinned = self._pinned(ctx, token)
+        if pinned is None:
+            return PinnedLookup((), (), True)
+        root, pin, artifacts = pinned
+        hold = _Hold(self, token, pin)
+        if select is None:
+            return self._search_ranked_files(ctx, root, artifacts, hold, query, rank, None, use_catalogue=True)
+        try:
+            return self._search_ranked_catalogue(ctx, root, artifacts, hold, query, rank, select)
+        except _CatalogueFallback:
+            try:
+                hold.renew()
+            except _StaleRank:
+                return PinnedLookup((), (), True)
+            if ctx.policy_epoch != self._epoch():
+                return PinnedLookup((), (), True)
+            return self._search_ranked_files(ctx, root, artifacts, hold, query, rank, select, use_catalogue=False)
 
     @_scoped()
     def search_pinned(self, ctx: AuthorityContext, token: str, query: str, *,
