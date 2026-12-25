@@ -1,10 +1,10 @@
 Cognia lead start page. Paths are relative to `{{PACKAGE}}`; lead copies live under `ops/lead/`.
 
 CURRENT STATE
-- `dev` / `origin/dev` is `6ed7e60`; wave 1244 merged; last full non-live suite 4,142 passed, 9 skipped.
-- `lane/docs-readme` and `lane/deps-update` remain unmerged until step 1 of "Next steps" in `docs/HANDOFF.md` is complete.
-- Lead tools changed 12-25 (merge gate, routing, repository copy, clone proof, retention, environment check); re-review done: 97 and 94, self-tests pass. Gate open. Real merge and clone proof with them NOT_RUN. The lead copy under `ops/lead/` was refreshed at the lane tip and passes the copy check.
-- Order: merge both lanes with one full suite, clone proof, retention and clean-up, tool updates (HANDOFF Next steps).
+- `dev` / `origin/dev` is `cadac54`: docs-readme lane (`89f86bd`) and lock update merged 12-25; full non-live suite 4,142 passed, 9 skipped on each.
+- Clone proof on `cadac54`: 8 pass, 0 fail. Retention applied (148 merged lanes archived).
+- `lane/docs-state` (docs-only state update, committed locally) needs one review and its merge: HANDOFF Next steps 1.
+- Then: environment-check clean-up and guard hook source, tool updates (HANDOFF Next steps).
 - No dependent lane is open. Start only after written handover, refreshed plan, score >=91 and Ready line.
 - Meaning-search sealed run is done and privately scored; retain raw results privately, no reporting without owner approval.
 - Whole user path on `6ed7e60`: 79 pass, M04 diagnostic, 3 not run; install, upgrade, external drive not measured.
