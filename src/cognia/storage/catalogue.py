@@ -126,6 +126,13 @@ def incomplete(db: sqlite3.Connection, hashes: Mapping[str, str]) -> set[str]:
             if gen not in held or held[gen][:2] != (digest, counts.get(gen, 0))}
 
 
+def _check_anchor(decoded: object, expected_source: RefV1) -> Anchor:
+    if (not isinstance(decoded, dict) or type(decoded.get("start_byte")) is not int
+            or decoded.get("source") != expected_source):
+        raise CatalogueReadError("inconsistent catalogue anchor")
+    return cast(Anchor, decoded)
+
+
 def _decode_anchor(raw: object, expected_source: RefV1) -> Anchor:
     if type(raw) is not str:
         raise CatalogueReadError("non-string catalogue anchor")
@@ -133,10 +140,7 @@ def _decode_anchor(raw: object, expected_source: RefV1) -> Anchor:
         decoded = json.loads(raw)
     except (ValueError, TypeError, RecursionError) as exc:
         raise CatalogueReadError("malformed catalogue anchor JSON") from exc
-    if (not isinstance(decoded, dict) or type(decoded.get("start_byte")) is not int
-            or decoded.get("source") != expected_source):
-        raise CatalogueReadError("inconsistent catalogue anchor")
-    return cast(Anchor, decoded)
+    return _check_anchor(decoded, expected_source)
 
 
 def _facts_from_catalogue_row(
@@ -148,9 +152,7 @@ def _facts_from_catalogue_row(
         facts = ranked_facts_from_row((unit_id, anchor, body), parts)
     except (ValueError, TypeError, RecursionError) as exc:
         raise CatalogueReadError("malformed catalogue row") from exc
-    if (not isinstance(facts.anchor, dict) or type(facts.anchor.get("start_byte")) is not int
-            or facts.anchor.get("source") != expected_source):
-        raise CatalogueReadError("inconsistent catalogue anchor")
+    _check_anchor(facts.anchor, expected_source)
     return facts
 
 
@@ -197,7 +199,7 @@ class RankedCatalogue:
     """One read-transaction snapshot over the lexical catalogue for ranked page lookup."""
 
     def __init__(self, db: sqlite3.Connection) -> None:
-        self._db = db
+        self.db = db
 
     def eligible(
         self, hashes: Mapping[str, str], on_batch: Callable[[], None] | None = None,
@@ -205,7 +207,7 @@ class RankedCatalogue:
         """Return {gen: row_count} for current non-legacy members that pass structural validation."""
         if not hashes:
             return {}
-        held = members(self._db, list(hashes))
+        held = members(self.db, list(hashes))
         candidates: dict[str, int] = {}
         for gen, (digest, rows, legacy) in held.items():
             if (digest == hashes.get(gen) and type(legacy) is int and legacy == 0
@@ -213,13 +215,13 @@ class RankedCatalogue:
                 candidates[gen] = rows
         if not candidates:
             return {}
-        member_sum, invalid_count = self._db.execute("""
+        member_sum, invalid_count = self.db.execute("""
             SELECT COALESCE(SUM(rows), 0),
                    COALESCE(SUM(CASE WHEN typeof(rows) != 'integer' OR rows < 0 THEN 1 ELSE 0 END), 0)
             FROM catalogue_member
         """).fetchone()
-        unit_count, = self._db.execute("SELECT COUNT(*) FROM catalogue_units").fetchone()
-        fts_count, = self._db.execute("SELECT COUNT(*) FROM catalogue_fts_docsize").fetchone()
+        unit_count, = self.db.execute("SELECT COUNT(*) FROM catalogue_units").fetchone()
+        fts_count, = self.db.execute("SELECT COUNT(*) FROM catalogue_fts_docsize").fetchone()
         if on_batch is not None:
             on_batch()
         if invalid_count == 0 and member_sum == unit_count == fts_count:
@@ -227,7 +229,7 @@ class RankedCatalogue:
         # Slow path: isolate affected generations in chunks of _CHUNK (400).
         isolated: dict[str, tuple[int, int]] = {}
         for chunk, marks in _chunks(list(candidates)):
-            for gen, u_count, f_count in self._db.execute(f"""
+            for gen, u_count, f_count in self.db.execute(f"""
                 SELECT u.gen, COUNT(*), COUNT(f.rowid)
                 FROM catalogue_units AS u
                 LEFT JOIN catalogue_fts AS f ON f.rowid = u.row_id
@@ -253,7 +255,7 @@ class RankedCatalogue:
         hits: list[tuple[str, LexicalHit]] = []
         seen: set[tuple[str, str]] = set()
         for chunk, marks in _chunks(eligible):
-            for gen, unit_id, anchor in self._db.execute(
+            for gen, unit_id, anchor in self.db.execute(
                 f"SELECT gen, unit_id, anchor FROM catalogue_units WHERE unit_id = ? AND gen IN ({marks})",
                 (query, *chunk),
             ):
@@ -281,7 +283,7 @@ class RankedCatalogue:
             return []
         out: list[tuple[str, UnitFacts]] = []
         seen: set[tuple[str, str]] = set()
-        cursor = self._db.execute("""
+        cursor = self.db.execute("""
             SELECT u.gen, u.unit_id, u.anchor, catalogue_fts.body
             FROM catalogue_fts
             CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid
@@ -301,15 +303,6 @@ class RankedCatalogue:
                 on_batch()
         return out
 
-    def part_counts(
-        self,
-        eligible: Mapping[str, int],
-        clauses: Sequence[str],
-        on_batch: Callable[[], None] | None = None,
-    ) -> tuple[int, tuple[int, ...], dict[str, tuple[int, ...]]]:
-        """Delegate to module-level `partial_part_counts` so tests can spy on it directly."""
-        return partial_part_counts(self._db, eligible, clauses, on_batch=on_batch)
-
     def part_masks(
         self,
         eligible: Set[str],
@@ -322,7 +315,7 @@ class RankedCatalogue:
         masks: dict[str, dict[int, int]] = {}
         for index in informative:
             bit = 1 << index
-            cursor = self._db.execute("""
+            cursor = self.db.execute("""
                 SELECT u.gen, catalogue_fts.rowid
                 FROM catalogue_fts
                 CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid
@@ -358,7 +351,7 @@ class RankedCatalogue:
             chunk = rowids[start:start + _CHUNK]
             marks = ",".join("?" * len(chunk))
             fetched: dict[int, tuple[object, object, object, object]] = {}
-            for row_id, row_gen, unit_id, anchor, body in self._db.execute(f"""
+            for row_id, row_gen, unit_id, anchor, body in self.db.execute(f"""
                 SELECT u.row_id, u.gen, u.unit_id, u.anchor, f.body
                 FROM catalogue_units AS u
                 JOIN catalogue_fts AS f ON f.rowid = u.row_id

@@ -695,18 +695,23 @@ def test_ranked_catalogue_malformed_rows_and_missing_partial_body(
     assert opened_keys == {g1, g2, g3}
 
 
-@pytest.mark.parametrize("kind", ["reparse", "non_dir"])
+@pytest.mark.parametrize("kind", ["reparse", "non_dir", "changed_stamp"])
 def test_ranked_catalogue_linked_folder_on_unselected_member(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
-    """SS-5/SS-6: a linked/reparse or non-plain source folder on an unselected member routes to file fallback."""
+    """SS-5/SS-6: a linked/reparse or non-plain folder or changed-stamp file routes only that member to file fallback."""
     g1, g2, g3 = publish_sources(lexical_lab, {**PARTIAL_PARTS, 3: _NO_MATCH})
     folder = lexical_lab.root / publish._PROJECTIONS / g3
     outside = lexical_lab.root.parent / f"linked-unselected-{kind}"
     reader = lexical_lab.open(trusted=False)
     created_link = False
+    opened = _lexical_opens(monkeypatch)
     try:
-        if kind == "non_dir":
+        if kind == "changed_stamp":
+            lexical = folder / publish._LEXICAL
+            info = lexical.stat()
+            os.utime(lexical, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        elif kind == "non_dir":
             folder.rename(outside)
             folder.write_bytes(b"not a directory")
         else:
@@ -749,12 +754,18 @@ def test_ranked_catalogue_linked_folder_on_unselected_member(
         select = lambda hits: hits[:2]
         with reader.pin(CTX, g3) as token:
             indexed = reader.search_pinned(CTX, token, "alpha gamma", rank=rank, select=select)
+            opened_keys = {path.split("/")[-2] for path in opened}
             _drop_catalogue(lexical_lab.root)
             per_source = reader.search_pinned(CTX, token, "alpha gamma", rank=rank, select=select)
 
         assert indexed == per_source
-        assert [ref["id"] for ref in indexed.missing] == ["S3"]
-        assert indexed.searched == 2
+        if kind == "changed_stamp":
+            assert not indexed.missing
+            assert indexed.searched == 3
+            assert g3 in opened_keys
+        else:
+            assert [ref["id"] for ref in indexed.missing] == ["S3"]
+            assert indexed.searched == 2
     finally:
         if kind == "non_dir":
             if folder.is_file():
@@ -806,10 +817,15 @@ def test_ranked_catalogue_legacy_flagged_on_confirmation_probe(
     assert opened_keys == {g1, g2, g3}
 
 
-def test_ranked_catalogue_busy_read_falls_back(lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
-    """SS-6: a busy catalogue times out at the bounded read boundary, falls back, and leaves the catalogue intact."""
+@pytest.mark.parametrize("fault", ["busy", "corrupt"])
+def test_ranked_catalogue_busy_read_falls_back(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    """SS-6: a busy or unreadable catalogue falls back to file search and leaves the catalogue intact."""
     g1, g2, g3 = publish_sources(lexical_lab, {**PARTIAL_PARTS, 3: _NO_MATCH})
     cat_path = _catalogue_file(lexical_lab.root)
+    if fault == "corrupt":
+        cat_path.write_bytes(b"not a sqlite database")
     before_bytes = cat_path.read_bytes()
 
     reader = lexical_lab.open(trusted=False)
@@ -817,13 +833,17 @@ def test_ranked_catalogue_busy_read_falls_back(lexical_lab: Lab, monkeypatch: py
     rank = publish.Ranking(10)
     select = lambda hits: hits[:2]
 
-    with closing(sqlite3.connect(cat_path, isolation_level=None)) as locker:
-        locker.execute("BEGIN EXCLUSIVE")
-        try:
-            with reader.pin(CTX, g3) as token:
-                indexed = reader.search_pinned(CTX, token, "alpha gamma", rank=rank, select=select)
-        finally:
-            locker.execute("ROLLBACK")
+    if fault == "busy":
+        with closing(sqlite3.connect(cat_path, isolation_level=None)) as locker:
+            locker.execute("BEGIN EXCLUSIVE")
+            try:
+                with reader.pin(CTX, g3) as token:
+                    indexed = reader.search_pinned(CTX, token, "alpha gamma", rank=rank, select=select)
+            finally:
+                locker.execute("ROLLBACK")
+    else:
+        with reader.pin(CTX, g3) as token:
+            indexed = reader.search_pinned(CTX, token, "alpha gamma", rank=rank, select=select)
 
     assert {path.split("/")[-2] for path in opened} == {g1, g2, g3}
     assert cat_path.read_bytes() == before_bytes
