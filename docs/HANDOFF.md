@@ -41,7 +41,7 @@ Strict order; each step finishes before the next starts.
 1. (Lead PC) Review (documents) and merge `lane/docs-step2` (this state update and the guard hook source in `ops/lead/tools/`) through `tools/hand_lane.sh` and `tools/suite_gap.sh`; refresh the lead copy first.
 2. Finish the clean-up (done on 2026-12-25: merged branches and worktrees, old backups, review scratch, finished temporary folders; guard hook source, settings and tests moved into the lead tools and the copy list). Left: record the carried facts of the two clean-up reports in `docs/BACKLOG.md`, `docs/DECISIONS.md` and the lessons file, then delete the reports and the environment-audit folder; drop retention protections that no longer have a reason; rerun the environment check.
 3. Update uv tools and global npm tools; leave provider CLIs, Git and PeerHub as they are.
-4. Owner decisions still open: publishing sealed-run aggregate figures (recommended no), knowledge-base read through snapshot export only, torch upgrade as its own lane with a GPU test, next search step, install/upgrade/external-drive checks.
+4. Owner decisions of 2026-12-25 are in `docs/DECISIONS.md` ("Approved recommendations", 2026-12-25); none is open. Work they allow: the idle-PC search measurement, then the install, upgrade and external-drive checks before a release; a torch lane only when planned.
 5. Then the waiting items in `ops/lead/plan/TRACKER.md`.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

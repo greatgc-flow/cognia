@@ -226,3 +226,14 @@ The owner's standing order to take the recommended option covers the questions b
 
 - `multilingual-e5-small` makes one 384-value vector per non-blank line, on CPU, offline and opt-in. `near3-v1` keeps the centre line and tries the nearest non-blank line before it, then the one after it; each is added only if the total stays at or below 600 characters, joining line feeds not counted. The citation stays on the centre line. The cosine floor is 0.82. Word and meaning hits are joined by reciprocal-rank fusion with k=60 and equal weights.
 - Misses on the open practice set (97 expected places), question alone / up to five search terms plus the question: words only 37 / 15, one-line vectors 24 / 22, vectors with neighbours 21 / 12. Fusion was simulated. Repeat it on the built code, then freeze the commit, script and settings before the one report-only run on the sealed set. Keep the sealed questions, corpus and totals out of tuning.
+
+## Approved recommendations (OWNER DECISION, 2026-12-25)
+
+The owner approved the lead's recommendations for the open decisions ("go with all recommendations").
+
+- Sealed-run aggregate figures are not published.
+- The real knowledge base is read only through a snapshot export. This sets the access path; a real read still needs its own approval before it starts.
+- A torch upgrade is its own lane with a GPU test.
+- Next search step: measure the 1,000-file common-word search on an idle PC first (`docs/BACKLOG.md` 44), then decide on speed work.
+- Install, upgrade and external-drive checks run once before a release.
+- The session guard hook source is part of the public lead copy once two reviewers pass its privacy check.
