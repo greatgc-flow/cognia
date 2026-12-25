@@ -1,7 +1,8 @@
 """link_check.py FILE_OR_DIR... : list references to files that do not exist (moved, deleted or renamed).
 
 Reads .md, .txt, .sh, .ps1, .py, .conf, .json. A reference is a path with a known root (docs/, src/, tests/, static/, tools/, _pkg/,
-{{HOST_HOME}}/...) or a markdown link. Paths with variables, wildcards or placeholders are skipped. Exit 1 when something is missing.
+{{HOST_HOME}}/...), a dot-relative path, or a Markdown link destination. Paths with variables, wildcards or placeholders are
+skipped. Exit 1 when something is missing.
 
 link_check.py --tree NEW --against OLD: compare two checkouts of the repository (tracked .md and .txt files) and report only the
 references that are missing in NEW and were not missing in the same file of OLD. A path that the repository ignores and no
@@ -17,8 +18,15 @@ from pathlib import Path
 WORK = Path("{{WORKSPACE}}")
 BASES = (WORK, WORK / "cognia", WORK / "_pkg")
 TEXT = {".md", ".txt", ".sh", ".ps1", ".py", ".conf", ".json"}
-REF = re.compile(r"(?<![\w/.:-])((?:{{HOST_HOME}}/|_pkg/|cognia/|docs/|src/|tests/|static/|tools/)[\w./+-]*[\w+-])"
-                 r"|\]\((?!https?:|#|mailto:)([^)#\s]+)")
+DESTINATION = r"(?P<destination><[^<>\r\n]*>|[^<)\s][^)\s]*)"
+DEFINITION = re.compile(r"^ {0,3}\[[^\[\]]+\]:[ \t]*" + DESTINATION)
+# Consume URLs before looking for prose paths, including paths inside a URL query.
+REF = re.compile(
+    r"\]\(" + DESTINATION
+    + r"""|(?i:https?:|mailto:)[^\s<>"'`]+"""
+    + r"|(?P<prose>(?:(?<![\w/.:-])(?:{{HOST_HOME}}/|_pkg/|cognia/|docs/|src/|tests/|static/|tools/)"
+    r"|(?<![\w/\\.:+-])\.\.?/)[\w./+-]*[\w+-])"
+)
 
 
 def files(args):
@@ -32,16 +40,31 @@ def missing(path, exists=None):
         def exists(ref, markdown):
             bases = (path.parent,) if markdown or ref.startswith(("./", "../")) else (path.parent, *BASES)
             return any((base / ref).exists() for base in bases)
+    is_markdown = path.suffix.lower() == ".md"
     for number, line in enumerate(path.read_text("utf-8", "replace").splitlines(), 1):
-        for match in REF.finditer(line):
-            markdown = match.group(2) is not None
-            if markdown and path.suffix.lower() != ".md":
+        # A definition's label and title are Markdown syntax, so only check its destination.
+        definition = DEFINITION.match(line) if is_markdown else None
+        matches = (definition,) if definition else REF.finditer(line)
+        reported = set()
+        for match in matches:
+            destination = match.group("destination")
+            markdown = destination is not None
+            if markdown:
+                if not is_markdown:
+                    continue
+                ref = destination[1:-1] if destination.startswith("<") else destination
+                if ref.lower().startswith(("https:", "http:", "mailto:", "#")):
+                    continue
+                ref = re.sub(r":\d+(?:-\d+)?$", "", ref.split("#", 1)[0].rstrip(".,);"))
+            else:
+                ref = match.group("prose")
+            if not ref or ref in {"./", "../"} or ref in reported:
                 continue
-            ref = match.group(1) or match.group(2)
             after = line[match.end():match.end() + 1]
-            if after in "*{$<%" and after or re.search(r"[A-Z]{4,}(?:/|$)|NNN|XXXX", ref):
+            if (after and after in "*{$<%") or re.search(r"[A-Z]{4,}(?:/|$)|NNN|XXXX", ref):
                 continue
             if not exists(ref, markdown):
+                reported.add(ref)
                 yield number, ref
 
 

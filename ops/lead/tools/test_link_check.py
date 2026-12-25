@@ -2,6 +2,8 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import link_check
 
 
@@ -122,3 +124,70 @@ def test_markdown_destination_does_not_use_prose_lookup(tmp_path, monkeypatch):
 
     assert link_check.broken(tree) == {("docs/guide.md", "README.md"), ("docs/guide.md", "cognia/README.md")}
     assert list(link_check.missing(guide)) == [(1, "README.md"), (1, "cognia/README.md")]
+
+
+@pytest.mark.parametrize(
+    ("text", "ref", "target"),
+    [
+        pytest.param("See `../records/vanished.txt:12-20`.", "../records/vanished.txt",
+                     "manual/records/vanished.txt", id="dot-relative-citation"),
+        pytest.param('[Details][d]\n   [d]: docs/vanished.txt "Details"', "docs/vanished.txt",
+                     "manual/topic/docs/vanished.txt", id="markdown-definition"),
+    ],
+)
+def test_deleted_document_reference_is_newly_missing(tmp_path, monkeypatch, text, ref, target):
+    old, new, live = tmp_path / "old", tmp_path / "new", tmp_path / "live" / "cognia"
+    document = "manual/topic/overview.md"
+    tracked = {}
+    for tree in (old, new, live):
+        (tree / document).parent.mkdir(parents=True)
+        (tree / document).write_text(text, encoding="utf-8")
+        (tree / target).parent.mkdir(parents=True, exist_ok=True)
+        (tree / target).touch()
+        decoy = "docs/vanished.txt"
+        (tree / decoy).parent.mkdir()
+        (tree / decoy).touch()
+        tracked[tree] = [document, target, decoy]
+    checkout(tmp_path, monkeypatch, tracked)
+
+    assert link_check.broken(old) == link_check.broken(new) == set()
+    (new / target).unlink()
+    tracked[new].remove(target)
+    assert link_check.broken(new) - link_check.broken(old) == {(document, ref)}
+
+
+def test_missing_normalizes_local_references_and_skips_urls(tmp_path):
+    document = tmp_path / "topic/overview.md"
+    document.parent.mkdir()
+    cited = tmp_path / "records/retained.txt"
+    cited.parent.mkdir()
+    titled = document.parent / "details.txt"
+    document.write_text(
+        "See `../records/retained.txt:12`.\n"
+        '[details]: <details.txt:12-20#summary> "Details"\n'
+        "See https://example.org/../lost.txt and https://example.org/?file=../lost.txt\n"
+        "[outside]: https://example.org/../lost.txt\n"
+        "[anchor]: #summary\n"
+        "Also see ./, .. and a.b/../lost.txt.\n",
+        encoding="utf-8",
+    )
+    cited.touch()
+    titled.touch()
+
+    assert list(link_check.missing(document)) == []
+    cited.unlink()
+    titled.unlink()
+    assert list(link_check.missing(document)) == [
+        (1, "../records/retained.txt"), (2, "details.txt"),
+    ]
+
+
+def test_missing_reports_a_reference_once_per_line(tmp_path):
+    document = tmp_path / "overview.md"
+    document.write_text(
+        "See [notes](./notes.md#intro) and ./notes.md.\n"
+        "See ./notes.md, ./notes.md) and ./notes.md;\n",
+        encoding="utf-8",
+    )
+
+    assert list(link_check.missing(document)) == [(1, "./notes.md"), (2, "./notes.md")]
