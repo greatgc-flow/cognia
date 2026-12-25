@@ -77,9 +77,9 @@ Repeat on the ranked index (`a322330`, busy host, `ops/lead/plan/results/scale-a
 | 750 | 3.47 s (CPU 2.75 s) | 0.48 s |
 | 1,000 | 4.89 s (CPU 3.81 s) | 0.72 s |
 
-The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; compare both commits on an idle PC before any speed work.
+The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; only an idle-PC run of both commits would compare them.
 
-CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (both runs on a busy host, median of 3); the target is below 1 s. Lead's inference, not a measurement: these busy-host CPU figures are not an idle-host floor. If the search runs on one thread (not checked; wall time was above CPU time in both runs) and its CPU cost stays similar on an idle PC, both commits are likely to miss the target. The idle-PC run is the check that resolves whether either commit meets it, and it also compares the two.
+CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (both runs on a busy host, median of 3); the target is below 1 s. Lead's inference, not a measurement: these busy-host CPU figures are not an idle-host floor. If the search runs on one thread (not checked; wall time was above CPU time in both runs) and its CPU cost stays similar on an idle PC, both commits are likely to miss the target. These three-sample figures are historical evidence for starting the speed work, not an acceptance check. The target is now read as below 1 s for the in-process CPU median of five or more samples at 1,000 files, with wall time reported beside it (section 8; record in `ops/lead/plan/search-speed/PLAN.md`, section 5). The separate idle-PC run of both commits was dropped by owner decision of 2026-12-25 (`docs/DECISIONS.md`).
 
 ### 2.2 Dense scan (`wave-1227` D8a, `numpy` matmul)
 - Setting: `D8A-BENCH.txt`, lane tip `2d6b22e`, 2026-12-23 00:38, host busy (full suite running), Python 3.12.16, `numpy 2.5.5`, dim 384.
@@ -256,7 +256,7 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 ## 8. Not measured yet
 
 - **Sealed C2 semantic search run**: done once and scored privately. Raw results stay private and aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
-- **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` on an idle PC (busy PC, section 2.1: a rare word meets it with 0.72 s, a word in every file does not with 4.89 s).
+- **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` as the in-process CPU median of five or more samples, with wall time reported beside it (reading recorded in `ops/lead/plan/search-speed/PLAN.md`, section 5; no separate idle-PC run, `docs/DECISIONS.md`, 2026-12-25). Baseline at `79afa1a` before the speed work (seven in-process samples, record `ops/lead/plan/results/search-speed-79afa1a.jsonl`, lines 40 to 45): a word in every file has a median of 1.969 s CPU and 1.978 s wall, which misses the target; a rare word has 0.328 s CPU. The measurement after the first change set (Gate 1 of the plan) is pending. Historical wall times on a busy PC (section 2.1, three samples, not the criterion): 0.72 s for a rare word and 4.89 s for a word in every file.
 - **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.
 - **Cold disk read of `e5-small` weights** (~470 MiB) in `read_arm_pins` (`wave-1239` PLAN M6): only in-memory SHA-256 (~0.34 s) was measured.
 - **Real `e5-small` throughput, RAM peak, and cosine gap** on `tests/application/semantic_calibration.json` (live test).

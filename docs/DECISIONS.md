@@ -234,6 +234,16 @@ The owner approved the lead's recommendations for the open decisions ("go with a
 - Sealed-run aggregate figures are not published.
 - The real knowledge base is read only through a snapshot export. This sets the access path; a real read still needs its own approval before it starts. Open export points: `docs/BACKLOG.md` section G.
 - A torch upgrade is its own lane with a GPU test.
-- Next search step: measure the 1,000-file common-word search on an idle PC first (`docs/BACKLOG.md` 44), then decide on speed work.
+- Next search step: measure the 1,000-file common-word search on an idle PC first (`docs/BACKLOG.md` 44), then decide on speed work. Superseded the same day; see the next section.
 - Install, upgrade and external-drive checks run once before a release.
 - The session guard hook source is part of the public lead copy once two reviewers pass its privacy check.
+
+## Approved recommendations, second set (OWNER DECISION, 2026-12-25)
+
+The owner approved the lead's recommendations for five further questions ("go with the recommendation for all").
+
+- The separate idle-PC measurement of the common-word search is dropped. The CPU time at 1,000 files (3.08 s and 3.81 s, `docs/MEASUREMENTS.md` 2.1) already misses the 1 s target, so the run could not change the decision. The speed work starts from a CPU profile on a reused corpus (`ops/lead/plan/search-speed/`).
+- No lane is opened only to record state (`docs/WORKING-INSTRUCTIONS.md`, "Efficient delivery").
+- A lane whose changes are documents only needs one reviewer and no full test suite; link, copy and whitespace checks run instead. The file of test durations stays out of such lanes. The root `README.md` is the exception: tests run its command blocks, so a lane that changes it runs the full suite (lead decision of 2026-12-25 under this approval).
+- The plugin marketplace that lives outside this configuration folder is not added again and not removed (removing could delete a folder of another configuration; no plugin is installed from it); the environment check no longer reports it.
+- Commits and pull requests of this public repository carry no session link line; the `Co-Authored-By` line stays. Pushed history is not rewritten.

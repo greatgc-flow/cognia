@@ -2,6 +2,7 @@
 local tools/__pycache__/* | generated Python bytecode
 local tools/*/__pycache__/* | generated Python bytecode in tool subfolders
 local tools/lane.local.conf | this PC's account pacing and dated routing window
+local tools/env_checks.local.toml | this PC's exact marketplace exception
 local tools/llm_trial.ps1 | requires the owner's local model installation
 local plan/*.new | uncommitted draft files
 local plan/audit-1225/repro/_private* | owner-only reproduction data
@@ -15,6 +16,7 @@ tools/archive_age.py
 tools/archive_plan.py
 tools/ask_doc.sh
 tools/bench/kb_scale.py
+tools/bench/test_kb_scale.py
 tools/BRIEF_TEMPLATES.md
 tools/clone_proof.py
 tools/cx_admit.sh
@@ -79,6 +81,7 @@ tools/semantic_bench.py
 tools/suite_gap.sh
 tools/test_env_check.py
 tools/test_git_copy.py
+tools/test_link_check.py
 tools/test_guard.py
 tools/wait_merged.sh
 tools/wave.sh
@@ -102,6 +105,7 @@ plan/audit-1225/REPORT.md
 plan/audit-1225/repro/*.py
 plan/hermes-trial/*
 plan/layered-gather/*
+plan/search-speed/*.md
 plan/results/*
 plan/wave-1227/evidence/*
 plan/wave-1229/evidence/*

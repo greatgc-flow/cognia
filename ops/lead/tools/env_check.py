@@ -9,6 +9,7 @@ import datetime as dt
 import fnmatch
 import glob
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -330,9 +331,10 @@ def pycompile(check, ctx):
 
 @kind
 def config_paths(check, ctx):
-    """Absolute paths in the named JSON values must exist (and lie under `under`, if given)."""
+    """Absolute paths in the named JSON values must exist (and lie under `under`, if given, unless `outside_ok` names them)."""
     paths, out = targets(check)
     under = check.get("under", "").replace("\\", "/").lower()
+    outside_ok = {ntpath.normcase(ntpath.normpath(path)) for path in check.get("outside_ok", ())}
     for p in paths:
         found = {}
         for key, value in json_strings(json.loads(read(p))):
@@ -346,7 +348,8 @@ def config_paths(check, ctx):
             times = f" (x{n})" if n > 1 else ""
             if not os.path.exists(hit):
                 out.append(f"{os.path.basename(p)}: {hit} missing{times}")
-            elif under and not hit.lower().startswith(under.rstrip("/") + "/"):
+            elif (under and not hit.lower().startswith(under.rstrip("/") + "/")
+                  and ntpath.normcase(ntpath.normpath(hit)) not in outside_ok):
                 out.append(f"{os.path.basename(p)}: {hit} is outside {check['under']}{times}")
     return out
 
@@ -563,6 +566,19 @@ def load(path):
     variables = config_variables(data)
     data["retention"] = substitute(data.get("retention", []), variables)
     checks = [substitute(c, variables) for c in data.get("check", [])]
+    marketplace = next((c for c in checks if c.get("id") == "marketplace-paths"), None)
+    if marketplace is not None:
+        local = Path(path).with_name("env_checks.local.toml")
+        try:
+            with local.open("rb") as f:
+                exception = tomllib.load(f).get("marketplace_outside_path")
+        except FileNotFoundError:
+            exception = None
+        if exception is not None:
+            if (not isinstance(exception, str) or not ntpath.splitdrive(exception)[0]
+                    or not ntpath.isabs(exception) or glob.has_magic(exception)):
+                raise ValueError("marketplace_outside_path must be a single absolute path")
+            marketplace["outside_ok"] = [exception]
     checks.extend({**r, "kind": "retention", "severity": "LOW",
                    "fix": "Preview retention with python -B tools/retention.py."}
                   for r in data.get("retention", []))
