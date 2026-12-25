@@ -20,6 +20,7 @@ NAME = "lexical-catalogue.sqlite"
 _CHUNK = 400  # sources named by one statement
 _ROW_BATCH = 400  # rows fetched per batch for bounded memory and pin renewal
 _ANCHOR_DIGEST = re.compile(r"[0-9a-f]{64}")  # rev5_base#Anchor
+_ANCHOR_KEYS = frozenset({"source", "start_byte", "end_byte", "quote_hash", "parser_fp"})
 
 
 class CatalogueReadError(Exception):
@@ -129,7 +130,7 @@ def incomplete(db: sqlite3.Connection, hashes: Mapping[str, str]) -> set[str]:
 
 
 def _check_anchor(decoded: object, expected_source: RefV1) -> Anchor:
-    if not isinstance(decoded, dict):
+    if not isinstance(decoded, dict) or decoded.keys() != _ANCHOR_KEYS:
         raise CatalogueReadError("inconsistent catalogue anchor")
     start = decoded.get("start_byte")
     end = decoded.get("end_byte")

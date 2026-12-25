@@ -1161,6 +1161,7 @@ def test_ranked_catalogue_common_plus_absent_opens_no_sources(
     pytest.param("s1b", "quote_hash", "g" * 64, id="quote_hash_format"),
     pytest.param("s1b", "parser_fp", 42, id="parser_fp_type"),
     pytest.param("s1b", "parser_fp", "f" * 63, id="parser_fp_format"),
+    pytest.param("s1b", "origin", "source", id="extra_origin_unselected"),
 ])
 def test_ranked_catalogue_malformed_unselected_anchor_replays(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, unit_id: str, fault: str, value: int | str | None,
@@ -1175,7 +1176,7 @@ def test_ranked_catalogue_malformed_unselected_anchor_replays(
             "SELECT anchor FROM catalogue_units WHERE gen = ? AND unit_id = ?", (generation, unit_id)
         ).fetchone()
         anchor = json.loads(raw_anchor)
-        if fault in {"quote_hash", "parser_fp"}:
+        if fault in {"quote_hash", "parser_fp", "origin"}:
             anchor[fault] = value
         else:
             # Both hits have equal body ranks. This offset puts s1a behind s1b if s1a is corrupted.
