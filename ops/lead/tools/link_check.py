@@ -1,8 +1,9 @@
 """link_check.py FILE_OR_DIR... : list references to files that do not exist (moved, deleted or renamed).
 
-Reads .md, .txt, .sh, .ps1, .py, .conf, .json. A reference is a path with a known root (docs/, src/, tests/, static/, tools/, _pkg/,
-{{HOST_HOME}}/...), a dot-relative path, or a Markdown link destination. Paths with variables, wildcards or placeholders are
-skipped. Exit 1 when something is missing.
+Checks repository-root paths, workspace paths, dot-relative paths, and inline and reference-style Markdown destinations.
+Shorthand relative to a folder implied by the text (such as application/evidence.py or a name below a plan folder) is out of scope.
+Tree mode discovers tracked roots. Standalone mode uses known roots. Reads .md, .txt, .sh, .ps1, .py, .conf, .json.
+Paths with variables, wildcards or placeholders are skipped. Exit 1 when something is missing.
 
 link_check.py --tree NEW --against OLD: compare two checkouts of the repository (tracked .md and .txt files) and report only the
 references that are missing in NEW and were not missing in the same file of OLD. A path that the repository ignores and no
@@ -20,13 +21,21 @@ BASES = (WORK, WORK / "cognia", WORK / "_pkg")
 TEXT = {".md", ".txt", ".sh", ".ps1", ".py", ".conf", ".json"}
 DESTINATION = r"(?P<destination><[^<>\r\n]*>|[^<)\s][^)\s]*)"
 DEFINITION = re.compile(r"^ {0,3}\[[^\[\]]+\]:[ \t]*" + DESTINATION)
-# Consume URLs before looking for prose paths, including paths inside a URL query.
-REF = re.compile(
-    r"\]\(" + DESTINATION
-    + r"""|(?i:https?:|mailto:)[^\s<>"'`]+"""
-    + r"|(?P<prose>(?:(?<![\w/.:-])(?:{{HOST_HOME}}/|_pkg/|cognia/|docs/|src/|tests/|static/|tools/)"
-    r"|(?<![\w/\\.:+-])\.\.?/)[\w./+-]*[\w+-])"
-)
+KNOWN_ROOTS = {"{{HOST_HOME}}", "_pkg", "cognia", "docs", "ops", "src", "tests", "static", "tools"}
+
+
+def compile_ref(roots=()):
+    root_pattern = "|".join(re.escape(root) for root in sorted(KNOWN_ROOTS.union(roots)))
+    # Consume URLs before looking for prose paths, including paths inside a URL query.
+    return re.compile(
+        r"\]\(" + DESTINATION
+        + r"""|(?i:https?:|mailto:)[^\s<>"'`]+"""
+        + rf"|(?P<prose>(?:(?<![\w/.:-])(?:{root_pattern})/"
+        r"|(?<![\w/\\.:+-])\.\.?/)[\w./+-]*[\w+-])"
+    )
+
+
+REF = compile_ref()
 
 
 def files(args):
@@ -35,7 +44,7 @@ def files(args):
                     if p.is_file() and p.suffix.lower() in TEXT)
 
 
-def missing(path, exists=None):
+def missing(path, exists=None, *, refs=REF):
     if exists is None:
         def exists(ref, markdown):
             bases = (path.parent,) if markdown or ref.startswith(("./", "../")) else (path.parent, *BASES)
@@ -44,7 +53,7 @@ def missing(path, exists=None):
     for number, line in enumerate(path.read_text("utf-8", "replace").splitlines(), 1):
         # A definition's label and title are Markdown syntax, so only check its destination.
         definition = DEFINITION.match(line) if is_markdown else None
-        matches = (definition,) if definition else REF.finditer(line)
+        matches = (definition,) if definition else refs.finditer(line)
         reported = set()
         for match in matches:
             destination = match.group("destination")
@@ -105,19 +114,36 @@ def checkout_exists(tree, parent, ref, markdown=False):
                for candidate in inside)
 
 
-def broken(tree):
-    """(file, reference) for every missing reference of a checkout; the checkout stands for cognia/."""
-    tree = tree.resolve()
+def tracked_files(tree):
     listed = subprocess.run(["git", "-C", str(tree), "ls-files", "-z", "--"],
                             capture_output=True, encoding="utf-8", check=True).stdout
-    return {(name, ref) for name in listed.split("\0") if Path(name).suffix.lower() in {".md", ".txt"}
+    return listed.split("\0")
+
+
+def tracked_roots(names):
+    return {name.split("/", 1)[0] for name in names if "/" in name}
+
+
+def broken(tree, names=None, *, refs=None):
+    """(file, reference) for every missing reference of a checkout; the checkout stands for cognia/."""
+    tree = tree.resolve()
+    if names is None:
+        names = tracked_files(tree)
+    if refs is None:
+        refs = compile_ref(tracked_roots(names))
+    return {(name, ref) for name in names if Path(name).suffix.lower() in {".md", ".txt"}
             and (tree / name).resolve().is_relative_to(tree) and (tree / name).is_file()
-            for _, ref in missing(tree / name, lambda ref, markdown: checkout_exists(tree, (tree / name).parent, ref, markdown))}
+            for _, ref in missing(tree / name, lambda ref, markdown: checkout_exists(tree, (tree / name).parent, ref, markdown),
+                                  refs=refs)}
 
 
 def main(args):
     if args[:1] == ["--tree"] and len(args) == 4 and args[2] == "--against":
-        new = sorted(broken(Path(args[1])) - broken(Path(args[3])))
+        lane, old = Path(args[1]).resolve(), Path(args[3]).resolve()
+        lane_names, old_names = tracked_files(lane), tracked_files(old)
+        # Keep the same roots on both sides, even when a whole tracked folder is removed or added.
+        refs = compile_ref(tracked_roots(lane_names) | tracked_roots(old_names))
+        new = sorted(broken(lane, lane_names, refs=refs) - broken(old, old_names, refs=refs))
         for name, ref in new:
             print(f"{name}: {ref}")
         print(f"{len(new)} newly missing")

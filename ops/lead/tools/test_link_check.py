@@ -56,6 +56,57 @@ def test_repository_reference_uses_each_checkout(tmp_path, monkeypatch, capsys):
     assert not link_check.checkout_exists(new.resolve(), new / "docs", absolute)
 
 
+def test_handoff_ops_citation_is_newly_missing_after_rename(tmp_path, monkeypatch, capsys):
+    old, new, live = tmp_path / "old", tmp_path / "new", tmp_path / "live" / "cognia"
+    document, ref = "docs/HANDOFF.md", "ops/lead/plan/w/PLAN.md"
+    for tree in (old, new, live):
+        (tree / ref).parent.mkdir(parents=True)
+        (tree / ref).touch()
+    for tree in (old, new):
+        (tree / document).parent.mkdir()
+        (tree / document).write_text(f"Next, read `{ref}`.\n", encoding="utf-8")
+    tracked = {tree: [document, ref] for tree in (old, new, live)}
+    checkout(tmp_path, monkeypatch, tracked)
+    monkeypatch.setattr(link_check, "BASES", (live,))
+    args = ["--tree", str(new), "--against", str(old)]
+
+    assert link_check.main(args) == 0
+    assert capsys.readouterr().out.splitlines() == ["0 newly missing"]
+    renamed = (new / ref).with_name("OUTLINE.md")
+    (new / ref).rename(renamed)
+    tracked[new] = [document, renamed.relative_to(new).as_posix()]
+    assert link_check.main(args) == 1
+    assert capsys.readouterr().out.splitlines() == [f"{document}: {ref}", "1 newly missing"]
+    assert list(link_check.missing(new / document)) == []
+    monkeypatch.setattr(link_check, "BASES", ())
+    assert list(link_check.missing(new / document)) == [(1, ref)]
+
+
+def test_implied_paths_are_skipped(tmp_path, monkeypatch):
+    document = "docs/HANDOFF.md"
+    guide = tmp_path / document
+    guide.parent.mkdir()
+    guide.write_text("See `application/evidence.py`, `wave-1239/ANALYSIS.md` and x/ops/lead/a.md.\n", encoding="utf-8")
+    checkout(tmp_path, monkeypatch, {tmp_path: [document]})
+
+    assert link_check.broken(tmp_path) == set()
+    assert list(link_check.missing(guide)) == []
+
+
+def test_new_tracked_root_is_checked_after_its_last_file_is_deleted(tmp_path, monkeypatch, capsys):
+    old, new = tmp_path / "old", tmp_path / "new"
+    document, ref = "docs/HANDOFF.md", "release+notes/guide.txt"
+    for tree in (old, new):
+        (tree / document).parent.mkdir(parents=True)
+        (tree / document).write_text(f"See `{ref}:12` and `releasesnotes/guide.txt`.\n", encoding="utf-8")
+    (old / ref).parent.mkdir()
+    (old / ref).touch()
+    checkout(tmp_path, monkeypatch, {old: [document, ref], new: [document]})
+
+    assert link_check.main(["--tree", str(new), "--against", str(old)]) == 1
+    assert capsys.readouterr().out.splitlines() == [f"{document}: {ref}", "1 newly missing"]
+
+
 def test_ignored_path_is_checked_in_the_working_checkout(tmp_path, monkeypatch):
     old, new, live = tmp_path / "old", tmp_path / "new", tmp_path / "live"
     kept, gone = (live / "cognia/.venv/python.exe").as_posix(), (live / "cognia/.venv/absent.exe").as_posix()
