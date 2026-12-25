@@ -85,6 +85,7 @@ Not in the catalogue: units of legacy files (member row only), and any integrity
 Not proposed: threads over files (`_Scope` is a `ContextVar`, pin renewal is sequential) or caches across calls (the CLI is one process per call).
 
 ## 5. Proposed requirements
+Superseded (2026-12-25): the requirements in force are in `REQUIREMENTS.md`, and `PLAN.md` section 5 records how the target is read (SS-1: in-process CPU median of five or more samples, wall time reported beside it; no separate idle-PC run, owner decision). The list below is the proposal as first written.
 1. SS-1: At 1,000 files x 60 lines (`kb_scale.py`, seed 7), common-word search median is under 1.0 s wall and CPU, on an idle PC, in process (interpreter start excluded; owner to confirm). Use at least 5 samples.
 2. SS-2: A two-part and a three-part query that leave free slots (partial tier over many sources) also meet SS-1.
 3. SS-3: Rare-word search does not get slower than the idle baseline (10% tolerance).
@@ -97,6 +98,7 @@ Not proposed: threads over files (`_Scope` is a `ContextVar`, pin renewal is seq
 10. SS-10: Ingest CPU per file and disk size at 1,000 files do not grow by more than 10%.
 
 ## 6. Order and parallel work
+Superseded (2026-12-25): the order in force is in `PLAN.md`; W0 was done as Step 0 on the kept corpus without an idle-PC baseline (`PLAN.md` section 5). The list below is the order as first proposed.
 - W0 (first; lead tool `_pkg/tools/bench/kb_scale.py`): idle baseline of current `dev`; add rare-word and multi-word timing and profile; optionally keep or reuse the corpus (ingest takes about 29 min per run). Also required by row 44 ("measure on an idle PC first").
 - W1: C1 (lane A, `P` + `C`; lane C hook in `L` first or in the same brief). W2: C2 in `E` (lane D) can run in a parallel worktree.
 - C2's `P` part and C3 also edit `P`: one writer per file, so run them after W1 in the same lane A worktree or serially.

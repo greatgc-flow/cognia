@@ -7,15 +7,18 @@ import link_check
 
 def checkout(tmp_path, monkeypatch, tracked, ignored=()):
     def ls_files(args, **kwargs):
+        names = tracked.get(Path(args[2]), [])
+        if args[3] == "check-ignore":
+            return SimpleNamespace(returncode=0 if args[-1] in ignored else 1)
+        if args[4] == "--error-unmatch":
+            return SimpleNamespace(returncode=0 if args[-1] in names else 1)
         assert args[:6] == ["git", "-C", args[2], "ls-files", "-z", "--"]
-        names = tracked[Path(args[2])]
         if args[6:]:
             names = [name for name in names if Path(name).suffix in (".md", ".txt")]
         return SimpleNamespace(stdout="\0".join(names) + "\0")
 
     monkeypatch.setattr(subprocess, "run", ls_files)
     monkeypatch.setattr(link_check, "WORK", tmp_path / "live")
-    monkeypatch.setattr(link_check, "ignored", lambda tree, relative: relative.as_posix() in ignored)
 
 
 def test_uppercase_document_extensions(tmp_path, monkeypatch, capsys):
@@ -60,7 +63,11 @@ def test_ignored_path_is_checked_in_the_working_checkout(tmp_path, monkeypatch):
     (live / "cognia/.venv/python.exe").touch()
     (live / "cognia/docs").mkdir()
     (live / "cognia/docs/tracked.md").touch()
-    checkout(tmp_path, monkeypatch, {old: [], new: []}, ignored={".venv/python.exe", ".venv/absent.exe"})
+    (live / "cognia/build").mkdir()
+    (live / "cognia/build/kept.md").touch()
+    # build/kept.md: tracked in the working checkout, deleted in the lane and matched by an ignore rule there.
+    checkout(tmp_path, monkeypatch, {old: [], new: [], live / "cognia": ["build/kept.md", "docs/tracked.md"]},
+             ignored={".venv/python.exe", ".venv/absent.exe", "build/kept.md"})
 
     # Ignored and present in the working checkout: found from a lane checkout that has no copy of it.
     assert link_check.checkout_exists(new.resolve(), new / "docs", kept)
@@ -68,3 +75,22 @@ def test_ignored_path_is_checked_in_the_working_checkout(tmp_path, monkeypatch):
     # Ignored but absent everywhere, and a tracked path that only the working checkout still has: both missing.
     assert not link_check.checkout_exists(new.resolve(), new / "docs", gone)
     assert not link_check.checkout_exists(new.resolve(), new / "docs", (live / "cognia/docs/tracked.md").as_posix())
+    assert not link_check.checkout_exists(new.resolve(), new / "docs", (live / "cognia/build/kept.md").as_posix())
+    assert not link_check.checkout_exists(new.resolve(), new / "docs", "cognia/build/kept.md")
+
+
+def test_dot_relative_link_resolves_from_its_document_only(tmp_path, monkeypatch, capsys):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for tree in (old, new):
+        (tree / "docs/sub").mkdir(parents=True)
+        (tree / "README.md").touch()
+        (tree / "docs/guide.md").write_text("[Near](./README.md) [Up](../README.md) [Root](README.md)", encoding="utf-8")
+        (tree / "docs/sub/deep.md").write_text("[Up](../README.md)", encoding="utf-8")
+    (old / "docs/README.md").touch()
+    checkout(tmp_path, monkeypatch, {old: ["docs/guide.md", "docs/sub/deep.md"], new: ["docs/guide.md", "docs/sub/deep.md"]})
+
+    # ./README.md has no sibling target in the new checkout; the root README.md must not stand in for it.
+    assert link_check.main(["--tree", str(new), "--against", str(old)]) == 1
+    assert capsys.readouterr().out.splitlines() == ["docs/guide.md: ./README.md", "docs/sub/deep.md: ../README.md", "2 newly missing"]
+    monkeypatch.setattr(link_check, "BASES", (new,))
+    assert [ref for _, ref in link_check.missing(new / "docs/guide.md")] == ["./README.md"]

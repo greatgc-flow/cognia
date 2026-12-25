@@ -4,8 +4,9 @@ Reads .md, .txt, .sh, .ps1, .py, .conf, .json. A reference is a path with a know
 {{HOST_HOME}}/...) or a markdown link. Paths with variables, wildcards or placeholders are skipped. Exit 1 when something is missing.
 
 link_check.py --tree NEW --against OLD: compare two checkouts of the repository (tracked .md and .txt files) and report only the
-references that are missing in NEW and were not missing in the same file of OLD. A path the repository ignores (an environment)
-is looked up in the working checkout, since a lane checkout has no copy of it.
+references that are missing in NEW and were not missing in the same file of OLD. A path that the repository ignores and no
+checkout tracks (an environment) is looked up in the working checkout, since a lane checkout has no copy of it. A link that
+starts with ./ or ../ is resolved from its document's folder only.
 """
 import os
 import re
@@ -29,7 +30,7 @@ def files(args):
 def missing(path, exists=None):
     if exists is None:
         def exists(ref):
-            return any((base / ref).exists() for base in (path.parent, *BASES))
+            return any((base / ref).exists() for base in (path.parent, *(() if ref.startswith(("./", "../")) else BASES)))
     for number, line in enumerate(path.read_text("utf-8", "replace").splitlines(), 1):
         for match in REF.finditer(line):
             if match.group(2) and path.suffix.lower() != ".md":
@@ -42,10 +43,12 @@ def missing(path, exists=None):
                 yield number, ref
 
 
-def ignored(tree, relative):
-    """True when the repository of the checkout ignores the path (git check-ignore)."""
-    return subprocess.run(["git", "-C", str(tree), "check-ignore", "-q", "--", relative.as_posix()],
-                          capture_output=True).returncode == 0
+def local_only(tree, live_repo, relative):
+    """True when the repository ignores the path and neither the checkout nor the working checkout tracks it."""
+    def git(root, *args):
+        return subprocess.run(["git", "-C", str(root), *args, "--", relative.as_posix()], capture_output=True).returncode
+    return (git(tree, "check-ignore", "-q") == 0 and git(tree, "ls-files", "--error-unmatch") != 0
+            and git(live_repo, "ls-files", "--error-unmatch") != 0)
 
 
 def checkout_exists(tree, parent, ref):
@@ -64,13 +67,16 @@ def checkout_exists(tree, parent, ref):
     elif target.parts and target.parts[0].lower() == "_pkg":
         external = (WORK / target).resolve()
         return external.is_relative_to((WORK / "_pkg").resolve()) and external.exists()
+    elif ref.startswith(("./", "../")):
+        candidates = (parent / target,)
     else:
         candidates = (parent / target, tree / target)
     inside = [candidate.resolve() for candidate in candidates if candidate.resolve().is_relative_to(tree)]
     if any(candidate.exists() for candidate in inside):
         return True
-    # A path the repository ignores (an environment, a cache) is in one checkout only: the working one answers for it.
-    return any((live_repo / candidate.relative_to(tree)).exists() and ignored(tree, candidate.relative_to(tree))
+    # An ignored path that no checkout tracks (an environment, a cache) is in one checkout only: the working one answers
+    # for it. A tracked path never takes this route, so a file the lane deletes stays missing.
+    return any((live_repo / candidate.relative_to(tree)).exists() and local_only(tree, live_repo, candidate.relative_to(tree))
                for candidate in inside)
 
 
