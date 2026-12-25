@@ -60,6 +60,27 @@ def test_manifest_roundtrip(sample, tmp_path, capsys):
     assert "KEPT workspace/AGENTS.md" in capsys.readouterr().out
 
 
+def test_durations_ride_along_only_with_tool_changes(sample, capsys):
+    pkg, lead, manifest, roots = sample
+    listing = (pkg / "tools" / "manifest").read_text(encoding="utf-8")
+    manifest = copy.Manifest(write(pkg / "tools" / "manifest", listing + "tools/pt_durations.json\n"))
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    times = write(pkg / "tools" / "pt_durations.json", "{}")
+    run = lambda check: copy.mirror(pkg, lead, manifest, roots, rules, (), check)
+    tracked = lead / "tools" / "pt_durations.json"
+    assert run(False) == 0 and tracked.read_text(encoding="utf-8") == "{}"
+    write(times, '{"a": 1}')
+    write(pkg.parent / "AGENTS.md", "a documents change\n")
+    assert run(False) == 0 and tracked.read_text(encoding="utf-8") == "{}"
+    assert run(True) == 0
+    write(pkg / "tools" / "tool.py", "a tool change\n")
+    capsys.readouterr()
+    assert run(True) == 1 and "STALE tools/pt_durations.json" in capsys.readouterr().out
+    assert run(False) == 0 and tracked.read_text(encoding="utf-8") == '{"a": 1}'
+    tracked.unlink()
+    assert run(True) == 1
+
+
 def test_copy_preflight_blocks_unlisted_and_private_data(sample, capsys):
     pkg, lead, manifest, roots = sample
     rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")

@@ -12,6 +12,7 @@ R=$X/repo; B=$X/briefs; Q=$X/q; O=$X/out
 mkdir -p "$B" "$Q" "$O"
 unset MERGE_NEED ROUTE_CONF ROUTE_NOW HAND_BRANCH WM_BRIEFS WM_CANDIDATE EARLY REV_PROFILES REV_FALLBACK ASK_DIRS PT_SHARDS_FULL
 export MERGE_REPO=$R MERGE_BRIEFS=$B MERGE_QUEUE=$Q MERGE_SUITE=$X/suite.sh MERGE_SYNC=$X/sync.sh MERGE_POLL=1 MERGE_GATHER=1
+export MERGE_COPY_CHECK=$X/copy.sh
 export MERGE_ALONE=1 MERGE_PUSH_RETRY=0 LANE_CONF=$X/lane.conf HAND_ASK=$X/ask.sh WM_POLL=1
 export ROUTE_NOW="2026-12-25 12:00"
 export GAP_CONF=$X/gap.conf GAP_LOAD=$X/load.sh GAP_STOP=$X/stop.sh GAP_POLL=1 GAP_SETTLE=0
@@ -37,6 +38,8 @@ echo "\$n passed" > "\$log"
 EOF
 # ROOT: fails when sync.fail exists; notes the lock it follows, then blocks half way while sync.block exists.
 printf '#!/usr/bin/env bash\n[[ ! -e "%s/sync.fail" ]] || exit 1\ncat "$1/uv.lock" >> "%s/sync.log"\nwhile [[ -e "%s/sync.block" ]]; do sleep 0.2; done\n' "$X" "$X" "$X" > "$X/sync.sh"
+# ROOT: stands in for git_copy.py --check; notes the tree it was given and fails while copy.fail exists.
+printf '#!/usr/bin/env bash\necho "$1" >> "%s/copy.calls"\n[[ ! -e "%s/copy.fail" ]] || { echo "STALE tools/x"; exit 1; }\n' "$X" "$X" > "$X/copy.sh"
 cat > "$X/ask.sh" <<EOF
 #!/usr/bin/env bash
 # NAME DIR PROFILE FALLBACK: answers as $X/ask.mode says, in the form of ask_doc.sh.
@@ -297,8 +300,8 @@ hand n5 src/n5.txt
 run n5 bash "$T/hand_lane.sh" n5 t1 2 src "src: n5" "n5: product code with R=2"
 has n5 "^REQUEST n5 reviewed [0-9a-f]{7} \(2 of 2 approvals, hand_lane receipt, need=2, classes=product=2\)$" "n5: two approvals in the receipt"
 has n5 "^MERGED_PUSHED n5 " "n5: merges"
-hand n6 docs/n6.md; echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-bg n6 bash "$T/hand_lane.sh" n6 t1 1 docs "docs: n6" "n6: reviewed by hand"
+hand n6 tests/n6.txt; echo $(( $(date +%s) + 3600 )) > "$Q/hold"
+bg n6 bash "$T/hand_lane.sh" n6 t1 1 tests "docs: n6" "n6: reviewed by hand"
 waitfor grep -q '^HOLD_WAIT n6' "$O/n6.txt"
 review n6 ""; rm -f "$Q/hold"; wait "$BG"
 has n6 "STALE_HAND_ROUND" "n6: a newer same-tip review round invalidates the queued hand receipt"
@@ -338,7 +341,7 @@ is "$(dev) $(tail -n 1 "$X/sync.log")" "$d lock1" "up3: dev and the venv are as 
 not "merge_deps: the queue lock is free again" test -e "$Q/lock"
 
 echo "== 12 suite_gap.sh"
-lane p0 docs/p0.md one; review p0 "1"; : > "$Q/hold"
+lane p0 tests/p0.txt one; review p0 "1"; : > "$Q/hold"
 n=$(wc -l < "$X/suite.runs")
 bg p0 bash "$ML" p0 "p0: empty hold blocks the train"
 waitfor grep -q '^HOLD_BAD p0' "$O/p0.txt"
@@ -535,7 +538,7 @@ rc kgap2 4 "kill in a gap: the next gap then runs normally (no lanes)"
 is "$(cat "$Q/hold") $(ls -d "$X/heavy" 2> /dev/null)$(states)" "$future " "kill in a gap: hold back, heavy lock free, no state left"
 
 # Kill of the gap while the train runs its suite: the hold is put back at once, the heavy lock is freed when that suite ends.
-lane rk1 src/rk1.txt one; review rk1 "1 2"; lane rk2 docs/rk2.md two; review rk2 "1"
+lane rk1 src/rk1.txt one; review rk1 "1 2"; lane rk2 tests/rk2.txt two; review rk2 "1"
 touch "$X/suite.block"
 bg rk1 bash "$ML" rk1 "rk1: suite outlives its gap"; rk1=$BG; waitfor grep -q '^HOLD_WAIT rk1' "$O/rk1.txt"
 bg kgap3 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; waitfor owner_of suite
@@ -556,7 +559,7 @@ d=$(dev); lane up5 uv.lock lock5 deps/up5; REVIEW_REF=deps/up5 review up5 "1 2";
 bg k5 bash "$T/merge_deps.sh" deps/up5 "$(git -C "$R" rev-parse --short deps/up5)"; waitfor grep -q lock5 "$X/sync.log"
 kill -9 "$(cat "$Q/lock/pid")"; rm -f "$X/sync.block"; wait "$BG"
 yes "kill in a sync: the kill left the lock, the state and the worktree" eval '[[ -s $Q/lock/pid && -n $(owner_of deps) && -e $R/.worktrees/merge-train-deps ]]'
-lane rk3 docs/rk3.md three; review rk3 "1"; n=$(wc -l < "$X/suite.runs"); touch "$X/sync.fail"
+lane rk3 tests/rk3.txt three; review rk3 "1"; n=$(wc -l < "$X/suite.runs"); touch "$X/sync.fail"
 run rk3a bash "$ML" rk3 "rk3: environment not repaired"; rm -f "$X/sync.fail"
 has rk3a "^ORPHAN_REQUEST up5 requester pid [0-9]+ is gone; .*merge_deps.sh" "kill in a sync: the request of the killed merge is set aside"
 has rk3a "^VENV_NOT_RESTORED up5 .*uv sync --frozen" "kill in a sync: a failed repair gives the remedy"
@@ -651,6 +654,106 @@ is "$(dev)" "$d" "waits: dev unchanged until then"
 rm -f "$X/review.block"; wait "$BG"
 has t3 "^MERGED_PUSHED t3 " "waits: merges when the review ends; the check without a shared file does not hold it"
 rm -f "$X/ci.block"; wait "$c1" "$c2"; sed -i '/^CI_WAIT_MAX=2$/d' "$LANE_CONF"
+
+echo "== 19 a documents-only batch runs document checks, not the suite"
+runs(){ wc -l < "$X/suite.runs"; }
+lane o1 ops/lead/plan/w/PLAN.md one; review o1 "1"; lane o2 docs/o2.md two; review o2 "1"; n=$(runs); : > "$X/copy.calls"
+echo $(( $(date +%s) + 3600 )) > "$Q/hold"
+bg o1 bash "$ML" o1 "o1: lead plan"; p=$BG; bg o2 bash "$ML" o2 "o2: docs"; wait "$p" "$BG"; rm -f "$Q/hold"
+has o1 "^REQUEST o1 .*need=1, classes=documents=1[)]" "docs: a lead plan is a document, one approval"
+has o1 "^MERGED_PUSHED o1 " "docs: merges under a future hold"
+has o2 "^MERGED_PUSHED o2 " "docs: the second documents lane merges"
+is "$(cat "$O/o1.txt" "$O/o2.txt" | grep -cE '^(HOLD_WAIT|SUITE_START|FULL )')" 0 "docs: no hold wait, no suite"
+is "$(runs)" "$n" "docs: the suite did not run"
+has o1 "^DOCS_ONLY lanes=.*o1.*: no full suite [(]class documents[)]; passed: link check, git_copy --check, git diff --check$" "docs: the receipt names the checks and why no suite ran"
+yes "docs: the copy check ran on the candidate" grep -q '[.]worktrees/merge-train$' "$X/copy.calls"
+
+refused(){  # refused NAME REASON DESCRIPTION: the lane S=NAME is refused by a document check and dev stays
+  d=$(dev); run "$1" bash "$ML" "$1" "$1: $3"
+  has "$1" "^DOCS_CHECK_FAIL $1 $2" "docs: $3 blocks the merge"; rc "$1" 1 "$1: exit 1"; is "$(dev) $(runs)" "$d $n" "$1: dev unchanged, no suite"; }
+lane o3 docs/o3.md "see docs/nowhere.md"; review o3 "1"; refused o3 "link check" "a new missing link"
+lane o4 ops/lead/briefs/o4.txt one; review o4 "1"; touch "$X/copy.fail"; refused o4 "git_copy --check" "a stale lead copy"; rm -f "$X/copy.fail"
+lane o5 docs/o5.md "trailing   "; review o5 "1"; refused o5 "git diff --check" "a whitespace error"
+echo "old: docs/gone.md and docs/d.md" > "$R/docs/old.md"; git -C "$R" add -A; git -C "$R" commit -q -m "old link"; git -C "$R" push -q origin dev
+lane o6 docs/o6.md one; review o6 "1"; run o6 bash "$ML" o6 "o6: next to an old broken link"
+has o6 "^MERGED_PUSHED o6 " "docs: a link that was missing before does not block"
+git -C "$R" worktree add -q -b lane/o7 "$R/.worktrees/o7" dev > /dev/null 2>&1; git -C "$R/.worktrees/o7" rm -q docs/d.md; git -C "$R/.worktrees/o7" commit -q -m "o7: delete"
+review o7 "1"; n=$(runs); refused o7 "link check" "deleting a referenced document"
+
+lane o8 ops/lead/tools/x.sh one; review o8 "1"; run o8a bash "$ML" o8 "o8: lead tool"
+has o8a "^NOT_APPROVED o8 1 of 2 .*classes=release_tooling=2" "tools: a lead tool needs two approvals"
+review o8 "1 2"; n=$(runs); run o8b bash "$ML" o8 "o8: lead tool"
+has o8b "^FULL [0-9]+ passed lanes=o8$" "tools: a lead tool runs the suite"
+is "$(( $(runs) - n ))" 1 "tools: one suite"
+lane o9 ops/lead/plan/w/probe.py one; review o9 "1"; run o9 bash "$ML" o9 "o9: a script in a plan"
+has o9 "^NOT_APPROVED o9 1 of 2 .*release_tooling=2" "paths: a script under plan/ stays tooling"
+git -C "$R" worktree add -q -b lane/q1m "$R/.worktrees/q1m" dev > /dev/null 2>&1; git -C "$R/.worktrees/q1m" mv ops/lead/tools/x.sh docs/moved.md; git -C "$R/.worktrees/q1m" commit -q -m "q1m: move"
+review q1m "1"; run q1m bash "$ML" q1m "q1m: tool renamed to a document"
+has q1m "^NOT_APPROVED q1m 1 of 2 .*classes=documents=1,release_tooling=2" "paths: a rename from tools to docs keeps the tooling class"
+lane q2p docs/q2p.py "x = 1"; review q2p "1"; n=$(runs); run q2p bash "$ML" q2p "q2p: code under docs"
+has q2p "^FULL [0-9]+ passed lanes=q2p$" "docs: a script under docs/ still runs the suite"
+lane o10 ops/lead/plan/w/PLAN.md mixed; more o10 tests/test_o10.py "def test_o10(): pass"
+review o10 "1"; n=$(runs); run o10a bash "$ML" o10 "o10: lead plan with a test"
+has o10a "^NOT_APPROVED o10 1 of 2 .*classes=tests=1,release_tooling=2" "paths: a lead plan with a test needs two approvals"
+is "$(runs)" "$n" "paths: a mixed lane with one review does not reach the suite"
+review o10 "1 2"; run o10b bash "$ML" o10 "o10: lead plan with a test"
+has o10b "^FULL [0-9]+ passed lanes=o10$" "paths: a reviewed mixed lane runs the suite"
+lane o11 README.md "readme command example"; review o11 "1"; n=$(runs)
+run o11 bash "$ML" o11 "o11: README only"
+has o11 "^REQUEST o11 .*need=1, classes=documents=1[)]" "docs: README still needs one approval"
+has o11 "^FULL [0-9]+ passed lanes=o11$" "docs: README alone runs the full suite"
+is "$(( $(runs) - n ))" 1 "docs: README runs one suite"
+lane o12 README.md "readme with lead plan"; more o12 ops/lead/plan/w/PLAN.md "readme plan"
+review o12 "1"; n=$(runs); run o12 bash "$ML" o12 "o12: README and lead plan"
+has o12 "^REQUEST o12 .*need=1, classes=documents=1[)]" "docs: README with a lead plan needs one approval"
+has o12 "^FULL [0-9]+ passed lanes=o12$" "docs: README with a lead plan runs the full suite"
+is "$(( $(runs) - n ))" 1 "docs: README with a lead plan runs one suite"
+lane o13 docs/o13.svg '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+review o13 "1"; run o13 bash "$ML" o13 "o13: SVG under docs"
+has o13 "^REQUEST o13 .*need=1, classes=documents=1[)]" "docs: an SVG alone needs one approval"
+has o13 "^FULL [0-9]+ passed lanes=o13$" "docs: an SVG alone runs the full suite"
+lane o14 docs/diagram.svg '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>'
+more o14 ops/lead/plan/w/PLAN.md "diagram plan"
+review o14 "1 2"; run o14 bash "$ML" o14 "o14: SVG and lead plan"
+has o14 "^REQUEST o14 .*need=2, classes=documents=1,release_tooling=2[)]" "docs: an SVG with a lead plan needs two approvals"
+has o14 "^FULL [0-9]+ passed lanes=o14$" "docs: an SVG with a lead plan runs the full suite"
+lane o15 ops/lead/plan/w/PLAN.md "tool plan"; more o15 ops/lead/tools/o15.sh "# sample lead tool"
+review o15 "1 2"; run o15 bash "$ML" o15 "o15: lead plan and tool"
+has o15 "^REQUEST o15 .*need=2, classes=release_tooling=2[)]" "tools: a lead tool with a lead plan needs two approvals"
+has o15 "^FULL [0-9]+ passed lanes=o15$" "tools: a lead tool with a lead plan runs the full suite"
+lane o16 docs/o16.md "sample document"; more o16 ops/lead/plan/w/PLAN.md "document plan"
+review o16 "1"; run o16 bash "$ML" o16 "o16: Markdown and lead plan"
+has o16 "^REQUEST o16 .*need=1, classes=documents=1[)]" "docs: Markdown with a lead plan needs one approval"
+has o16 "^DOCS_ONLY lanes=o16:" "docs: Markdown with a lead plan skips the suite"
+lane o17 ops/lead/plan/w/PLAN.md "rename plan"
+git -C "$R/.worktrees/o17" mv docs/o16.md docs/o17.MD
+git -C "$R/.worktrees/o17" commit -q -m "o17: rename document"
+review o17 "1"; run o17 bash "$ML" o17 "o17: renamed Markdown and lead plan"
+has o17 "^REQUEST o17 .*need=1, classes=documents=1[)]" "docs: a renamed uppercase Markdown file with a lead plan needs one approval"
+has o17 "^DOCS_ONLY lanes=o17:" "docs: a renamed uppercase Markdown file with a lead plan skips the suite"
+lane q3 docs/q3.md one; review q3 "1"; lane q4 src/q4.txt two; review q4 "1 2"; n=$(runs); echo $(( $(date +%s) + 3600 )) > "$Q/hold"
+bg q4 bash "$ML" q4 "q4: product"; p=$BG; waitfor grep -q '^HOLD_WAIT q4' "$O/q4.txt"; bg q3 bash "$ML" q3 "q3: docs"; waitfor test -s "$Q/q3.req"; rm -f "$Q/hold"; wait "$p" "$BG"
+has q4 "^TRAIN lanes: q4 q3$" "mixed batch: one train"
+is "$(( $(runs) - n ))" 1 "mixed batch: the suite runs"
+has q3 "^FULL [0-9]+ passed lanes=q4 q3$" "mixed batch: the documents lane reports the suite"
+# Paths that Git itself does not produce, or that differ only in case: the list of changed paths is stood in for.
+printf '. "%s/merge_gate.sh" || exit 2\ngit(){ printf "%%s\\0" "$P"; }\nmg_policy x && echo "$MG_CLASSES_HIT"\n' "$T" > "$X/paths.sh"
+while read -r want path; do
+  is "$(P=$path bash "$X/paths.sh")" "$want" "paths: $path is $want"
+done <<END
+documents=1 ops/lead/plan/w/PLAN.md
+documents=1 ops/lead/briefs/resume.txt
+documents=1 ops/lead/WORKING.MD
+release_tooling=2 ops/lead/plan/../tools/x.md
+release_tooling=2 ops/lead/./tools/x.md
+release_tooling=2 ops/lead//tools/x.md
+release_tooling=2 ops/lead/Tools/x.md
+release_tooling=2 OPS/LEAD/TOOLS/x.txt
+release_tooling=2 ops/lead/tools/ENV-CHECK.md
+release_tooling=2 ops/ai-agent/x.md
+release_tooling=2 ops/lead/plan/x.jsonl
+release_tooling=2,security=2 ops/lead/plan/security/x.md
+END
 
 echo "== 13 wait_merged.sh"
 run w1 bash "$T/wait_merged.sh" a1 e2

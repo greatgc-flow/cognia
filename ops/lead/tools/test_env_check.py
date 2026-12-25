@@ -142,6 +142,34 @@ def test_config_paths(tmp_path):
     assert "missing" in found("config_paths", targets=[bad], keys=keys)[0]
     elsewhere = (tmp_path / "other").as_posix()
     assert "outside" in found("config_paths", targets=[bad], keys=["*.installLocation"], under=elsewhere)[0]
+    # An allowed outside path is silent; a missing one is still reported.
+    assert found("config_paths", targets=[bad], keys=["*.installLocation"], under=elsewhere, outside_ok=[exe]) == []
+    assert "missing" in found("config_paths", targets=[bad], keys=keys, outside_ok=[exe + ".gone"])[0]
+
+
+def test_marketplace_exception_is_one_local_path(tmp_path):
+    suffix = ".engram/claude/plugins/marketplaces/claude-plugins-official"
+    allowed = tmp_path / "allowed" / suffix
+    other = tmp_path / "other" / suffix
+    for location in (allowed, other):
+        location.mkdir(parents=True)
+    settings = put(tmp_path / "marketplaces.json", json.dumps({
+        "allowed": {"installLocation": allowed.as_posix()},
+        "other": {"installLocation": other.as_posix()},
+    }))
+    config = put(tmp_path / "env_checks.toml", f'''
+[[check]]
+id = "marketplace-paths"
+kind = "config_paths"
+targets = [{json.dumps(settings)}]
+keys = ["*.installLocation"]
+under = "{tmp_path.as_posix()}/current"
+''')
+    put(tmp_path / "env_checks.local.toml",
+        f"marketplace_outside_path = '{(allowed.parent / '..' / allowed.parent.name / allowed.name).as_posix().upper()}'\n")
+    _, checks = ec.load(config)
+    assert ec.config_paths(checks[0], ec.make_context()) == [
+        f"marketplaces.json: {other.as_posix()} is outside {tmp_path.as_posix()}/current"]
 
 
 def test_doc_paths(tmp_path):

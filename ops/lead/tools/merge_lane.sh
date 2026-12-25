@@ -41,6 +41,23 @@ suite(){
   else nice -n "$nice" "$PY" "$MG_T/pt_shards.py" --root "$root" --log "$log" --shards "$n" "$@" > /dev/null 2>&1; fi
 }
 
+# A documents-only batch has these checks on its candidate instead of the suite. MERGE_COPY_CHECK: a stand-in that takes ROOT.
+docs_checks(){
+  local log=$1 py=$PY; [[ -x $py ]] || py=${PYTHON:-python}
+  "$py" -B "$MG_T/link_check.py" --tree "$W" --against "$R" > "$log" 2>&1 || { echo "link check" >> "$log"; return 1; }
+  if [[ -n ${MERGE_COPY_CHECK:-} ]]; then "$MERGE_COPY_CHECK" "$W"; else "$py" -B "$MG_T/git_copy.py" --check --tree "$W"; fi >> "$log" 2>&1 || { echo "git_copy --check" >> "$log"; return 1; }
+  git -C "$W" diff --check "$(git -C "$R" rev-parse dev)" HEAD >> "$log" 2>&1 || { echo "git diff --check" >> "$log"; return 1; }
+}
+# True when every waiting request is documents only: such a batch needs no hold wait.
+docs_waiting(){
+  local f s any=
+  for f in "$Q"/*.req; do
+    s=${f##*/}; s=${s%.req}; mg_req_alive "$s" || continue
+    mg_policy "$(mg_req "$s" sha)" && [[ $MG_DOCS_ONLY ]] || return 1; any=1
+  done
+  [[ $any ]]
+}
+
 # One stop check serves the full suite and the per-lane probes.
 suite_stopped(){
   local t0=$1; shift
@@ -79,32 +96,44 @@ suspects(){
 # train suffix...: 0 = every lane has a result; 1 = no result for some lanes yet (the shared suite failed and the guilty lanes are
 # refused, or suite_gap.sh stopped the suite): they wait for a new suite.
 train(){
-  local -a in=() note=(); local -A tips=(); local s sha now log out rev t0 told= next=0
+  local -a in=() note=(); local -A tips=(); local s sha now log out rev t0 told= next=0 docs=1 ran
   if [[ -e $W/.git ]]; then git -C "$W" checkout -q -f --detach dev; else git -C "$R" worktree add -q --detach "$W" dev; fi || { for s in "$@"; do finish "$s" "NO_WORKTREE $s: repair $W and retry"; done; return 0; }
   for s in "$@"; do
     # The choke point: the rule is checked again now, with the count the request recorded, and the recorded commit is merged.
     sha=$(mg_req "$s" sha)
     MERGE_NEED=$(mg_req "$s" need) mg_gate "$s" || { finish "$s" "$MG_LINE"; continue; }
     [[ $MG_SHA == "$sha" ]] || { finish "$s" "STALE_APPROVAL $s tip $(mg_short "$MG_SHA") reviewed $(mg_short "$sha"): review the current tip"; continue; }
-    if git -C "$W" merge -q --no-ff "$sha" -m "merge: $(sed -n 1p "$Q/$s.req") (lane $(git -C "$R" rev-parse --short "$sha"))" > /dev/null 2>&1; then in+=("$s"); tips[$s]=$sha; else git -C "$W" merge --abort; finish "$s" "MERGE_CONFLICT $s: resolve the conflict against dev and re-review"; fi
+    if git -C "$W" merge -q --no-ff "$sha" -m "merge: $(sed -n 1p "$Q/$s.req") (lane $(git -C "$R" rev-parse --short "$sha"))" > /dev/null 2>&1; then in+=("$s"); tips[$s]=$sha; [[ $MG_DOCS_ONLY ]] || docs=; else git -C "$W" merge --abort; finish "$s" "MERGE_CONFLICT $s: resolve the conflict against dev and re-review"; fi
   done
   (( ${#in[@]} )) || return 0
-  mg_hold_wait "$S"
+  [[ $docs ]] || mg_hold_wait "$S"
   # The next lanes may start from this commit while its suite runs (wait_merged.sh, lane_after.sh).
   printf '%s %s \n' "$(git -C "$W" rev-parse HEAD)" "${in[*]}" > "$Q/candidate.new" && mv -f "$Q/candidate.new" "$Q/candidate"
-  log=$B/merge-${in[0]}.full.log; t0=$(date +%s)
-  echo "SUITE_START lanes=${in[*]} candidate $(git -C "$W" rev-parse --short HEAD) at $(mg_kst "$t0"), log $log"
-  if ! mg_suite suite 5 "$W" "$log" "${PT_SHARDS_FULL:-$SUITE_SHARDS}" "$W/tests"; then
-    rm -f "$Q/candidate"
+  t0=$(date +%s)
+  if [[ $docs ]]; then
+    log=$B/merge-${in[0]}.docs.log
+    echo "DOCS_CHECK lanes=${in[*]} candidate $(git -C "$W" rev-parse --short HEAD): no full suite (class documents), log $log"
+    if ! docs_checks "$log"; then
+      rm -f "$Q/candidate"
+      for s in "${in[@]}"; do finish "$s" "DOCS_CHECK_FAIL $s $(tail -n1 "$log") lanes=${in[*]} (dev unchanged). See $log and repair before retrying."; done; return 0
+    fi
+    ran="DOCS_ONLY lanes=${in[*]}: no full suite (class documents); passed: link check, git_copy --check, git diff --check"
+  else
+    log=$B/merge-${in[0]}.full.log
+    echo "SUITE_START lanes=${in[*]} candidate $(git -C "$W" rev-parse --short HEAD) at $(mg_kst "$t0"), log $log"
+    if ! mg_suite suite 5 "$W" "$log" "${PT_SHARDS_FULL:-$SUITE_SHARDS}" "$W/tests"; then
+      rm -f "$Q/candidate"
+      suite_stopped "$t0" "${in[@]}" && return 1
+      (( ${#in[@]} > 1 )) && { suspects "$log" "$t0" "${in[@]}"; return 1; }
+      finish "${in[0]}" "FULL_FAIL $(tail -n1 "$log") (dev unchanged). See $log and repair the failure before retrying."; return 0
+    fi
     suite_stopped "$t0" "${in[@]}" && return 1
-    (( ${#in[@]} > 1 )) && { suspects "$log" "$t0" "${in[@]}"; return 1; }
-    finish "${in[0]}" "FULL_FAIL $(tail -n1 "$log") (dev unchanged). See $log and repair the failure before retrying."; return 0
+    ran="FULL $(tail -n1 "$log") lanes=${in[*]}"
   fi
-  suite_stopped "$t0" "${in[@]}" && return 1
   # A check or review compares its lane with dev, so only a running one that shares a file with this train makes dev wait.
   while [[ -z ${MERGE_ALONE:-} ]] && { rev=; for rev in $(running "lane_(ci|reci|review)"); do [[ -n $(LC_ALL=C comm -12 <(files "lane/$rev") <(files "$(git -C "$W" rev-parse HEAD)")) ]] && break; rev=; done; [[ -n ${rev:-} ]]; }; do
     if [[ $told != "$rev" ]] || (( SECONDS >= next )); then
-      echo "DEV_WAIT suite passed; dev moves when the running check or review of $rev ends (it shares a file with this train)"; told=$rev; next=$((SECONDS + MERGE_STATUS_INTERVAL))
+      echo "DEV_WAIT checks passed; dev moves when the running check or review of $rev ends (it shares a file with this train)"; told=$rev; next=$((SECONDS + MERGE_STATUS_INTERVAL))
     fi
     sleep "$MG_POLL"
   done
@@ -125,7 +154,7 @@ train(){
   for s in "${in[@]}"; do
     sha=${tips[$s]}; now=$(git -C "$R" rev-parse -q --verify "refs/heads/lane/$s"); note=()
     [[ $now == "$sha" ]] || note=("TIP_MOVED $s lane/$s is now $(mg_short "$now"); dev received only the reviewed $(mg_short "$sha")")
-    finish "$s" "${note[@]}" "FULL $(tail -n1 "$log") lanes=${in[*]}" "MERGED_PUSHED $s $(git -C "$R" rev-parse --short HEAD)"
+    finish "$s" "${note[@]}" "$ran" "MERGED_PUSHED $s $(git -C "$R" rev-parse --short HEAD)"
   done
 }
 
@@ -140,7 +169,7 @@ ahead=$(git -C "$R" rev-list --count origin/dev..dev 2>/dev/null)
 (( ${ahead:-0} > 0 )) && echo "DEV_AHEAD local dev holds $ahead commit(s) that origin/dev does not ($(git -C "$R" log --format=%h origin/dev..dev | head -n 5 | tr '\n' ' ')): the push of this train publishes them"
 while :; do
   # A teammate may ask for a quiet host: tmp/mergeq/hold holds an epoch second; no new full suite starts before it (remove or edit the file to go earlier).
-  mg_hold_wait "$S"
+  docs_waiting || mg_hold_wait "$S"
   sleep "${MERGE_GATHER:-30}"  # lanes approved together arrive seconds apart; gather them before the batch is fixed
   mapfile -t waiting < <(cd "$Q" && ls -tr -- *.req 2>/dev/null | sed 's/\.req$//')
   batch=()
