@@ -24,7 +24,7 @@ REPORT_DIR = "tmp/env-check"
 PROTECTED = ("plan", "archive", "briefs/archive", "tmp/mergeq",
              REPORT_DIR, "*.lock", "briefs/resume.txt",
              "briefs/queue.txt", "briefs/*.block.txt", "briefs/*.gate.sh")
-AGE_PROTECTED = (*PROTECTED, "tmp/rev", "tmp/lane-scratch")
+AGE_PROTECTED = (*PROTECTED, "tmp/rev", "tmp/user-path*", "tmp/lane-scratch")
 PRIVATE_NAMES = {"private", "keys", ".git", ".agents", ".aws", ".codex"}
 AGE_KEYS = {"id", "policy", "path", "mode", "action", "max_age_days", "match", "keep",
             "directory_match", "archive_target", "max_mb", "max_files"}

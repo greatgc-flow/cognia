@@ -394,6 +394,18 @@ hint = "Ask the owner."
     assert "python old" in lines[0] and "optional-tool missing" in lines[1]
 
 
+def test_retention_age_sweep_keeps_aged_user_path_run(tmp_path):
+    run = tmp_path / "tmp" / "user-path" / "run"
+    record = Path(put(run / "results.jsonl", age_hours=9 * 24))
+    old = tmp_path / "tmp" / "old"
+    put(old / "file", age_hours=9 * 24)
+    for directory in (run, run.parent, old):
+        aged(directory, 9 * 24)
+    assert rt.run(tmp_path, {"retention": [retention_rule()]}, apply=True) == 0
+    assert record.is_file()
+    assert not old.exists()
+
+
 def test_merged_lane_retention_archives_briefs_and_removes_only_merged_scratch(tmp_path):
     repo = tmp_path / "repo"
     make_repo(repo)

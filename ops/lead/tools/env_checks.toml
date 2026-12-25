@@ -136,7 +136,7 @@ mode = "entries"
 match = ["*"]
 max_age_days = 7
 action = "delete"
-keep = [".*", "mergeq", "env-check", "rev", "lane-scratch"]
+keep = [".*", "mergeq", "env-check", "rev", "user-path*", "lane-scratch"]
 max_mb = 200
 max_files = 5000
 
@@ -150,7 +150,7 @@ max_age_days = 7
 action = "delete"
 keep = [
   "briefs", "archive", "plan", ".git", ".agents", ".aws", ".codex",
-  "tmp/mergeq", "tmp/env-check",
+  "tmp/mergeq", "tmp/env-check", "tmp/user-path*",
 ]
 
 [[check]]
