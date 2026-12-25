@@ -1,10 +1,9 @@
 Cognia lead start page. Paths are relative to `{{PACKAGE}}`; lead copies live under `ops/lead/`.
 
 CURRENT STATE
-- `dev` / `origin/dev` is `01ce4da`: docs-readme (`89f86bd`), lock update (`cadac54`), docs-state (`8294fcd`), docs-step2 (`3a67dc8`) and docs-step3 merged 12-25; full non-live suite 4,142 passed, 9 skipped on each.
+- State up to `dev` `01ce4da` (later docs-only merges: Git history): docs-readme (`89f86bd`), lock update (`cadac54`), docs-state (`8294fcd`), docs-step2 (`3a67dc8`) and docs-step3 merged 12-25; full non-live suite 4,142 passed, 9 skipped on each.
 - Clone proof on `cadac54`: 8 pass, 0 fail. Retention applied (148 merged lanes archived).
-- `lane/docs-step4` (state update) needs its review (R=2) and merge: HANDOFF Next steps 1.
-- Then HANDOFF Next steps 2 (idle-PC search measurement); a clone continues there.
+- Next: HANDOFF Next steps 1 (search step: idle-PC measurement); a clone continues there.
 - No dependent lane is open. Start only after written handover, refreshed plan, score >=91 and Ready line.
 - Meaning-search sealed run is done and privately scored; retain raw results privately; aggregate figures are not published (owner 2026-12-25).
 - Whole user path on `6ed7e60`: 79 pass, M04 diagnostic, 3 not run; install, upgrade, external drive not measured.

@@ -79,6 +79,8 @@ Repeat on the ranked index (`a322330`, busy host, `ops/lead/plan/results/scale-a
 
 The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; compare both commits on an idle PC before any speed work.
 
+CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (both runs on a busy host, median of 3); the target is below 1 s. Lead's inference, not a measurement: if the search runs on one thread (not checked; wall time was above CPU time in both runs), wall time cannot fall below CPU time; unless CPU time itself drops by more than two thirds on an idle PC, both commits miss the target and an idle-PC run can only refine the comparison between the two.
+
 ### 2.2 Dense scan (`wave-1227` D8a, `numpy` matmul)
 - Setting: `D8A-BENCH.txt`, lane tip `2d6b22e`, 2026-12-23 00:38, host busy (full suite running), Python 3.12.16, `numpy 2.5.5`, dim 384.
 
