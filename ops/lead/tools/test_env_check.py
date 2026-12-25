@@ -142,6 +142,9 @@ def test_config_paths(tmp_path):
     assert "missing" in found("config_paths", targets=[bad], keys=keys)[0]
     elsewhere = (tmp_path / "other").as_posix()
     assert "outside" in found("config_paths", targets=[bad], keys=["*.installLocation"], under=elsewhere)[0]
+    # An allowed outside path is silent; a missing one is still reported.
+    assert found("config_paths", targets=[bad], keys=["*.installLocation"], under=elsewhere, outside_ok=["*/py.exe"]) == []
+    assert "missing" in found("config_paths", targets=[bad], keys=keys, outside_ok=["*"])[0]
 
 
 def test_doc_paths(tmp_path):

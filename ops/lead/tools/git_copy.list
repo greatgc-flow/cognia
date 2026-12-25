@@ -15,6 +15,7 @@ tools/archive_age.py
 tools/archive_plan.py
 tools/ask_doc.sh
 tools/bench/kb_scale.py
+tools/bench/test_kb_scale.py
 tools/BRIEF_TEMPLATES.md
 tools/clone_proof.py
 tools/cx_admit.sh
@@ -102,6 +103,7 @@ plan/audit-1225/REPORT.md
 plan/audit-1225/repro/*.py
 plan/hermes-trial/*
 plan/layered-gather/*
+plan/search-speed/*.md
 plan/results/*
 plan/wave-1227/evidence/*
 plan/wave-1229/evidence/*

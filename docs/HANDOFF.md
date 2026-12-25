@@ -22,7 +22,7 @@
 - External canon authority and approved recommendations: `docs/DECISIONS.md`, “External canon” and “Approved recommendations”.
 - Meaning search settings and frozen-run policy: `docs/DECISIONS.md`, “Search by meaning”; evidence in `docs/MEASUREMENTS.md` §§1.1, 6 and `ops/lead/plan/wave-1239/`.
 - Lane ordering, 91-point Ready gate and review counts: `docs/WORKING-INSTRUCTIONS.md` and `ops/lead/plan/TRACKER.md`.
-- Search speed work waits for an idle-PC measurement: `docs/BACKLOG.md` 44.
+- Search speed work needs no separate idle-PC measurement; it starts from a CPU profile: `docs/BACKLOG.md` 44.
 
 ## Open issues
 
@@ -38,7 +38,7 @@
 
 Strict order; each step finishes before the next starts.
 
-1. Owner decisions of 2026-12-25 are in `docs/DECISIONS.md` ("Approved recommendations", 2026-12-25); none is open. Work they allow: the idle-PC search measurement (the next search step). The install, upgrade and external-drive checks run once before a release: they are a release gate and do not come before the tracker work of step 2. A torch upgrade is only its own planned lane with a GPU test.
+1. Owner decisions of 2026-12-25 are in `docs/DECISIONS.md` (the two "Approved recommendations" sections of 2026-12-25); none is open. Work they allow: the search-speed package (`ops/lead/plan/search-speed/`), which starts at Step 0, the CPU profile, once its plan has a score of 91 or more and a Ready line. The install, upgrade and external-drive checks run once before a release: they are a release gate and do not come before the tracker work of step 2. A torch upgrade is only its own planned lane with a GPU test.
 2. Then the waiting items in `ops/lead/plan/TRACKER.md`.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

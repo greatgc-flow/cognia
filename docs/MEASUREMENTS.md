@@ -77,9 +77,9 @@ Repeat on the ranked index (`a322330`, busy host, `ops/lead/plan/results/scale-a
 | 750 | 3.47 s (CPU 2.75 s) | 0.48 s |
 | 1,000 | 4.89 s (CPU 3.81 s) | 0.72 s |
 
-The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; compare both commits on an idle PC before any speed work.
+The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; only an idle-PC run of both commits would compare them.
 
-CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (both runs on a busy host, median of 3); the target is below 1 s. Lead's inference, not a measurement: these busy-host CPU figures are not an idle-host floor. If the search runs on one thread (not checked; wall time was above CPU time in both runs) and its CPU cost stays similar on an idle PC, both commits are likely to miss the target. The idle-PC run is the check that resolves whether either commit meets it, and it also compares the two.
+CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (both runs on a busy host, median of 3); the target is below 1 s. Lead's inference, not a measurement: these busy-host CPU figures are not an idle-host floor. If the search runs on one thread (not checked; wall time was above CPU time in both runs) and its CPU cost stays similar on an idle PC, both commits are likely to miss the target. The idle-PC run is the check that resolves whether either commit meets it, and it also compares the two; that run was dropped by owner decision of 2026-12-25 (`docs/DECISIONS.md`).
 
 ### 2.2 Dense scan (`wave-1227` D8a, `numpy` matmul)
 - Setting: `D8A-BENCH.txt`, lane tip `2d6b22e`, 2026-12-23 00:38, host busy (full suite running), Python 3.12.16, `numpy 2.5.5`, dim 384.

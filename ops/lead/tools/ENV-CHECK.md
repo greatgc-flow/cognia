@@ -36,6 +36,9 @@ Use `--suite` to add `uv sync --locked` and the non-live repository tests.
 The time limit of one shell tool test is `shell_timeout_seconds` in the `[proof]`
 table of `env_checks.toml`; keep it above the time on a busy PC.
 
+`tools/pt_durations.json` (suite timings) is refreshed, and reported by `--check`, only together with another
+change under `tools/`, so a documents change does not carry it.
+
 ## Refresh the lead mirror
 
 Two private files must exist first: the owner roots table, and the deny list
@@ -157,6 +160,7 @@ targets = ["{C}/settings.json"]
 keys = ["permissions.allow", "hooks"]
 under = "{C}"           # optional
 ignore = ["*/scratch/*"]  # optional path globs
+outside_ok = ["*/kept/*"]  # optional path globs that may lie outside `under` (a missing path is still reported)
 
 kind = "doc_paths"      # paths and script names written in documents must exist
 targets = ["{R}/docs/HANDOFF.md"]

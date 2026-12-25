@@ -330,7 +330,7 @@ def pycompile(check, ctx):
 
 @kind
 def config_paths(check, ctx):
-    """Absolute paths in the named JSON values must exist (and lie under `under`, if given)."""
+    """Absolute paths in the named JSON values must exist (and lie under `under`, if given, unless `outside_ok` names them)."""
     paths, out = targets(check)
     under = check.get("under", "").replace("\\", "/").lower()
     for p in paths:
@@ -346,7 +346,7 @@ def config_paths(check, ctx):
             times = f" (x{n})" if n > 1 else ""
             if not os.path.exists(hit):
                 out.append(f"{os.path.basename(p)}: {hit} missing{times}")
-            elif under and not hit.lower().startswith(under.rstrip("/") + "/"):
+            elif under and not hit.lower().startswith(under.rstrip("/") + "/") and not excluded(hit, check.get("outside_ok", ())):
                 out.append(f"{os.path.basename(p)}: {hit} is outside {check['under']}{times}")
     return out
 

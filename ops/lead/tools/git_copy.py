@@ -315,6 +315,9 @@ def inventory(lead, manifest):
             if p.relative_to(lead).as_posix() not in manifest.repo_only}
 
 
+RIDES_ALONG = "tools/pt_durations.json"
+
+
 def mirror(pkg, lead, manifest, roots, rules, deny, check):
     source, problems = manifest.source(pkg)
     present = inventory(lead, manifest)
@@ -335,6 +338,10 @@ def mirror(pkg, lead, manifest, roots, rules, deny, check):
         if name not in present or read_text(destination) != content:
             stale.append(name)
     gone = sorted(set(present) - set(texts))
+    # Suite timings change with every suite run: they ride along only when another tool file changes too.
+    if RIDES_ALONG in stale and RIDES_ALONG in present and not any(
+            n.startswith("tools/") and n != RIDES_ALONG for n in [*stale, *gone]):
+        stale.remove(RIDES_ALONG)
     if check or problems:
         for result in [*problems, *(f"STALE {masked(n, deny)}" for n in stale),
                        *(f"UNEXPECTED {masked(n, deny)}" for n in gone)]:

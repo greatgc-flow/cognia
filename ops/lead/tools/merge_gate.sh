@@ -260,9 +260,9 @@ mg_recover(){
 
 # Unclassified paths use the default class. A path can contribute to several classes. Rules match in any letter case (README.md, Dockerfile).
 mg_policy(){
-  local tip=$1 path c key rc=1 matched nocase
+  local tip=$1 path c key rc=1 matched nocase lead
   local -A found=() count=() pattern=()
-  MG_MIN=0; MG_CLASSES_HIT=; MG_LINE=
+  MG_MIN=0; MG_CLASSES_HIT=; MG_LINE=; MG_DOCS_ONLY=1
   for c in $MERGE_CLASSES; do
     [[ $c =~ ^[a-z_]+$ ]] || { MG_LINE="MERGE_CONF_BAD $MG_CONF: repair class $c"; return 1; }
     key=MERGE_COUNT_$c; count[$c]=${!key:-}
@@ -279,8 +279,14 @@ mg_policy(){
   rc=1; nocase=$(shopt -p nocasematch) || :; shopt -s nocasematch
   while IFS= read -rd '' path; do
     if [[ -z $path ]]; then IFS= read -rd '' rc; break; fi
-    matched=
+    matched=; lead=
+    [[ ${MERGE_SUITE_FREE:-} && $path =~ $MERGE_SUITE_FREE ]] || MG_DOCS_ONLY=
+    # A path with an empty or dot segment is never taken for a lead document.
+    if [[ ${MERGE_LEAD_DOCS:-} && $path =~ $MERGE_LEAD_DOCS && ! $path =~ $MERGE_LEAD_TOOLS && ! /$path/ =~ /([.]{0,2})/ ]]; then
+      lead=1; found[documents]=1; matched=1
+    fi
     for c in $MERGE_CLASSES; do
+      [[ $lead && $c == release_tooling ]] && continue
       if [[ $path =~ ${pattern[$c]} ]]; then found[$c]=1; matched=1; fi
     done
     [[ $matched ]] || found[$MERGE_DEFAULT_CLASS]=1
@@ -299,6 +305,7 @@ mg_policy(){
     MG_LINE="MERGE_NEED_BAD $MERGE_NEED: set a count from 1 to 9 or unset MERGE_NEED"; return 1
   fi
   (( ${MERGE_NEED:-0} <= MG_MIN )) || MG_MIN=$MERGE_NEED
+  [[ $MG_CLASSES_HIT =~ ^documents=[1-9]$ ]] || MG_DOCS_ONLY=
 }
 
 mg_digest(){ local sum; sum=$(sha256sum < "$1" 2>/dev/null) && printf '%s\n' "${sum%% *}"; }
