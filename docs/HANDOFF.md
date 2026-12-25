@@ -2,12 +2,12 @@
 
 ## State
 
-- Merged source of truth is Git and merge receipts. `dev` includes ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README, HONEST and NEXTCMD (`6ed7e60`), the docs-readme lane (`89f86bd`), the lock update (`cadac54`), the docs-state lane (`8294fcd`) and the docs-step2 lane (`3a67dc8`, current tip). Full non-live suite passed there; counts and timing are in `docs/MEASUREMENTS.md` §4.2. `pyright` and live tests are NOT_RUN; nothing released.
+- Merged source of truth is Git and merge receipts. This State describes `dev` up to the docs-step3 merge `01ce4da`; later docs-only merges are in Git history and merge receipts. It includes ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README, HONEST and NEXTCMD (`6ed7e60`), the docs-readme lane (`89f86bd`), the lock update (`cadac54`), the docs-state lane (`8294fcd`), the docs-step2 lane (`3a67dc8`) and the docs-step3 lane (`01ce4da`). Full non-live suite passed there; counts and timing are in `docs/MEASUREMENTS.md` §4.2. `pyright` and live tests are NOT_RUN; nothing released.
 - Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains. Install, upgrade and external-drive checks are NOT_RUN.
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
-- No product lane is open (2026-12-25). `lane/docs-readme` (two reviewers: 86 and 83 with changes, then 100 and 96) and `deps/deps-update` (the lock-only branch at the tip of `lane/deps-update`; the remote has only `lane/deps-update`; 98 and 95) were merged through `tools/hand_lane.sh` and one gap of `tools/suite_gap.sh`; each candidate passed the full non-live suite (`docs/MEASUREMENTS.md` §4.2). `lane/docs-state` (88 and 90 with changes, then 98 and 96) was merged the same way as `8294fcd`, and `lane/docs-step2` (84 with changes and 98, then 97 and 98) as `3a67dc8`. The clean-up after these merges is finished; its follow-ups are `docs/BACKLOG.md` 60-78 and section G. The docs-only branch `lane/docs-step3` carries this state update and still needs its review and merge.
-- Lead tools changed on 2026-12-25: merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check. Two fix rounds, then an independent re-review by two reviewers approved them at 97 and 94 (first pass 85 and 87). Self-tests pass (counts in `docs/MEASUREMENTS.md` §4.3). The gate to run real lanes and merges with these tools is open. Run with the fixed tools on 2026-12-25: two hand-lane merges (one lane, one dependency merge with sync) in one suite gap, `clone_proof.py` (8 pass, 0 fail on `cadac54`; the full suite is not part of the proof) and `retention.py --apply` (148 merged lanes, 3,416 files archived, 0 errors). NOT_RUN: the real suite-stop path. The lead copy under `ops/lead/` is refreshed with each docs lane and passes the copy check. Follow-ups: `docs/BACKLOG.md` 60-78.
+- No product lane is open (2026-12-25). `lane/docs-readme` (two reviewers: 86 and 83 with changes, then 100 and 96) and `deps/deps-update` (the lock-only branch at the tip of `lane/deps-update`; the remote has only `lane/deps-update`; 98 and 95) were merged through `tools/hand_lane.sh` and one gap of `tools/suite_gap.sh`; each candidate passed the full non-live suite (`docs/MEASUREMENTS.md` §4.2). `lane/docs-state` (88 and 90 with changes, then 98 and 96) was merged the same way as `8294fcd`, `lane/docs-step2` (84 with changes and 98, then 97 and 98) as `3a67dc8`, and `lane/docs-step3` (81 with changes and 98, then 98 and 100) as `01ce4da`. The clean-up after these merges is finished; its follow-ups are `docs/BACKLOG.md` 60-78 and section G.
+- Lead tools changed on 2026-12-25: merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check. Two fix rounds, then an independent re-review by two reviewers approved them at 97 and 94 (first pass 85 and 87). Self-tests pass (counts in `docs/MEASUREMENTS.md` §4.3). The gate to run real lanes and merges with these tools is open. Run with the fixed tools on 2026-12-25: two hand-lane merges (one lane, one dependency merge with sync) in one suite gap, `clone_proof.py` (8 pass, 0 fail on `cadac54`; the full suite is not part of the proof) and `retention.py --apply` (148 merged lanes, 3,416 files archived, 0 errors). NOT_RUN: the real suite-stop path. The lead copy under `ops/lead/` is refreshed with each docs lane and passes the copy check. The lead-PC tool-update step of 2026-12-25 found nothing to update: `uv tool list` shows no installed tools, and `npm outdated -g` lists no package other than a provider CLI, which is left as it is. Follow-ups: `docs/BACKLOG.md` 60-78.
 
 ## How to continue
 
@@ -27,7 +27,7 @@
 ## Open issues
 
 - External-drive backup, install and upgrade checks remain NOT_RUN.
-- Common-word search measured 4.89 s on a busy PC at 1,000 files; target and follow-up are in `docs/BACKLOG.md` 44.
+- Common-word search measured 4.89 s on a busy PC at 1,000 files (3.81 CPU s on `a322330`, 3.08 CPU s on `46043d2`); target and follow-up are in `docs/BACKLOG.md` 44.
 - Browser walkthrough time pending; smaller reviewer follow-ups are in `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
 - Local model trial needs the lead PC installation and idle GPU. Hermes trial steps 1–2 wait on search comparison; step 3 is done. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
@@ -36,11 +36,9 @@
 
 ## Next steps
 
-Strict order; each step finishes before the next starts. Steps marked (Lead PC) need the working files of the lead PC: a session that has only a clone leaves them open here and continues at the first step without the mark (step 3); no later step depends on them. The tracker's rule still applies: no new lane starts while a docs lane named in step 1 waits for its merge.
+Strict order; each step finishes before the next starts.
 
-1. (Lead PC) Review (documents) and merge `lane/docs-step3` (this state update and the carried clean-up facts) through `tools/hand_lane.sh` and `tools/suite_gap.sh`; refresh the lead copy first.
-2. (Lead PC) Update uv tools and global npm tools; leave provider CLIs, Git and PeerHub as they are.
-3. Owner decisions of 2026-12-25 are in `docs/DECISIONS.md` ("Approved recommendations", 2026-12-25); none is open. Work they allow: the idle-PC search measurement (the next search step). The install, upgrade and external-drive checks run once before a release: they are a release gate and do not come before the tracker work of step 4. A torch upgrade is only its own planned lane with a GPU test.
-4. Then the waiting items in `ops/lead/plan/TRACKER.md`.
+1. Owner decisions of 2026-12-25 are in `docs/DECISIONS.md` ("Approved recommendations", 2026-12-25); none is open. Work they allow: the idle-PC search measurement (the next search step). The install, upgrade and external-drive checks run once before a release: they are a release gate and do not come before the tracker work of step 2. A torch upgrade is only its own planned lane with a GPU test.
+2. Then the waiting items in `ops/lead/plan/TRACKER.md`.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

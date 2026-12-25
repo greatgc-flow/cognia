@@ -79,6 +79,8 @@ Repeat on the ranked index (`a322330`, busy host, `ops/lead/plan/results/scale-a
 
 The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; compare both commits on an idle PC before any speed work.
 
+CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (both runs on a busy host, median of 3); the target is below 1 s. Lead's inference, not a measurement: these busy-host CPU figures are not an idle-host floor. If the search runs on one thread (not checked; wall time was above CPU time in both runs) and its CPU cost stays similar on an idle PC, both commits are likely to miss the target. The idle-PC run is the check that resolves whether either commit meets it, and it also compares the two.
+
 ### 2.2 Dense scan (`wave-1227` D8a, `numpy` matmul)
 - Setting: `D8A-BENCH.txt`, lane tip `2d6b22e`, 2026-12-23 00:38, host busy (full suite running), Python 3.12.16, `numpy 2.5.5`, dim 384.
 
@@ -173,6 +175,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `cadac54` (lock update: httpcore2, httpx2, regex) | 4,142 | 9 | 204.88 s, 4 shards (28 deselected) | `merge-deps-update.full.log` |
 | `8294fcd` (docs-state lane) | 4,142 | 9 | 206.96 s, 4 shards (28 deselected) | `merge-docs-state.full.log` |
 | `3a67dc8` (docs-step2 lane) | 4,142 | 9 | 295.45 s, 4 shards (28 deselected) | `merge-docs-step2.full.log` |
+| `01ce4da` (docs-step3 lane) | 4,142 | 9 | 276.09 s, 4 shards (28 deselected) | `merge-docs-step3.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
