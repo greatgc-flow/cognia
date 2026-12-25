@@ -172,6 +172,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `89f86bd` (docs-readme lane) | 4,142 | 9 | 234.14 s, 4 shards (28 deselected) | `merge-docs-readme.full.log` |
 | `cadac54` (lock update: httpcore2, httpx2, regex) | 4,142 | 9 | 204.88 s, 4 shards (28 deselected) | `merge-deps-update.full.log` |
 | `8294fcd` (docs-state lane) | 4,142 | 9 | 206.96 s, 4 shards (28 deselected) | `merge-docs-state.full.log` |
+| `3a67dc8` (docs-step2 lane) | 4,142 | 9 | 295.45 s, 4 shards (28 deselected) | `merge-docs-step2.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
@@ -180,6 +181,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 - `git_copy.py --check` passes for the lead copy under `ops/lead/` refreshed at the lane tip.
 - Re-review scores, two reviewers: 85 and 87 first, 97 and 94 after round 1d.
 - Run on 2026-12-25 with the fixed tools (lead): two hand-lane merges in one suite gap; `clone_proof.py . dev` in a fresh clone of `cadac54`: pass=8 fail=0; `retention.py --apply`: 148 lanes, 3,416 files, 29.7 MB archived, errors=0. NOT_RUN: the real suite-stop path.
+- Session guard hook, time per call (30 serial calls, 2,000-line invented transcript, 128 state files, system Python `-I`), median / p95 / max: author 77.84 / 90.51 / 124.28 ms, reviewer 88 / 127 / 173 ms. Targets: median under 80 ms (the reviewer's median is above it), p95 under 150 ms. Through the virtualenv launcher: 88.03 ms median (author).
 
 ## 5. Delivery (scores, review rounds, quota)
 
@@ -250,7 +252,7 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 
 ## 8. Not measured yet
 
-- **Sealed C2 semantic search run**: done once and scored privately. Keep raw results private; report aggregates only after the owner's yes.
+- **Sealed C2 semantic search run**: done once and scored privately. Raw results stay private and aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
 - **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` on an idle PC (busy PC, section 2.1: a rare word meets it with 0.72 s, a word in every file does not with 4.89 s).
 - **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.
 - **Cold disk read of `e5-small` weights** (~470 MiB) in `read_arm_pins` (`wave-1239` PLAN M6): only in-memory SHA-256 (~0.34 s) was measured.

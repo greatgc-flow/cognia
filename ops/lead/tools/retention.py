@@ -21,8 +21,8 @@ from archive_plan import archive_month, digest
 ROOT = Path(__file__).resolve().parent.parent
 DAY_NS = 86_400 * 10**9
 REPORT_DIR = "tmp/env-check"
-PROTECTED = ("plan", "archive", "briefs/archive", "tmp/mergeq", "tmp/env-audit",
-             "tmp/fixbatch", "tmp/onboard", REPORT_DIR, "*.lock", "briefs/resume.txt",
+PROTECTED = ("plan", "archive", "briefs/archive", "tmp/mergeq",
+             REPORT_DIR, "*.lock", "briefs/resume.txt",
              "briefs/queue.txt", "briefs/*.block.txt", "briefs/*.gate.sh")
 AGE_PROTECTED = (*PROTECTED, "tmp/rev", "tmp/user-path*", "tmp/lane-scratch")
 PRIVATE_NAMES = {"private", "keys", ".git", ".agents", ".aws", ".codex"}
