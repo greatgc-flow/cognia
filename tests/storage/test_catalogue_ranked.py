@@ -1162,33 +1162,40 @@ def test_ranked_catalogue_common_plus_absent_opens_no_sources(
     pytest.param("s1b", "parser_fp", 42, id="parser_fp_type"),
     pytest.param("s1b", "parser_fp", "f" * 63, id="parser_fp_format"),
     pytest.param("s1b", "origin", "source", id="extra_origin_unselected"),
+    pytest.param("s1b", "unit_id", "", id="empty_unit_id_unselected"),
 ])
 def test_ranked_catalogue_malformed_unselected_anchor_replays(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, unit_id: str, fault: str, value: int | str | None,
 ) -> None:
-    """SS-6: replay for malformed anchors even when the tempting catalogue page verifies."""
+    """SS-6: replay for malformed matching rows even when the catalogue page verifies."""
     first_body = b"alpha one\n"
     generation, = publish_sources(lexical_lab, {
         1: (("s1a", first_body), ("s1b", b"alpha two\n")),
     })
     with closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db, db:
-        raw_anchor, = db.execute(
-            "SELECT anchor FROM catalogue_units WHERE gen = ? AND unit_id = ?", (generation, unit_id)
-        ).fetchone()
-        anchor = json.loads(raw_anchor)
-        if fault in {"quote_hash", "parser_fp", "origin"}:
-            anchor[fault] = value
+        if fault == "unit_id":
+            db.execute(
+                "UPDATE catalogue_units SET unit_id = ? WHERE gen = ? AND unit_id = ?",
+                (value, generation, unit_id),
+            )
         else:
-            # Both hits have equal body ranks. This offset puts s1a behind s1b if s1a is corrupted.
-            anchor["start_byte"] = len(first_body) + 1
-            if fault == "equal_offsets":
-                anchor["end_byte"] = anchor["start_byte"]
-            elif fault == "missing_end_byte":
-                del anchor["end_byte"]
-        db.execute(
-            "UPDATE catalogue_units SET anchor = ? WHERE gen = ? AND unit_id = ?",
-            (json.dumps(anchor), generation, unit_id),
-        )
+            raw_anchor, = db.execute(
+                "SELECT anchor FROM catalogue_units WHERE gen = ? AND unit_id = ?", (generation, unit_id)
+            ).fetchone()
+            anchor = json.loads(raw_anchor)
+            if fault in {"quote_hash", "parser_fp", "origin"}:
+                anchor[fault] = value
+            else:
+                # Both hits have equal body ranks. This offset puts s1a behind s1b if s1a is corrupted.
+                anchor["start_byte"] = len(first_body) + 1
+                if fault == "equal_offsets":
+                    anchor["end_byte"] = anchor["start_byte"]
+                elif fault == "missing_end_byte":
+                    del anchor["end_byte"]
+            db.execute(
+                "UPDATE catalogue_units SET anchor = ? WHERE gen = ? AND unit_id = ?",
+                (json.dumps(anchor), generation, unit_id),
+            )
 
     reader = lexical_lab.open(trusted=False)
     rank = publish.Ranking(1)
@@ -1210,7 +1217,7 @@ def test_ranked_catalogue_malformed_unselected_anchor_replays(
 
     assert [hit.unit_id for _, hit, _ in select(per_source.hits)] == ["s1a"]
     assert select(indexed.hits) == select(per_source.hits)
-    assert scanned == [generation], "malformed catalogue anchor did not trigger full file replay"
+    assert scanned == [generation], "malformed catalogue row did not trigger full file replay"
     assert indexed == per_source
 
 

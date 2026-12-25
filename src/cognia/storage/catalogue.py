@@ -160,6 +160,8 @@ def _facts_from_catalogue_row(
 ) -> UnitFacts:
     if type(unit_id) is not str or type(anchor) is not str or type(body) is not str:
         raise CatalogueReadError("malformed catalogue row types")
+    if not unit_id:
+        raise CatalogueReadError("empty catalogue unit ID")
     try:
         facts = ranked_facts_from_row((unit_id, anchor, body), parts)
     except (ValueError, TypeError, RecursionError) as exc:
