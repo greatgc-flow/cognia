@@ -146,6 +146,15 @@ class UnitFacts:
     length: int  # L
 
 
+def ranked_facts_from_row(
+    row: tuple[str, str, str] | sqlite3.Row, parts: Sequence[str]
+) -> UnitFacts:
+    """Build ranking facts from (unit_id, JSON anchor, body) in that order."""
+    unit_id, anchor, body = row
+    exact, length = unit_facts(body, parts)
+    return UnitFacts(unit_id, cast(Anchor, json.loads(anchor)), exact, length)
+
+
 @dataclass(frozen=True)
 class LexicalHit:
     unit_id: str
@@ -311,7 +320,7 @@ class LexicalIndex:
             FROM lexical_fts JOIN lexical_units AS u ON u.row_id = lexical_fts.rowid
             WHERE lexical_fts MATCH ? AND u.generation = ? AND u.unit_id <> ?
         """, (expression, generation, query)).fetchall()
-        return [self._facts(unit_id, anchor, body, parts) for unit_id, anchor, body in rows]
+        return [ranked_facts_from_row(row, parts) for row in rows]
 
     def part_counts(self, generation: str, parts: Sequence[str]) -> tuple[int, tuple[int, ...]]:
         """Return (unit count, per-part match counts) of one generation.
@@ -345,13 +354,8 @@ class LexicalIndex:
                 WHERE lexical_fts.rowid = ?
             """, (rowid,)).fetchone()
             if row is not None:
-                out.append(self._facts(row[0], row[1], row[2], parts))
+                out.append(ranked_facts_from_row(row, parts))
         return out
-
-    @staticmethod
-    def _facts(unit_id: str, anchor: str, body: str, parts: Sequence[str]) -> UnitFacts:
-        exact, length = unit_facts(body, parts)
-        return UnitFacts(unit_id, cast(Anchor, json.loads(anchor)), exact, length)
 
     def verify(self, generation: str, batch: SpanBatch, unit_ids: Mapping[int, str]) -> set[str]:
         """Return IDs that lack an FTS row with the expected C2 lineage."""
