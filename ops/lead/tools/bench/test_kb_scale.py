@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -255,6 +256,14 @@ def test_compare_verdict_rules():
     assert ratio_split["ratio_of_cpu_medians"] <= 1.10 < ratio_split["median_of_cpu_ratios"]
     assert all(value <= 1.10 for value in ratio_split["order_group_ratios"].values())
 
+    zero_tick = [0.0] * 7
+    with pytest.raises(harness["Refusal"], match="baseline CPU must be positive"):
+        verdict(zero_tick, zero_tick, order, 1)
+    non_gate = verdict(zero_tick, zero_tick, order, 1, protocol_fixture=False)
+    assert non_gate["verdict"] == "not_a_gate_run"
+    assert non_gate["ratio_of_cpu_medians"] is None and non_gate["median_of_cpu_ratios"] is None
+    assert non_gate["order_group_ratios"] == {"baseline_first": None, "candidate_first": None}
+
 
 def test_compare_order_and_group_sizes(tmp_path, monkeypatch):
     harness = runpy.run_path(str(BENCH))
@@ -317,3 +326,144 @@ def test_compare_refusals(tmp_path, monkeypatch):
 
     with pytest.raises(refusal, match="output digest mismatch"):
         compare_queries(tmp_path, base, cand, 5, 10, "baseline", ["rare00"], runner=differing_outputs)
+
+
+def git(repo, *args):
+    result = subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=Bench Test", "-c", "user.email=bench@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        capture_output=True, text=True, check=True,
+    )
+    return result.stdout.strip()
+
+
+def test_compare_end_to_end_provenance(run_root, tmp_path, monkeypatch, capsys):
+    harness = runpy.run_path(str(BENCH))
+    package = Path(harness["cognia"].__file__).resolve().parent
+    checkout = Path(git(package, "rev-parse", "--show-toplevel"))
+    # cks resolves schemas relative to the checkout and verifies their exact bytes.
+    fixture_paths = ("src", "contracts/cks/v1", ".gitattributes")
+    fixture_files = git(checkout, "ls-files", "-z", "--", *fixture_paths).rstrip("\0").split("\0")
+    assert "src/cognia/__init__.py" in fixture_files
+    assert "contracts/cks/v1/MANIFEST.json" in fixture_files
+    baseline, candidate = tmp_path / "invented-baseline", tmp_path / "invented-candidate"
+    for repo in (baseline, candidate):
+        for relative in fixture_files:
+            destination = repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(checkout / relative, destination)
+        git(repo, "init")
+        git(repo, "add", "--force", "--", *fixture_paths)
+        git(repo, "commit", "-m", "Initial benchmark source")
+
+    baseline_rev = git(baseline, "rev-parse", "HEAD")
+    candidate_initial = git(candidate, "rev-parse", "HEAD")
+    (baseline / "notes.txt").write_text("Invented benchmark notes\n", encoding="utf-8")
+    git(baseline, "add", "notes.txt")
+    git(baseline, "commit", "-m", "Add notes outside the source tree")
+    baseline_head = git(baseline, "rev-parse", "HEAD")
+    baseline_tree = git(baseline, "rev-parse", "HEAD:src")
+    assert baseline_head != baseline_rev
+    assert baseline_tree == git(candidate, "rev-parse", "HEAD:src")
+
+    candidate_src = candidate / "src"
+    (candidate_src / "cognia" / "bench-marker.txt").write_text("Invented candidate marker\n", encoding="utf-8")
+    git(candidate, "add", "src")
+    git(candidate, "commit", "-m", "Distinguish the candidate source")
+    candidate_rev = git(candidate, "rev-parse", "HEAD")
+    candidate_tree = git(candidate, "rev-parse", "HEAD:src")
+    assert baseline_tree != candidate_tree
+
+    baseline_src = baseline / "src"
+    monkeypatch.setenv("PYTHONPATH", str(baseline_src))
+    # Seed 31 puts "morado" in the single generated body line.
+    prepared = run("prepare", "--root", run_root, "--files", 1, "--lines", 1, "--seed", 31)
+    assert prepared.returncode == 0, prepared.stderr
+    fixture_id = assert_public_records(prepared, run_root, "prepared")
+    before = inventory(run_root)
+
+    results_file = tmp_path / "compare.jsonl"
+    args = SimpleNamespace(baseline_src=baseline_src, candidate_src=candidate_src,
+                           baseline_rev=baseline_rev[:12], candidate_rev=candidate_rev,
+                           allow_nonprotocol_fixture=True, rounds=5, repeats=1,
+                           first="baseline", queries=["morado"], results_file=results_file)
+    result = run("compare", "--root", run_root, "--baseline-src", args.baseline_src,
+                 "--candidate-src", args.candidate_src, "--baseline-rev", args.baseline_rev,
+                 "--candidate-rev", args.candidate_rev, "--rounds", args.rounds, "--repeats", args.repeats,
+                 "--queries", *args.queries, "--results-file", results_file, "--allow-nonprotocol-fixture")
+    assert result.returncode == 0, result.stderr
+    assert assert_public_records(result, run_root, "run") == fixture_id
+    assert str(tmp_path).replace("\\", "\\\\") not in result.stdout
+    assert baseline.name not in result.stdout and candidate.name not in result.stdout
+    assert "package_dir" not in result.stdout
+    assert results_file.read_text(encoding="utf-8") == result.stdout
+    header, query, verified = map(json.loads, result.stdout.splitlines())
+    assert header["build_commit"] == baseline_head
+    for row in (header, query):
+        assert row["protocol_fixture"] is False
+        assert row["baseline_expected_commit"] == baseline_rev
+        assert row["baseline_commit"] == baseline_head
+        assert row["baseline_tree_id"] == baseline_tree
+        assert row["baseline_source_clean"] is True
+        assert row["candidate_expected_commit"] == row["candidate_commit"] == candidate_rev
+        assert row["candidate_tree_id"] == candidate_tree
+        assert row["candidate_source_clean"] is True
+    assert query["verdict"] == "not_a_gate_run"
+    assert query["output"] == header["outputs"][args.queries[0]]
+    assert header["cpu_clock_step_s"] == 1 / 64
+    samples = sorted(set(query["baseline_cpu_samples_s"] + query["candidate_cpu_samples_s"]))
+    observed_step = min((b - a for a, b in zip(samples, samples[1:])), default=None)
+    assert header["observed_cpu_clock_step_s"] == query["observed_cpu_clock_step_s"] == observed_step
+    assert verified["unchanged"] is True
+    assert inventory(run_root) == before
+
+    def assert_refusal(message, runner, **overrides):
+        with pytest.raises(harness["Refusal"], match=message) as failed:
+            harness["run_compare"](run_root, SimpleNamespace(**(vars(args) | overrides)), runner=runner)
+        captured = capsys.readouterr()
+        assert not captured.out and not captured.err
+        assert not re.search(r"[A-Za-z]:[\\/]", str(failed.value))
+        assert results_file.read_text(encoding="utf-8") == result.stdout
+        assert inventory(run_root) == before
+
+    def unexpected_worker(*_):
+        pytest.fail("refused compare started a worker")
+
+    assert_refusal("requires protocol fixture", unexpected_worker, allow_nonprotocol_fixture=False)
+    outside = tmp_path / "outside-checkout"
+    outside.mkdir()
+    assert_refusal("not inside a Git checkout", unexpected_worker, candidate_src=outside)
+    assert_refusal("source tree does not match expected revision", unexpected_worker, candidate_rev=candidate_initial)
+    dirty_file = candidate_src / "untracked.txt"
+    dirty_file.write_text("Invented local change\n", encoding="utf-8")
+    assert_refusal("candidate source folder is dirty", unexpected_worker)
+    dirty_file.unlink()
+    git(candidate, "checkout", "--detach", candidate_initial)
+    assert_refusal("source trees must differ", unexpected_worker, candidate_rev=candidate_initial)
+    git(candidate, "checkout", "--detach", candidate_rev)
+
+    # Replay the accepted samples through compare_queries with a real Git HEAD move.
+    samples_taken = 0
+
+    def move_head_after_sampling(root, source_dir, search_query, batch_repeats):
+        nonlocal samples_taken
+        side = "baseline" if source_dir == baseline_src.resolve() else "candidate"
+        round_index = samples_taken // 2
+        samples_taken += 1
+        if samples_taken == 2 * args.rounds:
+            git(baseline, "commit", "--allow-empty", "-m", "Move HEAD during sampling")
+        return {"cpu_s": query[f"{side}_cpu_samples_s"][round_index],
+                "wall_s": query[f"{side}_wall_samples_s"][round_index],
+                "output": query["output"], "package_dir": str(source_dir / "cognia")}
+
+    assert_refusal("baseline source changed during compare", move_head_after_sampling)
+    assert samples_taken == 2 * args.rounds
+    assert git(baseline, "rev-parse", "HEAD") != baseline_head
+    assert git(baseline, "rev-parse", "HEAD:src") == baseline_tree
+
+
+def test_observed_cpu_step_from_distinct_samples():
+    observed_step = runpy.run_path(str(BENCH))["observed_cpu_step"]
+    assert observed_step([0.0625, 0.03125, 0.015625, 0.03125]) == 1 / 64
+    assert observed_step([0.03125, 0.03125]) is None
+    assert observed_step([]) is None

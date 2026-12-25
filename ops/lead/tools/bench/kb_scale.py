@@ -81,6 +81,9 @@ RECORD_FORMAT = 2
 PREPARE_PROGRESS_INTERVAL = 100
 COMPARE_LIMIT_MULTIPLIER = 1.10
 CPU_CLOCK_STEP_S = 1.0 / 64.0
+PROTOCOL_FILES = 1000
+PROTOCOL_LINES = 60
+PROTOCOL_SEED = 7
 
 
 class Refusal(ValueError):
@@ -118,16 +121,74 @@ def fixture_identifier(metadata):
     return fingerprint(["legacy-fixture", metadata["generation"], metadata["inventory"]])
 
 
-def tested_revision(source=None, *, optional=False):
-    target = Path(cognia.__file__).resolve().parent if source is None else Path(source).resolve()
+def _git(cwd, *args):
     try:
-        return subprocess.check_output(
-            ["git", "-C", str(target), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
-        ).strip()
-    except (OSError, subprocess.CalledProcessError):
-        if optional:
-            return None
-        raise
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(cwd), *args],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return 1, ""
+    return proc.returncode, proc.stdout
+
+
+def source_provenance(source, expected_rev=None, *, label="source"):
+    target = Path(source).resolve()
+    require(target.is_dir(), f"{label} source folder missing")
+    code, out = _git(target, "rev-parse", "--show-toplevel")
+    require(code == 0 and bool(out.strip()), f"{label} source folder is not inside a Git checkout")
+    toplevel = Path(out.strip()).resolve()
+    require(target.is_relative_to(toplevel), f"{label} source folder is not inside a Git checkout")
+    rel = target.relative_to(toplevel).as_posix()
+    code, head_out = _git(toplevel, "rev-parse", "--verify", "HEAD")
+    head_commit = head_out.strip()
+    require(code == 0 and bool(re.fullmatch(r"[0-9a-f]{40}", head_commit)),
+            f"{label} HEAD revision unavailable")
+    code, status_out = _git(toplevel, "--literal-pathspecs", "status", "--porcelain",
+                            "--untracked-files=all", "--ignore-submodules=none", "--", rel)
+    require(code == 0, f"{label} git status failed")
+    require(not status_out, f"{label} source folder is dirty")
+    tree_spec = f"{head_commit}^{{tree}}" if rel == "." else f"{head_commit}:{rel}"
+    code, tree_out = _git(toplevel, "rev-parse", "--verify", tree_spec)
+    tree_id = tree_out.strip()
+    require(code == 0 and bool(re.fullmatch(r"[0-9a-f]{40}", tree_id)),
+            f"{label} source tree unavailable at HEAD")
+    code, object_type = _git(toplevel, "cat-file", "-t", tree_id)
+    require(code == 0 and object_type.strip() == "tree", f"{label} source path is not a Git tree")
+    info = {"head_commit": head_commit, "tree_id": tree_id, "clean": True}
+    if expected_rev is not None:
+        require(isinstance(expected_rev, str) and bool(re.fullmatch(r"[0-9a-fA-F]{4,40}", expected_rev)),
+                f"{label} expected revision must be a Git commit hash")
+        code, exp_out = _git(toplevel, "rev-parse", "--verify", f"{expected_rev}^{{commit}}")
+        expected_commit = exp_out.strip()
+        require(code == 0 and bool(re.fullmatch(r"[0-9a-f]{40}", expected_commit)) and
+                expected_commit.startswith(expected_rev.lower()),
+                f"{label} expected revision not found")
+        exp_tree_spec = f"{expected_commit}^{{tree}}" if rel == "." else f"{expected_commit}:{rel}"
+        code, exp_tree_out = _git(toplevel, "rev-parse", "--verify", exp_tree_spec)
+        expected_tree = exp_tree_out.strip()
+        require(code == 0 and bool(re.fullmatch(r"[0-9a-f]{40}", expected_tree)),
+                f"{label} source tree unavailable at expected revision")
+        require(tree_id == expected_tree, f"{label} source tree does not match expected revision")
+        info["expected_commit"] = expected_commit
+    code, head_after = _git(toplevel, "rev-parse", "--verify", "HEAD")
+    require(code == 0 and head_after.strip() == head_commit,
+            f"{label} HEAD changed during source verification")
+    return info
+
+
+def observed_cpu_step(samples):
+    distinct = sorted(set(samples))
+    return min((b - a for a, b in zip(distinct, distinct[1:])), default=None)
+
+
+def is_protocol_fixture(metadata):
+    return (metadata["files"] == PROTOCOL_FILES
+            and metadata["lines"] == PROTOCOL_LINES
+            and metadata["seed"] == PROTOCOL_SEED
+            and metadata["format"] == FORMAT
+            and metadata["namespace"] == NAMESPACE
+            and set(metadata["outputs"]) == set(QUERIES))
 
 
 def path_kind(path):
@@ -250,7 +311,8 @@ def output_digest(result, generation):
 
 
 def prepare(root, files, lines, seed):
-    revision = tested_revision()
+    provenance = source_provenance(Path(cognia.__file__).resolve().parent, label="build")
+    revision = provenance["head_commit"]
     fixture_id = uuid4().hex
     root.mkdir()
     for name in ("service", "documents", "registry"):
@@ -275,8 +337,10 @@ def prepare(root, files, lines, seed):
         require(len(artifacts) == files, "wrong number of published sources")
         outputs = {query: output_digest(search(root, query)[2], generation) for query in QUERIES}
         require(before == inventory(root), "prepare search changed the fixture")
-        require(tested_revision() == revision, "build revision changed during prepare")
+        require(source_provenance(Path(cognia.__file__).resolve().parent, label="build") == provenance,
+                "build source changed during prepare")
         metadata = dict(format=FORMAT, namespace=NAMESPACE, build_commit=revision,
+                        build_tree_id=provenance["tree_id"], build_source_clean=provenance["clean"],
                         files=files, lines=lines, seed=seed, generation=generation, outputs=outputs, **before)
         with (root / COMPLETE).open("x", encoding="utf-8") as marker:
             json.dump(dict(metadata, root=str(root), fixture_id=fixture_id), marker, sort_keys=True)
@@ -619,36 +683,46 @@ def round_orders(rounds, first="baseline"):
     return [(first, other) if index % 2 == 0 else (other, first) for index in range(rounds)]
 
 
-def compare_verdict(baseline_cpu, candidate_cpu, order, repeats):
+def compare_verdict(baseline_cpu, candidate_cpu, order, repeats, *, protocol_fixture=True):
     require(len(baseline_cpu) >= 5 and len(baseline_cpu) == len(candidate_cpu) == len(order),
             "compare verdict requires at least 5 aligned rounds")
     require(repeats >= 1, "repeats must be positive")
-    require(all(value > 0 for value in baseline_cpu), "baseline CPU must be positive")
+    if protocol_fixture:
+        require(all(value > 0 for value in baseline_cpu), "baseline CPU must be positive")
+
+    # A short non-gate sample can finish within a single CPU clock tick.
+    def ratio(candidate, baseline):
+        return candidate / baseline if baseline else None
+
     baseline_median = median(baseline_cpu)
     candidate_median = median(candidate_cpu)
     cutoff = COMPARE_LIMIT_MULTIPLIER * baseline_median
     step = CPU_CLOCK_STEP_S / repeats
-    ratio_of_medians = candidate_median / baseline_median
-    median_of_ratios = median(cand / base for base, cand in zip(baseline_cpu, candidate_cpu))
+    ratio_of_medians = ratio(candidate_median, baseline_median)
+    median_of_ratios = (median(cand / base for base, cand in zip(baseline_cpu, candidate_cpu))
+                        if all(baseline_cpu) else None)
     first_sides = [item if isinstance(item, str) else item[0] for item in order]
     base_first = [index for index, side in enumerate(first_sides) if side == "baseline"]
     cand_first = [index for index, side in enumerate(first_sides) if side == "candidate"]
     require(base_first and cand_first, "both order groups must be non-empty")
-    base_first_ratio = median(candidate_cpu[i] for i in base_first) / median(baseline_cpu[i] for i in base_first)
-    cand_first_ratio = median(candidate_cpu[i] for i in cand_first) / median(baseline_cpu[i] for i in cand_first)
+    base_first_ratio = ratio(median(candidate_cpu[i] for i in base_first), median(baseline_cpu[i] for i in base_first))
+    cand_first_ratio = ratio(median(candidate_cpu[i] for i in cand_first), median(baseline_cpu[i] for i in cand_first))
     reasons = []
-    if abs(candidate_median - cutoff) <= step:
-        reasons.append("within_clock_step")
-    if (base_first_ratio <= COMPARE_LIMIT_MULTIPLIER) != (cand_first_ratio <= COMPARE_LIMIT_MULTIPLIER):
-        reasons.append("order_groups_disagree")
-    if (ratio_of_medians <= COMPARE_LIMIT_MULTIPLIER) != (median_of_ratios <= COMPARE_LIMIT_MULTIPLIER):
-        reasons.append("ratio_estimators_disagree")
-    if reasons:
-        verdict, reason = "inconclusive", "; ".join(reasons)
-    elif candidate_median <= cutoff:
-        verdict, reason = "pass", "candidate_median_within_cutoff"
+    if not protocol_fixture:
+        verdict, reason = "not_a_gate_run", "nonprotocol_fixture"
     else:
-        verdict, reason = "fail", "candidate_median_above_cutoff"
+        if abs(candidate_median - cutoff) <= step:
+            reasons.append("within_clock_step")
+        if (base_first_ratio <= COMPARE_LIMIT_MULTIPLIER) != (cand_first_ratio <= COMPARE_LIMIT_MULTIPLIER):
+            reasons.append("order_groups_disagree")
+        if (ratio_of_medians <= COMPARE_LIMIT_MULTIPLIER) != (median_of_ratios <= COMPARE_LIMIT_MULTIPLIER):
+            reasons.append("ratio_estimators_disagree")
+        if reasons:
+            verdict, reason = "inconclusive", "; ".join(reasons)
+        elif candidate_median <= cutoff:
+            verdict, reason = "pass", "candidate_median_within_cutoff"
+        else:
+            verdict, reason = "fail", "candidate_median_above_cutoff"
     return {
         "verdict": verdict,
         "reason": reason,
@@ -658,7 +732,9 @@ def compare_verdict(baseline_cpu, candidate_cpu, order, repeats):
         "median_of_cpu_ratios": median_of_ratios,
         "order_group_ratios": {"baseline_first": base_first_ratio, "candidate_first": cand_first_ratio},
         "cutoff_cpu_s": cutoff,
+        "cpu_clock_step_s": CPU_CLOCK_STEP_S,
         "effective_clock_step_s": step,
+        "observed_cpu_clock_step_s": observed_cpu_step([*baseline_cpu, *candidate_cpu]),
         "limit_multiplier": COMPARE_LIMIT_MULTIPLIER,
     }
 
@@ -678,7 +754,7 @@ def run_compare_worker(root, source_dir, query, repeats):
 
 
 def compare_queries(root, baseline_src, candidate_src, rounds, repeats, first, queries,
-                    runner=run_compare_worker):
+                    runner=run_compare_worker, *, protocol_fixture=True):
     require(rounds >= 5, "rounds must be at least 5")
     require(repeats >= 1, "repeats must be positive")
     require(baseline_src.is_dir(), "baseline source folder missing")
@@ -698,7 +774,7 @@ def compare_queries(root, baseline_src, candidate_src, rounds, repeats, first, q
                 payload = runner(root, sides[side], query, repeats)
                 package_dir = payload.get("package_dir")
                 require(isinstance(package_dir, str) and
-                        Path(package_dir).resolve() == (sides[side] / "cognia").resolve(),
+                        Path(package_dir).resolve() == sides[side] / "cognia",
                         f"{side} imported cognia from wrong folder")
                 round_data[side] = payload
             require(round_data["baseline"]["output"] == round_data["candidate"]["output"],
@@ -713,7 +789,7 @@ def compare_queries(root, baseline_src, candidate_src, rounds, repeats, first, q
             cand_cpu.append(round_data["candidate"]["cpu_s"])
             cand_wall.append(round_data["candidate"]["wall_s"])
         load_end = host_load()
-        summary = compare_verdict(base_cpu, cand_cpu, order, repeats)
+        summary = compare_verdict(base_cpu, cand_cpu, order, repeats, protocol_fixture=protocol_fixture)
         results[query] = dict(
             repeats=repeats, rounds=rounds, order=[list(pair) for pair in order],
             baseline_cpu_samples_s=base_cpu, baseline_wall_samples_s=base_wall,
@@ -747,17 +823,52 @@ def run_compare(root, args, runner=run_compare_worker):
             all(artifact["source"]["namespace"] == NAMESPACE for artifact in artifacts.values()),
             "prepared publication changed")
     require((root / "service.toml").read_text(encoding="utf-8") == config_text(root), "wrong service config")
-    baseline_commit = tested_revision(args.baseline_src, optional=True)
-    candidate_commit = tested_revision(args.candidate_src, optional=True)
+    require(re.fullmatch(r"[0-9a-f]{40}", metadata["build_commit"]) and
+            all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in metadata["outputs"].values()), "invalid fixture fingerprints")
+    protocol_fixture = is_protocol_fixture(metadata)
+    require(protocol_fixture or args.allow_nonprotocol_fixture,
+            f"compare requires protocol fixture ({PROTOCOL_FILES} files, {PROTOCOL_LINES} lines, "
+            f"seed {PROTOCOL_SEED}); pass --allow-nonprotocol-fixture for non-gate runs")
+    require(args.baseline_src.is_dir(), "baseline source folder missing")
+    require(args.candidate_src.is_dir(), "candidate source folder missing")
+    require(args.baseline_src.resolve() != args.candidate_src.resolve(),
+            "baseline and candidate source folders must differ")
+    require(args.baseline_rev and args.candidate_rev, "both expected revisions are required")
+    baseline_prov = source_provenance(args.baseline_src, args.baseline_rev, label="baseline")
+    candidate_prov = source_provenance(args.candidate_src, args.candidate_rev, label="candidate")
+    require(baseline_prov["tree_id"] != candidate_prov["tree_id"],
+            "baseline and candidate source trees must differ")
     try:
         results = compare_queries(root, args.baseline_src, args.candidate_src,
-                                  args.rounds, args.repeats, args.first, args.queries, runner=runner)
+                                  args.rounds, args.repeats, args.first, args.queries, runner=runner,
+                                  protocol_fixture=protocol_fixture)
     finally:
         after = inventory(root)
         require(after == before and publication(root)[0] == generation and
                 load_marker(root)[1] == marker, "compare run changed the prepared fixture")
+    baseline_after = source_provenance(args.baseline_src, args.baseline_rev, label="baseline")
+    candidate_after = source_provenance(args.candidate_src, args.candidate_rev, label="candidate")
+    require(baseline_after == baseline_prov, "baseline source changed during compare")
+    require(candidate_after == candidate_prov, "candidate source changed during compare")
+    # These samples are CPU seconds per query, after dividing each batch by repeats.
+    all_cpu = [sample for result in results.values()
+               for sample in (*result["baseline_cpu_samples_s"], *result["candidate_cpu_samples_s"])]
+    observed_step = observed_cpu_step(all_cpu)
+    provenance_fields = dict(
+        baseline_commit=baseline_prov["head_commit"],
+        candidate_commit=candidate_prov["head_commit"],
+        baseline_expected_commit=baseline_prov["expected_commit"],
+        candidate_expected_commit=candidate_prov["expected_commit"],
+        baseline_tree_id=baseline_prov["tree_id"],
+        candidate_tree_id=candidate_prov["tree_id"],
+        baseline_source_clean=baseline_prov["clean"],
+        candidate_source_clean=candidate_prov["clean"],
+    )
     first_query, last_query = args.queries[0], args.queries[-1]
-    rows = [dict(event="run", mode="compare", baseline_commit=baseline_commit, candidate_commit=candidate_commit,
+    rows = [dict(event="run", mode="compare", **provenance_fields, protocol_fixture=protocol_fixture,
+                 cpu_clock_step_s=CPU_CLOCK_STEP_S, effective_clock_step_s=CPU_CLOCK_STEP_S / args.repeats,
+                 observed_cpu_clock_step_s=observed_step,
                  python=platform.python_version(), sqlite=sqlite3.sqlite_version, os=platform.platform(),
                  host_load_start=results[first_query]["host_load_start"],
                  host_load_end=results[last_query]["host_load_end"],
@@ -767,8 +878,8 @@ def run_compare(root, args, runner=run_compare_worker):
                  lines=metadata["lines"], seed=metadata["seed"], generation=generation,
                  outputs=metadata["outputs"], **before)]
     for query, result in results.items():
-        rows.append(dict(event="query", query=query, baseline_commit=baseline_commit,
-                         candidate_commit=candidate_commit, **result))
+        rows.append(dict(event="query", query=query, protocol_fixture=protocol_fixture,
+                         **provenance_fields, **result))
     rows.append(dict(event="verified", files=metadata["files"], unchanged=True, generation=generation,
                      service_bytes=before["service_bytes"], service_bytes_after=after["service_bytes"]))
     fixture_id = fixture_identifier(metadata)
@@ -909,7 +1020,8 @@ def run_queries(root, args):
     smoke = args.smoke if args.mode == "measure" else metadata["files"] == 2
     require(not smoke or metadata["files"] == 2, "smoke requires two prepared files")
     configure(root)
-    revision = tested_revision()
+    provenance = source_provenance(Path(cognia.__file__).resolve().parent, label="tested")
+    revision = provenance["head_commit"]
     load = host_load()
     mode = ("profile" if args.mode == "profile" else "memory" if args.memory else
             "catalogue-check" if args.catalogue_check else "measure")
@@ -931,15 +1043,29 @@ def run_queries(root, args):
         after = inventory(root)
         require(after == before and publication(root)[0] == generation and
                 load_marker(root)[1] == marker, "query run changed the prepared fixture")
-    require(tested_revision() == revision, "tested revision changed during run")
+    require(source_provenance(Path(cognia.__file__).resolve().parent, label="tested") == provenance,
+            "tested source changed during run")
     require(re.fullmatch(r"[0-9a-f]{40}", metadata["build_commit"]) and
             all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in metadata["outputs"].values()), "invalid fixture fingerprints")
-    rows = [dict(event="run", mode=mode, tested_commit=revision, python=platform.python_version(),
+    if mode in {"measure", "profile"}:
+        all_cpu = [cpu for result in results.values() for _, cpu in result["wall_cpu_samples_s"]]
+    elif mode == "catalogue-check":
+        all_cpu = [cpu for variant in probe["variants"].values() for _, cpu in variant["wall_cpu_samples_s"]]
+        all_cpu.extend(cpu for _, cpu in probe["slow_path"]["wall_cpu_samples_s"])
+    else:
+        all_cpu = []
+    rows = [dict(event="run", mode=mode, tested_commit=revision, tested_tree_id=provenance["tree_id"],
+                 tested_source_clean=provenance["clean"], cpu_clock_step_s=CPU_CLOCK_STEP_S,
+                 observed_cpu_clock_step_s=observed_cpu_step(all_cpu),
+                 python=platform.python_version(),
                  sqlite=sqlite3.sqlite_version, os=platform.platform(), host_load=load,
                  samples=args.samples, search_mode="fts", top_k=20, format=FORMAT, namespace=NAMESPACE,
                  build_commit=metadata["build_commit"], files=metadata["files"], lines=metadata["lines"],
                  seed=metadata["seed"], generation=generation, outputs=metadata["outputs"], **before)]
+    if mode == "measure":
+        rows[0].update(build_commit=revision, build_tree_id=provenance["tree_id"],
+                       build_source_clean=provenance["clean"], fixture_build_commit=metadata["build_commit"])
     if mode == "measure" and args.repeats > 1:
         rows[0]["repeats"] = args.repeats
     if mode == "profile":
@@ -983,6 +1109,9 @@ def command():
     profile_mode.add_argument("--results-file", type=Path, help="append verified profile records")
     compare_mode.add_argument("--baseline-src", type=Path, required=True)
     compare_mode.add_argument("--candidate-src", type=Path, required=True)
+    compare_mode.add_argument("--baseline-rev", required=True)
+    compare_mode.add_argument("--candidate-rev", required=True)
+    compare_mode.add_argument("--allow-nonprotocol-fixture", action="store_true")
     compare_mode.add_argument("--rounds", type=int, default=7)
     compare_mode.add_argument("--repeats", type=int, default=10)
     compare_mode.add_argument("--first", choices=("baseline", "candidate"), default="baseline")
