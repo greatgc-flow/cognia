@@ -12,6 +12,7 @@ from collections import Counter
 from hashlib import file_digest, sha256
 from pathlib import Path
 from statistics import mean, median
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -84,6 +85,7 @@ CPU_CLOCK_STEP_S = 1.0 / 64.0
 PROTOCOL_FILES = 1000
 PROTOCOL_LINES = 60
 PROTOCOL_SEED = 7
+SS3_BASELINE_REV = "79afa1a"
 
 
 class Refusal(ValueError):
@@ -683,7 +685,7 @@ def round_orders(rounds, first="baseline"):
     return [(first, other) if index % 2 == 0 else (other, first) for index in range(rounds)]
 
 
-def compare_verdict(baseline_cpu, candidate_cpu, order, repeats, *, protocol_fixture=True):
+def compare_verdict(baseline_cpu, candidate_cpu, order, repeats, *, protocol_fixture=True, gate=False):
     require(len(baseline_cpu) >= 5 and len(baseline_cpu) == len(candidate_cpu) == len(order),
             "compare verdict requires at least 5 aligned rounds")
     require(repeats >= 1, "repeats must be positive")
@@ -708,8 +710,9 @@ def compare_verdict(baseline_cpu, candidate_cpu, order, repeats, *, protocol_fix
     base_first_ratio = ratio(median(candidate_cpu[i] for i in base_first), median(baseline_cpu[i] for i in base_first))
     cand_first_ratio = ratio(median(candidate_cpu[i] for i in cand_first), median(baseline_cpu[i] for i in cand_first))
     reasons = []
-    if not protocol_fixture:
-        verdict, reason = "not_a_gate_run", "nonprotocol_fixture"
+    if not gate:
+        verdict = "not_a_gate_run"
+        reason = "gate_not_requested" if protocol_fixture else "nonprotocol_fixture"
     else:
         if abs(candidate_median - cutoff) <= step:
             reasons.append("within_clock_step")
@@ -739,14 +742,22 @@ def compare_verdict(baseline_cpu, candidate_cpu, order, repeats, *, protocol_fix
     }
 
 
-def run_compare_worker(root, source_dir, query, repeats):
+def run_worker(mode, root, query, *options, source_dir=None):
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(source_dir)
-    worker = subprocess.run(
-        [sys.executable, "-B", __file__, "_compare-worker",
-         "--root", str(root), "--query", query, "--repeats", str(repeats)],
-        capture_output=True, text=True, check=False, env=env,
-    )
+    if source_dir is not None:
+        env["PYTHONPATH"] = str(source_dir)
+    with TemporaryDirectory(prefix="kb-scale-pycache-") as cache:
+        # -B disables writes. The prefix redirects reads even when Python ignores environment variables.
+        env["PYTHONPYCACHEPREFIX"] = cache
+        return subprocess.run(
+            [sys.executable, "-B", "-X", f"pycache_prefix={cache}", __file__, mode,
+             "--root", str(root), "--query", query, *options],
+            capture_output=True, text=True, check=False, env=env,
+        )
+
+
+def run_compare_worker(root, source_dir, query, repeats):
+    worker = run_worker("_compare-worker", root, query, "--repeats", str(repeats), source_dir=source_dir)
     require(worker.returncode == 0, f"compare worker failed for {query}")
     lines = [line for line in worker.stdout.splitlines() if line.strip()]
     require(len(lines) == 1, f"compare worker produced unexpected output for {query}")
@@ -754,7 +765,7 @@ def run_compare_worker(root, source_dir, query, repeats):
 
 
 def compare_queries(root, baseline_src, candidate_src, rounds, repeats, first, queries,
-                    runner=run_compare_worker, *, protocol_fixture=True):
+                    runner=run_compare_worker, *, protocol_fixture=True, gate=False):
     require(rounds >= 5, "rounds must be at least 5")
     require(repeats >= 1, "repeats must be positive")
     require(baseline_src.is_dir(), "baseline source folder missing")
@@ -789,7 +800,7 @@ def compare_queries(root, baseline_src, candidate_src, rounds, repeats, first, q
             cand_cpu.append(round_data["candidate"]["cpu_s"])
             cand_wall.append(round_data["candidate"]["wall_s"])
         load_end = host_load()
-        summary = compare_verdict(base_cpu, cand_cpu, order, repeats, protocol_fixture=protocol_fixture)
+        summary = compare_verdict(base_cpu, cand_cpu, order, repeats, protocol_fixture=protocol_fixture, gate=gate)
         results[query] = dict(
             repeats=repeats, rounds=rounds, order=[list(pair) for pair in order],
             baseline_cpu_samples_s=base_cpu, baseline_wall_samples_s=base_wall,
@@ -814,6 +825,35 @@ def append_results(path, root, output):
         stream.write(prefix + output.encode("utf-8"))
 
 
+def ss3_retry_source(path, queries, baseline_tree, candidate_tree):
+    """Require a complete final run in the JSONL file and fingerprint its records."""
+    try:
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    except (OSError, ValueError):
+        raise Refusal("cannot read SS-3 retry record") from None
+    require(all(isinstance(row, dict) for row in rows), "invalid SS-3 retry record")
+    start = next((index for index in reversed(range(len(rows))) if rows[index].get("event") == "run"), len(rows))
+    rows = rows[start:]
+    require(len(rows) == len(queries) + 2, "SS-3 retry requires a complete matching run")
+    header, *query_rows, verified = rows
+    expected = dict(gate_mode="ss3", retry_of=None, protocol_fixture=True, rounds=7, repeats=10,
+                    baseline_tree_id=baseline_tree, candidate_tree_id=candidate_tree)
+    require(all(header.get(key) == value for key, value in expected.items()) and
+            header.get("mode") == "compare" and header.get("first") == "baseline" and
+            header.get("queries") == list(queries), "SS-3 retry requires a matching baseline-first K=10 gate run")
+    require(verified.get("event") == "verified" and verified.get("unchanged") is True and
+            isinstance(header.get("fixture_id"), str) and
+            all(row.get("record_format") == RECORD_FORMAT and row.get("fixture_id") == header["fixture_id"]
+                for row in rows), "SS-3 retry requires a complete verified run")
+    order = [list(pair) for pair in round_orders(7, "baseline")]
+    require(all(row.get("event") == "query" and row.get("query") == query and
+                row.get("verdict") == "inconclusive" and row.get("order") == order and
+                all(row.get(key) == value for key, value in expected.items())
+                for row, query in zip(query_rows, queries)),
+            "SS-3 retry requires matching inconclusive K=10 query records")
+    return fingerprint(rows)
+
+
 def run_compare(root, args, runner=run_compare_worker):
     metadata, marker = load_marker(root)
     before = inventory(root)
@@ -827,6 +867,15 @@ def run_compare(root, args, runner=run_compare_worker):
             all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in metadata["outputs"].values()), "invalid fixture fingerprints")
     protocol_fixture = is_protocol_fixture(metadata)
+    gate = args.gate == "ss3"
+    retry_source = None
+    if gate:
+        require(protocol_fixture, "SS-3 gate requires protocol fixture (1000 files, 60 lines, seed 7)")
+        require(args.rounds == 7, "SS-3 gate requires 7 rounds")
+        require((args.repeats, args.first) in ((10, "baseline"), (20, "candidate")),
+                "SS-3 gate requires K=10 baseline first or K=20 candidate first")
+        require(args.repeats != 20 or args.retry_of is not None, "SS-3 K=20 requires --retry-of")
+    require(args.retry_of is None or (gate and args.repeats == 20), "--retry-of requires SS-3 K=20")
     require(protocol_fixture or args.allow_nonprotocol_fixture,
             f"compare requires protocol fixture ({PROTOCOL_FILES} files, {PROTOCOL_LINES} lines, "
             f"seed {PROTOCOL_SEED}); pass --allow-nonprotocol-fixture for non-gate runs")
@@ -839,10 +888,18 @@ def run_compare(root, args, runner=run_compare_worker):
     candidate_prov = source_provenance(args.candidate_src, args.candidate_rev, label="candidate")
     require(baseline_prov["tree_id"] != candidate_prov["tree_id"],
             "baseline and candidate source trees must differ")
+    if gate:
+        gate_baseline = source_provenance(args.baseline_src, SS3_BASELINE_REV, label="SS-3 baseline")
+        require(gate_baseline["head_commit"] == baseline_prov["head_commit"] and
+                gate_baseline["tree_id"] == baseline_prov["tree_id"],
+                "SS-3 baseline source changed during verification")
+        if args.retry_of is not None:
+            retry_source = ss3_retry_source(args.retry_of, args.queries, baseline_prov["tree_id"],
+                                            candidate_prov["tree_id"])
     try:
         results = compare_queries(root, args.baseline_src, args.candidate_src,
                                   args.rounds, args.repeats, args.first, args.queries, runner=runner,
-                                  protocol_fixture=protocol_fixture)
+                                  protocol_fixture=protocol_fixture, gate=gate)
     finally:
         after = inventory(root)
         require(after == before and publication(root)[0] == generation and
@@ -856,6 +913,8 @@ def run_compare(root, args, runner=run_compare_worker):
                for sample in (*result["baseline_cpu_samples_s"], *result["candidate_cpu_samples_s"])]
     observed_step = observed_cpu_step(all_cpu)
     provenance_fields = dict(
+        gate_mode=args.gate,
+        retry_of=retry_source,
         baseline_commit=baseline_prov["head_commit"],
         candidate_commit=candidate_prov["head_commit"],
         baseline_expected_commit=baseline_prov["expected_commit"],
@@ -894,10 +953,7 @@ def memory_queries(root, samples):
     for query in QUERIES:
         peaks = []
         for _ in range(samples):
-            worker = subprocess.run(
-                [sys.executable, "-B", __file__, "_memory-worker", "--root", str(root), "--query", query],
-                capture_output=True, text=True, check=False,
-            )
+            worker = run_worker("_memory-worker", root, query)
             require(worker.returncode == 0, f"memory worker failed for {query}")
             peaks.append(json.loads(worker.stdout)["peak_working_set_mib"])
         results[query] = dict(peak_working_set_max_mib=max(peaks), peak_working_set_samples_mib=peaks)
@@ -1061,11 +1117,11 @@ def run_queries(root, args):
                  python=platform.python_version(),
                  sqlite=sqlite3.sqlite_version, os=platform.platform(), host_load=load,
                  samples=args.samples, search_mode="fts", top_k=20, format=FORMAT, namespace=NAMESPACE,
-                 build_commit=metadata["build_commit"], files=metadata["files"], lines=metadata["lines"],
+                 build_commit=metadata["build_commit"], build_tree_id=metadata.get("build_tree_id"),
+                 build_source_clean=metadata.get("build_source_clean"), files=metadata["files"], lines=metadata["lines"],
                  seed=metadata["seed"], generation=generation, outputs=metadata["outputs"], **before)]
     if mode == "measure":
-        rows[0].update(build_commit=revision, build_tree_id=provenance["tree_id"],
-                       build_source_clean=provenance["clean"], fixture_build_commit=metadata["build_commit"])
+        rows[0]["fixture_build_commit"] = metadata["build_commit"]
     if mode == "measure" and args.repeats > 1:
         rows[0]["repeats"] = args.repeats
     if mode == "profile":
@@ -1112,6 +1168,8 @@ def command():
     compare_mode.add_argument("--baseline-rev", required=True)
     compare_mode.add_argument("--candidate-rev", required=True)
     compare_mode.add_argument("--allow-nonprotocol-fixture", action="store_true")
+    compare_mode.add_argument("--gate", choices=("ss3",), help="apply the SS-3 acceptance protocol")
+    compare_mode.add_argument("--retry-of", type=Path, help="JSONL results from the inconclusive K=10 gate run")
     compare_mode.add_argument("--rounds", type=int, default=7)
     compare_mode.add_argument("--repeats", type=int, default=10)
     compare_mode.add_argument("--first", choices=("baseline", "candidate"), default="baseline")

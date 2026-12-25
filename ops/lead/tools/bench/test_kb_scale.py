@@ -1,6 +1,8 @@
+from functools import partial
 import json
 import os
 from pathlib import Path
+import py_compile
 import re
 import runpy
 import shutil
@@ -211,7 +213,7 @@ def test_rejects_partial_root_without_writes(run_root):
 
 def test_compare_verdict_rules():
     harness = runpy.run_path(str(BENCH))
-    verdict = harness["compare_verdict"]
+    verdict = partial(harness["compare_verdict"], gate=True)
     order = harness["round_orders"](7, "baseline")
     step10 = harness["CPU_CLOCK_STEP_S"] / 10
     step20 = harness["CPU_CLOCK_STEP_S"] / 20
@@ -259,7 +261,7 @@ def test_compare_verdict_rules():
     zero_tick = [0.0] * 7
     with pytest.raises(harness["Refusal"], match="baseline CPU must be positive"):
         verdict(zero_tick, zero_tick, order, 1)
-    non_gate = verdict(zero_tick, zero_tick, order, 1, protocol_fixture=False)
+    non_gate = verdict(zero_tick, zero_tick, order, 1, protocol_fixture=False, gate=False)
     assert non_gate["verdict"] == "not_a_gate_run"
     assert non_gate["ratio_of_cpu_medians"] is None and non_gate["median_of_cpu_ratios"] is None
     assert non_gate["order_group_ratios"] == {"baseline_first": None, "candidate_first": None}
@@ -289,7 +291,7 @@ def test_compare_order_and_group_sizes(tmp_path, monkeypatch):
     assert seen == [side for pair in order for side in pair]
     assert results["rare00"]["order"] == [list(pair) for pair in order]
     assert results["rare00"]["rounds"] == 7 and results["rare00"]["repeats"] == 10
-    assert results["rare00"]["verdict"] == "pass"
+    assert results["rare00"]["verdict"] == "not_a_gate_run"
 
 
 def test_compare_refusals(tmp_path, monkeypatch):
@@ -337,6 +339,140 @@ def git(repo, *args):
     return result.stdout.strip()
 
 
+def test_ss3_gate_protocol_and_retry(tmp_path, monkeypatch, capsys):
+    harness = runpy.run_path(str(BENCH))
+    run_compare = harness["run_compare"]
+    functions = run_compare.__globals__
+    fixture_root = tmp_path / "fixture"
+    fixture_root.mkdir()
+    baseline, candidate = tmp_path / "base", tmp_path / "cand"
+    baseline.mkdir()
+    candidate.mkdir()
+    baseline_tree, candidate_tree = "a" * 40, "b" * 40
+    baseline_revision = "79afa1a" + "0" * 33
+    candidate_revision = "c" * 40
+    before = dict(inventory="inventory", service_bytes=0)
+    metadata = dict(format=1, namespace="local", build_commit=baseline_revision,
+                    fixture_id="0" * 32, files=1000, lines=60, seed=7, generation="generation",
+                    outputs=dict.fromkeys(harness["QUERIES"], "a" * 64), **before)
+    artifact = {"source": {"namespace": "local"}}
+    monkeypatch.setitem(functions, "inventory", lambda _: before)
+    monkeypatch.setitem(functions, "load_marker", lambda _: (metadata, b"marker"))
+    monkeypatch.setitem(functions, "publication", lambda _: (
+        metadata["generation"], dict.fromkeys(range(metadata["files"]), artifact)))
+    monkeypatch.setitem(functions, "host_load", lambda: {})
+    (fixture_root / "service.toml").write_text(harness["config_text"](fixture_root), encoding="utf-8")
+
+    def provenance(source, expected, *, label):
+        if source == baseline:
+            assert expected in ("79afa1a", baseline_revision)
+            tree = pinned_tree if expected == "79afa1a" else baseline_tree
+            return dict(head_commit=baseline_revision, expected_commit=baseline_revision, tree_id=tree, clean=True)
+        return dict(head_commit=candidate_revision, expected_commit=candidate_revision, tree_id=candidate_tree, clean=True)
+
+    monkeypatch.setitem(functions, "source_provenance", provenance)
+    pinned_tree = baseline_tree
+    args = dict(baseline_src=baseline, candidate_src=candidate, baseline_rev=baseline_revision,
+                candidate_rev=candidate_revision, allow_nonprotocol_fixture=True, rounds=7, repeats=10,
+                first="baseline", queries=["rare00"], results_file=None, gate="ss3", retry_of=None)
+    seen = []
+
+    def fake_worker(root, source, query, repeats):
+        seen.append(source)
+        cpu = 0.300 if source == baseline else (0.330 if repeats == 10 else 0.320)
+        return dict(cpu_s=cpu, wall_s=0.350, output=metadata["outputs"][query], package_dir=str(source / "cognia"))
+
+    def run_records(**overrides):
+        seen.clear()
+        run_compare(fixture_root, SimpleNamespace(**(args | overrides)), runner=fake_worker)
+        return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+    def unexpected_worker(*_):
+        pytest.fail("refused SS-3 compare started a worker")
+
+    def refuse(message, **overrides):
+        with pytest.raises(harness["Refusal"], match=message):
+            run_compare(fixture_root, SimpleNamespace(**(args | overrides)), runner=unexpected_worker)
+        assert capsys.readouterr().out == ""
+
+    for key, value in (("files", 2), ("lines", 1), ("seed", 31)):
+        with monkeypatch.context() as patch_metadata:
+            patch_metadata.setitem(metadata, key, value)
+            refuse("requires protocol fixture")
+    refuse("requires 7 rounds", rounds=5)
+    refuse("requires K=10 baseline first", repeats=1)
+    refuse("requires K=10 baseline first", first="candidate")
+    refuse("requires K=10 baseline first", repeats=20)
+    refuse("requires --retry-of", repeats=20, first="candidate")
+    prior = tmp_path / "k10.jsonl"
+    refuse("--retry-of requires SS-3 K=20", retry_of=prior)
+    refuse("--retry-of requires SS-3 K=20", gate=None, retry_of=prior)
+    pinned_tree = "d" * 40
+    refuse("SS-3 baseline", baseline_rev=baseline_revision)
+    pinned_tree = baseline_tree
+
+    generic = run_records(gate=None, rounds=5, repeats=1)
+    assert generic[0]["protocol_fixture"] is True and generic[0]["gate_mode"] is None
+    assert generic[1]["verdict"] == "not_a_gate_run"
+    initial = run_records(results_file=prior)
+    assert seen[0] == baseline
+    assert initial[0]["gate_mode"] == "ss3" and initial[0]["retry_of"] is None
+    assert initial[1]["verdict"] == "inconclusive"
+
+    retry_args = dict(repeats=20, first="candidate", retry_of=prior)
+    for row_index, field, value in (
+        (0, "gate_mode", None), (0, "rounds", 5), (0, "repeats", 20), (0, "first", "candidate"),
+        (0, "baseline_tree_id", candidate_tree), (0, "candidate_tree_id", baseline_tree),
+        (0, "queries", ["morado"]), (1, "verdict", "pass"), (1, "order", []), (2, "unchanged", False),
+    ):
+        rows = [dict(row) for row in initial]
+        rows[row_index][field] = value
+        prior.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+        refuse("SS-3 retry requires", **retry_args)
+    prior.write_text("not JSONL", encoding="utf-8")
+    refuse("cannot read SS-3 retry record", **retry_args)
+    prior.write_text("\n".join(map(json.dumps, generic + initial)), encoding="utf-8")
+    retried = run_records(**retry_args)
+    assert seen[0] == candidate
+    assert retried[0]["retry_of"] == retried[1]["retry_of"] == harness["fingerprint"](initial)
+    assert retried[0]["gate_mode"] == "ss3" and retried[0]["first"] == "candidate"
+    assert retried[1]["verdict"] == "pass"
+
+
+def test_worker_ignores_stale_source_bytecode(tmp_path, monkeypatch):
+    harness = runpy.run_path(str(BENCH))
+    run_compare_worker = harness["run_compare_worker"]
+    source = tmp_path / "src"
+    package = source / "cache_probe"
+    package.mkdir(parents=True)
+    module = package / "__init__.py"
+    module.write_bytes(b"VALUE = 'stale'\n")
+    stamp = module.stat()
+    with monkeypatch.context() as compile_env:
+        compile_env.setattr(sys, "pycache_prefix", None)
+        cache = Path(py_compile.compile(str(module), doraise=True,
+                                        invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP))
+    module.write_bytes(b"VALUE = 'fresh'\n")
+    os.utime(module, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    driver = tmp_path / "worker.py"
+    driver.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).parent / 'src'))\n"
+        "from cache_probe import VALUE\n"
+        "print(json.dumps(dict(value=VALUE, cache=sys.pycache_prefix)))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+    control = subprocess.run([sys.executable, "-B", str(driver)], capture_output=True, text=True, check=True)
+    assert json.loads(control.stdout)["value"] == "stale"
+    monkeypatch.setitem(run_compare_worker.__globals__, "__file__", str(driver))
+    result = run_compare_worker(tmp_path, source, "rare00", 1)
+    assert result["value"] == "fresh"
+    assert result["cache"] and not Path(result["cache"]).exists()
+    assert cache.is_file()
+
+
 def test_compare_end_to_end_provenance(run_root, tmp_path, monkeypatch, capsys):
     harness = runpy.run_path(str(BENCH))
     package = Path(harness["cognia"].__file__).resolve().parent
@@ -377,16 +513,30 @@ def test_compare_end_to_end_provenance(run_root, tmp_path, monkeypatch, capsys):
     baseline_src = baseline / "src"
     monkeypatch.setenv("PYTHONPATH", str(baseline_src))
     # Seed 31 puts "morado" in the single generated body line.
-    prepared = run("prepare", "--root", run_root, "--files", 1, "--lines", 1, "--seed", 31)
+    prepared = run("prepare", "--root", run_root, "--files", 2, "--lines", 1, "--seed", 31)
     assert prepared.returncode == 0, prepared.stderr
     fixture_id = assert_public_records(prepared, run_root, "prepared")
     before = inventory(run_root)
+
+    with monkeypatch.context() as measure_env:
+        measure_env.setenv("PYTHONPATH", str(candidate_src))
+        measured = run("measure", "--root", run_root, "--smoke", "--samples", 1)
+    assert measured.returncode == 0, measured.stderr
+    assert assert_public_records(measured, run_root, "run") == fixture_id
+    measure_header = json.loads(measured.stdout.splitlines()[0])
+    assert measure_header["build_commit"] == measure_header["fixture_build_commit"] == baseline_head
+    assert measure_header["build_tree_id"] == git(baseline, "rev-parse", "HEAD:src/cognia")
+    assert measure_header["tested_commit"] == candidate_rev
+    assert measure_header["tested_tree_id"] == git(candidate, "rev-parse", "HEAD:src/cognia")
+    assert measure_header["tested_tree_id"] != measure_header["build_tree_id"]
+    assert measure_header["build_source_clean"] is measure_header["tested_source_clean"] is True
+    assert inventory(run_root) == before
 
     results_file = tmp_path / "compare.jsonl"
     args = SimpleNamespace(baseline_src=baseline_src, candidate_src=candidate_src,
                            baseline_rev=baseline_rev[:12], candidate_rev=candidate_rev,
                            allow_nonprotocol_fixture=True, rounds=5, repeats=1,
-                           first="baseline", queries=["morado"], results_file=results_file)
+                           first="baseline", queries=["morado"], results_file=results_file, gate=None, retry_of=None)
     result = run("compare", "--root", run_root, "--baseline-src", args.baseline_src,
                  "--candidate-src", args.candidate_src, "--baseline-rev", args.baseline_rev,
                  "--candidate-rev", args.candidate_rev, "--rounds", args.rounds, "--repeats", args.repeats,
