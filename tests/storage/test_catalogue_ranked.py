@@ -483,6 +483,13 @@ def test_ranked_catalogue_companion_deleted_isolates_generation(
     assert opened_keys == {g1}
 
 
+def _delete_catalogue_fts_body(db: sqlite3.Connection, generation: str, unit_id: str) -> None:
+    row_id, = db.execute(
+        "SELECT row_id FROM catalogue_units WHERE gen = ? AND unit_id = ?", (generation, unit_id),
+    ).fetchone()
+    db.execute("DELETE FROM catalogue_fts_content WHERE id = ?", (row_id,))
+
+
 @pytest.mark.parametrize("tier", ["full", "partial"])
 def test_ranked_catalogue_content_shadow_row_deleted(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, tier: str,
@@ -499,8 +506,7 @@ def test_ranked_catalogue_content_shadow_row_deleted(
         2: _NO_MATCH,
     })
     with closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db, db:
-        row_id, = db.execute("SELECT row_id FROM catalogue_units WHERE gen = ? AND unit_id = ?", (g1, "s1a")).fetchone()
-        db.execute("DELETE FROM catalogue_fts_content WHERE id = ?", (row_id,))
+        _delete_catalogue_fts_body(db, g1, "s1a")
         member_sum, = db.execute("SELECT SUM(rows) FROM catalogue_member").fetchone()
         unit_count, = db.execute("SELECT COUNT(*) FROM catalogue_units").fetchone()
         docsize_count, = db.execute("SELECT COUNT(*) FROM catalogue_fts_docsize").fetchone()
@@ -1080,6 +1086,44 @@ def test_ranked_catalogue_sql_trace_and_no_writes(
         assert normalized == _PARTIAL_SQL_SHAPES
 
 
+@pytest.mark.parametrize("replay", [False, True], ids=["normal", "replay"])
+def test_ranked_catalogue_connection_is_read_only_and_closed(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, replay: bool,
+) -> None:
+    matching, nonmatching = publish_sources(lexical_lab, {
+        1: (("s1a", b"alpha one\n"),),
+        2: _NO_MATCH,
+    })
+    if replay:
+        with closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db, db:
+            _delete_catalogue_fts_body(db, matching, "s1a")
+
+    reader = lexical_lab.open(trusted=False)
+    opened_sources = _lexical_opens(monkeypatch)
+    real_connect = sqlite3.connect
+    connections: list[tuple[str, bool, sqlite3.Connection]] = []
+
+    def connect(database, *args, **kwargs):
+        conn = real_connect(database, *args, **kwargs)
+        target, _, query = str(database).partition("?")
+        if target.endswith("/" + catalogue.NAME):
+            connections.append((query, kwargs.get("uri", False), conn))
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    select = lambda hits: hits[:1]
+    with reader.pin(CTX, nonmatching) as token:
+        found = reader.search_pinned(CTX, token, "alpha", rank=publish.Ranking(1), select=select)
+        assert len(connections) == 1
+        query, uri, conn = connections[0]
+        assert uri and "mode=ro" in query.split("&")
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            conn.execute("SELECT 1")
+
+    assert [hit.unit_id for _, hit, _ in select(found.hits)] == ["s1a"]
+    assert (nonmatching in {path.split("/")[-2] for path in opened_sources}) == replay
+
+
 def test_ranked_catalogue_common_plus_absent_opens_no_sources(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1108,39 +1152,64 @@ def test_ranked_catalogue_common_plus_absent_opens_no_sources(
     assert indexed_opens == []
 
 
-@pytest.mark.parametrize("fault", ["reversed_range", "missing_end_byte"])
+@pytest.mark.parametrize(("unit_id", "fault", "value"), [
+    pytest.param("s1a", "reversed_range", None, id="reversed_range"),
+    pytest.param("s1a", "missing_end_byte", None, id="missing_end_byte"),
+    pytest.param("s1a", "equal_offsets", None, id="equal_offsets_page_one"),
+    pytest.param("s1b", "equal_offsets", None, id="equal_offsets_unselected"),
+    pytest.param("s1b", "quote_hash", 42, id="quote_hash_type"),
+    pytest.param("s1b", "quote_hash", "g" * 64, id="quote_hash_format"),
+    pytest.param("s1b", "parser_fp", 42, id="parser_fp_type"),
+    pytest.param("s1b", "parser_fp", "f" * 63, id="parser_fp_format"),
+])
 def test_ranked_catalogue_malformed_unselected_anchor_replays(
-    lexical_lab: Lab, fault: str,
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, unit_id: str, fault: str, value: int | str | None,
 ) -> None:
-    """SS-6: reject a malformed anchor before its offset moves the genuine winner off page one."""
+    """SS-6: replay for malformed anchors even when the tempting catalogue page verifies."""
     first_body = b"alpha one\n"
     generation, = publish_sources(lexical_lab, {
         1: (("s1a", first_body), ("s1b", b"alpha two\n")),
     })
     with closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db, db:
         raw_anchor, = db.execute(
-            "SELECT anchor FROM catalogue_units WHERE gen = ? AND unit_id = ?", (generation, "s1a")
+            "SELECT anchor FROM catalogue_units WHERE gen = ? AND unit_id = ?", (generation, unit_id)
         ).fetchone()
         anchor = json.loads(raw_anchor)
-        # Both hits have equal body ranks. Give the first hit an offset beyond the second's.
-        anchor["start_byte"] = len(first_body) + 1
-        if fault == "missing_end_byte":
-            del anchor["end_byte"]
+        if fault in {"quote_hash", "parser_fp"}:
+            anchor[fault] = value
+        else:
+            # Both hits have equal body ranks. This offset puts s1a behind s1b if s1a is corrupted.
+            anchor["start_byte"] = len(first_body) + 1
+            if fault == "equal_offsets":
+                anchor["end_byte"] = anchor["start_byte"]
+            elif fault == "missing_end_byte":
+                del anchor["end_byte"]
         db.execute(
             "UPDATE catalogue_units SET anchor = ? WHERE gen = ? AND unit_id = ?",
-            (json.dumps(anchor), generation, "s1a"),
+            (json.dumps(anchor), generation, unit_id),
         )
 
     reader = lexical_lab.open(trusted=False)
     rank = publish.Ranking(1)
     select = lambda hits: hits[:1]
+    scanned: list[str] = []
+    real_full_facts = LexicalIndex.full_facts
+
+    def full_facts(index, key, query, plan):
+        # Catalogue confirmation reads only the selected row. Replay searches the source for all full hits.
+        scanned.append(key)
+        return real_full_facts(index, key, query, plan)
+
     with reader.pin(CTX, generation) as token:
-        indexed = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
+        with monkeypatch.context() as patch:
+            patch.setattr(LexicalIndex, "full_facts", full_facts)
+            indexed = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
         _drop_catalogue(lexical_lab.root)
         per_source = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
 
     assert [hit.unit_id for _, hit, _ in select(per_source.hits)] == ["s1a"]
     assert select(indexed.hits) == select(per_source.hits)
+    assert scanned == [generation], "malformed catalogue anchor did not trigger full file replay"
     assert indexed == per_source
 
 

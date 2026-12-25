@@ -6,6 +6,7 @@ opens; `LexicalIndex.lookup` on each chosen file stays the one ranker. A source 
 """
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from typing import cast
@@ -18,6 +19,7 @@ from cognia.retrieval.lexical import LexicalHit, LexicalIndex, QueryPlan, UnitFa
 NAME = "lexical-catalogue.sqlite"
 _CHUNK = 400  # sources named by one statement
 _ROW_BATCH = 400  # rows fetched per batch for bounded memory and pin renewal
+_ANCHOR_DIGEST = re.compile(r"[0-9a-f]{64}")  # rev5_base#Anchor
 
 
 class CatalogueReadError(Exception):
@@ -131,8 +133,13 @@ def _check_anchor(decoded: object, expected_source: RefV1) -> Anchor:
         raise CatalogueReadError("inconsistent catalogue anchor")
     start = decoded.get("start_byte")
     end = decoded.get("end_byte")
-    if (type(start) is not int or type(end) is not int or not 0 <= start <= end
-            or decoded.get("source") != expected_source or not Anchor.__required_keys__.issubset(decoded)):
+    source = decoded.get("source")
+    quote_hash = decoded.get("quote_hash")
+    parser_fp = decoded.get("parser_fp")
+    if (type(start) is not int or type(end) is not int or not 0 <= start < end
+            or source != expected_source or type(source["revision"]) is not int
+            or type(quote_hash) is not str or not _ANCHOR_DIGEST.fullmatch(quote_hash)
+            or type(parser_fp) is not str or not _ANCHOR_DIGEST.fullmatch(parser_fp)):
         raise CatalogueReadError("inconsistent catalogue anchor")
     return cast(Anchor, decoded)
 
