@@ -1661,6 +1661,10 @@ class Publisher:
         ws = weights(n, dfs)
         lowest = floor(ws, n=n, dfs=dfs)
         if lowest is None:
+            if cat_eligible and cat_counts and any(
+                key in cat_counts and not excluded.get(key) for key in cat_eligible
+            ):
+                raise _CatalogueFallback
             return [], (), cat_counts
         informative = tuple(i for i, w in enumerate(ws) if w > 0)
         candidates: list[tuple[str, float, UnitFacts, bool, int]] = []
@@ -1748,21 +1752,12 @@ class Publisher:
         by_key: dict[str, list[_RankedCandidate]] = {}
         for key, hit, rank_pos in select(numbered):
             if 1 <= rank_pos <= len(ordered) and ordered[rank_pos - 1].key == key and ordered[rank_pos - 1].hit == hit:
-                cand = ordered[rank_pos - 1]
-            else:
-                cand = next((c for c in ordered if c.key == key and c.hit == hit), None)
-            if cand is not None:
-                by_key.setdefault(cand.key, []).append(cand)
+                by_key.setdefault(key, []).append(ordered[rank_pos - 1])
         bad: set[str] = set()
         for key, cands in by_key.items():
             cat_cands = [c for c in cands if c.from_catalogue]
             if not cat_cands:
-                if key not in confirmed:
-                    if _hash_served(root / _PROJECTIONS / key / _LEXICAL, artifacts[key]["lexical_hash"]):
-                        confirmed.add(key)
-                    else:
-                        bad.add(key)
-                    hold.renew()
+                bad |= self._confirm(root, artifacts, [key], confirmed, hold)
                 continue
             pending = [(c, _verified_key(c, informative)) for c in cat_cands]
             if key in confirmed and all(vkey in verified_cat_rows for _, vkey in pending):

@@ -358,8 +358,6 @@ class RankedCatalogue:
                 WHERE u.row_id IN ({marks})
             """, chunk):
                 fetched[row_id] = (row_gen, unit_id, anchor, body)
-            if len(fetched) != len(chunk):
-                raise CatalogueReadError("missing candidate rowid in catalogue body retrieval")
             for row_id in chunk:
                 row = fetched.get(row_id)
                 if row is None or row[0] != gen:

@@ -487,8 +487,8 @@ def test_ranked_catalogue_companion_deleted_isolates_generation(
 def test_ranked_catalogue_content_shadow_row_deleted(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, tier: str,
 ) -> None:
-    """SS-5/SS-6 open red: deleting only catalogue_fts_content keeps totals equal and must recover via fallback."""
-    (g1,) = publish_sources(lexical_lab, {
+    """SS-5/SS-6: deleting only catalogue_fts_content keeps totals equal and recovers via lookup-wide fallback."""
+    g1, g2 = publish_sources(lexical_lab, {
         1: (
             ("s1a", b"alpha unique\n"),
             ("s1b", b"filler one\n"),
@@ -496,6 +496,7 @@ def test_ranked_catalogue_content_shadow_row_deleted(
             ("s1d", b"filler three\n"),
             ("s1e", b"filler four\n"),
         ),
+        2: _NO_MATCH,
     })
     with closing(sqlite3.connect(_catalogue_file(lexical_lab.root))) as db, db:
         row_id, = db.execute("SELECT row_id FROM catalogue_units WHERE gen = ? AND unit_id = ?", (g1, "s1a")).fetchone()
@@ -503,7 +504,7 @@ def test_ranked_catalogue_content_shadow_row_deleted(
         member_sum, = db.execute("SELECT SUM(rows) FROM catalogue_member").fetchone()
         unit_count, = db.execute("SELECT COUNT(*) FROM catalogue_units").fetchone()
         docsize_count, = db.execute("SELECT COUNT(*) FROM catalogue_fts_docsize").fetchone()
-    assert member_sum == unit_count == docsize_count == 5
+    assert member_sum == unit_count == docsize_count == 8
 
     reader = lexical_lab.open(trusted=False)
     opened = _lexical_opens(monkeypatch)
@@ -511,7 +512,7 @@ def test_ranked_catalogue_content_shadow_row_deleted(
     rank = publish.Ranking(10)
     select = lambda hits: hits[:2]
 
-    with reader.pin(CTX, g1) as token:
+    with reader.pin(CTX, g2) as token:
         indexed = reader.search_pinned(CTX, token, query, rank=rank, select=select)
         opened_keys = {path.split("/")[-2] for path in opened}
         _drop_catalogue(lexical_lab.root)
@@ -519,7 +520,7 @@ def test_ranked_catalogue_content_shadow_row_deleted(
 
     assert indexed == per_source
     assert {hit.unit_id for _, hit, _ in indexed.hits} == {"s1a"}
-    assert g1 in opened_keys
+    assert opened_keys == {g1, g2}
 
 
 @pytest.mark.parametrize("tamper", ["anchor", "body_rank", "partial_mask"])
@@ -695,19 +696,46 @@ def test_ranked_catalogue_malformed_rows_and_missing_partial_body(
     assert opened_keys == {g1, g2, g3}
 
 
-@pytest.mark.parametrize("kind", ["reparse", "non_dir", "changed_stamp"])
+@pytest.mark.parametrize("kind", ["reparse", "non_dir", "changed_stamp", "no_stamp"])
 def test_ranked_catalogue_linked_folder_on_unselected_member(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
-    """SS-5/SS-6: a linked/reparse or non-plain folder or changed-stamp file routes only that member to file fallback."""
+    """SS-5/SS-6: linked/non-plain folder, changed stamp, or missing stamp routes only that member to file fallback."""
     g1, g2, g3 = publish_sources(lexical_lab, {**PARTIAL_PARTS, 3: _NO_MATCH})
     folder = lexical_lab.root / publish._PROJECTIONS / g3
     outside = lexical_lab.root.parent / f"linked-unselected-{kind}"
     reader = lexical_lab.open(trusted=False)
     created_link = False
     opened = _lexical_opens(monkeypatch)
+    cat_counted: list[set[str]] = []
+    file_counted: list[str] = []
+    real_cat_counts = catalogue.partial_part_counts
+    real_file_counts = LexicalIndex.part_counts
+
+    def spy_cat_counts(db, eligible, clauses, on_batch=None):
+        cat_counted.append(set(eligible))
+        return real_cat_counts(db, eligible, clauses, on_batch=on_batch)
+
+    def spy_file_counts(self: LexicalIndex, key: str, parts: Sequence[str]):
+        file_counted.append(key)
+        return real_file_counts(self, key, parts)
+
+    monkeypatch.setattr(catalogue, "partial_part_counts", spy_cat_counts)
+    monkeypatch.setattr(LexicalIndex, "part_counts", spy_file_counts)
     try:
-        if kind == "changed_stamp":
+        if kind == "no_stamp":
+            with closing(sqlite3.connect(lexical_lab.root / publish._STATE)) as conn, conn:
+                where = (CTX.namespace, g3)
+                (text,) = conn.execute(
+                    "SELECT manifest FROM publication_generation WHERE namespace = ? AND generation = ?", where
+                ).fetchone()
+                manifest = json.loads(text)
+                manifest.pop("lexical_stat", None)
+                conn.execute(
+                    "UPDATE publication_generation SET manifest = ? WHERE namespace = ? AND generation = ?",
+                    (json.dumps(manifest), *where),
+                )
+        elif kind == "changed_stamp":
             lexical = folder / publish._LEXICAL
             info = lexical.stat()
             os.utime(lexical, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
@@ -755,17 +783,23 @@ def test_ranked_catalogue_linked_folder_on_unselected_member(
         with reader.pin(CTX, g3) as token:
             indexed = reader.search_pinned(CTX, token, "alpha gamma", rank=rank, select=select)
             opened_keys = {path.split("/")[-2] for path in opened}
+            indexed_cat_counted = list(cat_counted)
+            indexed_file_counted = list(file_counted)
             _drop_catalogue(lexical_lab.root)
             per_source = reader.search_pinned(CTX, token, "alpha gamma", rank=rank, select=select)
 
         assert indexed == per_source
-        if kind == "changed_stamp":
+        assert indexed_cat_counted == [{g1, g2}]
+        if kind in ("changed_stamp", "no_stamp"):
             assert not indexed.missing
             assert indexed.searched == 3
             assert g3 in opened_keys
+            assert indexed_file_counted == [g3]
         else:
             assert [ref["id"] for ref in indexed.missing] == ["S3"]
             assert indexed.searched == 2
+            assert indexed_file_counted == []
+            assert g3 not in opened_keys
     finally:
         if kind == "non_dir":
             if folder.is_file():
@@ -893,6 +927,35 @@ def test_ranked_catalogue_propagates_authoritative_fault_and_rebuild_required(
             reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
 
 
+def _normalize_sql(sql: str) -> str:
+    """Replace SQL literals and IN parameter lists so tests pin query shapes."""
+    text = " ".join(sql.split())
+    text = re.sub(r"'(?:''|[^'])*'", "?", text)
+    text = re.sub(r"\b\d+\b", "?", text)
+    return re.sub(r"\bIN\s*\(\s*\?(?:\s*,\s*\?)*\s*\)", "IN (?...)", text)
+
+
+_FULL_SQL_SHAPES = [
+    "BEGIN DEFERRED",
+    "SELECT gen, lexical_hash, rows, legacy FROM catalogue_member WHERE gen IN (?...)",
+    "SELECT COALESCE(SUM(rows), ?), COALESCE(SUM(CASE WHEN typeof(rows) != ? OR rows < ? THEN ? ELSE ? END), ?) FROM catalogue_member",
+    "SELECT COUNT(*) FROM catalogue_units",
+    "SELECT COUNT(*) FROM catalogue_fts_docsize",
+    "SELECT gen, unit_id, anchor FROM catalogue_units WHERE unit_id = ? AND gen IN (?...)",
+    "SELECT u.gen, u.unit_id, u.anchor, catalogue_fts.body FROM catalogue_fts CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid WHERE catalogue_fts MATCH ? AND u.unit_id <> ?",
+    "ROLLBACK",
+]
+_PARTIAL_SQL_SHAPES = [
+    *_FULL_SQL_SHAPES[:-1],
+    "SELECT u.gen, COUNT(*) FROM catalogue_fts CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid WHERE catalogue_fts MATCH ? GROUP BY u.gen",
+    "SELECT u.gen, COUNT(*) FROM catalogue_fts CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid WHERE catalogue_fts MATCH ? GROUP BY u.gen",
+    "SELECT u.gen, catalogue_fts.rowid FROM catalogue_fts CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid WHERE catalogue_fts MATCH ? AND u.unit_id <> ?",
+    "SELECT u.gen, catalogue_fts.rowid FROM catalogue_fts CROSS JOIN catalogue_units AS u ON u.row_id = catalogue_fts.rowid WHERE catalogue_fts MATCH ? AND u.unit_id <> ?",
+    "SELECT u.row_id, u.gen, u.unit_id, u.anchor, f.body FROM catalogue_units AS u JOIN catalogue_fts AS f ON f.rowid = u.row_id WHERE u.row_id IN (?...)",
+    "ROLLBACK",
+]
+
+
 @pytest.mark.parametrize("mode", ["full_filled", "partial_underfilled"])
 def test_ranked_catalogue_sql_trace_and_no_writes(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, mode: str,
@@ -929,11 +992,51 @@ def test_ranked_catalogue_sql_trace_and_no_writes(
     assert not any(_WRITE_OR_DDL.match(sql) for sql in traced), traced
     assert len(opened) == len({key for key, _, _ in found.hits[:2]})
     top_level = [sql for sql in traced if not _FTS_INTERNAL.search(sql)]
+    normalized = [_normalize_sql(sql) for sql in top_level]
     if mode == "full_filled":
         assert cat_part_calls == []
         assert len(top_level) == 8, top_level  # BEGIN, members, 3 totals, literal, full, ROLLBACK
+        assert normalized == _FULL_SQL_SHAPES
     else:
         assert len(cat_part_calls) == 1
         assert found.partial > 0
         # BEGIN, members, 3 totals, literal, full, 2 part_counts, 2 part_masks, 1 facts_for_rowids, ROLLBACK = 13
         assert len(top_level) == 13, top_level
+        assert normalized == _PARTIAL_SQL_SHAPES
+
+
+def test_ranked_catalogue_partial_skips_legacy_member_and_reports_legacy(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial tier excludes a legacy member whose catalogue row still has legacy=0 and reports it."""
+    old_gen, new_gen = publish_sources(lexical_lab, {
+        1: (("old1", b"watermark old\n"), ("old2", b"filler zero\n")),
+        2: (
+            ("new1", b"watermark new\n"),
+            ("new2", b"filler one\n"),
+            ("new3", b"filler two\n"),
+            ("new4", b"filler three\n"),
+        ),
+    })
+    real_legacy = LexicalIndex.legacy.fget
+
+    def mark_old_legacy(self: LexicalIndex) -> bool:
+        if any(old_gen in (path or "") for _, _, path in self._db.execute("PRAGMA database_list")):
+            return True
+        return real_legacy(self)
+
+    monkeypatch.setattr(LexicalIndex, "legacy", property(mark_old_legacy))
+    reader = lexical_lab.open(trusted=False)
+    rank = publish.Ranking(10)
+    select = lambda hits: hits[:10]
+
+    with reader.pin(CTX, new_gen) as token:
+        indexed = reader.search_pinned(CTX, token, "watermark zzzq", rank=rank, select=select)
+        _drop_catalogue(lexical_lab.root)
+        per_source = reader.search_pinned(CTX, token, "watermark zzzq", rank=rank, select=select)
+
+    assert indexed == per_source
+    assert not indexed.stale and not indexed.missing
+    assert indexed.partial == 1
+    assert [(key, hit.unit_id) for key, hit, _ in indexed.hits] == [(new_gen, "new1")]
+    assert [ref["id"] for ref in indexed.legacy] == ["S1"]
