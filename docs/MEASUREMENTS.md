@@ -169,6 +169,8 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 | `3eb5841` (wave 1243 STORAGE) | 3,970 | 9 | 414.75 s beside other load, 4 shards; 28 deselected | merge receipt |
 | `cc89b04` (wave 1241 BACKUP) | 4,078 | 9 | 370 s | `merge-kb-backup.full.log` |
 | `6ed7e60` (wave 1244 NEXTCMD) | 4,142 | 9 | 303.89 s, 4 shards (28 deselected) | `merge-next-command.full.log` |
+| `89f86bd` (docs-readme lane) | 4,142 | 9 | 234.14 s, 4 shards (28 deselected) | `merge-docs-readme.full.log` |
+| `cadac54` (lock update: httpcore2, httpx2, regex) | 4,142 | 9 | 204.88 s, 4 shards (28 deselected) | `merge-deps-update.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
@@ -176,7 +178,7 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 - `peer_route_test.sh`: 63 passed, 0 failed. `test_env_check.py` + `test_git_copy.py`: 84 passed. `bash -n`: 36 scripts, no error.
 - `git_copy.py --check` passes for the lead copy under `ops/lead/` refreshed at the lane tip.
 - Re-review scores, two reviewers: 85 and 87 first, 97 and 94 after round 1d.
-- NOT_RUN: a real merge, gap or dependency sync with the fixed tools, `clone_proof.py`, the real suite-stop path.
+- Run on 2026-12-25 with the fixed tools (lead): two hand-lane merges in one suite gap; `clone_proof.py . dev` in a fresh clone of `cadac54`: pass=8 fail=0; `retention.py --apply`: 148 lanes, 3,416 files, 29.7 MB archived, errors=0. NOT_RUN: the real suite-stop path.
 
 ## 5. Delivery (scores, review rounds, quota)
 
