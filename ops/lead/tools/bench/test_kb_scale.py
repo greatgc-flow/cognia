@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -32,15 +33,19 @@ def run_root(request, monkeypatch):
     finally:
         if root.exists():
             assert root.resolve() == root and root.parent == base
-            list(root.iterdir())
             shutil.rmtree(root)
 
 
-def run(*args):
+def run(*args, progress_every=None):
     entry = [str(BENCH)]
     if ACL_FIXTURE:
         entry = ["-c", ACL_FIXTURE + "import runpy, sys; sys.argv.pop(0); "
                  "runpy.run_path(sys.argv[0], run_name='__main__')", str(BENCH)]
+    if progress_every is not None:
+        entry = ["-c", ACL_FIXTURE + "import runpy, sys; sys.argv.pop(0); "
+                 "command = runpy.run_path(sys.argv[0])['command']; "
+                 "command.__globals__['PREPARE_PROGRESS_INTERVAL'] = int(sys.argv.pop(1)); command()",
+                 str(BENCH), str(progress_every)]
     return subprocess.run([sys.executable, "-B", *entry, *map(str, args)],
                           capture_output=True, text=True, check=False)
 
@@ -55,11 +60,15 @@ def assert_public_records(result, root, event):
     assert not re.search(r"[A-Za-z]:[\\/]", result.stdout)
     records = [json.loads(line) for line in result.stdout.splitlines()]
     entry, = [row for row in records if row["event"] == event]
-    assert entry["root_name"] == root.name
-    assert "root" not in entry
+    assert root.name not in result.stdout
+    assert all("root" not in row and "root_name" not in row and row["record_format"] == 2
+               for row in records)
+    assert {row["fixture_id"] for row in records} == {entry["fixture_id"]}
+    assert re.fullmatch(r"[0-9a-f]{32}", entry["fixture_id"])
+    return entry["fixture_id"]
 
 
-def test_two_file_reuse(run_root):
+def test_two_file_reuse(run_root, tmp_path):
     if os.environ.get("KB_SCALE_LEGACY_RED") == "1":
         code = ("import runpy, sys, uuid; from types import SimpleNamespace; "
                 "sys.argv.pop(0); name = sys.argv.pop(1); original = uuid.uuid4; "
@@ -76,34 +85,61 @@ def test_two_file_reuse(run_root):
                                 capture_output=True, text=True)
         assert loaded.returncode == 0, loaded.stderr
         return
-    prepared = run("prepare", "--root", run_root, "--files", 2, "--lines", 60, "--seed", 7)
+    prepared = run("prepare", "--root", run_root, "--files", 2, "--lines", 60, "--seed", 7,
+                   progress_every=2)
     assert prepared.returncode == 0, prepared.stderr
+    progress, = [row for row in map(json.loads, prepared.stdout.splitlines())
+                 if row["event"] == "prepare_progress"]
+    assert progress["completed"] == progress["files"] == 2
+    fixture_id = assert_public_records(prepared, run_root, "prepared")
     build = json.loads(prepared.stdout.splitlines()[-1])
     print(f'{build["event"]} files={build["files"]}')
     before = inventory(run_root)
+    results_file = tmp_path / "results.jsonl"
+    baseline_text = ""
     for _ in range(2):
-        measured = run("measure", "--root", run_root, "--smoke", "--samples", 2)
+        measured = run("measure", "--root", run_root, "--smoke", "--samples", 2, "--results-file", results_file)
         assert measured.returncode == 0, measured.stderr
-        assert_public_records(prepared, run_root, "prepared")
-        assert_public_records(measured, run_root, "run")
+        assert assert_public_records(measured, run_root, "run") == fixture_id
         records = [json.loads(line) for line in measured.stdout.splitlines()]
         print(measured.stdout.splitlines()[-1])
         assert records[-1]["files"] == 2
         assert records[-1]["unchanged"] and records[-1]["ingest_calls"] == 0
         assert inventory(run_root) == before
-    profiled = run("profile", "--root", run_root, "--samples", 1)
+        baseline_text += measured.stdout
+        assert results_file.read_text(encoding="utf-8") == baseline_text
+    profiled = run("profile", "--root", run_root, "--samples", 2, "--results-file", results_file)
     assert profiled.returncode == 0, profiled.stderr
+    assert assert_public_records(profiled, run_root, "run") == fixture_id
+    assert results_file.read_text(encoding="utf-8") == baseline_text + profiled.stdout
     queries = [row for row in map(json.loads, profiled.stdout.splitlines()) if row["event"] == "query"]
     assert len(queries) == 4
     for row in queries:
-        buckets = row["profile"]["buckets"]
-        assert buckets["initial_visibility"]["cpu_median_s"] > 0
-        assert buckets["final_visibility"]["cpu_median_s"] > 0
-        assert sum(bucket["attributed_share"] for bucket in buckets.values()) == pytest.approx(1)
-    checked = run("measure", "--root", run_root, "--smoke", "--catalogue-check", "--samples", 1)
+        profile = row["profile"]
+        buckets = profile["buckets"]
+        assert buckets["initial_visibility"]["root_calls"] == 2
+        assert buckets["final_visibility"]["root_calls"] == 2
+        # Each lexical open contributes one timed context entry and one exit in each sample.
+        assert buckets["source_open_setup"]["root_calls"] == 4 * row["diagnostics"]["lexical_opens"]
+        total = profile["total_cpu_s"]
+        assert total > 0
+        assert [sum(run.values()) for run in profile["cpu_samples_s"]] == pytest.approx(
+            profile["total_cpu_samples_s"], rel=0, abs=1e-12)
+        assert sum(bucket["exclusive_cpu_s"] for bucket in buckets.values()) == pytest.approx(total, rel=0, abs=1e-12)
+        assert sum(bucket["share_of_total"] for bucket in buckets.values()) == pytest.approx(1, rel=0, abs=1e-12)
+        for group in ("removable", "retained", "other"):
+            assert sum(b["exclusive_cpu_s"] for b in buckets.values() if b["group"] == group) == pytest.approx(
+                profile[f"{group}_cpu_s"], rel=0, abs=1e-12)
+        assert profile["residual_estimate_cpu_s"] == pytest.approx(
+            row["cpu_median_s"] * (1 - profile["removable_cpu_s"] / total), rel=0, abs=1e-12)
+    checked = run("measure", "--root", run_root, "--smoke", "--catalogue-check", "--samples", 1,
+                  "--results-file", results_file)
     assert checked.returncode == 0, checked.stderr
     probe, = [row for row in map(json.loads, checked.stdout.splitlines()) if row["event"] == "catalogue_check"]
     assert probe["eligible_generations"] == 2 and probe["slow_path"]["explain_query_plan"]
+    rare, = [row for row in records if row.get("query") == "rare00"]
+    assert probe["budget_cpu_s"] == 0.05 * rare["cpu_median_s"]
+    assert results_file.read_text(encoding="utf-8") == baseline_text + profiled.stdout
     assert set(probe["variants"]) == {"A", "B"}
     assert all(variant["totals"] == {"member_rows": 122, "units": 122, "fts": 122}
                for variant in probe["variants"].values())
@@ -111,6 +147,41 @@ def test_two_file_reuse(run_root):
     assert memory.returncode == 0, memory.stderr
     assert json.loads(memory.stdout)["peak_working_set_mib"] > 0
     assert inventory(run_root) == before
+
+
+def test_shared_helper_cpu_follows_the_active_root():
+    timer_type = runpy.run_path(str(BENCH))["BucketTimer"]
+    ticks = 0
+
+    def helper(cost):
+        nonlocal ticks
+        ticks += cost
+
+    timer = timer_type(clock=lambda: ticks)
+
+    def removable():
+        helper(30)
+        timer.call("path_and_stamp_checks", helper, 7)
+        helper(50)
+
+    timer.call("source_open_setup", removable)
+    timer.call("path_and_stamp_checks", helper, 11)
+    assert timer.cpu["source_open_setup"] == 80
+    assert timer.cpu["path_and_stamp_checks"] == 18
+    assert sum(timer.cpu.values()) == ticks
+
+
+def test_legacy_baseline_matches_by_fixture_fingerprints(tmp_path):
+    harness = runpy.run_path(str(BENCH))
+    path = tmp_path / "results.jsonl"
+    metadata = {"generation": "generation", "inventory": "inventory"}
+    old_run = dict(metadata, event="run", mode="measure", root_name="invented-old-name")
+    query = {"event": "query", "query": "rare00", "cpu_median_s": 1.0}
+    path.write_text("".join(json.dumps(row) + "\n" for row in (old_run, query)), encoding="utf-8")
+    budget = harness["catalogue_budget"]
+    assert budget(path, metadata) == {"budget_cpu_s": 0.05}
+    assert budget(path, dict(metadata, inventory="other")) == {}
+    assert budget(path, dict(metadata, fixture_id="unrelated")) == {}
 
 
 def test_rejects_partial_root_without_writes(run_root):

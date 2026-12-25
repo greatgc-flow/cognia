@@ -195,7 +195,7 @@ keys = ["*.installLocation"]
 under = "{C}"
 # Owner decision 2026-12-25: this marketplace of another config folder is neither added again nor removed (removing could delete
 # that folder; no plugin is installed from it). Only the "outside" finding is silenced; a missing path is still reported.
-outside_ok = ["*/.engram/claude/plugins/marketplaces/claude-plugins-official"]
+# Set marketplace_outside_path in the unshared sibling env_checks.local.toml for that exact path.
 fix = "Remove the marketplace, or add it again so it lives in this config folder."
 
 [[check]]

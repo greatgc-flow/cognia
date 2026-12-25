@@ -692,6 +692,17 @@ review q1m "1"; run q1m bash "$ML" q1m "q1m: tool renamed to a document"
 has q1m "^NOT_APPROVED q1m 1 of 2 .*classes=documents=1,release_tooling=2" "paths: a rename from tools to docs keeps the tooling class"
 lane q2p docs/q2p.py "x = 1"; review q2p "1"; n=$(runs); run q2p bash "$ML" q2p "q2p: code under docs"
 has q2p "^FULL [0-9]+ passed lanes=q2p$" "docs: a script under docs/ still runs the suite"
+lane o10 ops/lead/plan/w/PLAN.md mixed; more o10 tests/test_o10.py "def test_o10(): pass"
+review o10 "1"; n=$(runs); run o10a bash "$ML" o10 "o10: lead plan with a test"
+has o10a "^NOT_APPROVED o10 1 of 2 .*classes=tests=1,release_tooling=2" "paths: a lead plan with a test needs two approvals"
+is "$(runs)" "$n" "paths: a mixed lane with one review does not reach the suite"
+review o10 "1 2"; run o10b bash "$ML" o10 "o10: lead plan with a test"
+has o10b "^FULL [0-9]+ passed lanes=o10$" "paths: a reviewed mixed lane runs the suite"
+lane o11 README.md "readme command example"; review o11 "1"; n=$(runs)
+run o11 bash "$ML" o11 "o11: README only"
+has o11 "^REQUEST o11 .*need=1, classes=documents=1[)]" "docs: README still needs one approval"
+has o11 "^FULL [0-9]+ passed lanes=o11$" "docs: README alone runs the full suite"
+is "$(( $(runs) - n ))" 1 "docs: README runs one suite"
 lane q3 docs/q3.md one; review q3 "1"; lane q4 src/q4.txt two; review q4 "1 2"; n=$(runs); echo $(( $(date +%s) + 3600 )) > "$Q/hold"
 bg q4 bash "$ML" q4 "q4: product"; p=$BG; waitfor grep -q '^HOLD_WAIT q4' "$O/q4.txt"; bg q3 bash "$ML" q3 "q3: docs"; waitfor test -s "$Q/q3.req"; rm -f "$Q/hold"; wait "$p" "$BG"
 has q4 "^TRAIN lanes: q4 q3$" "mixed batch: one train"
@@ -713,7 +724,7 @@ release_tooling=2 OPS/LEAD/TOOLS/x.txt
 release_tooling=2 ops/lead/tools/ENV-CHECK.md
 release_tooling=2 ops/ai-agent/x.md
 release_tooling=2 ops/lead/plan/x.jsonl
-documents=1,security=2 ops/lead/plan/security/x.md
+release_tooling=2,security=2 ops/lead/plan/security/x.md
 END
 
 echo "== 13 wait_merged.sh"

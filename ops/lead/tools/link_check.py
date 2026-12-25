@@ -4,8 +4,10 @@ Reads .md, .txt, .sh, .ps1, .py, .conf, .json. A reference is a path with a know
 {{HOST_HOME}}/...) or a markdown link. Paths with variables, wildcards or placeholders are skipped. Exit 1 when something is missing.
 
 link_check.py --tree NEW --against OLD: compare two checkouts of the repository (tracked .md and .txt files) and report only the
-references that are missing in NEW and were not missing in the same file of OLD.
+references that are missing in NEW and were not missing in the same file of OLD. A path the repository ignores (an environment)
+is looked up in the working checkout, since a lane checkout has no copy of it.
 """
+import os
 import re
 import subprocess
 import sys
@@ -20,29 +22,66 @@ REF = re.compile(r"(?<![\w/.:-])((?:{{HOST_HOME}}/|_pkg/|cognia/|docs/|src/|test
 
 def files(args):
     for arg in map(Path, args):
-        yield from (p for p in ([arg] if arg.is_file() else sorted(arg.rglob("*"))) if p.is_file() and p.suffix in TEXT)
+        yield from (p for p in ([arg] if arg.is_file() else sorted(arg.rglob("*")))
+                    if p.is_file() and p.suffix.lower() in TEXT)
 
 
-def missing(path, bases=BASES):
+def missing(path, exists=None):
+    if exists is None:
+        def exists(ref):
+            return any((base / ref).exists() for base in (path.parent, *BASES))
     for number, line in enumerate(path.read_text("utf-8", "replace").splitlines(), 1):
         for match in REF.finditer(line):
-            if match.group(2) and path.suffix != ".md":
+            if match.group(2) and path.suffix.lower() != ".md":
                 continue
             ref = match.group(1) or match.group(2)
             after = line[match.end():match.end() + 1]
             if after in "*{$<%" and after or re.search(r"[A-Z]{4,}(?:/|$)|NNN|XXXX", ref):
                 continue
-            if not any((base / ref).exists() for base in (path.parent, *bases)):
+            if not exists(ref):
                 yield number, ref
+
+
+def ignored(tree, relative):
+    """True when the repository of the checkout ignores the path (git check-ignore)."""
+    return subprocess.run(["git", "-C", str(tree), "check-ignore", "-q", "--", relative.as_posix()],
+                          capture_output=True).returncode == 0
+
+
+def checkout_exists(tree, parent, ref):
+    target = Path(ref)
+    live_repo = WORK / "cognia"
+    if target.is_absolute():
+        target = Path(os.path.normpath(target))
+        if target.is_relative_to(tree):
+            candidates = (target,)
+        elif target.is_relative_to(live_repo):
+            candidates = (tree / target.relative_to(live_repo),)
+        else:
+            return not target.resolve().is_relative_to(live_repo.resolve()) and target.exists()
+    elif target.parts and target.parts[0].lower() == "cognia":
+        candidates = (tree.joinpath(*target.parts[1:]),)
+    elif target.parts and target.parts[0].lower() == "_pkg":
+        external = (WORK / target).resolve()
+        return external.is_relative_to((WORK / "_pkg").resolve()) and external.exists()
+    else:
+        candidates = (parent / target, tree / target)
+    inside = [candidate.resolve() for candidate in candidates if candidate.resolve().is_relative_to(tree)]
+    if any(candidate.exists() for candidate in inside):
+        return True
+    # A path the repository ignores (an environment, a cache) is in one checkout only: the working one answers for it.
+    return any((live_repo / candidate.relative_to(tree)).exists() and ignored(tree, candidate.relative_to(tree))
+               for candidate in inside)
 
 
 def broken(tree):
     """(file, reference) for every missing reference of a checkout; the checkout stands for cognia/."""
-    listed = subprocess.run(["git", "-C", str(tree), "ls-files", "-z", "--", "*.md", "*.txt"],
+    tree = tree.resolve()
+    listed = subprocess.run(["git", "-C", str(tree), "ls-files", "-z", "--"],
                             capture_output=True, encoding="utf-8", check=True).stdout
-    bases = (WORK, tree, WORK / "_pkg")
-    return {(name, ref) for name in filter(None, listed.split("\0")) if (tree / name).is_file()
-            for _, ref in missing(tree / name, bases)}
+    return {(name, ref) for name in listed.split("\0") if Path(name).suffix.lower() in {".md", ".txt"}
+            and (tree / name).resolve().is_relative_to(tree) and (tree / name).is_file()
+            for _, ref in missing(tree / name, lambda ref: checkout_exists(tree, (tree / name).parent, ref))}
 
 
 def main(args):

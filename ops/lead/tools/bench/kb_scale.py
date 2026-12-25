@@ -11,7 +11,7 @@ import subprocess
 from collections import Counter
 from hashlib import file_digest, sha256
 from pathlib import Path
-from statistics import median
+from statistics import mean, median
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -77,6 +77,8 @@ QUERIES = ("morado", "rare00", "morado rare00", "morado rare00 rare01")
 COMPLETE = "complete.json"
 NAMESPACE = "local"
 FORMAT = 1
+RECORD_FORMAT = 2
+PREPARE_PROGRESS_INTERVAL = 100
 
 
 class Refusal(ValueError):
@@ -93,12 +95,25 @@ def require(condition, message):
         raise Refusal(message)
 
 
-def record(root, **fields):
-    print(json.dumps(dict(fields, root_name=root.name), sort_keys=True), flush=True)
+def record(root, *, fixture_id=None, **fields):
+    if fixture_id is None:
+        metadata, _ = load_marker(root)
+        fixture_id = fixture_identifier(metadata)
+    print(encode_record(fixture_id, fields), flush=True)
+
+
+def encode_record(fixture_id, fields):
+    return json.dumps(dict(fields, fixture_id=fixture_id, record_format=RECORD_FORMAT), sort_keys=True)
 
 
 def fingerprint(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def fixture_identifier(metadata):
+    if "fixture_id" in metadata:
+        return metadata["fixture_id"]
+    return fingerprint(["legacy-fixture", metadata["generation"], metadata["inventory"]])
 
 
 def tested_revision():
@@ -211,6 +226,7 @@ def output_digest(result, generation):
 
 def prepare(root, files, lines, seed):
     revision = tested_revision()
+    fixture_id = uuid4().hex
     root.mkdir()
     for name in ("service", "documents", "registry"):
         (root / name).mkdir()
@@ -227,8 +243,8 @@ def prepare(root, files, lines, seed):
             call("--data-root", root / "service", "kb", "ingest", "--root-id", "documents",
                  "--relative-path", name, "--idempotency-key", f"k{index}")
             completed += 1
-            if completed % 100 == 0:
-                record(event="prepare_progress", completed=completed, files=files)
+            if completed % PREPARE_PROGRESS_INTERVAL == 0:
+                record(root, fixture_id=fixture_id, event="prepare_progress", completed=completed, files=files)
         before = inventory(root)
         generation, artifacts = publication(root)
         require(len(artifacts) == files, "wrong number of published sources")
@@ -238,14 +254,14 @@ def prepare(root, files, lines, seed):
         metadata = dict(format=FORMAT, namespace=NAMESPACE, build_commit=revision,
                         files=files, lines=lines, seed=seed, generation=generation, outputs=outputs, **before)
         with (root / COMPLETE).open("x", encoding="utf-8") as marker:
-            json.dump(dict(metadata, root=str(root)), marker, sort_keys=True)
+            json.dump(dict(metadata, root=str(root), fixture_id=fixture_id), marker, sort_keys=True)
             marker.write("\n")
             marker.flush()
             os.fsync(marker.fileno())
     except BaseException:
-        record(root, event="prepare_incomplete", completed=completed, files=files)
+        record(root, fixture_id=fixture_id, event="prepare_incomplete", completed=completed, files=files)
         raise
-    record(root, event="prepared", **metadata)
+    record(root, fixture_id=fixture_id, event="prepared", **metadata)
 
 
 def load_marker(root):
@@ -262,6 +278,9 @@ def load_marker(root):
             all(isinstance(marker.get(key), str) for key in ("generation", "inventory", "build_commit")) and
             type(marker.get("service_bytes")) is int and isinstance(marker.get("outputs"), dict) and
             set(marker["outputs"]) == set(QUERIES), "incomplete fixture metadata")
+    if "fixture_id" in marker:
+        require(isinstance(marker["fixture_id"], str) and re.fullmatch(r"[0-9a-f]{32}", marker["fixture_id"]),
+                "invalid fixture identifier")
     return marker, raw
 
 
@@ -369,123 +388,156 @@ def measure(root, metadata, samples):
     return {query: timings(pairs[query]) for query in QUERIES}
 
 
-# Attribute exclusive CPU at the function or its calling path. Shared callees
-# (including SQLite builtins) retain the exclusive time recorded on each edge.
-PROFILE_BUCKETS = {
-    "source_path_stamp_and_open_setup": {
-        "_source_folder", "_managed", "_managed_exists", "_qualify", "_private", "_qualify_tree",
-        "_qualified_path", "_connect", "_stamped_index", "_stamp_matches", "_search_index",
-        "_hash_matches", "_reopened", "_directory", "_windows_handle",
-    },
-    "sqlite_literal_full_reads": {"literal_hit", "full_facts", "nonmatches"},
-    "partial_count": {"part_counts", "weights", "floor"},
-    "partial_candidates": {"_partial_tier", "part_rowids", "facts_for", "coverage"},
-    "pin_manifest": {"pin", "_pinned", "current", "_snapshot_manifest", "_active", "resolve_pin"},
-    "initial_visibility": {"initial_visibility"},
-    "final_visibility": {"final_visibility"},
-    "served_confirmation": {"_confirm", "_hash_served"},
-    "display_resolution_raw_bytes": {"_with_origin", "_warn_missing_files"},
-    "rank_facts_sort": {"_facts", "unit_facts", "_typed", "full_key", "partial_key", "_numbered", "_served"},
-}
-BUCKET_BY_FUNCTION = {name: bucket for bucket, functions in PROFILE_BUCKETS.items() for name in functions}
-OVERRIDING_BUCKETS = {"pin_manifest", "initial_visibility", "final_visibility", "served_confirmation",
-                      "display_resolution_raw_bytes"}
+# Each root owns CPU until a nested root takes over. Functions absent from
+# this table inherit the active bucket, including native SQLite calls.
+PROFILE_ROOTS = (
+    (publish, "_connect", "source_open_setup", "removable", "lexical source only"),
+    (publish.LexicalIndex, "part_counts", "source_ranking_reads", "removable", "call"),
+    (publish.LexicalIndex, "part_rowids", "source_ranking_reads", "removable", "call"),
+    (publish.LexicalIndex, "facts_for", "source_ranking_reads", "removable", "call"),
+    (publish.LexicalIndex, "literal_hit", "literal_full_reads", "removable", "call"),
+    (publish.LexicalIndex, "full_facts", "literal_full_reads", "removable", "call"),
+    (publish.Publisher, "_source_folder", "source_qualification", "retained", "call"),
+    (publish, "_stamped_index", "source_qualification", "retained", "context entry and exit"),
+    (publish, "_qualified_path", "source_qualification", "retained", "context entry and exit"),
+    (publish, "_managed_exists", "path_and_stamp_checks", "retained", "call"),
+    (publish, "_stamp_matches", "path_and_stamp_checks", "retained", "call"),
+    (publish.Publisher, "_visible_set", "initial_visibility", "retained", "first visibility call"),
+    (publish.Publisher, "_visible_set", "final_visibility", "retained", "later visibility calls"),
+    (publish.Publisher, "_confirm", "served_verification", "retained", "call"),
+    (publish.Publisher, "pin", "pin_and_manifest", "retained", "context entry and exit"),
+    (publish.Publisher, "_pinned", "pin_and_manifest", "retained", "call"),
+    (LocalEvidence, "_with_origin", "display_resolution", "retained", "call"),
+    (LocalEvidence, "_warn_missing_files", "display_resolution", "retained", "call"),
+    (publish.LexicalIndex, "_facts", "rank_facts", "retained", "call"),
+    (sys.modules[publish.LexicalIndex.__module__], "ranked_facts_from_row", "rank_facts", "retained", "call"),
+)
+PROFILE_GROUPS = {bucket: group for _, _, bucket, group, _ in PROFILE_ROOTS} | {"other": "other"}
 
 
-def profile_buckets(profiler):
-    stats = pstats.Stats(profiler)
-    assigned, active = {}, set()
+class BucketTimer:
+    def __init__(self, clock=time.process_time_ns):
+        self.clock = clock
+        self.cpu = dict.fromkeys(PROFILE_GROUPS, 0)
+        self.calls = Counter()
+        self.stack = ["other"]
+        self.last = clock()
 
-    def explicit(function):
-        file, _, name = function
-        if file == __file__ or "cognia" in Path(file).parts:
-            return BUCKET_BY_FUNCTION.get(name)
+    def charge(self):
+        now = self.clock()
+        self.cpu[self.stack[-1]] += now - self.last
+        self.last = now
 
-    def context(function):
-        if function in assigned:
-            return assigned[function]
-        if function in active:
-            return {"unattributed": 1.0}
-        active.add(function)
-        inherited = Counter()
-        for caller, edge in stats.stats[function][4].items():
-            for bucket, fraction in context(caller).items():
-                inherited[bucket] += edge[0] * fraction
-        total = sum(inherited.values())
-        if total:
-            inherited = {bucket: weight / total for bucket, weight in inherited.items()}
-        else:
-            inherited = {"unattributed": 1.0}
-        assigned[function] = refine(function, inherited)
-        active.remove(function)
-        return assigned[function]
+    def call(self, bucket, function, *args, **kwargs):
+        self.calls[bucket] += 1
+        self.charge()
+        self.stack.append(bucket)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            self.charge()
+            self.stack.pop()
 
-    def refine(function, inherited, caller=None):
-        own = explicit(function)
-        if caller and function[2] == "<method 'sort' of 'list' objects>" and caller[2] == "_search_ranked":
-            own = "rank_facts_sort"
-        if not own:
-            return inherited
-        return Counter({bucket: fraction for bucket, fraction in inherited.items()
-                        if bucket in OVERRIDING_BUCKETS}) + Counter({
-            own: sum(fraction for bucket, fraction in inherited.items() if bucket not in OVERRIDING_BUCKETS)
-        })
 
-    buckets = Counter({bucket: 0.0 for bucket in (*PROFILE_BUCKETS, "unattributed")})
-    calls = Counter({bucket: 0.0 for bucket in buckets})
+class TimedContext:
+    def __init__(self, timer, bucket, context):
+        self.timer, self.bucket, self.context = timer, bucket, context
 
-    def add(cpu, count, fractions):
-        for bucket, fraction in fractions.items():
-            buckets[bucket] += cpu * fraction
-            calls[bucket] += count * fraction
+    def __enter__(self):
+        return self.timer.call(self.bucket, self.context.__enter__)
 
-    for function, (_, count, own_cpu, _, callers) in stats.stats.items():
-        for caller, (edge_count, _, edge_cpu, _) in callers.items():
-            add(edge_cpu, edge_count, refine(function, context(caller), caller))
-        add(max(0, own_cpu - sum(edge[2] for edge in callers.values())),
-            max(0, count - sum(edge[0] for edge in callers.values())), context(function))
-    return dict(buckets), dict(calls)
+    def __exit__(self, *exc):
+        return self.timer.call(self.bucket, self.context.__exit__, *exc)
+
+
+def profile_sample(root, query):
+    visibility_calls = 0
+
+    def wrap(original, bucket, scope):
+        def wrapped(*args, **kwargs):
+            nonlocal visibility_calls
+            if scope == "first visibility call":
+                visibility_calls += 1
+                active_bucket = bucket if visibility_calls == 1 else "final_visibility"
+                return timer.call(active_bucket, original, *args, **kwargs)
+            # Work under a retained root stays in that root, whatever its own scope.
+            if timer.stack[-1] in {"initial_visibility", "final_visibility", "served_verification",
+                                   "pin_and_manifest", "display_resolution"}:
+                return original(*args, **kwargs)
+            if scope == "context entry and exit":
+                return TimedContext(timer, bucket, original(*args, **kwargs))
+            if scope == "lexical source only":
+                path = args[0] if args else kwargs["path"]
+                context = original(*args, **kwargs)
+                if path.name == publish._LEXICAL and path.parent.parent.name == publish._PROJECTIONS:
+                    return TimedContext(timer, bucket, context)
+                return context
+            return timer.call(bucket, original, *args, **kwargs)
+        return wrapped
+
+    with contextlib.ExitStack() as stack:
+        for owner, name, bucket, _, scope in PROFILE_ROOTS:
+            if scope == "later visibility calls":
+                continue  # The first entry installs the shared dispatcher.
+            if not hasattr(owner, name):
+                continue  # A root that only one of the measured revisions has.
+            wrapped = wrap(getattr(owner, name), bucket, scope)
+            if isinstance(vars(owner)[name], staticmethod):
+                wrapped = staticmethod(wrapped)
+            stack.enter_context(patch.object(owner, name, wrapped))
+        timer = BucketTimer()
+        _, _, result = search(root, query)
+        timer.charge()
+    return result, {bucket: ns / 1e9 for bucket, ns in timer.cpu.items()}, timer.calls
+
+
+def profile_method():
+    return {
+        "method": "Exclusive process CPU timed at nested roots. Shared callees inherit the active "
+                  "root on each call. Context managers time entry and exit around the yielded body. "
+                  "Per-query bucket CPU is the mean across profiled runs; shares divide by the "
+                  "mean total, including other CPU.",
+        "limit": "Instrumentation, process clock granularity and CPU from other process threads can "
+                 "affect shares. A short root can register zero CPU even when called. Unmapped code "
+                 "inherits the active root or goes to other. Source folder and file qualification "
+                 "(source_qualification) stays in the retained group although the design drops it "
+                 "for members outside the selected page, so the removable total is a lower bound; "
+                 "path_and_stamp_checks holds the member probes. C1 estimation still needs "
+                 "allowances for new catalogue work and page-selected opens and reads.",
+        "function_buckets": [
+            {"function": f"{owner.__module__ if isinstance(owner, type) else owner.__name__}."
+                         f"{owner.__name__ + '.' if isinstance(owner, type) else ''}{name}",
+             "bucket": bucket, "group": group, "scope": scope}
+            for owner, name, bucket, group, scope in PROFILE_ROOTS
+        ],
+    }
 
 
 def profile_queries(root, metadata, samples):
-    visible_set = publish.Publisher._visible_set
-
-    def initial_visibility(*args):
-        return visible_set(*args)
-
-    def final_visibility(*args):
-        return visible_set(*args)
-
-    def split_visibility(*args):
-        nonlocal visibility_calls
-        visibility_calls += 1
-        return (initial_visibility if visibility_calls == 1 else final_visibility)(*args)
-
     results = measure(root, metadata, samples)
     for query in QUERIES:
-        runs, counts = [], []
+        runs = []
+        calls = Counter()
         for _ in range(samples):
-            visibility_calls = 0
-            profiler = cProfile.Profile(timer=time.process_time)
-            with patch.object(publish.Publisher, "_visible_set", split_visibility):
-                _, _, result = profiler.runcall(search, root, query)
+            result, cpu, root_calls = profile_sample(root, query)
             check_output(metadata, query, result)
-            cpu, calls = profile_buckets(profiler)
             runs.append(cpu)
-            counts.append(calls)
-        attributed = [sum(run[bucket] for bucket in PROFILE_BUCKETS) for run in runs]
+            calls.update(root_calls)
+        cpu = {bucket: mean(run[bucket] for run in runs) for bucket in PROFILE_GROUPS}
+        totals = {group: sum(cpu[bucket] for bucket, classification in PROFILE_GROUPS.items()
+                             if classification == group)
+                  for group in ("removable", "retained", "other")}
+        total = sum(totals.values())
+        require(total > 0, "profile CPU below timer resolution")
         results[query]["profile"] = {
-            "attributed_cpu_median_s": median(attributed),
-            "buckets": {
-                bucket: {
-                    "cpu_median_s": median(run[bucket] for run in runs),
-                    "calls_median": median(run[bucket] for run in counts),
-                    "attributed_share": median(run[bucket] / total if total else 0
-                                               for run, total in zip(runs, attributed)),
-                } for bucket in PROFILE_BUCKETS
-            },
-            "unattributed_cpu_median_s": median(run["unattributed"] for run in runs),
+            "total_cpu_s": total,
+            **{f"{group}_cpu_s": seconds for group, seconds in totals.items()},
+            "buckets": {bucket: {"exclusive_cpu_s": seconds, "share_of_total": seconds / total,
+                                 "root_calls": calls[bucket],
+                                 "group": PROFILE_GROUPS[bucket]} for bucket, seconds in cpu.items()},
             "cpu_samples_s": runs,
+            "total_cpu_samples_s": [sum(run.values()) for run in runs],
+            "residual_estimate_cpu_s": results[query]["cpu_median_s"] * (1 - totals["removable"] / total),
         }
     return results
 
@@ -615,7 +667,7 @@ def catalogue_probe(root, artifacts, samples):
     return dict(batch_size=catalogue._CHUNK, eligible_generations=len(keys), variants=variants, slow_path=slow)
 
 
-def catalogue_budget(path, root, generation, fixture_inventory):
+def catalogue_budget(path, metadata):
     if path is None:
         return {}
     try:
@@ -630,8 +682,9 @@ def catalogue_budget(path, root, generation, fixture_inventory):
                 continue
             row = json.loads(line)
             if row.get("event") == "run":
-                baseline = (row.get("mode") == "measure" and row.get("root_name") == root.name
-                            and row.get("generation") == generation and row.get("inventory") == fixture_inventory)
+                baseline = (row.get("mode") == "measure" and row.get("generation") == metadata["generation"]
+                            and row.get("inventory") == metadata["inventory"]
+                            and fixture_identifier(row) == fixture_identifier(metadata))
             elif baseline and row.get("event") == "query" and row.get("query") == "rare00":
                 budget = dict(budget_cpu_s=0.05 * row["cpu_median_s"])
     return budget
@@ -661,7 +714,7 @@ def run_queries(root, args):
                 results = memory_queries(root, args.samples)
             elif mode == "catalogue-check":
                 results = {}
-                budget = catalogue_budget(args.results_file, root, generation, before["inventory"])
+                budget = catalogue_budget(args.results_file, metadata)
                 probe = catalogue_probe(root, artifacts, args.samples)
             else:
                 results = measure(root, metadata, args.samples)
@@ -675,18 +728,36 @@ def run_queries(root, args):
     require(re.fullmatch(r"[0-9a-f]{40}", metadata["build_commit"]) and
             all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in metadata["outputs"].values()), "invalid fixture fingerprints")
-    record(root, event="run", mode=mode, tested_commit=revision, python=platform.python_version(),
-           sqlite=sqlite3.sqlite_version, os=platform.platform(), host_load=load,
-           samples=args.samples, search_mode="fts", top_k=20, format=FORMAT, namespace=NAMESPACE,
-           build_commit=metadata["build_commit"], files=metadata["files"], lines=metadata["lines"],
-           seed=metadata["seed"], generation=generation, outputs=metadata["outputs"], **before)
+    rows = [dict(event="run", mode=mode, tested_commit=revision, python=platform.python_version(),
+                 sqlite=sqlite3.sqlite_version, os=platform.platform(), host_load=load,
+                 samples=args.samples, search_mode="fts", top_k=20, format=FORMAT, namespace=NAMESPACE,
+                 build_commit=metadata["build_commit"], files=metadata["files"], lines=metadata["lines"],
+                 seed=metadata["seed"], generation=generation, outputs=metadata["outputs"], **before)]
+    if mode == "profile":
+        rows[0]["profile_method"] = profile_method()
     for query, result in results.items():
-        record(root, event="query", query=query, diagnostics=counters[query], **result)
+        rows.append(dict(event="query", query=query, diagnostics=counters[query], **result))
     if mode == "catalogue-check":
-        record(root, event="catalogue_check", **probe, **budget)
-    record(root, event="verified", files=metadata["files"], unchanged=True, ingest_calls=attempts["ingest"],
-           migration_calls=attempts["migration"], generation=generation,
-           service_bytes=before["service_bytes"], service_bytes_after=after["service_bytes"])
+        rows.append(dict(event="catalogue_check", **probe, **budget))
+    rows.append(dict(event="verified", files=metadata["files"], unchanged=True, ingest_calls=attempts["ingest"],
+                     migration_calls=attempts["migration"], generation=generation,
+                     service_bytes=before["service_bytes"], service_bytes_after=after["service_bytes"]))
+    fixture_id = fixture_identifier(metadata)
+    output = "\n".join(encode_record(fixture_id, row) for row in rows) + "\n"
+    if args.results_file is not None and mode in {"measure", "profile"}:
+        path = args.results_file
+        require(not path.resolve().is_relative_to(root), "results file must be outside the fixture")
+        if os.path.lexists(path):
+            info = path_kind(path)
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "invalid results file")
+        with path.open("a+b") as stream:
+            prefix = b""
+            if stream.tell():
+                stream.seek(-1, io.SEEK_END)
+                if stream.read(1) != b"\n":
+                    prefix = b"\n"
+            stream.write(prefix + output.encode("utf-8"))
+    print(output, end="", flush=True)
 
 
 def command():
@@ -705,7 +776,8 @@ def command():
     options.add_argument("--memory", action="store_true")
     options.add_argument("--catalogue-check", action="store_true")
     measure_mode.add_argument("--results-file", type=Path,
-                              help="read prior baseline records from the JSONL file used for catalogue-check results")
+                              help="append verified measure records, or read baseline records for catalogue-check")
+    profile_mode.add_argument("--results-file", type=Path, help="append verified profile records")
     for mode in (build, measure_mode, profile_mode, worker):
         mode.add_argument("--root", type=Path, required=True)
     measure_mode.add_argument("--samples", type=int)
@@ -724,8 +796,8 @@ def command():
                 args.samples = 3 if args.memory else 7
             require(args.mode != "measure" or not args.memory or os.name == "nt",
                     "peak working set requires Windows")
-            require(args.mode != "measure" or args.results_file is None or args.catalogue_check,
-                    "--results-file requires --catalogue-check")
+            require(args.mode != "measure" or not args.memory or args.results_file is None,
+                    "--results-file does not apply to memory runs")
             require(args.samples > 0, "samples must be positive")
             run_queries(root, args)
     except Refusal as error:

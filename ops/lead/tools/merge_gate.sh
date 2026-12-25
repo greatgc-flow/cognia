@@ -260,7 +260,7 @@ mg_recover(){
 
 # Unclassified paths use the default class. A path can contribute to several classes. Rules match in any letter case (README.md, Dockerfile).
 mg_policy(){
-  local tip=$1 path c key rc=1 matched nocase lead
+  local tip=$1 path c key rc=1 matched nocase lead document non_document
   local -A found=() count=() pattern=()
   MG_MIN=0; MG_CLASSES_HIT=; MG_LINE=; MG_DOCS_ONLY=1
   for c in $MERGE_CLASSES; do
@@ -279,23 +279,40 @@ mg_policy(){
   rc=1; nocase=$(shopt -p nocasematch) || :; shopt -s nocasematch
   while IFS= read -rd '' path; do
     if [[ -z $path ]]; then IFS= read -rd '' rc; break; fi
-    matched=; lead=
-    [[ ${MERGE_SUITE_FREE:-} && $path =~ $MERGE_SUITE_FREE ]] || MG_DOCS_ONLY=
+    matched=; lead=; document=; non_document=
+    if [[ ! ${count[documents]:-} || ! ${MERGE_SUITE_FREE:-} || ! $path =~ $MERGE_SUITE_FREE ||
+          ( ${MERGE_SUITE_REQUIRED:-} && $path =~ $MERGE_SUITE_REQUIRED ) ]]; then
+      MG_DOCS_ONLY=
+    fi
     # A path with an empty or dot segment is never taken for a lead document.
     if [[ ${MERGE_LEAD_DOCS:-} && $path =~ $MERGE_LEAD_DOCS && ! $path =~ $MERGE_LEAD_TOOLS && ! /$path/ =~ /([.]{0,2})/ ]]; then
-      lead=1; found[documents]=1; matched=1
+      lead=1; document=1
     fi
     for c in $MERGE_CLASSES; do
-      [[ $lead && $c == release_tooling ]] && continue
-      if [[ $path =~ ${pattern[$c]} ]]; then found[$c]=1; matched=1; fi
+      [[ $path =~ ${pattern[$c]} ]] || continue
+      found[$c]=1; matched=1
+      if [[ $c == documents ]]; then
+        document=1
+      elif [[ ! $lead || $c != release_tooling ]]; then
+        non_document=1
+      fi
     done
-    [[ $matched ]] || found[$MERGE_DEFAULT_CLASS]=1
+    if [[ ! $matched ]]; then
+      found[$MERGE_DEFAULT_CLASS]=1
+      [[ $MERGE_DEFAULT_CLASS != documents ]] || document=1
+    fi
+    [[ $document && ! $non_document ]] || MG_DOCS_ONLY=
   done < <(git -C "$MG_R" diff --no-renames --name-only -z "refs/heads/dev...$tip" -- 2>/dev/null; printf '\0%s\0' "$?")
   $nocase
   if [[ $rc != 0 ]]; then
     MG_LINE="PATHS_UNREADABLE $(mg_short "$tip"): repair the dev ref and lane history in $MG_R, then retry"; return 1
   fi
-  if [[ -z ${found[*]:-} ]]; then found[$MERGE_DEFAULT_CLASS]=1; fi
+  # Grant the lead document classification only once the entire lane qualifies.
+  if [[ -z ${found[*]:-} ]]; then
+    found[$MERGE_DEFAULT_CLASS]=1
+  elif [[ $MG_DOCS_ONLY ]]; then
+    found=([documents]=1)
+  fi
   for c in $MERGE_CLASSES; do
     [[ ${found[$c]:-} ]] || continue
     MG_CLASSES_HIT+="${MG_CLASSES_HIT:+,}$c=${count[$c]}"

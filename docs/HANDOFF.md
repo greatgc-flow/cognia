@@ -38,7 +38,7 @@
 
 Strict order; each step finishes before the next starts.
 
-1. Owner decisions of 2026-12-25 are in `docs/DECISIONS.md` (the two "Approved recommendations" sections of 2026-12-25); none is open. Work they allow: the search-speed package (`ops/lead/plan/search-speed/`), which starts at Step 0, the CPU profile, once its plan has a score of 91 or more and a Ready line. The install, upgrade and external-drive checks run once before a release: they are a release gate and do not come before the tracker work of step 2. A torch upgrade is only its own planned lane with a GPU test.
+1. Owner decisions of 2026-12-25 are in `docs/DECISIONS.md` (the two "Approved recommendations" sections of 2026-12-25); none is open. Work they allow: the search-speed package (`ops/lead/plan/search-speed/PLAN.md`), following the recorded Gate 0 result, kept 1,000-file corpus and next authorized step in section 5 (no separate idle-PC run first). The install, upgrade and external-drive checks run once before a release: they are a release gate and do not come before the tracker work of step 2. A torch upgrade is only its own planned lane with a GPU test.
 2. Then the waiting items in `ops/lead/plan/TRACKER.md`.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.
