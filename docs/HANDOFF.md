@@ -6,8 +6,8 @@
 - Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains. Install, upgrade and external-drive checks are NOT_RUN.
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private. Publish figures only with owner approval.
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
-- No product lane is open (2026-12-25). `lane/docs-readme` (two reviewers: 86 and 83 with changes, then 100 and 96) and `deps/deps-update` (98 and 95) were merged through `tools/hand_lane.sh` and one gap of `tools/suite_gap.sh`; each candidate passed the full non-live suite (`docs/MEASUREMENTS.md` §4.2). The docs-only branch `lane/docs-state` carries this state update and still needs its review and merge.
-- Lead tools changed on 2026-12-25: merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check. Two fix rounds, then an independent re-review by two reviewers approved them at 97 and 94 (first pass 85 and 87). Self-tests pass (counts in `docs/MEASUREMENTS.md` §4.3). The gate to run real lanes and merges with these tools is open. Run with the fixed tools on 2026-12-25: a real lane merge, a dependency merge with sync, one suite gap, `clone_proof.py` (8 pass, 0 fail on `cadac54`) and `retention.py --apply` (148 merged lanes, 3,416 files archived, 0 errors). NOT_RUN: the real suite-stop path. The lead copy under `ops/lead/` was refreshed at the lane tip and passes the copy check. Follow-ups: `docs/BACKLOG.md` 60-68.
+- No product lane is open (2026-12-25). `lane/docs-readme` (two reviewers: 86 and 83 with changes, then 100 and 96) and `deps/deps-update` (the lock-only branch at the tip of `lane/deps-update`; the remote has only `lane/deps-update`; 98 and 95) were merged through `tools/hand_lane.sh` and one gap of `tools/suite_gap.sh`; each candidate passed the full non-live suite (`docs/MEASUREMENTS.md` §4.2). The docs-only branch `lane/docs-state` carries this state update and still needs its review and merge.
+- Lead tools changed on 2026-12-25: merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check. Two fix rounds, then an independent re-review by two reviewers approved them at 97 and 94 (first pass 85 and 87). Self-tests pass (counts in `docs/MEASUREMENTS.md` §4.3). The gate to run real lanes and merges with these tools is open. Run with the fixed tools on 2026-12-25: two hand-lane merges (one lane, one dependency merge with sync) in one suite gap, `clone_proof.py` (8 pass, 0 fail on `cadac54`; the full suite is not part of the proof) and `retention.py --apply` (148 merged lanes, 3,416 files archived, 0 errors). NOT_RUN: the real suite-stop path. The lead copy under `ops/lead/` is refreshed with each docs lane and passes the copy check. Follow-ups: `docs/BACKLOG.md` 60-68.
 
 ## How to continue
 
@@ -32,16 +32,14 @@
 - Local model trial needs the lead PC installation and idle GPU. Hermes trial steps 1–2 wait on search comparison; step 3 is done. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 
-- Clone proof on a fresh clone of `dev` `cadac54` (2026-12-25): 8 steps pass, 0 fail; the full suite is not part of the proof.
-
 - Host paths of the lead PC still stand in repository docs outside `ops/lead/` (`AGENTS.md`, `docs/DECISIONS.md`, `docs/MEASUREMENTS.md`, `docs/contracts/`, `docs/design/`); they were published before the privacy gate existed and the gate checks only the lead copy. Extend the gate to the whole tree and replace them with placeholders as a docs lane.
 
 ## Next steps
 
 Strict order; each step finishes before the next starts.
 
-1. Review (documents) and merge `lane/docs-state` (this state update) through `tools/hand_lane.sh` and `tools/suite_gap.sh`; refresh the lead copy first.
-2. Clear what the environment check still names (temporary folders, old backups). Move the session guard hook source into the lead tools and its list.
+1. (Lead PC) Review (documents) and merge `lane/docs-state` (this state update) through `tools/hand_lane.sh` and `tools/suite_gap.sh`; refresh the lead copy first.
+2. Clear what the environment check still names (temporary folders, old backups, the merged worktrees and local branches `lane/docs-readme`, `lane/deps-update`, `deps/deps-update`). Move the session guard hook source into the lead tools and its list.
 3. Update uv tools and global npm tools; leave provider CLIs, Git and PeerHub as they are.
 4. Owner decisions still open: publishing sealed-run aggregate figures (recommended no), knowledge-base read through snapshot export only, torch upgrade as its own lane with a GPU test, next search step, install/upgrade/external-drive checks.
 5. Then the waiting items in `ops/lead/plan/TRACKER.md`.

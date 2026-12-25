@@ -4,7 +4,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- FIRST (12-25): tool re-review DONE (97 and 94). Next: merge `lane/docs-readme` and `lane/deps-update` with one full suite; steps in `docs/HANDOFF.md` Next steps. No other lane starts before this.
+- FIRST (12-25): tool re-review DONE (97 and 94); docs-readme (`89f86bd`) and the lock update (`cadac54`) are merged. Next: `docs/HANDOFF.md` Next steps, in order. No other lane starts before `lane/docs-state` is merged.
 - No step in the previous lane chain is open. Start a new chain only after written predecessor handover, refreshed plan, independent score >=91 and a Ready line.
 - Before a full suite, use `tools/suite_gap.sh HHMM 15`; it checks shared host capacity and the merge hold. Coordinate GPU and suite use.
 - PeerHub 0.47.17 follow-up: when no ask is running, upgrade the venv and test one ask; plain `--json` warnings now go to stderr. Install lease follow-up is in `docs/BACKLOG.md` (POSIX-only lease outside staging).
