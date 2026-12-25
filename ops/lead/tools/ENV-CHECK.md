@@ -76,6 +76,7 @@ The proof uses that flag. Startup reading budgets and the terminal line cap come
 `env_checks.toml`. Findings are ordered HIGH, MED, then LOW. The status line gives counts
 and the path to the full report at `_pkg/tmp/env-check/last.txt`. The mirror drift check
 uses the local roots table. The other environment checks exclude private package paths.
+The session guard hook's source is `tools/guard.py` with its data `tools/guard.toml` (tests: `tools/test_guard.py`); the live copy under `{C}/hooks/` is replaced from that source, both files together, only after the owner's yes, never by the lead alone.
 
 Exit codes for the health check are 0 for no HIGH or MED, 1 for any HIGH or MED,
 and 2 for configuration or execution errors.

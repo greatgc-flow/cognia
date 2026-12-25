@@ -33,6 +33,8 @@ tools/git_copy.list
 tools/git_copy.privacy.toml
 tools/git_copy.py
 tools/git_copy.roots.example
+tools/guard.py
+tools/guard.toml
 tools/hand_lane.sh
 tools/improve_loop.sh
 tools/lane_after.sh
@@ -77,6 +79,7 @@ tools/semantic_bench.py
 tools/suite_gap.sh
 tools/test_env_check.py
 tools/test_git_copy.py
+tools/test_guard.py
 tools/wait_merged.sh
 tools/wave.sh
 

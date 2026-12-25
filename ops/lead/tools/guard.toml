@@ -1,0 +1,57 @@
+# Relative state directories are resolved under the hook process's temporary directory.
+state_directory = "cc-guard-v2"
+state_file_cap = 128
+agent_fields = ["agent_id", "agent_type", "session_id"]
+poll_limit = 3
+context_notice_tokens = 90_000
+transcript_tail_bytes = 400_000
+# This destination enables prompt-time CSV logging. Set to "" to turn it off.
+context_log = "{{SYSTEM}}/data/logs/claude-context.csv"
+
+shell_tools = ["Bash", "PowerShell"]
+powershell_tools = ["PowerShell"]
+read_tools = ["Read"]
+leading_directory_tools = ["Bash"]
+directory_commands = ["cd"]
+look_commands = ["tail", "cat", "head", "less", "get-content", "gc", "type", "grep", "rg", "sed", "waitfor.py"]
+pattern_commands = ["grep", "rg", "sed"]
+pattern_options = ["-e", "-f", "--regexp", "--file", "--expression"]
+path_options = ["-Path", "-LiteralPath"]
+log_extensions = ["log", "output", "out", "txt"]
+single_path_commands = ["waitfor.py"]
+bash_wrappers = ["bash", "sh"]
+powershell_wrappers = ["pwsh", "powershell"]
+duration_wrappers = ["timeout"]
+script_wrappers = ["python", "python3", "py"]
+
+handoff = "update the repo handoff, commit it, give the owner a one-line new-session prompt, then stop."
+wait_tool = "waitfor.py FILE MARKER"
+wait_tool_location = "{{SYSTEM}}/tools/devbin"
+
+[value_options]
+head = ["-n", "-c", "--lines", "--bytes"]
+tail = ["-n", "-c", "--lines", "--bytes", "-s", "--sleep-interval", "--pid", "--max-unchanged-stats"]
+grep = ["-A", "-B", "-C", "--after-context", "--before-context", "--context",
+        "--include", "--exclude", "--exclude-dir", "--exclude-from", "-m", "--max-count"]
+rg = ["-A", "-B", "-C", "--after-context", "--before-context", "--context",
+      "--glob", "-g", "--type", "--type-not", "-t", "-T", "-m", "--max-count"]
+get-content = ["-Filter", "-TotalCount", "-Tail", "-Encoding", "-Delimiter",
+               "-ReadCount", "-Include", "-Exclude"]
+"waitfor.py" = ["--interval", "--timeout"]
+
+[look_aliases]
+gc = "get-content"
+type = "get-content"
+
+[command_wrappers]
+env = ["-u", "--unset", "-C", "--chdir"]
+nohup = []
+sudo = ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from"]
+timeout = ["-s", "--signal", "-k", "--kill-after"]
+python = ["-X", "-W"]
+python3 = ["-X", "-W"]
+py = ["-X", "-W"]
+time = []
+nice = ["-n"]
+xargs = ["-n", "-I"]
+command = []
