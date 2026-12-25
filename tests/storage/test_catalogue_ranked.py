@@ -696,6 +696,81 @@ def test_ranked_catalogue_malformed_rows_and_missing_partial_body(
     assert opened_keys == {g1, g2, g3}
 
 
+def test_ranked_catalogue_probes_stamp_once(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, victim = publish_sources(lexical_lab, {1: (("s1a", b"alpha one\n"),), 2: _NO_MATCH})
+    folder = lexical_lab.root / publish._PROJECTIONS / victim
+    lexical = folder / publish._LEXICAL
+    folder_key = os.path.normcase(os.fspath(folder))
+    lexical_key = os.path.normcase(os.fspath(lexical))
+    probes = {folder_key: 0, lexical_key: 0}
+    real_stat = os.stat
+    real_lstat = os.lstat
+
+    def record_probe(path):
+        if isinstance(path, (str, bytes, os.PathLike)):
+            key = os.path.normcase(os.fsdecode(path))
+            if key in probes:
+                probes[key] += 1
+
+    def spy_stat(path, *args, **kwargs):
+        if kwargs.get("follow_symlinks") is False:
+            record_probe(path)
+        return real_stat(path, *args, **kwargs)
+
+    def spy_lstat(path, *args, **kwargs):
+        record_probe(path)
+        return real_lstat(path, *args, **kwargs)
+
+    reader = lexical_lab.open(trusted=False)
+    rank = publish.Ranking(10)
+    select = lambda hits: hits[:1]
+    with reader.pin(CTX, victim) as token:
+        with monkeypatch.context() as lookup:
+            cat_opened = _catalogue_opens(lookup)
+            opened = _lexical_opens(lookup)
+            lookup.setattr(os, "stat", spy_stat)
+            lookup.setattr(os, "lstat", spy_lstat)
+            indexed = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
+
+        assert cat_opened, "catalogue read did not run"
+        assert victim not in {path.split("/")[-2] for path in opened}, "victim lexical index was opened"
+        _drop_catalogue(lexical_lab.root)
+        per_source = reader.search_pinned(CTX, token, "alpha", rank=rank, select=select)
+
+    assert indexed == per_source
+    assert probes[lexical_key] == 1, f"victim lexical file got {probes[lexical_key]} probes, expected 1"
+    assert probes[folder_key] == 1, f"victim source folder got {probes[folder_key]} probes, expected 1"
+
+
+def test_ranked_catalogue_reports_hard_linked_lexical_file_missing(
+    lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, victim = publish_sources(lexical_lab, {1: (("s1a", b"alpha one\n"),), 2: _NO_MATCH})
+    lexical = lexical_lab.root / publish._PROJECTIONS / victim / publish._LEXICAL
+    alias = lexical.with_name("lexical-hard-link")
+    reader = lexical_lab.open(trusted=False)
+    cat_opened = _catalogue_opens(monkeypatch)
+    opened = _lexical_opens(monkeypatch)
+
+    os.link(lexical, alias)
+    try:
+        with reader.pin(CTX, victim) as token:
+            found = reader.search_pinned(
+                CTX, token, "alpha", rank=publish.Ranking(10), select=lambda hits: hits[:1],
+            )
+    finally:
+        alias.unlink()
+
+    assert cat_opened, "catalogue read did not run"
+    assert victim not in {path.split("/")[-2] for path in opened}
+    assert not found.stale
+    assert [ref["id"] for ref in found.missing] == ["S2"]
+    assert found.searched == 1
+    assert {key for key, _, _ in found.hits} == {first}
+
+
 @pytest.mark.parametrize("kind", ["reparse", "non_dir", "changed_stamp", "no_stamp"])
 def test_ranked_catalogue_linked_folder_on_unselected_member(
     lexical_lab: Lab, monkeypatch: pytest.MonkeyPatch, kind: str,

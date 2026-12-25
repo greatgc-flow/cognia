@@ -335,16 +335,20 @@ def _managed(path: Path, *, directory: bool = False) -> Path:
     return path
 
 
-def _managed_exists(path: Path, *, directory: bool = False) -> bool:
+def _managed_stat(path: Path, *, directory: bool = False) -> os.stat_result | None:
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return False
+        return None
     is_type = stat.S_ISDIR if directory else stat.S_ISREG
     if (not is_type(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or not directory and info.st_nlink != 1):
         raise NotFound("Publication path unavailable")
-    return True
+    return info
+
+
+def _managed_exists(path: Path, *, directory: bool = False) -> bool:
+    return _managed_stat(path, directory=directory) is not None
 
 
 @contextmanager
@@ -1835,8 +1839,10 @@ class Publisher:
                         folder = root / _PROJECTIONS / key
                         path = folder / _LEXICAL
                         with suppress(OSError, NotFound):
-                            if (_managed_exists(folder, directory=True) and _managed_exists(path)
-                                    and _stamp_matches(os.lstat(path), artifacts[key].get("lexical_stat"))):
+                            if not _managed_exists(folder, directory=True):
+                                continue
+                            info = _managed_stat(path)
+                            if info is not None and _stamp_matches(info, artifacts[key].get("lexical_stat")):
                                 cat_eligible[key] = rows
                     if cat_eligible:
                         try:
