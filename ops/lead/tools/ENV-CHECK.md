@@ -193,7 +193,7 @@ ref = "dev"
 upstream = "origin/dev"
 max_ahead = 0
 
-kind = "git_ref_lag"    # commit id in a document (group 1) too far behind ref
+kind = "git_ref_lag"    # commit id in a document (group 1) missing or too far behind ref
 targets = ["{B}/resume.txt"]
 repo = "{R}"
 ref = "dev"

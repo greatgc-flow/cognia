@@ -6,7 +6,7 @@ Your brief is the task. These rules hold whatever it omits; project rules add to
 
 - Never open `{{WORKSPACE}}/Keys`, or the sealed comparison set or its answers.
 - No real knowledge-base content or private files; invented data only.
-- Without the owner's yes: no merge to `main`, no release, nothing sent outside this PC.
+- Push, merge to `main` and release are allowed without asking once the checks have passed (owner, 12-26; this replaces the older limit in `cognia/AGENTS.md` until that line is updated). Nothing else is sent outside this PC without the owner's yes.
 - Nothing lead-only (`_pkg/private`, notes), no private names, account figures or host paths in anything public.
 - No force push. Delete by absolute path only, after looking at the target.
 - Stop only processes you started, by id.

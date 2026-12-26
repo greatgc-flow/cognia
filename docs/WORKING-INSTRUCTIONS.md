@@ -28,7 +28,7 @@ Record source snapshots, index freshness, scope and concurrent writers. Suppleme
 
 ## Cognia delivery gate
 
-Before TDD, put REQUIREMENTS.md, DESIGN.md and PLAN.md in the wave folder and link the scored original. Include analysis, dependencies and parallel work. Every wave that needs a design package needs an independent score of 91/100 before work starts. Apply the document review gate to text-only lanes. Score small changes as deltas and review the assembled work once. Record declined findings and reasons in the plan. If a plan still scores below 91 after two rounds, reduce scope.
+Before TDD, put REQUIREMENTS.md, DESIGN.md and PLAN.md in the wave folder and link the scored original. Include analysis, dependencies and parallel work. In a cc-only window use two different cc profiles wherever two reviewers, scorers or cross-checks are required. Every wave that needs a design package needs an independent score of 91/100 before work starts. Apply the document review gate to text-only lanes. Score small changes as deltas and review the assembled work once. Record declined findings and reasons in the plan. If a plan still scores below 91 after two rounds, reduce scope.
 
 Coordinate heavy jobs and seek a window three times the measured runtime. Reviewed merges to `dev` and cleanup of test folders, worktrees and merged branches are authorized after checking targets. Dev merge approval covers local integration. See the [hard limits](../AGENTS.md#hard-rules) for transfer.
 

@@ -21,7 +21,7 @@ Evidence of approval: owner answers in the lead Claude Code session, 2026-12-12 
 | M-O02 | Deterministic fakes for all contract tests. Real local providers chosen from QW lab evidence; no cloud fallback. | OPEN (profiles via PROFILE task) |
 | M-O03 | Synthetic/public-only lab namespace; deny egress for product; no automatic purge. Production retention/hold/key custody NOT approved; protected data admission forbidden. | BOUNDED RISK ACCEPTED; production policy OPEN |
 | M-O04 | G1 engineering reviews by independent AI peers distinct from the implementing author (PeerHub cx/ag, or a separate Claude subagent). 40 starter MFX cases retained. Human 460-case gold labeling and independent human verdict OPEN; G2 quality claims blocked. | BOUNDED RISK ACCEPTED; gold OPEN |
-| M-O05 | Repository `github.com/greatgc-flow/cognia`. Standalone Cognia package. `main` = docs-only baseline; code on feature branches; no main merge without owner approval. Lead session is the single contract owner. | APPROVED (session) |
+| M-O05 | Repository `github.com/greatgc-flow/cognia`. Standalone Cognia package. `main` = docs-only baseline; code on feature branches; merges to `main` once the checks have passed (owner, 2026-12-26; before that only with approval). Lead session is the single contract owner. | APPROVED (session) |
 | M-O06 | Rev.5 §22.3/§25.3 provisional SLOs retained (FTS p95 <=300 ms, hybrid p95 <=1.5 s at 100k); not lab assertions. | BOUNDED RISK ACCEPTED; measurement NOT_RUN |
 | O01–O17 | Inherited; open unless a row above resolves them. | OPEN |
 
@@ -167,7 +167,7 @@ The owner approved the recommended Cognia options on 2026-12-21.
 
 ## GitHub default branch (OWNER DECISION, 2026-12-23)
 
-- `dev` is the default branch on GitHub, so that a clone opens the current state. `main` stays unchanged until a release, which needs its own approval.
+- `dev` is the default branch on GitHub, so that a clone opens the current state. `main` stays unchanged until a release; since 2026-12-26 a release needs passed checks, not a separate approval (last section).
 
 ## Plan & flow audit D1–D8 (OWNER DECISION, 2026-12-21)
 
@@ -259,3 +259,7 @@ Defer the KURE-v3 download and trial. Keep `e5-small` for meaning search. The it
 - A model swap requires its own pinned model files and a full re-embedding of the in-scope sources. The embedder verifies the installed pin, and existing vectors belong to the fingerprint of the previous model. See `src/cognia/application/wiring.py:177–224`, `src/cognia/retrieval/semantic.py:19–30` and `src/cognia/application/evidence.py:371–413`.
 
 Reopen only at the owner’s request. Before any trial step, obtain the owner’s approval of the model source, immutable revision, files, size and licence, and a plan score of at least 91/100. Use only the open practice set. The sealed set is excluded.
+
+## Push, merge to main and release without asking (OWNER DECISION, 2026-12-26)
+
+The owner allowed the lead to push, merge to `main` and release in `greatgc-flow/cognia` without asking each time, once the checks have passed. Reason: the approval step added waiting and no check. Unchanged: no force push, nothing private in public text, no real knowledge-base data, and any other transfer outside the lead PC needs the owner's own approval.

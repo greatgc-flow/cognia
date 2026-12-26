@@ -11,7 +11,7 @@ Peers read only what the brief names, including named decision sections. Handoff
 
 ## Hard rules
 
-- Only the owner-supplied scorer reads the sealed comparison set. Keep the workspace hard limits: keep Keys, sealed material, real knowledge-base content and private files closed. Use invented data and obtain owner approval, from the owner and not relayed, to merge to `main`, release or transfer outside this PC (the repository is public). Keep lead-only material, private identifiers and figures, and host paths out of public output.
+- Only the owner-supplied scorer reads the sealed comparison set. Keep Keys, sealed material, real knowledge-base content and private files closed. Use invented data. In this public repository the lead may push, merge to `main` and release once the checks have passed; any other transfer outside this PC needs the owner's own approval, not relayed. Keep lead-only material, private identifiers and figures, and host paths out of public output.
 - Never force-push or use bare `git stash`. Inspect deletion targets and delete by absolute path only. Stop only processes you started, by ID. Require explicit authority for pushes, posts, peer or provider calls, spawning, changes to settings or hooks, and extra write roots.
 - Run a review after read-only preflight passes for its executable. A writable fallback needs a scoped brief grant and HEAD and status checks before and after.
 

@@ -1,7 +1,7 @@
 Cognia lead start page. Paths are relative to `{{PACKAGE}}`; lead copies live under `ops/lead/`.
 
 CURRENT STATE
-- State checked at `dev` head `160121d`; later merges are in Git history. Latest: search-speed `e44bb06`, environment check `env-1226` and lock update `deps-1226` (2026-12-26; check `git log dev`).
+- State checked at `dev` head `160121d`; later merges are in Git history. Latest: search-speed `e44bb06`, then branches `deps/deps-1226` and `lane/env-1226`, pushed and waiting for the suite (check `git log dev`).
 - Clone proof on `cadac54`: 8 pass, 0 fail.
 - Search-speed package: Gate 1 accepted on merged `dev` `e44bb06` (SS-1 to SS-10 pass; a word in every file 0.41 s CPU at 1,000 files on a busy PC); no separate C2 stage was needed because both items of its section 2 (2A and 2D) went in with C1; `plan/search-speed/PLAN.md` section 5 holds the record.
 - Next: Hermes steps 1 and 2, the one waiting item in `plan/TRACKER.md` (`docs/HANDOFF.md` Next steps). Start gate: `plan/hermes-trial/STEP12.md` section 6 (owner's yes, confirmed live-home path, live Hermes and all scheduled or automatic starts idle). Done so far: only the standalone note checker of step 3; no trial run. Closed: KURE-v3 trial deferred, e5-small stays (`docs/DECISIONS.md`, 2026-12-26; nothing downloaded or run); Gemma model trial (`plan/llm-trial/RESULT.md`); 50 MB rebuild (pilot and projection).
