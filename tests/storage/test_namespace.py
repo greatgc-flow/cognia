@@ -795,6 +795,8 @@ def _check_db_inventory(sources):
         "application.portable._replayed_source_ids.connect": {":memory:"},
         # Isolated backup artifact with a caller-selected name and no namespace filename.
         "application.snapshot.build_sqlite_backup_inventory": set(),
+        # Ranked search reads the catalogue projection in mode=ro and creates no file or namespace filename.
+        "storage.publish._catalogue_ranked_db": set(),
         "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},
         "storage.publish._qualified_path": {"capture.sqlite"},
         "storage.namespace._legacy_reader": {"capture.sqlite"},
@@ -808,7 +810,7 @@ def _check_db_inventory(sources):
         "application.installcheck._open_read_only": set(),
     }
     assert sorted(sites) == sorted(producers), "unclassified or missing SQLite producer"
-    # Projections that only publish._connect opens: vectors of one generation, and the catalogue over all of them.
+    # Publish opens per-generation vectors through _connect and the shared catalogue through _connect or _catalogue_ranked_db.
     projections = {"semantic-{}.sqlite", "lexical-catalogue.sqlite"}
     assert filenames | set().union(*producers.values()) == set(namespace._Namespace.purposes) | projections
 
