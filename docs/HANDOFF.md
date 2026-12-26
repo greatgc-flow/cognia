@@ -2,6 +2,7 @@
 
 ## State
 
+- The lead closed the 50 MB rebuild item with the pilot and inferred projection in [Measurements §2.5](MEASUREMENTS.md#25-ingest-cost-by-line-count-pilot-for-the-50-mb-rebuild-item). The full run was NOT_RUN. The product follow-up is [Backlog item 86](BACKLOG.md#a-search-indexing--storage-publishpy-cataloguepy-lexicalpy-semantic_storepy).
 - Git and merge receipts record the state of `dev`. The search-speed lane merged as `e44bb06` on 2026-12-26 after two approvals (94/100 and 99/100) and 4,216 passes in the full non-live suite at merge. See the [Gate 1 acceptance record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952). Earlier merges include ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README, HONEST and NEXTCMD (`6ed7e60`), followed by the docs and lock updates listed below. See [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints) for suite counts and timings. `pyright` and live tests are NOT_RUN. Nothing released.
 - Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains. Install, upgrade and external-drive checks are NOT_RUN.
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
@@ -29,17 +30,16 @@
 - External-drive backup, install and upgrade checks remain NOT_RUN.
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
 - Browser walkthrough time pending; smaller reviewer follow-ups are in `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
-- Local model trial needs the lead PC installation and idle GPU. Hermes trial step 3 is done; steps 1 and 2 are pending (the search comparison they waited for is complete) step 4 needs the local model and step 5 (checks and report, no model) follows it. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
+- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). Hermes trial step 3 is done; steps 1 and 2 are pending (the search comparison they waited for is complete) step 4 needs the local model and step 5 (checks and report, no model) follows it. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 
 - Host paths of the lead PC still stand in repository docs outside `ops/lead/` (`AGENTS.md`, `docs/DECISIONS.md`, `docs/MEASUREMENTS.md`, `docs/contracts/`, `docs/design/`); they were published before the privacy gate existed and the gate checks only the lead copy. Extend the gate to the whole tree and replace them with placeholders as a docs lane.
 
 ## Next steps
 
-The waiting items of the tracker. They do not depend on each other; inside one item the steps run in order.
+These items can proceed independently. Follow the steps within each item in order.
 
-1. Time a rebuild of about 50 MB of invented text and record it (its plan is written and scored first) in [Measurements](MEASUREMENTS.md).
-2. When the GPU is idle, run the Gemma model trial, then KURE-v3 on the practice set. See the [tracker](../ops/lead/plan/TRACKER.md#next-work-and-waiting-items).
-3. Run steps 1 and 2 of the [Hermes trial plan](../ops/lead/plan/hermes-trial/PLAN.md) (invented base, then a plumbing run against a fake endpoint on 127.0.0.1; no model). The search comparison they waited for is complete: the lexical result and the sealed run are in [Measurements](MEASUREMENTS.md). Step 3 is done; step 4 needs the local model and step 5 (checks and report, no model) follows it. The real link is not approved.
+1. Plan the KURE-v3 trial on the practice set before running it. The trial requires a model download. Package and model downloads are on hold until the owner says otherwise. See the [tracker](../ops/lead/plan/TRACKER.md#next-work-and-waiting-items).
+2. Start Hermes trial steps 1 and 2 only after the owner says yes, confirms the exact live-home path, and confirms that live Hermes and all scheduled or automatic starts will stay idle throughout the trial. See [Steps 1 and 2, section 6](../ops/lead/plan/hermes-trial/STEP12.md#6-owner-decisions). The plan scored 100/100 and the fake endpoint passed its self-check. Trial execution is NOT_RUN. Once approved, build the invented base, then run the plumbing check against the fake endpoint on 127.0.0.1. The search comparison is complete. See the lexical result and the sealed run status in [Measurements, section 1.2](MEASUREMENTS.md#12-other-quality-and-parity-checks). The standalone step 3 note checker is done. Step 4 needs the local model, and step 5 (checks and report, no model) follows it. The real link is not approved.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.
