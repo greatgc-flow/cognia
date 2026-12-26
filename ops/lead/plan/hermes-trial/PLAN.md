@@ -1,6 +1,6 @@
 # Trial: Hermes and the knowledge base, both ways, on invented text
 
-Status: plan only (2026-12-23). The owner asked whether it is possible; that is not an approval of the real link.
+Status: steps 1 to 3 done (step 3 on 2026-12-23, steps 1 and 2 on 2026-12-27, `docs/MEASUREMENTS.md` section 3.1); steps 4 and 5 NOT_RUN. The owner approved steps 1 and 2 only; that is not an approval of the real link.
 Starts after the search comparison (TRACKER row C2). No real KB file, no change to the live Hermes home, no Telegram.
 
 ## Questions the trial must answer

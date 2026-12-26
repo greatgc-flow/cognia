@@ -167,6 +167,22 @@ The report covers ten tool-use cases per run, spanning weather lookups, notes, c
 
 **NOT_RUN** for Gemma covers peak VRAM measurement beyond the reported GPU0-used snapshots, longer runs, and quality evaluation beyond the ten cases. The QW1/QW2 figures still missing from the available records are listed in [section 8](#8-not-measured-yet).
 
+### 3.1 Hermes plumbing check (2026-12-27, product `9b673c6`, invented text, fake model)
+
+Trial steps 1 and 2 of the [run plan](../ops/lead/plan/hermes-trial/STEP12.md): a staged copy of Hermes asked for `rare01`, a fake model on 127.0.0.1 called the tools, and the read-only Cognia server answered over stdio. The last of four runs met every condition of section 1 of the plan. It shows that the parts work together; it says nothing about answer quality.
+
+| Item | Result |
+|---|---|
+| Tools seen by the model | exactly `mcp__cognia__kb_search` and `mcp__cognia__kb_read` |
+| Read at the returned snapshot | `rare01`, `f1.md`, line 21; the span ID equals the search hit |
+| Exit | Hermes 0, fake 0; the session gateway ended by itself (idle time set to 10 s, default 600 s) |
+| Time | turn 63.4 s; whole run 90.3 s; fixture of 30 files 26.9 s; program copy 14.8 s with `robocopy /MT:16` (157.5 s without) |
+| Request size | 61,665 / 63,789 / 65,889 bytes, of which 55,991 bytes are the two tool schemas ([Backlog item 87](BACKLOG.md#c-cli-mcp--web-surfaces-clievidencepy-climainpy-mcpstdiopy-webknowledgepy-knowledgejs)) |
+| Connections | 165 samples, only 127.0.0.1; a connection shorter than the sampling interval can be missed |
+| Install and live home | paths, lengths and times of 288,003 entries equal before and after; the comparison does not show what was read |
+
+Runs 1 and 2 stopped at the fake: it did not answer Hermes' probes of a local server with 404, and Hermes hid the two tools behind its own tool search until that was switched off. Run 3 passed the tool path, and its clean-up stopped one process of another session because a process ID had been reused. The tracking now checks that the parent was alive, and that rule was tested with an invented process list.
+
 ## 4. Test suite
 
 ### 4.1 Speedups and tooling
@@ -305,6 +321,6 @@ Run from the repository root or a worktree with `PYTHONPATH=<WT>/src`. `<PY>` is
 - **QW1/QW2 raw per-model VRAM peak, load time, and measured tok/s**: not present in the readable files (may be in archived briefs or outside allowed workspaces).
 - **Gemma trial evidence gaps (NOT_RUN)** are listed in [section 3](#3-models-and-gpu).
 - **KURE-v3 and `e5-base`** were not downloaded or measured. The KURE-v3 trial records give no publisher, immutable revision, size or licence. Package and model downloads remain on hold pending owner approval. The KURE-v3 trial was deferred by the [lead decision of 2026-12-26](DECISIONS.md#kure-v3-practice-trial-deferred-e5-small-stays-lead-decision-2026-12-26).
-- **Hermes trial (H1–H6)** on invented text: `check_note.py` done; model run not executed.
+- **Hermes trial questions H1 to H5** with a real local model (NOT_RUN). `check_note.py` and the plumbing check with a fake model are done ([section 3.1](#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)); H6 was sampled in that check only.
 - **100k-unit SLOs (M-O06 / V2)**: FTS p95 <= 300 ms, hybrid p95 <= 1.5 s (V2 stopped under external-canon decision).
 - **Per-lane dollar / token cost** and **real power cut / truly full disk / Linux portability run (`wave-1231` FU8)**.

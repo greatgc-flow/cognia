@@ -20,6 +20,7 @@ from uuid import uuid4
 HOST, ROUTE, MODEL = "127.0.0.1", "/v1/chat/completions", "fake-step2"
 SEARCH, READ = "mcp__cognia__kb_search", "mcp__cognia__kb_read"
 MAX_BODY = 1024 * 1024
+NOT_FOUND = "no such route"  # clients probe for the server type first; a real server answers 404 and goes on
 QUOTE, FILE, LINE = "rare01\r\n", "f1.md", 21
 SEARCH_PAYLOAD = dict(query="rare01", views=["evidence"], mode="lexical", strict=False, top_k=5)
 
@@ -143,7 +144,7 @@ class Endpoint(BaseHTTPRequestHandler):
             server.failed = True
             server.log.write(encode(self.row) + b"\n")
             server.log.flush()
-            server.failed = self.row["outcome"] != "accepted"
+            server.failed = self.row["outcome"] not in ("accepted", NOT_FOUND)
 
     def interrupt(self):
         with suppress(OSError):
@@ -152,12 +153,18 @@ class Endpoint(BaseHTTPRequestHandler):
     def parse_request(self):
         if not super().parse_request():
             return False
-        self.row["route"] = ROUTE if self.path == ROUTE else "<unexpected>"
+        self.row["route"] = ROUTE if self.path == ROUTE else f"{self.command} {self.path}"[:120]
         if self.client_address[0] != HOST:
             self.reject("unexpected peer")
             return False
-        if self.command != "POST" or self.path != ROUTE:
-            self.reject("unexpected route or method")
+        if self.path != ROUTE:
+            size = self.headers.get("Content-Length", "0")
+            if size.isascii() and size.isdigit() and int(size) <= MAX_BODY:
+                self.rfile.read(int(size))  # an unread body would reset the connection
+            self.reject(NOT_FOUND, 404)
+            return False
+        if self.command != "POST":
+            self.reject("unexpected method")
             return False
         return True
 
@@ -196,9 +203,9 @@ class Endpoint(BaseHTTPRequestHandler):
         server.history.append(tool_call)
         self.row["outcome"] = "accepted"
 
-    def reject(self, reason):
+    def reject(self, reason, status=400):
         self.row["outcome"] = reason
-        self.reply(400, {"error": {"message": reason, "type": "invalid_request_error"}})
+        self.reply(status, {"error": {"message": reason, "type": "invalid_request_error"}})
 
     def reply(self, status, value):
         body = encode(value)
@@ -239,7 +246,7 @@ def invented_tools():
         yield dict(type="function", function=dict(name=name, parameters=schema))
 
 
-def check_instance(ready, log, unexpected):
+def check_instance(ready, log, invalid):
     with subprocess.Popen([sys.executable, "-I", "-B", __file__, "--ready-file", str(ready),
                            "--log", str(log), "--seconds", "10"], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as child:
@@ -260,16 +267,22 @@ def check_instance(ready, log, unexpected):
             read_data = dict(ref=ref, text=QUOTE, anchors=[{"origin": dict(relative_path=FILE, line_start=LINE)}])
             steps = (("search", SEARCH, "latest", SEARCH_PAYLOAD, search_data),
                      ("read", READ, "invented-snapshot", {"ref": ref}, read_data))
-            for index in range(1 if unexpected else 3):
-                raw = encode(dict(model=MODEL, tools=tools, messages=messages))
+            for method, path, raw in (("GET", "/props", None), ("POST", "/api/show", b'{"name":"x"}')):
                 with closing(HTTPConnection(HOST, info["port"], timeout=3)) as conn:
-                    conn.request("POST", "/unexpected" if unexpected else ROUTE, raw)
+                    conn.request(method, path, raw)
+                    require(conn.getresponse().status == 404, "probe was not answered with 404")
+                expected_rows.append(dict(route=f"{method} {path}", peer=HOST, request_bytes=0,
+                                          schema_bytes=0, outcome=NOT_FOUND))
+            for index in range(1 if invalid else 3):
+                raw = encode(dict(model=MODEL, tools=tools, messages=messages, stream=invalid))
+                with closing(HTTPConnection(HOST, info["port"], timeout=3)) as conn:
+                    conn.request("POST", ROUTE, raw)
                     response = conn.getresponse()
                     reply = json.loads(response.read())
-                if unexpected:
+                if invalid:
                     require(response.status == 400 and "error" in reply, "request was not rejected")
-                    expected_rows.append(dict(route="<unexpected>", peer=HOST, request_bytes=0,
-                                              schema_bytes=0, outcome="unexpected route or method"))
+                    expected_rows.append(dict(route=ROUTE, peer=HOST, request_bytes=len(raw),
+                                              schema_bytes=len(encode(tools)), outcome="model or stream flag"))
                     break
                 choice, = reply["choices"]
                 message = choice["message"]
@@ -292,7 +305,7 @@ def check_instance(ready, log, unexpected):
                 wrapped = (f'<untrusted_tool_result source="{name}">\nInvented data.\n\n'
                            f'{content}\n</untrusted_tool_result>')
                 messages.extend([message, dict(role="tool", tool_call_id=expected["id"], content=wrapped)])
-            require(child.wait(timeout=3) == int(unexpected), "server exit status")
+            require(child.wait(timeout=3) == int(invalid), "server exit status")
             require([json.loads(line) for line in log.read_bytes().splitlines()] == expected_rows, "endpoint log")
         finally:
             if child.poll() is None:
@@ -312,11 +325,11 @@ def main():
         try:
             require(args.work_dir is not None and all(value is None for value in
                     (args.ready_file, args.log, args.seconds)), "use --self-check --work-dir")
-            for unexpected in (False, True):
+            for invalid in (False, True):
                 prefix = args.work_dir / f"fake-check-{uuid4().hex}"
                 ready, log = prefix.with_suffix(".json"), prefix.with_suffix(".jsonl")
                 try:
-                    check_instance(ready, log, unexpected)
+                    check_instance(ready, log, invalid)
                 finally:
                     ready.unlink(missing_ok=True)
                     log.unlink(missing_ok=True)
