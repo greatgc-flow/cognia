@@ -22,6 +22,7 @@
 
 - External canon authority and approved recommendations: `docs/DECISIONS.md`, “External canon” and “Approved recommendations”.
 - Meaning search settings and frozen-run policy: `docs/DECISIONS.md`, “Search by meaning”; evidence in `docs/MEASUREMENTS.md` §§1.1, 6 and `ops/lead/plan/wave-1239/`.
+- The KURE-v3 trial is deferred, `e5-small` stays for meaning search, and the item is closed. [Lead decision of 2026-12-26](DECISIONS.md#kure-v3-practice-trial-deferred-e5-small-stays-lead-decision-2026-12-26)
 - Lane ordering, 91-point Ready gate and review counts: `docs/WORKING-INSTRUCTIONS.md` and `ops/lead/plan/TRACKER.md`.
 - Gate 1 accepted the search-speed package on `e44bb06`. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [search-speed plan](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952).
 
@@ -30,16 +31,15 @@
 - External-drive backup, install and upgrade checks remain NOT_RUN.
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
 - Browser walkthrough time pending; smaller reviewer follow-ups are in `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
-- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). Hermes trial step 3 is done; steps 1 and 2 are pending (the search comparison they waited for is complete) step 4 needs the local model and step 5 (checks and report, no model) follows it. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
+- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). The standalone note checker for Hermes step 3 is complete. No Hermes trial run has taken place. The search comparison is complete, and steps 1 and 2 await the owner’s approval, confirmation of the exact live-home path, and confirmation that live Hermes and all scheduled or automatic starts will stay idle throughout the trial. See [Steps 1 and 2, section 6](../ops/lead/plan/hermes-trial/STEP12.md#6-owner-decisions) for the full start gate.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 
 - Host paths of the lead PC still stand in repository docs outside `ops/lead/` (`AGENTS.md`, `docs/DECISIONS.md`, `docs/MEASUREMENTS.md`, `docs/contracts/`, `docs/design/`); they were published before the privacy gate existed and the gate checks only the lead copy. Extend the gate to the whole tree and replace them with placeholders as a docs lane.
 
 ## Next steps
 
-These items can proceed independently. Follow the steps within each item in order.
+The remaining item is the Hermes trial. Follow its steps in order.
 
-1. Plan the KURE-v3 trial on the practice set before running it. The trial requires a model download. Package and model downloads are on hold until the owner says otherwise. See the [tracker](../ops/lead/plan/TRACKER.md#next-work-and-waiting-items).
-2. Start Hermes trial steps 1 and 2 only after the owner says yes, confirms the exact live-home path, and confirms that live Hermes and all scheduled or automatic starts will stay idle throughout the trial. See [Steps 1 and 2, section 6](../ops/lead/plan/hermes-trial/STEP12.md#6-owner-decisions). The plan scored 100/100 and the fake endpoint passed its self-check. Trial execution is NOT_RUN. Once approved, build the invented base, then run the plumbing check against the fake endpoint on 127.0.0.1. The search comparison is complete. See the lexical result and the sealed run status in [Measurements, section 1.2](MEASUREMENTS.md#12-other-quality-and-parity-checks). The standalone step 3 note checker is done. Step 4 needs the local model, and step 5 (checks and report, no model) follows it. The real link is not approved.
+1. Start Hermes trial steps 1 and 2 only after the owner approves the trial and its residual risks, confirms the exact live-home path, and confirms that live Hermes and all scheduled or automatic starts will stay idle throughout the trial. See [Steps 1 and 2, section 6](../ops/lead/plan/hermes-trial/STEP12.md#6-owner-decisions) for the full start gate. The plan scored 100/100 and the fake endpoint passed its self-check. No Hermes trial run has taken place (NOT_RUN). Once approved, build the invented base, then run the plumbing check against the fake endpoint on 127.0.0.1. The search comparison is complete. See the lexical result and the sealed run status in [Measurements, section 1.2](MEASUREMENTS.md#12-other-quality-and-parity-checks). The standalone note checker for step 3 is complete. Step 4 needs the local model, and step 5 (checks and report, no model) follows it. The real link is not approved.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.
