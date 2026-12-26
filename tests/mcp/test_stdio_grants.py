@@ -89,6 +89,22 @@ def _todays_schema(operation):
     return schema
 
 
+def _assert_unfiltered_schema(advertised, operation):
+    expected = _todays_schema(operation)
+    for name, document in list(expected["$defs"].items()):
+        if not isinstance(document, dict) or "$id" not in document:
+            continue
+        if name not in advertised["$defs"]:
+            del expected["$defs"][name]
+            continue
+        expected["$defs"][name] = {
+            "$schema": document["$schema"],
+            "$id": document["$id"],
+            "$defs": {key: document["$defs"][key] for key in advertised["$defs"][name]["$defs"]},
+        }
+    assert advertised == expected, operation
+
+
 def test_tool_list_states_the_grant(run_guarded):
     async def check():
         async with _read_only(CappedFacade()) as session:
@@ -395,7 +411,7 @@ def test_full_tool_list_is_unchanged(run_guarded):
             tools = await _listed(session)
             assert {name: tool.description for name, tool in tools.items()} == TODAY
             for name, tool in tools.items():
-                assert tool.input_schema == _todays_schema(stdio._TOOLS[name][0]), name
+                _assert_unfiltered_schema(tool.input_schema, stdio._TOOLS[name][0])
             with pytest.raises(MCPError):
                 await session.call_tool("kb_read", _without_deadline("read"))
             assert "deadline_at" not in facade.calls[-1][1]

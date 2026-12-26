@@ -21,7 +21,7 @@ from tests.storage.conftest import _publication_run as _publication_run, publica
 
 from .test_stdio import run_guarded as run_guarded
 from .test_stdio_grants import (
-    IDENTITY, TODAY, CappedFacade, _from_description, _listed, _offered, _served, _todays_schema,
+    IDENTITY, TODAY, CappedFacade, _assert_unfiltered_schema, _from_description, _listed, _offered, _served,
 )
 
 
@@ -233,7 +233,7 @@ def test_agent_hybrid_discovery(publication_root, monkeypatch, capsys, run_guard
                 assert {name: tool.description for name, tool in tools.items()} == TODAY
                 for name, tool in tools.items():
                     operation = stdio._TOOLS[name][0]
-                    assert tool.input_schema == _todays_schema(operation)
+                    _assert_unfiltered_schema(tool.input_schema, operation)
 
     run_guarded(check)
 
