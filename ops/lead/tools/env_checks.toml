@@ -296,13 +296,12 @@ id = "guard-above-compact"
 kind = "compare"
 severity = "MED"
 relation = "below_product"
-factor = 0.01
+factor = 0.85
 values = [
   { file = "{C}/hooks/guard.toml", pattern = '^context_notice_tokens\s*=\s*([\d_]+)' },
-  { file = "{C}/settings.json", pattern = '"CLAUDE_CODE_AUTO_COMPACT_WINDOW"\s*:\s*"(\d+)"' },
-  { file = "{W}/.claude/settings.local.json", pattern = '"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"\s*:\s*"(\d+)"' },
+  { file = "{C}/settings.json", pattern = '"autoCompactWindow"\s*:\s*(\d+)' },
 ]
-fix = "Owner: lower the guard thresholds or raise the compact override; the context warning can never fire."
+fix = "Owner: lower the guard thresholds or raise the compact window; the context warning can never fire."
 
 [[check]]
 id = "output-limit-pair"

@@ -3,7 +3,7 @@ state_directory = "cc-guard-v2"
 state_file_cap = 128
 agent_fields = ["agent_id", "agent_type", "session_id"]
 poll_limit = 3
-context_notice_tokens = 90_000
+context_notice_tokens = 180_000
 transcript_tail_bytes = 400_000
 # This destination enables prompt-time CSV logging. Set to "" to turn it off.
 context_log = "{{SYSTEM}}/data/logs/claude-context.csv"

@@ -261,14 +261,14 @@ def test_agent_type_fallback_isolated_from_id_and_session(hook):
 
 
 def test_notice_once_per_agent_across_events(hook, test_directory):
-    below = transcript(test_directory, 89_999, "below.jsonl")
-    above = transcript(test_directory, 90_000)
+    below = transcript(test_directory, 179_999, "below.jsonl")
+    above = transcript(test_directory, 180_000)
     assert hook("echo below", transcript_path=below) == ({}, [])
     subagent, warnings = hook("echo above", transcript_path=above, agent_id="worker")
     assert "additionalContext" not in subagent
     assert not warnings
     notice, warnings = hook("echo above", transcript_path=above)
-    assert "90,000" in notice["additionalContext"]
+    assert "180,000" in notice["additionalContext"]
     assert "handoff" in notice["additionalContext"]
     assert "permissionDecision" not in notice
     assert not warnings
@@ -306,7 +306,7 @@ def test_notice_state_is_pruned_with_session(hook, test_directory, monkeypatch):
 def test_high_context_only_notices_once(hook, test_directory, command, tool):
     usage = transcript(test_directory, 250_000)
     output, warnings = hook(command, tool=tool, transcript_path=usage)
-    assert "250,000 tokens >= 90,000" in output["additionalContext"]
+    assert "250,000 tokens >= 180,000" in output["additionalContext"]
     assert "permissionDecision" not in output
     assert not warnings
     allowed(hook(command, tool=tool, transcript_path=usage))
@@ -474,7 +474,7 @@ def test_install_check_replacements_match_shipped_data():
     assert re.search(check["pattern"], "CTX_WARN = 200_000", re.M) is None
     data = (root / filename).read_text(encoding="utf-8")
     match = re.search(check["pattern"], data, re.M)
-    assert int(match[1]) == 90_000
+    assert int(match[1]) == 180_000
     config = tomllib.loads(data)
     assert install["targets"] == ["{SYS}/data/temp/" + config["state_directory"]]
     assert install["targets"] != ["{SYS}/data/temp/cc-guard"]
