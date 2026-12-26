@@ -324,13 +324,13 @@ Review: cx.effort 81/100 (`briefs/rev-ss3-design-b.cx.effort.out.md`), after thi
 
 | Requirement | Verdict | Evidence |
 |---|---|---|
-| SS-1 common word below 1 s | pass | 0.406 s on `dev` (baseline 1.95 s) |
-| SS-2 partial tier, no regression | pass | 0.313 and 0.297 s on `dev` (baseline 4.34 and 4.58 s) |
+| SS-1 common word below 1 s | pass | 0.406 s on `dev` (baseline 1.969 s, record lines 40 to 45 of `plan/results/search-speed-79afa1a.jsonl`) |
+| SS-2 partial tier, no regression | pass | 0.313 and 0.297 s on `dev` (baseline 4.469 and 4.531 s, same record) |
 | SS-3 rare word at most 1.10 times the baseline | pass | gate run at `9d55be8`, 0.847; product code unchanged from there to `e44bb06` |
 | SS-4 parity, SS-5 authority, SS-6 recovery, SS-8 resources | pass | the lane's tests in the full suite of the merge; five review rounds |
 | SS-7 compatibility | pass | `git diff --name-only bf7bdfa e44bb06 -- src/cognia/contracts/`: no file; four product files changed, none of them a schema, migration or publication writer |
 | SS-9 memory within +50 MiB | pass | at `9d55be8`: −0.4, +0.5, −6.3, −5.9 MiB |
 | SS-10 ingest and disk | pass | 0 ingest calls, service bytes equal before and after |
 
-- INFERRED Gate 1 says to accept and stop when SS-1 through SS-10 pass as scoped. They do, so C2 (the conditional residual work of section 2) is not started and BACKLOG row 44 is done with C1, items 2A and 2D. NOT_RUN on `dev`: the SS-3 gate run and the memory run (product code is that of `9d55be8`), profile, static type check, live tests. The output equality of SS-1 and SS-2 rests on the parity tests, not on this measurement.
+- INFERRED Gate 1 says to accept and stop when SS-1 through SS-10 pass as scoped. They do, and both items of section 2 (2A and 2D) already went in with C1, so no separate C2 stage follows and BACKLOG row 44 is done. NOT_RUN on `dev`: the SS-3 gate run and the memory run (product code is that of `9d55be8`), profile, static type check, live tests. MEASURED Output equality on this fixture: the harness checks every timed result against the output hash of the kept fixture, and the `outputs` hashes of the baseline record and of the `dev` record are equal for the four queries. Output equality beyond this fixture rests on the parity tests of the suite.
 - INFERRED Still open, none of them blocking: the worker bytecode check above; the lead rule of one whole-suite run before the first formal review of a product lane; the two decisions applied by the no-answer rule (ranking of sources that are not served from rows that are not hashed; the meaning of "below 1 s") became final with the merge and can now be changed only by new work.
