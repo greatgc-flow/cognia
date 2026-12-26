@@ -106,6 +106,8 @@ plan/audit-1225/repro/*.py
 plan/hermes-trial/*
 plan/layered-gather/*
 plan/search-speed/*.md
+plan/rebuild-50mb/*.md
+plan/llm-trial/RESULT.md
 plan/results/*
 plan/wave-1227/evidence/*
 plan/wave-1229/evidence/*
