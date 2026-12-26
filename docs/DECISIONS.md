@@ -8,7 +8,7 @@ Evidence of approval: owner answers in the lead Claude Code session, 2026-12-12 
 
 | Gate | Status | Scope / limits | Evidence |
 |---|---|---|---|
-| Q0 lab | APPROVED (session) 2026-12-12 | Isolated lab, public/synthetic data only. Public Hugging Face model and dataset downloads are allowed. Gated downloads require an operator-supplied credential kept outside the repository. No remote inference, paid services, `trust_remote_code`, pickle/remote dataset scripts, automatic upload or canonical writes. Data root `D:/Engram2/workspace/cognia-data` (outside Git; not used in the end: the data root is `COGNIA_HOME`, default `~/.cognia`), disk cap 300 GiB. | Owner approval recorded. |
+| Q0 lab | APPROVED (session) 2026-12-12 | Isolated lab, public/synthetic data only. Public Hugging Face model and dataset downloads are allowed. Gated downloads require an operator-supplied credential kept outside the repository. No remote inference, paid services, `trust_remote_code`, pickle/remote dataset scripts, automatic upload or canonical writes. Select the data root outside Git with `COGNIA_HOME` (default `~/.cognia`). Disk cap 300 GiB. | Owner approval recorded. |
 | G0 | PARTIALLY CLOSED | M-O01, M-O05 approved; M-O04/M-O03/M-O06 accepted as bounded risk (below). Gold, retention, independent human review remain OPEN blockers for G2/G4. | owner answers |
 | G1 | NOT_RUN | per package | - |
 | G2/G3/G4 | NOT_RUN | - | - |
@@ -17,11 +17,11 @@ Evidence of approval: owner answers in the lead Claude Code session, 2026-12-12 
 
 | ID | Decision | Status |
 |---|---|---|
-| M-O01 | Reference host = owner PC: Windows 11 Pro for Workstations, RTX 3060 12 GiB (driver 610.88), 32 GiB RAM, 12 logical cores, D: NTFS. CPython 3.12 (Engram portable build `D:/Engram2/_sys/env/python-versions/3.12`) in an isolated Cognia venv created with uv. Exact lock: `uv.lock` in repo once created. GPU optional, never required for core tests. | APPROVED (session); lock file pending |
+| M-O01 | Reference host: Windows 11 Pro for Workstations, RTX 3060 12 GiB (driver 610.88), 32 GiB RAM, 12 logical cores, NTFS volume. CPython 3.12 in the uv project environment. Lock: `uv.lock`. GPU optional for core tests. | APPROVED (session) |
 | M-O02 | Deterministic fakes for all contract tests. Real local providers chosen from QW lab evidence; no cloud fallback. | OPEN (profiles via PROFILE task) |
 | M-O03 | Synthetic/public-only lab namespace; deny egress for product; no automatic purge. Production retention/hold/key custody NOT approved; protected data admission forbidden. | BOUNDED RISK ACCEPTED; production policy OPEN |
 | M-O04 | G1 engineering reviews by independent AI peers distinct from the implementing author (PeerHub cx/ag, or a separate Claude subagent). 40 starter MFX cases retained. Human 460-case gold labeling and independent human verdict OPEN; G2 quality claims blocked. | BOUNDED RISK ACCEPTED; gold OPEN |
-| M-O05 | Repository `github.com/greatgc-flow/cognia`. Standalone Cognia package. `main` = docs-only baseline; code on feature branches; no main merge without owner approval. Lead session is the single contract owner. | APPROVED (session) |
+| M-O05 | Repository `github.com/greatgc-flow/cognia`. Standalone Cognia package. `main` = docs-only baseline; code on feature branches; merges to `main` once the checks have passed (owner, 2026-12-26; before that only with approval). Lead session is the single contract owner. | APPROVED (session) |
 | M-O06 | Rev.5 §22.3/§25.3 provisional SLOs retained (FTS p95 <=300 ms, hybrid p95 <=1.5 s at 100k); not lab assertions. | BOUNDED RISK ACCEPTED; measurement NOT_RUN |
 | O01–O17 | Inherited; open unless a row above resolves them. | OPEN |
 
@@ -87,7 +87,7 @@ OWNER RATIFIED (2026-12-14): compare job state CANCELLED maps to HTTP 409, error
 - Principal, query digest, or requested manifest mismatch, tampering, decoding failure, and a continuation naming `latest` all return `CURSOR_INVALID` / 400. Check the token and bindings before looking up the pin. A cursor-free first page may use `latest`; resume with the concrete manifest returned by that page. (DTO-01, Rev.5 lines 460–470)
 - A policy epoch change returns `CURSOR_EXPIRED` / 410. Current denial takes precedence over cursor errors. At final serialization, recheck A5 authorization and return `DENIED` / 403 for a revoked principal, or the ordinary `NOT_FOUND` / 404 response where existence is hidden. Emit zero protected IDs, including in metadata and cursors. (Rev.5 lines 470, 556, 1450)
 - Every rejection above has `retryable=false` and omits `retry_after_ms`. For cursor errors, restart at page one. For denial, restart only after access is restored. (DTO-03, Rev.5 line 470)
-- Follow-ups: multi-process continuity, rotation-key overlap, and clock rollback; D8 race follow-up in `_pkg/briefs/D8.followups.md`.
+- Follow-ups: multi-process continuity, rotation-key overlap, and clock rollback; D8 race follow-up in `D8.followups.md` (historical brief outside the clone).
 
 ## O-F partial (OWNER APPROVED, 2026-12-14)
 
@@ -119,7 +119,7 @@ Owner approved the lead's recommendation (session prompt 2026-12-15) after E2 fi
 
 ## Owner gates X-MCP-PIN, QW2, X-PROFILE, X-LABELS (OWNER DECISION, 2026-12-17)
 
-Source: owner answers in the lead session 2026-12-17, choosing the recommended option in each case from the decision memo `_pkg/briefs/dec-gates-1217.out.md` (cx.effort, read-only, dev `408045d`).
+Source: owner answers in the lead session 2026-12-17, choosing the recommended option in each case from the decision memo `dec-gates-1217.out.md` (historical brief outside the clone, read-only Codex review of `dev` at `408045d`).
 
 - X-MCP-PIN: adopt the official Python `mcp` SDK for local stdio. The lead verifies host compatibility and the lock, then adds one exact stable version and an explicit protocol pin as a runtime dependency before D9. Landed 2026-12-17: `mcp==2.3.0` (requires Python >=3.10; latest stable on PyPI), `uv.lock` regenerated. Protocol pin is set in D9. Refreshed 2026-12-23: `mcp==2.4.1`, still one exact stable version; the protocol pin is unchanged.
 - QW2 / D5 dataset: freeze the C1 20-case synthetic set for the first four-arm offline comparison (lexical, multilingual-e5-small, BGE-M3, QW1 extraction). A public MIRACL ko/en run needs separate owner approval after license and pin checks. The owner personally performs the browser walkthrough (inspect arms, follow evidence, export, rerun offline, annotate).
@@ -154,7 +154,7 @@ On 2026-12-21 the owner approved the eleven recommended Cognia options below.
 - X-POLICY and X-SLO: the lead drafts from the current PROVISIONAL dev values and V2 measurements; the owner approves the drafts before G2/G4.
 - X-GOLD: starts after X-REVIEWER is named. X-OPTIONAL: G3 stays deferred.
 - Ratified: lead merge decisions past the review-round limit under the 2026-12-13 dev grant (the `_pkg/briefs/w8-*.merge-decision.md` files, audit High 1); A4/A5 PROVISIONAL safety decisions as implemented; CANCELLED->409 mapping and the D6 init stub as implemented; M2 storage identity design A with the Windows/NTFS-only threat model.
-- Unchanged: X-RELEASE-REVIEW, X-RELEASE and X-MAIN stay owner gates at G4.
+- Unchanged: X-RELEASE-REVIEW stays an owner gate at G4. X-RELEASE and X-MAIN were owner gates too until the owner's decision of 2026-12-26 (last section): passed checks now suffice.
 
 ## Policy/SLO defaults, NC1 scope cut, cx cap, X-REVIEWER provisional, browser walkthrough (OWNER DECISION, 2026-12-21)
 
@@ -167,11 +167,11 @@ The owner approved the recommended Cognia options on 2026-12-21.
 
 ## GitHub default branch (OWNER DECISION, 2026-12-23)
 
-- `dev` is the default branch on GitHub, so that a clone opens the current state. `main` stays unchanged until a release, which needs its own approval.
+- `dev` is the default branch on GitHub, so that a clone opens the current state. `main` stays unchanged until a release; since 2026-12-26 a release needs passed checks, not a separate approval (last section).
 
 ## Plan & flow audit D1–D8 (OWNER DECISION, 2026-12-21)
 
-The owner adopted `_pkg/briefs/audit-1221/PLAN-AUDIT.md` (LOW-ROI table) and `FLOW-AUDIT.md`. Plan updated in `_pkg/plan/PLAN_DETAILED.md` (backup `PLAN_DETAILED.pre1221.md`).
+The owner adopted `PLAN-AUDIT.md` (LOW-ROI table) and `FLOW-AUDIT.md` from the December 21 audit. `PLAN_DETAILED.md` was updated (backup `PLAN_DETAILED.pre1221.md`). These historical sources are outside the clone.
 - **D1** (done): dropped parked lanes `imp12-path-citation`, `nx-duration`, `nx-or` (+ `NX5`/`NX5b`/`S1` regex patches); archived in `_pkg/archive/dropped-lanes-1221.bundle`. Low-ROI `ND2` (`nd-portable-followup`) stopped.
 - **D2**: folded `I3` (`storage/equivalence`) into `I2` (`storage/reindex`) as 2 differential tests (`test_mfx39_sets`, `test_mfx39_query`); engineering WP denominator `67 -> 66`.
 - **D3**: reduced `V2` benchmark matrix from 384 Cartesian cells to 16 targeted corner cells (≥3 repeats × ~200 queries).
@@ -259,3 +259,12 @@ Defer the KURE-v3 download and trial. Keep `e5-small` for meaning search. The it
 - A model swap requires its own pinned model files and a full re-embedding of the in-scope sources. The embedder verifies the installed pin, and existing vectors belong to the fingerprint of the previous model. See `src/cognia/application/wiring.py:177–224`, `src/cognia/retrieval/semantic.py:19–30` and `src/cognia/application/evidence.py:371–413`.
 
 Reopen only at the owner’s request. Before any trial step, obtain the owner’s approval of the model source, immutable revision, files, size and licence, and a plan score of at least 91/100. Use only the open practice set. The sealed set is excluded.
+
+## Push, merge to main and release without asking (OWNER DECISION, 2026-12-26)
+
+The owner allowed the lead to push, merge to `main` and release in `greatgc-flow/cognia` without asking each time, once the checks have passed. Reason: the approval step added waiting and no check. Unchanged: no force push, nothing private in public text, no real knowledge-base data, and any other transfer outside the lead PC needs the owner's own approval. This decision overrides the older "never merge main without approval" text in the design package, which stays as written.
+
+## Working defaults on the lead PC (OWNER DECISION, 2026-12-26)
+
+- Claude Code subagents run on Sonnet unless a call names another model, to spread quota use.
+- Without an answer from the owner, the lead takes the recommended option and goes on, except where a rule requires the owner's yes.

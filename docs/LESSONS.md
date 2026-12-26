@@ -10,11 +10,11 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | With PeerHub 0.47.13 any file change in the target folder, also `__pycache__`, made a finished review come back as `FAILED`; a commit in the main checkout did the same to every running review | Review a Git-free export (`lane_review.sh` does this). Run tests with `-B` and `-p no:cacheprovider`. Commit only while no review or lane check runs. Read the reason before calling a review failed |
 | Resending on the same stream after a failed start ran the old prompt again (peerhub #1308) | Use a new stream name after a failed start |
 | Codex 0.179.0 on Windows: elevated mode blocks outside network, unelevated mode leaves TCP open; local addresses are open in both | Do not assume that a cx run is offline |
-| The cc sandbox refuses pytest, and ag read-only reviews were refused (peerhub #1218) | The host runs the tests (`lane_run.sh`); an ag review runs writable with a check of HEAD and status afterwards |
+| The cc sandbox refused pytest and ag read-only review failed preflight (peerhub #1218) | The host runs the tests (`lane_run.sh`). See [review permissions](../AGENTS.md#hard-rules) for a writable fallback |
 | `tmp_path` tests cannot run in some cx sandboxes on Windows | The peer reports them as `NOT_RUN`; the lead runs them |
-| A review was coloured by the verdict of an earlier reviewer | The first review brief does not mention other verdicts |
+| A review was coloured by an earlier verdict | Hide earlier verdicts from each independent first-pass reviewer |
 | The lead wanted to merge over a "changes" verdict by calling it a follow-up | Fix it and have the change checked, or ask the owner |
-| Reviews asked for proof that existed but was not in the packet (5 lanes) | Put the raw red run, the names of the control tests and the open follow-ups in the packet before the review starts |
+| Reviews asked for proof that existed but was missing from the packet (5 lanes) | Snapshot the smallest review scope and attach the comparison inputs, raw red run, control test names and open follow-ups |
 
 ## Design and scoring
 
@@ -32,6 +32,9 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A result log of an earlier run was read as the result of the new run (2026-12-23) | Write each result to a file that names the commit, and check the commit and the time before quoting a number |
 | A red run on an old commit used the new source by accident | Export the complete old tree and give it its own `--rootdir` and `PYTHONPATH` |
 | A regression test failed for a reason unrelated to the bug | Read the traceback and confirm that the expected assertion or error caused the failure |
+| Git Bash can resolve the real executable before its test double | Use `/DRIVE/...` paths in Bash PATH and check that the double resolves first |
+| Printed cmd examples can break at placeholders | Quote placeholders and paste-test commands in cmd with synthetic values |
+| Open stores interfere with test cleanup | Close stores in teardown and count cleanup errors separately |
 | One full suite per merge took most of the waiting time | One suite for all lanes that are ready (merge train); tests run in parallel shards (`pt_shards.py`) |
 | A lane passed its own tests and failed the import rule only in the full suite (wave 1237, REMOVE) | Name the layering test in the lane's test list when a lane adds an import |
 | A review looked at the main checkout, not at the worktree with the change (2026-12-23) | Review and score briefs name the full path of the worktree and the commit |
@@ -45,13 +48,13 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A hand-over document changed while lanes ran, and their checks stopped with "Stale base" | Documents go in one lead lane; recover a stopped lane with `lane_rejoin.sh` |
 | Concurrent lane starts can exhaust a shared allowance | Use `cx_admit.sh` to space new cx starts by the configured interval and apply the configured pacing limit |
 | `cx.standard` fixes often did not solve defects that were not trivial (2026-12-20) | `cx.effort` for core code and real fixes; `cx.standard` for tests and mechanical work |
-| Concurrent jobs compete for shared resources | Coordinate heavy Cognia jobs before starting |
+| Concurrent jobs compete for shared resources | Use the [heavy-job window](WORKING-INSTRUCTIONS.md#cognia-delivery-gate) |
 | A plan was scored, then its predecessors were merged; all its old points were closed and it still scored 75 (wave 1243, 2026-12-23) | After every merge refresh the plans that build on it, score again, and start only through the gate `lane_ready.py` (score 91 or more, base, carried lanes) |
 | Lanes and plans were started early, on commits that were still under test, to save time; the rework cost more than the wait | Strict order: merged, handed over in writing, next plan refreshed and scored, then start. Only independent work runs in parallel |
 | A lane had to leave a merge train that was already running | Stop the train, remove the lane's request and the candidate, start the train again for the others |
 | After an update with npm 12 the tool did not start: npm skips install scripts now | `npm i -g PACKAGE --allow-scripts=PACKAGE`, then start the tool once before going on |
 | Long command output can consume the review context | Limit every output; search for the marker line |
-| Asking for the same file again and again was blocked by a guard | One background wait for the marker (`waitfor.py`), then read once |
+| Repeated reads of the same file were blocked by a guard | Wait once in the background for the terminal marker, then read the bounded result once |
 
 ## Files, hand-over and privacy
 
@@ -61,6 +64,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | The hand-over brief contained a sentence about another project's private matter and was one step away from this public repository | `git_copy.py` stops on private data, and the lead reads the brief and the tracker before each commit. Matters of other projects stay out of both files |
 | Names of other projects stood in files that are copied to the public repository | `private/git_copy.names` replaces them during the copy, and without it nothing is copied; search the copy for names before the commit |
 | Files were archived before their lessons were taken out | Digest first, then archive, then delete |
+| A whole-workspace size and file count survey ran past 300 seconds and was stopped (2026-12-26) | Survey one folder at a time with a time limit |
+| A base-guidance file reached its byte limit (2026-12-26) | Compress the text and keep the limit |
 | Documents still pointed to archived files | Run `link_check.py` after every clean-up |
 | A clean-up that deleted every empty folder also deleted the lock folders of two running lanes, and one lane stopped (2026-12-23) | Remove only folders that the clean-up itself emptied (`archive_plan.py` does this); an empty folder can be a lock |
 | Transcripts are removed after 30 days and temporary files after 7 | Results and decisions go to these documents on the same day |

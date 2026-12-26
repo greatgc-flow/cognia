@@ -15,6 +15,30 @@ def write(path, text):
     return path
 
 
+def test_check_public_scans_tracked_docs_without_echoing_paths(tmp_path, monkeypatch, capsys):
+    host_path = "Q" + ":/synthetic-host/work"
+    example = "Q" + ":/path/to/work"
+    tracked = write(tmp_path / "docs" / "guide.md", f"`{example}`\n`{host_path}`\n")
+    for name in ("untracked.md", "ops/lead/README.md", "Keys/notes.md", "docs/credentials.txt"):
+        write(tmp_path / name, host_path)
+    names = b"docs/guide.md\0ops/lead/README.md\0Keys/notes.md\0docs/credentials.txt\0"
+
+    def tracked_files(command, **kwargs):
+        assert command == ["git", "--no-optional-locks", "-C", str(tmp_path), "ls-files",
+                           "--cached", "--deduplicate", "-z", "--", "*.md", "*.rst", "*.txt"]
+        return names
+
+    monkeypatch.setattr("subprocess.check_output", tracked_files)
+    args = ["--check-public", "--tree", str(tmp_path), "--list", str(HERE / "git_copy.list")]
+    assert copy.main(args) == 1
+    assert capsys.readouterr().out == "PRIVATE_DATA docs/guide.md:2 drive_path\n"
+    write(tracked, f"`{example}`\n")
+    assert copy.main(args) == 0
+    tracked.unlink()
+    assert copy.main(args) == 2
+    assert capsys.readouterr().out == "PUBLIC_DOC_UNREADABLE docs/guide.md\n"
+
+
 @pytest.fixture
 def sample(tmp_path):
     workspace = tmp_path / "original"
@@ -92,7 +116,8 @@ def test_copy_preflight_blocks_unlisted_and_private_data(sample, capsys):
     output = capsys.readouterr().out
     assert "UNLISTED tools/unlisted.py" in output
     for number, (kind, value) in enumerate(zip(("drive_path", "email", "session"), sensitive), 1):
-        assert f"PRIVATE_DATA workspace/AGENTS.md:{number} {kind} {value}" in output
+        assert f"PRIVATE_DATA workspace/AGENTS.md:{number} {kind}\n" in output
+        assert value not in output
     assert not lead.exists()
 
 
@@ -107,10 +132,8 @@ def test_email_allow_rules_and_decorators():
     assert not list(copy.findings("sample", " ".join(allowed + non_addresses), rules))
 
     blocked = ["first.last+tag" + "@" + "example.com.au", "demo" + "@" + "anthropic.com"]
-    line = f"{blocked[0]}, {allowed[0]}, {blocked[1]}."
-    assert list(copy.findings("sample", line, rules)) == [
-        f"PRIVATE_DATA sample:1 email {address}" for address in blocked
-    ]
+    for address in blocked:
+        assert list(copy.findings("sample", f"{allowed[0]}, {address}.", rules)) == ["PRIVATE_DATA sample:1 email"]
 
 
 def test_drive_path_allow_rules_apply_to_exact_prefix_components():
@@ -125,23 +148,17 @@ def test_drive_path_allow_rules_apply_to_exact_prefix_components():
     allowed = "Q" + ":/Users/you/file"
     blocked = ["Q" + ":/Users/young/file", "Q" + ":/CogniaActual/file",
                "Q" + ":/work/Cognia/file"]
-    assert list(copy.findings("sample", " ".join([allowed, *blocked]), rules)) == [
-        f"PRIVATE_DATA sample:1 drive_path {path}" for path in blocked
-    ]
+    for path in blocked:
+        assert list(copy.findings("sample", f"{allowed} {path}", rules)) == ["PRIVATE_DATA sample:1 drive_path"]
     spaced = "Q" + ":/Cognia Private/file"
-    assert list(copy.findings("sample", f'"{spaced}"', rules)) == [
-        f"PRIVATE_DATA sample:1 drive_path {spaced}"
-    ]
+    assert list(copy.findings("sample", f'"{spaced}"', rules)) == ["PRIVATE_DATA sample:1 drive_path"]
 
 
-def test_finding_preview_is_at_most_40_characters():
+def test_findings_report_each_class_once_per_line_without_matched_text():
     rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
     path = "Q" + ":/" + "x" * 37
     line = f"{path} {path}-longer"
-    assert list(copy.findings("sample", line, rules)) == [
-        f"PRIVATE_DATA sample:1 drive_path {path}",
-        f"PRIVATE_DATA sample:1 drive_path {path[:37]}...",
-    ]
+    assert list(copy.findings("sample", line, rules)) == ["PRIVATE_DATA sample:1 drive_path"]
 
 
 def test_restore_refuses_unlisted_files_without_writing(sample, tmp_path):
@@ -238,7 +255,7 @@ def test_a_short_root_has_no_dashed_spelling():
 def test_unknown_private_shapes_are_reported(kind, parts):
     rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
     found = list(copy.findings("sample", "see '" + "".join(parts) + "'", rules))
-    assert found and found[0].startswith(f"PRIVATE_DATA sample:1 {kind} ")
+    assert f"PRIVATE_DATA sample:1 {kind}" in found
 
 
 def test_ordinary_text_is_not_a_private_shape():
@@ -250,8 +267,7 @@ def test_ordinary_text_is_not_a_private_shape():
 def test_allowed_path_must_not_climb():
     rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
     climbing = "Q" + ":/Cognia/../invented"
-    assert list(copy.findings("sample", climbing, rules)) == [
-        f"PRIVATE_DATA sample:1 drive_path {climbing}"]
+    assert list(copy.findings("sample", climbing, rules)) == ["PRIVATE_DATA sample:1 drive_path"]
 
 
 def test_deny_list_reports_label_and_line_but_not_the_term(sample, tmp_path, capsys):

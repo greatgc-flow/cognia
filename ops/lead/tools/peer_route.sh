@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # peer_route.sh (sourced; run it directly to print what applies now): which peer profile takes which seat, and the quota stops.
-# All values are data in lane.conf: CC_ONLY_UNTIL, SEAT_*, POOL_*, MIN_LEFT_*, NEED_STATE_*, PACE_LINE_*, PACE_SLACK_*, and CC_ONLY_<KEY> for the window.
+# All values are data in lane.conf (private values such as CC_ONLY_UNTIL: lane.local.conf): CC_ONLY_UNTIL, SEAT_*, POOL_*, MIN_LEFT_*, NEED_STATE_*, PACE_LINE_*, PACE_SLACK_*, and CC_ONLY_<KEY> for the window.
 #   route_start SEAT...   seats: implement | fix | review. Sets and exports WAVE_PROFILE + WAVE_PEER, FIX_PROFILE, REV_PROFILES + REV_FALLBACK and
 #                         prints one ROUTE line (mode, until when, seats). A caller's env value is tried first; a value whose pool is below its stop
 #                         gives way to the next allowed lane.conf alternative (QUOTA_REROUTE line). No allowed value: one QUOTA_STOP line, return 3.

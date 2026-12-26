@@ -21,7 +21,7 @@ ap.add_argument("--refs", type=Path, nargs="+", required=True)
 ap.add_argument("--out", type=Path, required=True)
 ap.add_argument("--kept", type=Path, required=True)
 a = ap.parse_args()
-TEXT = {".md", ".txt", ".sh", ".py", ".ps1", ".conf", ".toml", ".json", ".tsv"}
+TEXT = {".md", ".txt", ".sh", ".py", ".ps1", ".conf", ".toml", ".json", ".tsv", ".list"}
 limit = time.time() - a.days * 86400
 
 
