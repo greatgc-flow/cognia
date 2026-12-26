@@ -251,5 +251,5 @@ The schema accepts all of these. The application must reject them; the code to r
 ## 7. Open items for the lead (not decided here)
 
 - `jsonschema` is a dependency, and `contracts/` must be packaged in the wheel (hatch `force-include`).
-- Obtain the historical `gen_cks_v1.py` before regenerating a release. It predates the review changes. Hash the revised release files and update the loader's manifest pin.
+- Obtain the historical `gen_cks_v1.py` (lead package folder `_pkg/a1-cks-contracts/`, not in Git) before regenerating a release. It predates the review changes. Hash the revised release files and update the loader's manifest pin.
 - Still NOT_RUN: the MCP SDK version, the independent reviewer pass, and the CANCELLED HTTP status (409 provisional).

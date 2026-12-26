@@ -35,7 +35,7 @@
 - The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). The standalone note checker for Hermes step 3 is complete. No Hermes trial run has taken place. The search comparison is complete, and steps 1 and 2 await the owner’s approval, confirmation of the exact live-home path, and confirmation that live Hermes and all scheduled or automatic starts will stay idle throughout the trial. See [Steps 1 and 2, section 6](../ops/lead/plan/hermes-trial/STEP12.md#6-owner-decisions) for the full start gate.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 
-- Tool updates left for a moment without running sessions: Claude Code 2.1.358, Git for Windows 2.56.1.windows.2 and PeerHub 0.47.20 (installed: 2.1.357, 2.56.0.windows.3 and 0.47.18).
+- Tool updates left for a moment without running sessions (owner's yes given 2026-12-26 for these; later versions need a new yes): Claude Code 2.1.358, Git for Windows 2.56.1.windows.2 and PeerHub 0.47.20 (installed: 2.1.357, 2.56.0.windows.3 and 0.47.18).
 
 ## Next steps
 

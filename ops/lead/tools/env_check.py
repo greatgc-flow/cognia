@@ -458,14 +458,15 @@ def git_ahead(check, ctx):
 
 @kind
 def git_ref_lag(check, ctx):
-    """A commit id written in a document (`pattern` group 1) is more than max_behind commits behind `ref`."""
+    """A commit id written in a document (`pattern` group 1) is missing, or more than max_behind first-parent commits behind `ref`."""
     paths, out = targets(check)
     for p in paths:
         m = re.search(check["pattern"], read(p), re.M | re.I)
         if not m:
+            out.append(f"{short(p)} names no commit id (pattern not found)")
             continue
         try:
-            n = int(git(check["repo"], "rev-list", "--count", f"{m.group(1)}..{check['ref']}"))
+            n = int(git(check["repo"], "rev-list", "--first-parent", "--count", f"{m.group(1)}..{check['ref']}"))
         except RuntimeError:
             out.append(f"{short(p)} names unknown commit {m.group(1)}")
             continue

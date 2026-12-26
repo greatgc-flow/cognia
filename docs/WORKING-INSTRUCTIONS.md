@@ -28,7 +28,7 @@ Record source snapshots, index freshness, scope and concurrent writers. Suppleme
 
 ## Cognia delivery gate
 
-Before TDD, put REQUIREMENTS.md, DESIGN.md and PLAN.md in the wave folder and link the scored original. Include analysis, dependencies and parallel work. Product waves need an independent design score of 91/100 before work starts. Apply the document review gate to text-only lanes. Score small changes as deltas and review the assembled work once. Record declined findings and reasons in the plan. If a plan still scores below 91 after two rounds, reduce scope.
+Before TDD, put REQUIREMENTS.md, DESIGN.md and PLAN.md in the wave folder and link the scored original. Include analysis, dependencies and parallel work. Every wave that needs a design package needs an independent score of 91/100 before work starts. Apply the document review gate to text-only lanes. Score small changes as deltas and review the assembled work once. Record declined findings and reasons in the plan. If a plan still scores below 91 after two rounds, reduce scope.
 
 Coordinate heavy jobs and seek a window three times the measured runtime. Reviewed merges to `dev` and cleanup of test folders, worktrees and merged branches are authorized after checking targets. Dev merge approval covers local integration. See the [hard limits](../AGENTS.md#hard-rules) for transfer.
 
@@ -46,9 +46,9 @@ Before owner questions, check decisions and project docs, then use the knowledge
 
 At weekly or session close, run env_check.py and resolve or list findings. Set an expiry reminder for timed holds. Record results and lessons before cleanup. Preview the seven-day inactive sweep for briefs, plans, tmp and tools with archive_age.py. Preserve downloads, private files, active work, named inputs and evidence. Check unsaved work, references and tasks before removal. Use archive_plan.py to verify archives before removing originals. Remove only directories emptied by the cleanup. Verify removal and record it. Run link_check.py and verify preservation before removing merged worktrees.
 
-Review growth one folder at a time with a time limit. Use the configured alerts for briefs and tmp. Flag plans, archives or logs above 250 MB or 5,000 files for review. Record an owner and review date for exceptions and inactive worktrees and lanes. Size alerts authorize reporting only.
+Review growth one folder at a time with a time limit. Use the limits in `_pkg/tools/env_checks.toml` for briefs, tmp, plans, archives and logs. Record an owner and review date for exceptions and inactive worktrees and lanes. Size alerts authorize reporting only.
 
-At session close and in lead docs lanes, review changed working files for private material and refresh the [lead copy](../ops/lead/README.md). Drop completed packages from the copy list. Before a public push, inspect every outgoing commit, including removed text, and scan tracked public text for host paths. Allow explicit synthetic examples. Public lesson issues may use only public lessons and results (owner approval 2026-12-23).
+At session close and in lead docs lanes, review changed working files for private material and refresh the [lead copy](../ops/lead/README.md). Drop completed packages from the copy list. Before a public push, inspect every outgoing commit, including removed text, and scan tracked public text for host paths (`git_copy.py --check-public`). Allow explicit synthetic examples. Public lesson issues may use only public lessons and results (owner approval 2026-12-23).
 
 ## FINAL SELF-CHECK
 

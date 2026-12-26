@@ -157,7 +157,7 @@ echo "== 7 lane.conf data and syntax"
 CONF=$T/lane.conf; [[ -z $SUF || ! -f $CONF$SUF ]] || CONF=$CONF$SUF
 ok "lane.conf itself holds no window and no pace line: they are account data" '[[ $(grep -cE "^(CC_ONLY_UNTIL|PACE_LINE_[a-z]+)=\"\"$" "$CONF") == 2 ]] && ! grep -qE "^(CC_ONLY_UNTIL|PACE_LINE_[a-z]+)=\"?[0-9]" "$CONF"'
 rm "$ST/lane.local.conf"; plan ok 95 33; rs "$IN" "" implement; ok "without lane.local.conf (a restored clone): normal mode" 'has "^ROUTE normal:" && has "^rc=0" && has "i=cx\.effort"'
-ok "lane.conf COMMIT_TRAILER names Claude Fable 5.2" 'grep -q "^COMMIT_TRAILER=.*Claude Fable 5\.2 " "$T/lane.conf"'
+ok "lane.conf COMMIT_TRAILER names a Claude model" 'grep -qE "^COMMIT_TRAILER=.*Claude [A-Z][a-z]+ [0-9.]+ <" "$T/lane.conf"'
 for f in $OWNED peer_route_test.sh; do s=$T/$f; [[ -z $SUF || ! -f $T/$f$SUF ]] || s=$T/$f$SUF; out=$(bash -n "$s" 2>&1); ok "bash -n $f${SUF:+ ($(basename "$s"))}" '[[ -z $out ]]'; done
 echo "RESULT pass=$pass fail=$fail"
 (( fail == 0 ))

@@ -1,6 +1,6 @@
 # Cognia session start
 
-The workspace base rules apply (`AGENTS.md` one folder above the clone; copy: [ops/lead/workspace/AGENTS.md](ops/lead/workspace/AGENTS.md)). Use [Working Instructions](docs/WORKING-INSTRUCTIONS.md), COMMON and the relevant cases (usually A, plus C for data, sync or external operations).
+The workspace base rules apply (`AGENTS.md` one folder above the clone; [copy](ops/lead/workspace/AGENTS.md)). Use [Working Instructions](docs/WORKING-INSTRUCTIONS.md), COMMON and the relevant cases (usually A, plus C for data, sync or external operations).
 
 - **Lead.** Start with State and Next steps in [Handoff](docs/HANDOFF.md). See the [lead guide](ops/lead/README.md) for restore and Working Instructions for dispatch and close.
 - **Implementer.** Follow the brief, ownership and red/green rules below.
@@ -11,7 +11,7 @@ Peers read only what the brief names, including named decision sections. Handoff
 
 ## Hard rules
 
-- Only the owner-supplied scorer reads the sealed comparison set. Keep the workspace hard limits: keep Keys, sealed material, real knowledge-base content and private files closed. Use invented data and obtain owner approval to merge to `main`, release or transfer outside this PC. Keep lead-only material, private identifiers and figures, and host paths out of public output.
+- Only the owner-supplied scorer reads the sealed comparison set. Keep the workspace hard limits: keep Keys, sealed material, real knowledge-base content and private files closed. Use invented data and obtain owner approval, from the owner and not relayed, to merge to `main`, release or transfer outside this PC (the repository is public). Keep lead-only material, private identifiers and figures, and host paths out of public output.
 - Never force-push or use bare `git stash`. Inspect deletion targets and delete by absolute path only. Stop only processes you started, by ID. Require explicit authority for pushes, posts, peer or provider calls, spawning, changes to settings or hooks, and extra write roots.
 - Run a review after read-only preflight passes for its executable. A writable fallback needs a scoped brief grant and HEAD and status checks before and after.
 
@@ -57,5 +57,6 @@ Start each review with `VERDICT: approve` or `VERDICT: changes`, then `SCORE: n/
 - Never alter protected originals (`docs/design/package/`), fixed records, required history or provenance; work on linked derived copies.
 - One writer per file per working copy; parallel work only in separate worktrees, integrated by the lead.
 - Use authorized workspace `_pkg` scratch or the assigned worktree `VERDICT.md` for temporaries. Exception (owner 2026-12-13): private-storage (M2) test fixtures under `%LOCALAPPDATA%\cognia-tests\`, created per run and removed by the tests. Before moving or deleting anything, check unsaved or unsynced work, references, active tasks and retention; flag uncertain items and continue safe work.
+- Reuse scoped approvals; never widen deletion, external-transfer or sharing authority. Never create per-wave or per-task scripts; use the generic tools with `lane.conf`.
 - Change generated outputs through their sources; Git status or being generated never justifies deletion. Preserve release snapshots.
 - Legal material (when relevant): keep evidence originals and fixed submitted/signed records; label working, redacted and converted copies; keep source identifiers.

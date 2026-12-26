@@ -213,6 +213,7 @@ def test_git_kinds(tmp_path):
     assert any("lane/done) is merged" in p for p in out) and "branch lane/old is merged" in out
     assert "1 commits ahead" in found("git_ahead", **ahead)[0]
     assert "1 commits behind" in found("git_ref_lag", **lag)[0]
+    assert "names no commit id" in found("git_ref_lag", **{**lag, "pattern": r"absent `(\w+)"})[0]
 
 
 def test_memory_index(tmp_path):
