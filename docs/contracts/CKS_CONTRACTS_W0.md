@@ -251,5 +251,5 @@ The schema accepts all of these. The application must reject them; the code to r
 ## 7. Open items for the lead (not decided here)
 
 - `jsonschema` is a dependency, and `contracts/` must be packaged in the wheel (hatch `force-include`).
-- The baseline generator at `D:/Engram2/workspace/_pkg/a1-cks-contracts/gen_cks_v1.py` predates the review changes. Its manifest generation step hashes the revised release files. Update the loader's manifest pin when generating a new release.
+- Obtain the historical `gen_cks_v1.py` before regenerating a release. It predates the review changes. Hash the revised release files and update the loader's manifest pin.
 - Still NOT_RUN: the MCP SDK version, the independent reviewer pass, and the CANCELLED HTTP status (409 provisional).

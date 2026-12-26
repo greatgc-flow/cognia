@@ -6,6 +6,8 @@ Read the supplied current Now record and the named decision sections. Use the le
 
 ## Dispatch block
 
+Check the extracted block against the plan before dispatch.
+
 ```text
 <wave>-<WP> block: lane/<suffix> in <ABS_WORKTREE_PATH> (R=<count>, <profile>). Base dev <DEV_SHA>.
 Work package: <plan reference and prerequisites>
@@ -39,9 +41,11 @@ Red and green runners: <authorized assignments, or NOT_RUN with reason>
 
 ## Static review dispatch
 
-Set `REV_PROFILES` for the wave. Pass runner-labelled focused evidence and NOT_RUN reasons in the existing evidence argument. For closure, start that argument with the marked scope section above and place evidence after the closing marker. Use it to identify current closure criteria and unchanged constraints. `REV_PRIOR` carries validated prior coverage and reports. Use `REV_EXTRA` only for authorized evidence. Initial extras must be free of other reviewers’ verdicts. Scoped extras should address the cited findings.
+Set `REV_PROFILES` for the wave. Keep replies and logs outside the reviewed snapshot. Pass runner-labelled focused evidence and NOT_RUN reasons in the existing evidence argument. For closure, put the marked scope section first with current criteria and unchanged constraints. `REV_PRIOR` carries validated prior coverage and reports. Use `REV_EXTRA` only for authorized evidence. Initial extras must be free of other reviewers’ verdicts. Scoped extras should address the cited findings.
 
 ## Mechanical peer ask
+
+Split disjoint writable roots into separate asks. For read-only audits, name forbidden roots, exclude them through the sandbox and report any breach.
 
 ```text
 Target: <absolute worktree and revision>. Run git status and only these authorized commands: <exact command list and named pytest node, if assigned>. No Git writes. Save the report at <assigned writable path>. Reply in at most 10 lines with target, runner, command, counts and PASS, FAIL or NOT_RUN for each check. Give the reason for NOT_RUN, retain actual failures and omit a semantic verdict. If Windows cx scratch is unavailable, report affected tmp_path checks as NOT_RUN and hand them back to the lead.

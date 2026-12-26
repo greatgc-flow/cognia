@@ -1,5 +1,7 @@
-# Patterns search normalized, tokenized text. Findings include up to 40 matched characters.
+# Patterns search normalized text. Mirror inputs are tokenized first.
 # They know shapes only. Names and account identifiers have no shape: they are in the private deny list.
+public_path_patterns = ["drive_path", "shell_drive_path", "home_path", "dashed_path", "unc_path"]
+
 [patterns]
 drive_path = '''(?ix)(?<![\w\\])(?:
     (?<=["'`])[a-z]:[\\/][^<>"'`|?*:]* (?=["'`])  # quoted paths may contain spaces

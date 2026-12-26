@@ -1,37 +1,37 @@
 # Cognia reuse inventory (read-only survey, 2026-12-12)
 
 All four repos: MIT, (c) 2026 greatgc-flow (Engram, ContentFlow, peerhub confirmed via LICENSE; LocalAI has NO LICENSE file -> treat as unlicensed until owner adds one).
-Method: ls/grep/head only. Nothing executed except `pip list`. No network.
+Method: ls/grep/head only. Nothing executed except `pip list`. No network. `<ENGRAM-ROOT>` is the Engram installation root. Checkout placeholders name the surveyed checkouts.
 
 ## 0. Key finding: nothing in the workspace does HF download, GPU detection, llama.cpp, or model runtimes in code
-- No HF/huggingface code anywhere (grep over peerhub; ContentFlow/Engram have none). No llama.cpp / llama-server binaries anywhere under D:/Engram2 (find "llama*" = 0 hits). Only Ollama references: ContentFlow `packs/ai/engram_ai/ollama.py` (HTTP client) and LocalAI design/pins.
+- No HF/huggingface code anywhere (grep over peerhub; ContentFlow/Engram have none). No llama.cpp or llama-server binaries under the surveyed Engram root (0 hits for "llama*"). Only Ollama references: ContentFlow `packs/ai/engram_ai/ollama.py` (HTTP client) and LocalAI design/pins.
 - LocalAI is DESIGN ONLY (docs/DESIGN.md rev2, stack.toml, no `localai/` package yet; HANDOFF: live tests V1-V9 NOT_RUN).
 - Therefore QW1/QW2 core (HF install, hw detection, llama-server launcher, benchmarks) is Cognia's own work; reuse is limited to patterns and the Python host.
 
-## 1. Engram (D:/Engram2/workspace/Engram) - v3.13.2, MIT
+## 1. Engram (`<ENGRAM-CHECKOUT>`) - v3.13.2, MIT
 Portable host. Handoff top: release done; open BL-01/BL-04; Windows tests need short TMP; embedded Python lacks `venv` (use uv scratch venv).
-- Python: portable CPython (python-build-standalone "pbs-*") at D:/Engram2/_sys/env/python (3.15.2, has _sqlite3, _ssl, _hashlib), plus D:/Engram2/_sys/env/python-versions/{3.12 pbs-818490831-4bbc06ce85, 3.13 pbs-818492797-c6ac08cd2a, 3.14 pbs-818495906-3f820bdf0b & pbs-853385891-03d6698b52, 3.15 pbs-818498817-e165bc7d08 & pbs-853416934-32557dd9c0}. Also _sys/env/{git,nodejs,pwsh,vscode,venv}; Engram `_sys/tools/{sqlite,jq,ripgrep,fd,fzf,gh,delta}`.
+- Python: portable CPython (python-build-standalone "pbs-*") at `<ENGRAM-ROOT>/_sys/env/python` (3.15.2, has _sqlite3, _ssl, _hashlib), plus `<ENGRAM-ROOT>/_sys/env/python-versions`: 3.12 pbs-818490831-4bbc06ce85, 3.13 pbs-818492797-c6ac08cd2a, 3.14 pbs-818495906-3f820bdf0b & pbs-853385891-03d6698b52, 3.15 pbs-818498817-e165bc7d08 & pbs-853416934-32557dd9c0. Also _sys/env/{git,nodejs,pwsh,vscode,venv}; Engram `_sys/tools/{sqlite,jq,ripgrep,fd,fzf,gh,delta}`.
 - Code (`_sys/core/`): `network_download.py` (`download_exact(url,target,size,*,redirects,user_agent)`, `copy_exact`, `TransferSizeError`: exact-size download); `python_artifact.py` (`Artifact`, `open_verified`, `verify_cached`, `validate_member_name` - hash-verified archive + safe tar member names); `env_lock.py` (`EnvLockBusy`, lock_path); `venv_manager.py`, `venv_repair.py`, `python_manager/pin/provider/registry`, `env_manifest.py`, `state_paths.py`, `layout.py`, `relocation.py`, `doctor.py`, `pack_install/apply/artifact/verifier` (signed optional packs), `uninstaller.py`, `dispatcher.py`, `launcher.py`. `tools/release_gate`, `tools/feasibility`.
 - Config: JSON (`_sys/config/environment.json`, `*.schema.json`, `_sys/tool-catalog.v1.json`, `runtimes.json`), manifests under `manifests/`. Secrets: signing keys outside Git, DPAPI passphrase files; owner-run signing only.
 - Tests: pytest, `_sys/tests/unit`, fixtures; `requirements-dev.txt`.
 - GPU/RAM detection: none found. llama.cpp: none. Ollama: none (consumed by AI pack).
 - Verdict: REUSE the portable Python (3.14/3.15 pbs, venv with uv 0.13.12) as Cognia's interpreter - DO NOT bundle another Python. Cognia should NOT import Engram `_sys/core` (private, not a package, host-mutating). COPY pattern: `download_exact` + `python_artifact.open_verified` (size+sha256 + safe-member validation) for model/runtime archives. COPY pattern: env lock file. No llama.cpp binary exists in Engram: Cognia must pin and fetch llama.cpp release itself (or Ollama zip like LocalAI), into its own runtime dir.
 
-## 2. LocalAI (D:/Engram2/workspace/LocalAI) - design + stack.toml, no code, NO LICENSE
+## 2. LocalAI (`<LOCALAI-CHECKOUT>`) - design + stack.toml, no code, NO LICENSE
 - `stack.toml`: schema=1; pins `[ollama]` version 0.40.19, url, size, sha256, host 127.0.0.1, port 11434, `[ollama.env]` (CONTEXT_LENGTH 65536, FLASH_ATTENTION, KV_CACHE_TYPE q8_0, NUM_PARALLEL 1, MAX_LOADED_MODELS 1, KEEP_ALIVE); `[models]` primary qwen3.5:9b / light 4b with digests, `min_free_vram_gib=9.0`; hermes/openclaw pins. Good template for Cognia's pinned-artifact manifest.
 - DESIGN.md sections worth copying as spec: 4 layout (`runtime/{downloads,models,logs,state,cache,home}`, fake HOME for child procs), 5 process env never persisted, 6 CLI (`doctor [--json]` host GPU/VRAM/RAM/port owners/pin drift; `install` = `.part` + resume + size + SHA-256 + atomic rename; `serve/stop/status` serialized by `state/ctl.lock`, detached no-console process; `pull` disk preflight size x1.2 and digest compare; `smoke`; `footprint snapshot|diff`; `clean`), 9 consumer contract (loopback, /v1/chat/completions, one request at a time, >=120 s cold load).
 - Host facts: RTX 3060 12 GiB (~10.3 free), Ryzen 5600X, 32 GB RAM, D: 383 GB free; ports 11434/18789/8080 free.
 - Conventions (AGENTS.md): stdlib-only package `localai/`, pytest with `live` marker, loopback only, no keys in files, English.
 - Verdict: IGNORE as dependency (nothing to import). COPY design patterns (pins file, atomic install, ctl.lock serve/stop, doctor). Avoid port 11434/ conflicts: if Cognia also runs Ollama coordinate with LocalAI (shared runtime) or just use llama-server on another port. Do not duplicate LocalAI's Ollama install if owner finishes it; Cognia could consume `localai status --json` as an optional backend.
 
-## 3. ContentFlow (D:/Engram2/workspace/ContentFlow) - v0.2.1, MIT, requires Python >=3.12,<3.13, zero deps, entry `contentflow`
+## 3. ContentFlow (`<CONTENTFLOW-CHECKOUT>`) - v0.2.1, MIT, requires Python >=3.12,<3.13, zero deps, entry `contentflow`
 - Handoff: released; separate package, Engram owns host install; get approval before publishing/external access.
 - `contentflow/`: `assets.py` (`AssetStore`, `_sha`, `_verified(path,digest,size)`, `_connect` URI mode=rw, `PRAGMA trusted_schema=OFF`, application_id/user_version check, WAL via `PRAGMA journal_mode=WAL` verified); `checkpoint.py` (`checkpoint`, `verify`, `restore`, content-addressed `_path(root,digest)`, `_file_hash`); `outbox.py` (`FixtureOutbox`, `_transaction` = `BEGIN IMMEDIATE` ctx manager, STRICT tables, UUID4 ids); `outbox_recovery.py`, `workspace_recovery.py`, `source*.py`, `execution.py` (`job_transition`, `step_transition` state-machine tables, `Money`, `Reservation`/`check_reservation` budget), `tool_catalog.py`+`tools.json`, `host_adapter.py`, `*_cli.py` (argparse subcommands).
 - `packs/ai/engram_ai/ollama.py`: `_request(args,path,body)`, `_models`, `_list_models`, `_prompt`, `_generate`, `register(parser)`, `run(args)` - thin loopback HTTP client for Ollama /api; `hindsight.py` also.
 - Tests: `tests/test_*.py` flat pytest, probes for portable install/move; `REPOSITORY_SHA256SUMS.txt` digest of repo.
 - Verdict: IGNORE as dependency (pins py 3.12 only, domain-specific, workflow/media). COPY patterns: SQLite open helper (URI mode, trusted_schema OFF, application_id/user_version, WAL verify, BEGIN IMMEDIATE), content-addressed store + verify/restore, job/step transition tables. ollama.py: COPY idea only (optionally ~30 lines).
 
-## 4. peerhub (D:/PkgDev/workspace/peerhub) - v0.42.0, MIT, Python >=3.14,<3.16, installed in shared venv (editable? listed as peerhub 0.42.0)
+## 4. peerhub (`<PEERHUB-CHECKOUT>`) - v0.42.0, MIT, Python >=3.14,<3.16, installed in shared venv (editable? listed as peerhub 0.42.0)
 - Deps: jsonschema, psutil, pydantic>=2, typing_extensions, tzdata. Entry `peerhub = peerhub.cli:main`. Layout: `peerhub/{core,cli,extensions,config_data}`; docs/ extensive.
 - SQLite: `core/connection.py` (`create_connection`, `enable_wal(conn,wait_seconds=30)`, `cap_busy_timeout`, `storage_wait_budget`), `core/migrations.py` (`MigrationStep`, `get_migration_registry`, `run_migrations`, `MigrationIntegrityError`, `split_statements`), `core/schema_version.py`, `core/store.py`.
 - FTS5: `extensions/search.py` (`SearchIndex` FTS5 derived projection with mandatory provenance, `_sanitize_fts_query`, `SearchIndexCorruptedError`, rebuild-order guard).
@@ -42,7 +42,7 @@ Portable host. Handoff top: release done; open BL-01/BL-04; Windows tests need s
 - Tests: pytest, `tests/{collaboration,communication,continuity,golden,tools}`, `pythonpath=[".","tests"]`, markers slow/e2e/live/canary/soak excluded by default, timeout 180, xdist, hypothesis, pyright.
 - Verdict: IGNORE as import dependency (agent-orchestration domain; heavy, py>=3.14, Windows-only classifiers, API unstable 0.x). COPY patterns (highest value for later knowledge system): enable_wal/busy-timeout, migration registry, FTS5 SearchIndex w/ provenance and query sanitizer, ClaimStore lease+generation fencing, backup manifest + secret scan, MCP error taxonomy and `mask_secrets`. Cognia's job queue should reimplement ClaimStore semantics rather than import.
 
-## 5. Shared venv D:/Engram2/_sys/env/venv (Python 3.15 per host; uv 0.13.12)
+## 5. Shared venv `<ENGRAM-ROOT>/_sys/env/venv` (Python 3.15 per host; uv 0.13.12)
 Notable installed: pydantic 2.14.4, jsonschema 4.26, psutil 7.2.2, requests 2.34.2, numpy 2.5.5, pandas 3.1.2, pytest 9.2.0, filelock 4.3.2, tomlkit 0.15.3, cryptography 50.0.2, peerhub 0.42.0, mdflow 2.0.0 (editable to missing MarkItDown-Flow path - broken .pth warning), markitdown-gc, azure-* , pdf/office libs, hatchling, uv. NOT installed: huggingface_hub, transformers, torch, llama-cpp-python, fastapi/uvicorn/starlette, httpx, mcp, pyyaml, pynvml, tomli-w.
 Implication: Cognia should use its own venv (created with uv from Engram Python) rather than mutate this shared one; psutil/pydantic/jsonschema/pytest are fine to depend on.
 

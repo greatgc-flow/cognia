@@ -127,7 +127,7 @@ keep = [
   "*-design.md", "*-score.md", "an-*.out.md", "imp-*.md",
 ]
 max_mb = 100
-max_files = 3000
+max_files = 2200
 
 [[retention]]
 id = "tmp-size"
@@ -139,6 +139,33 @@ action = "delete"
 keep = [".*", "mergeq", "env-check", "rev", "user-path*", "lane-scratch"]
 max_mb = 200
 max_files = 5000
+
+[[check]]
+id = "plan-size"
+kind = "size"
+severity = "LOW"
+targets = ["{PKG}/plan"]
+max_mb = 12
+max_files = 1000
+fix = "Review completed plans for archiving."
+
+[[check]]
+id = "archive-size"
+kind = "size"
+severity = "LOW"
+targets = ["{PKG}/archive", "{B}/archive"]
+max_mb = 80
+max_files = 250
+fix = "Review archive retention with the owner."
+
+[[check]]
+id = "system-logs-size"
+kind = "size"
+severity = "LOW"
+targets = ["{SYS}/data/logs"]
+max_mb = 2
+max_files = 250
+fix = "Review old logs for rotation."
 
 [[retention]]
 id = "stray-retention"

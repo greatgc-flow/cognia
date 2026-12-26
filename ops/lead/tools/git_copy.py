@@ -5,6 +5,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import subprocess
 import sys
 import tomllib
 import unicodedata
@@ -227,7 +228,7 @@ def expand_tokens(text, roots):
     return TOKEN.sub(lambda m: styled(roots[m[1]], m[2]), text)
 
 
-def privacy_rules(path):
+def privacy_rules(path, *, public_paths=False):
     with path.open("rb") as handle:
         data = tomllib.load(handle)
     patterns = data["patterns"]
@@ -237,8 +238,9 @@ def privacy_rules(path):
             not isinstance(entry, str) for entry in entries
         ):
             raise ValueError(f"invalid privacy allow rules for {kind}")
-    return [(kind, re.compile(pattern), tuple(map(re.compile, allow.get(kind, ()))))
-            for kind, pattern in patterns.items()]
+    kinds = data["public_path_patterns"] if public_paths else patterns
+    return [(kind, re.compile(patterns[kind]), tuple(map(re.compile, allow.get(kind, ()))))
+            for kind in kinds]
 
 
 def deny_entries(path):
@@ -306,8 +308,35 @@ def findings(name, content, rules):
                     rule.fullmatch(matched) for rule in allowed
                 ):
                     continue
-                preview = matched if len(matched) <= 40 else matched[:37] + "..."
-                yield f"PRIVATE_DATA {name}:{line_no} {kind} {preview}"
+                yield f"PRIVATE_DATA {name}:{line_no} {kind}"
+                break
+
+
+def check_public(tree, rules):
+    try:
+        tracked = subprocess.check_output(
+            ["git", "--no-optional-locks", "-C", str(tree), "ls-files", "--cached",
+             "--deduplicate", "-z", "--", "*.md", "*.rst", "*.txt"],
+            stderr=subprocess.DEVNULL, timeout=20,
+        ).decode("utf-8")
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        print("GIT_COPY_ERROR could not list tracked documents")
+        return 2
+    status = 0
+    for name in tracked.split("\0"):
+        if not name or name.casefold().startswith("ops/lead/") or any(
+            forbidden_part(part) or "credential" in part.casefold() for part in name.split("/")
+        ):
+            continue
+        try:
+            content = read_text(safe(tree, name))
+        except (OSError, ValueError):
+            print(f"PUBLIC_DOC_UNREADABLE {name}")
+            return 2
+        for finding in findings(name, content, rules):
+            print(finding)
+            status = 1
+    return status
 
 
 def inventory(lead, manifest):
@@ -330,7 +359,7 @@ def mirror(pkg, lead, manifest, roots, rules, deny, check):
                 problems.append(f"PRIVATE_DATA <manifest filename> {masked(name, deny)} {label}")
         texts[name] = encode(read_text(path))
         expand_tokens(texts[name], roots)  # reject tokens the clone cannot restore
-        problems.extend(findings(name, texts[name], rules))
+        problems.extend(findings(masked(name, deny), texts[name], rules))
         problems.extend(denied(name, texts[name], deny))
     stale = []
     for name, content in texts.items():
@@ -391,6 +420,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true")
+    modes.add_argument("--check-public", action="store_true", help="scan tracked public documents for host paths")
     modes.add_argument("--restore", type=Path, metavar="PKG_FOLDER")
     parser.add_argument("--tree", type=Path, default=PKG.parents[1] if PKG.name == "lead" else PKG.parent / "cognia")
     parser.add_argument("--list", type=Path, default=PKG / "tools/git_copy.list")
@@ -400,10 +430,13 @@ def main(argv=None):
     try:
         pkg = Path(os.path.abspath(args.restore)) if args.restore else PKG
         tree = args.tree.resolve()
+        privacy = args.list.with_name("git_copy.privacy.toml")
+        if args.check_public:
+            return check_public(tree, privacy_rules(privacy, public_paths=True))
         lead = safe(tree, "ops/lead")
         specs = template(args.list.with_name("git_copy.roots.example"))
         manifest = Manifest(args.list)
-        rules = privacy_rules(args.list.with_name("git_copy.privacy.toml"))
+        rules = privacy_rules(privacy)
         # A restore publishes nothing, and a fresh clone has no private files yet.
         deny = [] if args.restore else deny_rules(args.deny or pkg / "private/git_copy.deny",
                                                   args.list.with_name("git_copy.deny.example"))

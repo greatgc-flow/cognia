@@ -23,7 +23,7 @@ Open follow-ups: add the production approval producer and commit command and pas
 | `wiki_maintenance_and_cooldown` (split threshold) | tunable | — | Over 3,000 tokens | approved default, not yet configurable (no consumer) |
 | `wiki_maintenance_and_cooldown` (merge threshold) | tunable | — | Under 1,250 tokens | approved default, not yet configurable (no consumer) |
 | `wiki_maintenance_and_cooldown` (pass cap) | tunable | — | 64 nodes | approved default, not yet configurable (no consumer) |
-| `lab_data_root_and_cap` | tunable | — | D:/Engram2/workspace/cognia-data, 300 GiB | approved default, not yet configurable (no consumer) |
+| `lab_data_root_and_cap` | tunable | — | Data root selected by `COGNIA_HOME` (default `~/.cognia`), 300 GiB cap | no policy consumer |
 | `cursor_ttl_and_key` | tunable | — | 300 s TTL, 32-byte in-process key rotated on restart | approved default, not yet configurable (no consumer) |
 | `snapshot_pin_ttl` | tunable | — | 60 s | approved default, not yet configurable (no consumer) |
 | `external_deny_ledger_custody` | tunable | — | %LOCALAPPDATA%/cognia/ledger | approved default, not yet configurable (no consumer) |

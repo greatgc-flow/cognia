@@ -2,15 +2,14 @@
 
 ## Restore and prove a clone
 
-From the root of a clone that contains the lead mirror, with an empty target workspace
-named `lead-workspace` in the parent directory, run:
+Clone the repository into `<workspace>/cognia`. From the clone root, run:
 
 ```powershell
-python -B ops/lead/tools/git_copy.py --restore ../lead-workspace/_pkg
+python -B ops/lead/tools/git_copy.py --restore ../_pkg
 ```
 
-The manifest restores the lead set under `_pkg` and the four base documents at the
-workspace root. Existing files are reported and kept. The command creates
+The manifest restores the lead set under `_pkg` and `AGENTS.md`, `CLAUDE.md` and
+`GEMINI.md` at the workspace root. Existing files are reported and kept. The command creates
 `_pkg/private/git_copy.roots` on first restore. The workspace, package and repository
 roots refer to the target workspace, restored package and current clone. Optional
 installations get isolated paths under the target workspace. The tracked
@@ -55,9 +54,14 @@ the live workspace's `cognia` folder. The check validates tool coverage against
 files. Running `python -B git_copy.py` refreshes the mirror after validation and removes
 mirror entries outside its manifest. Every root of the table is replaced by its token in
 each spelling: drive path, backslashes, escaped backslashes, the Git Bash form, and the
-dashed folder-name form. The privacy patterns in `git_copy.privacy.toml` and the deny list run
-after that and report each rejected file and line; a deny finding names its label, not
-the term. Both private files stay in the local package.
+dashed folder-name form. The privacy patterns and deny list then report file, line and
+match class or deny label. Both private files stay in the local package.
+
+Before pushing, run `python -B ops/lead/tools/git_copy.py --check-public` from the
+clean checkout of the ref to publish. To use the live tool, run `python -B git_copy.py --check-public`
+from `_pkg/tools`. The scan checks the working copies of tracked `.md`, `.rst` and `.txt`
+files outside `ops/lead/` for host paths. It exits 1 for findings and 2 if the scan fails.
+Keep pattern exceptions in `git_copy.privacy.toml`.
 
 ## Check the environment
 
@@ -73,7 +77,8 @@ python -B -m pytest -p no:cacheprovider -q tools/test_env_check.py tools/test_gi
 ```
 
 The prerequisite mode prints one line per issue. Required items set exit status 1.
-Hooks and settings are owner-provided for managed lane work. Use
+Hooks and settings are owner-provided for managed lane work. Get owner approval for broad
+push or API permissions and record a real startup check after applying approved changes. Use
 `--presence-only-optional` to inspect optional executables on PATH without starting them.
 The proof uses that flag. Startup reading budgets and the terminal line cap come from
 `env_checks.toml`. Findings are ordered HIGH, MED, then LOW. The status line gives counts
@@ -145,9 +150,9 @@ targets = ["{Q}/*.req", "{Q}/*.deps"]
 max_age_hours = 6
 
 kind = "size"           # per target: max_kb / max_mb / max_files (any of them)
-targets = ["{B}"]
-max_mb = 100
-max_files = 3000
+targets = ["{PKG}/example"]
+max_mb = 10
+max_files = 500
 
 kind = "parse"          # JSON / TOML must parse
 targets = ["{C}/settings.json"]
