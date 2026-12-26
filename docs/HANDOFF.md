@@ -29,7 +29,7 @@
 - External-drive backup, install and upgrade checks remain NOT_RUN.
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
 - Browser walkthrough time pending; smaller reviewer follow-ups are in `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
-- Local model trial needs the lead PC installation and idle GPU. Hermes trial steps 1–2 wait on search comparison; step 3 is done. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
+- Local model trial needs the lead PC installation and idle GPU. Hermes trial step 3 is done; steps 1 and 2 are pending (the search comparison they waited for is complete) and steps 4 and 5 need the local model. See tracker and `ops/lead/plan/hermes-trial/PLAN.md`.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 
 - Host paths of the lead PC still stand in repository docs outside `ops/lead/` (`AGENTS.md`, `docs/DECISIONS.md`, `docs/MEASUREMENTS.md`, `docs/contracts/`, `docs/design/`); they were published before the privacy gate existed and the gate checks only the lead copy. Extend the gate to the whole tree and replace them with placeholders as a docs lane.
@@ -39,6 +39,7 @@
 The waiting items of the tracker. They do not depend on each other; inside one item the steps run in order.
 
 1. Time a rebuild of about 50 MB of invented text and record it (its plan is written and scored first) in [Measurements](MEASUREMENTS.md).
-2. When the GPU is idle, run the Gemma model trial, then KURE-v3 on the practice set. Hermes trial step 3 is done and steps 1 and 2 wait for search comparison. See the [tracker](../ops/lead/plan/TRACKER.md#next-work-and-waiting-items) and the [Hermes trial plan](../ops/lead/plan/hermes-trial/PLAN.md).
+2. When the GPU is idle, run the Gemma model trial, then KURE-v3 on the practice set. See the [tracker](../ops/lead/plan/TRACKER.md#next-work-and-waiting-items).
+3. Run steps 1 and 2 of the [Hermes trial plan](../ops/lead/plan/hermes-trial/PLAN.md) (invented base, then a plumbing run against a fake endpoint on 127.0.0.1; no model). The search comparison they waited for is complete: the lexical result and the sealed run are in [Measurements](MEASUREMENTS.md). Step 3 is done; steps 4 and 5 need the local model. The real link is not approved.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

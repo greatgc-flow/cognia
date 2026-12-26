@@ -328,7 +328,7 @@ Review: cx.effort 81/100 (`briefs/rev-ss3-design-b.cx.effort.out.md`), after thi
 | SS-2 partial tier, no regression | pass | 0.313 and 0.297 s on `dev` (baseline 4.469 and 4.531 s, same record) |
 | SS-3 rare word at most 1.10 times the baseline | pass | gate run at `9d55be8`, 0.847; product code unchanged from there to `e44bb06` |
 | SS-4 parity, SS-5 authority, SS-6 recovery, SS-8 resources | pass | the lane's tests in the full suite of the merge; five review rounds |
-| SS-7 compatibility | pass | `git diff --name-only bf7bdfa e44bb06 -- src/cognia/contracts/`: no file; four product files changed, none of them a schema, migration or publication writer |
+| SS-7 compatibility | pass | `git diff --name-only bf7bdfa e44bb06 -- src/cognia/contracts/`: no file; four product files changed, none of them a schema or migration file. `storage/publish.py` holds the publication writer; the lane changed only its search functions (`_search_ranked`, `_partial_tier`, `_confirm_selected` and the helpers that read the catalogue), and no publication-writing method appears among the function definitions of `git diff bf7bdfa e44bb06 -- src/cognia/storage/publish.py` |
 | SS-9 memory within +50 MiB | pass | at `9d55be8`: −0.4, +0.5, −6.3, −5.9 MiB |
 | SS-10 ingest and disk | pass | 0 ingest calls, service bytes equal before and after |
 
