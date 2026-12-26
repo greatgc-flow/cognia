@@ -1,3 +1,4 @@
+import json
 import math
 import sqlite3
 
@@ -64,6 +65,16 @@ def test_unit_facts_exact_vs_gram() -> None:
         "서버점검 미완료": (1, 2),
         "오늘 배포 후 서버 점검 결과 정상": (2, 7),
     }
+
+
+def test_ranked_facts_from_row() -> None:
+    body = "API서버 점검 일정 공유"
+    batch, _, _ = span_fixture(("A1", body + "\n"))
+    anchor = batch.primary[0].anchor
+    assert anchor is not None
+    row = ("A1", json.dumps(anchor), body)
+
+    assert lexical.ranked_facts_from_row(row, ("서버", "점검")) == lexical.UnitFacts("A1", anchor, 1, 4)
 
 
 def test_full_facts_matches_compile(db: sqlite3.Connection) -> None:

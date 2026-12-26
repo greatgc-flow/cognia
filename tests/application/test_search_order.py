@@ -7,11 +7,12 @@ from cognia.application import evidence
 from cognia.cli.main import main
 from cognia.contracts import cks
 from cognia.retrieval.lexical import LexicalIndex
-from cognia.storage import namespace as namespace_storage
+from cognia.storage import catalogue, namespace as namespace_storage
 from tests.application.test_evidence import (  # noqa: F401  (fixtures and helpers)
     ServiceConfiguration, _publication_run, config, ingest_args, kb, legacy_capture, legacy_warnings,
-    make_first_source_legacy, parse_lines, publication_root, success,
+    parse_lines, publication_root, success,
 )
+from tests.storage.test_catalogue import _drop_catalogue
 
 
 def render(batch, pieces):
@@ -122,11 +123,12 @@ def test_hidden_source_does_not_change_partial(config, kb, monkeypatch):
 
 def test_partial_skips_legacy_source_and_keeps_warning(config, kb, monkeypatch):
     monkeypatch.setattr(config, "render", render)
-    refs = ingest_files(config, kb, [
-        ("old.txt", "watermark old\nfiller zero\n"),
+    # The catalogue must record the file as legacy so its rows stay out of partial counts.
+    with legacy_capture(monkeypatch):
+        refs = ingest_files(config, kb, [("old.txt", "watermark old\nfiller zero\n")])
+    refs.update(ingest_files(config, kb, [
         ("new.txt", "watermark new\nfiller one\nfiller two\nfiller three\n"),
-    ])
-    make_first_source_legacy(config, monkeypatch)
+    ]))
     result = search(kb, "watermark zzzq")
     assert places(result, refs) == [("new.txt", 0)]
     assert [w["ref"] for w in legacy_warnings(result)] == [refs["old.txt"]["id"]]
@@ -214,16 +216,31 @@ def test_exact_mode_ignores_partial(config, kb, monkeypatch):
 def test_full_tier_filled_runs_no_count_query(config, kb, monkeypatch):
     monkeypatch.setattr(config, "render", render)
     ingest_files(config, kb, [("f.txt", "alpha beta\nbeta alpha\nalpha beta one\nfiller a\nfiller b\nfiller c\n")])
-    calls = []
-    counts = LexicalIndex.part_counts
+    cat_calls, file_calls = [], []
+    real_cat_counts = catalogue.partial_part_counts
+    real_file_counts = LexicalIndex.part_counts
 
-    def spy(self, generation, parts):
-        calls.append(tuple(parts))
-        return counts(self, generation, parts)
+    def spy_cat(db, eligible, clauses, on_batch=None):
+        cat_calls.append(tuple(clauses))
+        return real_cat_counts(db, eligible, clauses, on_batch=on_batch)
 
-    monkeypatch.setattr(LexicalIndex, "part_counts", spy)
+    def spy_file(self, generation, parts):
+        file_calls.append(tuple(parts))
+        return real_file_counts(self, generation, parts)
+
+    monkeypatch.setattr(catalogue, "partial_part_counts", spy_cat)
+    monkeypatch.setattr(LexicalIndex, "part_counts", spy_file)
+
     assert len(search(kb, "alpha beta", "--top-k", "3")["data"]["hits"]) == 3
-    assert calls == []
-    # Contrast: with free slots left the counts are read.
+    assert cat_calls == [] and file_calls == []
+    # Contrast: with free slots left, the intact catalogue path counts parts.
     search(kb, "alpha beta", "--top-k", "5")
-    assert calls, "an underfilled query did not count parts"
+    assert cat_calls and file_calls == [], (cat_calls, file_calls)
+
+    # With the catalogue disabled, full still skips counts and underfill calls the file counter.
+    _drop_catalogue(config.import_root)
+    cat_calls.clear()
+    assert len(search(kb, "alpha beta", "--top-k", "3")["data"]["hits"]) == 3
+    assert cat_calls == [] and file_calls == []
+    search(kb, "alpha beta", "--top-k", "5")
+    assert file_calls and cat_calls == [], (cat_calls, file_calls)
