@@ -154,7 +154,7 @@ On 2026-12-21 the owner approved the eleven recommended Cognia options below.
 - X-POLICY and X-SLO: the lead drafts from the current PROVISIONAL dev values and V2 measurements; the owner approves the drafts before G2/G4.
 - X-GOLD: starts after X-REVIEWER is named. X-OPTIONAL: G3 stays deferred.
 - Ratified: lead merge decisions past the review-round limit under the 2026-12-13 dev grant (the `_pkg/briefs/w8-*.merge-decision.md` files, audit High 1); A4/A5 PROVISIONAL safety decisions as implemented; CANCELLED->409 mapping and the D6 init stub as implemented; M2 storage identity design A with the Windows/NTFS-only threat model.
-- Unchanged: X-RELEASE-REVIEW, X-RELEASE and X-MAIN stay owner gates at G4.
+- Unchanged: X-RELEASE-REVIEW stays an owner gate at G4. X-RELEASE and X-MAIN were owner gates too until the owner's decision of 2026-12-26 (last section): passed checks now suffice.
 
 ## Policy/SLO defaults, NC1 scope cut, cx cap, X-REVIEWER provisional, browser walkthrough (OWNER DECISION, 2026-12-21)
 
