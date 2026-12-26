@@ -105,6 +105,8 @@ plan/audit-1225/repro/*.py
 plan/hermes-trial/*
 plan/layered-gather/*
 plan/search-speed/*.md
+plan/schema-size/*
+plan/schema-size-score/*.md
 plan/rebuild-50mb/*.md
 plan/llm-trial/RESULT.md
 plan/results/*
