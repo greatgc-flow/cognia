@@ -247,3 +247,15 @@ The owner approved the lead's recommendations for five further questions ("go wi
 - A lane whose changes are documents only needs one reviewer and no full test suite; link, copy and whitespace checks run instead. The file of test durations stays out of such lanes. The root `README.md` is the exception: tests run its command blocks, so a lane that changes it runs the full suite (lead decision of 2026-12-25 under this approval).
 - The plugin marketplace that lives outside this configuration folder is not added again and not removed (removing could delete a folder of another configuration; no plugin is installed from it); the environment check no longer reports it.
 - Commits and pull requests of this public repository carry no session link line; the `Co-Authored-By` line stays. Pushed history is not rewritten.
+
+## KURE-v3 practice trial deferred, e5-small stays (LEAD DECISION, 2026-12-26)
+
+The KURE-v3 question was put to the owner on 2026-12-26 and received no answer. The owner then directed the lead to continue with the open items as recorded. The owner’s standing order to take the recommended option covers this decision.
+
+Defer the KURE-v3 download and trial. Keep `e5-small` for meaning search. The item is closed.
+
+- With `e5-small` on the open practice set, the built-product run missed 22 of 97 expected places using the question alone. The earlier fusion simulation missed 21 of 97 with the question alone and 12 of 97 with search terms plus the question. [Measurements, section 1.1](MEASUREMENTS.md#11-meaning-search-on-the-open-practice-set-near3-v1-selection)
+- The KURE-v3 records give no publisher, immutable revision, size or licence. Package and model downloads remain on hold pending owner approval. [Measurements, section 8](MEASUREMENTS.md#8-not-measured-yet)
+- A model swap requires its own pinned model files and a full re-embedding of the in-scope sources. The embedder verifies the installed pin, and existing vectors belong to the fingerprint of the previous model. See `src/cognia/application/wiring.py:177–224`, `src/cognia/retrieval/semantic.py:19–30` and `src/cognia/application/evidence.py:371–413`.
+
+Reopen only at the owner’s request. Before any trial step, obtain the owner’s approval of the model source, immutable revision, files, size and licence, and a plan score of at least 91/100. Use only the open practice set. The sealed set is excluded.
