@@ -7,6 +7,7 @@
 - Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains. Install, upgrade and external-drive checks are NOT_RUN.
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
+- The smaller MCP tool schemas merged as `f1aee19` on 2026-12-27 after two approvals (91/100 and 96/100) and 4,233 passes in the full non-live suite: 242,885 bytes became 26,987 ([Measurements, section 3.2](MEASUREMENTS.md#32-size-of-the-mcp-tool-schemas-2026-12-27)).
 - No product lane is open. Earlier lanes and scores are in the [tracker archive](../ops/lead/plan/archive/TRACKER-2026-12.md).
 - The lead tools (merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check) passed an independent re-review on 2026-12-25 (97 and 94) and run real lanes. NOT_RUN: the real suite-stop path. Follow-ups: [Backlog, lead tools](BACKLOG.md#f-lead-tools-re-review-of-2026-12-25).
 - Both reviewed branches of 2026-12-26 are merged and their branches are removed. Each passed the full non-live suite first (4,216 passed, 9 skipped):
@@ -48,7 +49,7 @@
 ## Next steps
 
 1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
-2. Hermes trial steps 1 and 2 passed on 2026-12-27, approved by the owner on that day ([Measurements, section 3.1](MEASUREMENTS.md#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)). Next, as a product change with its own plan and reviews: smaller tool schemas ([Backlog item 87](BACKLOG.md#c-cli-mcp--web-surfaces-clievidencepy-climainpy-mcpstdiopy-webknowledgepy-knowledgejs)).
-3. **Q1, owner.** Hermes trial step 4: 25 questions and 5 note tasks on invented text with the local model, about an hour. The [plan](../ops/lead/plan/hermes-trial/PLAN.md) allows it only if the model already runs or the owner allows a start. Recommendation: allow it after item 87 is merged. Step 5 (checks and report) follows. The real link is not approved.
+2. Hermes trial steps 1 and 2 passed on 2026-12-27, approved by the owner on that day ([Measurements, section 3.1](MEASUREMENTS.md#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)). The smaller tool schemas that step 4 waited for are merged.
+3. **Q1, owner.** Hermes trial step 4: 25 questions and 5 note tasks on invented text with the local model, about an hour. The [plan](../ops/lead/plan/hermes-trial/PLAN.md) allows it only if the model already runs or the owner allows a start. Recommendation: allow it now. Step 5 (checks and report) follows. The real link is not approved.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

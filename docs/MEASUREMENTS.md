@@ -177,11 +177,24 @@ Trial steps 1 and 2 of the [run plan](../ops/lead/plan/hermes-trial/STEP12.md): 
 | Read at the returned snapshot | `rare01`, `f1.md`, line 21; the span ID equals the search hit |
 | Exit | Hermes 0, fake 0; the session gateway ended by itself (idle time set to 10 s, default 600 s) |
 | Time | turn 63.4 s; whole run 90.3 s; fixture of 30 files 26.9 s; program copy 14.8 s with `robocopy /MT:16` (157.5 s without) |
-| Request size | 61,665 / 63,789 / 65,889 bytes, of which 55,991 bytes are the two tool schemas ([Backlog item 87](BACKLOG.md#c-cli-mcp--web-surfaces-clievidencepy-climainpy-mcpstdiopy-webknowledgepy-knowledgejs)) |
+| Request size | 61,665 / 63,789 / 65,889 bytes, of which 55,991 bytes are the two tool schemas; the product serves smaller ones since `f1aee19` ([section 3.2](#32-size-of-the-mcp-tool-schemas-2026-12-27)) |
 | Connections | 165 samples, only 127.0.0.1; a connection shorter than the sampling interval can be missed |
 | Install and live home | paths, lengths and times of 288,003 entries equal before and after; the comparison does not show what was read |
 
 Runs 1 and 2 stopped at the fake: it did not answer Hermes' probes of a local server with 404, and Hermes hid the two tools behind its own tool search until that was switched off. Run 3 passed the tool path, and its clean-up stopped one process of another session because a process ID had been reused. The tracking now checks that the parent was alive, and that rule was tested with an invented process list.
+
+### 3.2 Size of the MCP tool schemas (2026-12-27)
+
+Since `f1aee19` a tool schema carries only the shared definitions it reaches. Bytes of compact JSON for the list without an allow-list, from [`estimate.py`](../ops/lead/plan/schema-size/estimate.py) on the merged product; "before" is rebuilt from the contract files.
+
+| Tool | Before | After |
+|---|---|---|
+| `kb_search` | 26,690 | 2,707 |
+| `kb_read` | 26,334 | 2,899 |
+| `kb_propose` (largest) | 31,308 | 6,216 |
+| all nine tools | 242,885 | 26,987 (89% less) |
+
+The tests give each request to the old and the new schema, with and without an allow-list, and get equal verdicts. Merged after 4,233 passes in the full non-live suite. NOT_RUN: a new Hermes request with the smaller schemas, and any effect on a real model.
 
 ## 4. Test suite
 

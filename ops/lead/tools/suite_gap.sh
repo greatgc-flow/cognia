@@ -17,7 +17,8 @@ setq(){ printf '%s\n' "$1" > "$Q/hold.new" && mv -f "$Q/hold.new" "$Q/hold"; }
 # GAP_CONF and GAP_LOAD name stand-ins for the private conf and the load reading (merge_selftest.sh); GAP_STOP: see mg_stop_suite.
 load(){
   if [[ -n ${GAP_LOAD:-} ]]; then "$GAP_LOAD"; return; fi
-  ps1 '$o=Get-CimInstance Win32_OperatingSystem; $c=1..5|%{(Get-CimInstance Win32_Processor|Measure-Object LoadPercentage -Average).Average; Start-Sleep 1}; "{0} {1}" -f [int]($o.FreeVirtualMemory/1MB*10),[int]($c|Measure-Object -Average).Average'
+  # CPU is the share of non-idle time over 5 s. Not LoadPercentage: its spot readings ran 10 to 20 points too high and closed quiet windows (2026-12-27).
+  ps1 '$o=Get-CimInstance Win32_OperatingSystem; function Get-Idle { Get-CimInstance Win32_PerfRawData_PerfOS_Processor -Filter "Name='\''_Total'\''" }; $a=Get-Idle; Start-Sleep 5; $b=Get-Idle; "{0} {1}" -f [int]($o.FreeVirtualMemory/1MB*10),[int](100*(1-($b.PercentIdleTime-$a.PercentIdleTime)/($b.Timestamp_Sys100NS-$a.Timestamp_Sys100NS)))'
 }
 asked(){ local f; for f in "$Q"/*.req "$Q"/*.deps; do [[ -f $f ]] || continue; f=${f##*/}; echo "${f%.*}"; done; }
 live(){ local s; for s in $(asked); do mg_req_alive "$s" && echo "$s"; done; }

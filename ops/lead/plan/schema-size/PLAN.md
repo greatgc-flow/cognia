@@ -6,7 +6,7 @@ One lane, product code, two reviewers. No predecessor.
 
 ### Lane SCHEMASIZE
 
-Owned: `src/cognia/mcp/stdio.py`, `tests/mcp/test_stdio_schema_size.py` (new file), `tests/mcp/test_stdio_grants.py`, `tests/mcp/test_stdio_agent.py`.
+This lane owns `src/cognia/mcp/stdio.py`, `tests/mcp/test_stdio_schema_size.py` (new file), `tests/mcp/test_stdio_grants.py`, `tests/mcp/test_stdio_agent.py`.
 In the two existing test files only the whole-schema comparison changes. `estimate.py` beside this plan shows the walk and may be reused; it is not a test oracle.
 
 | Step | Work | Proof |
@@ -27,3 +27,5 @@ In the two existing test files only the whole-schema comparison changes. `estima
 **Score:** round 1, 59/100 (`plan/schema-size-score/score.md`). All six findings accepted and worked in. Round 2, 92/100, approved (`score2.md`); its two findings (R3 in both listing modes, references to a whole embedded document) are worked in.
 
 Ready SCHEMASIZE: score 92, base 021ccdd, carried 
+
+**Result:** merged as `f1aee19` on 2026-12-27; reviews 91 and 96, full non-live suite 4,233 passed; second and third column of `estimate.py` equal (26,987). Follow-ups: backlog item 89.
