@@ -11,7 +11,7 @@ Your brief is the task. These rules hold whatever it omits; project rules add to
 - No force push. Delete by absolute path only, after looking at the target.
 - Stop only processes you started, by id.
 - No bare `git stash` (shared by all worktrees); use a WIP commit.
-- Unless the brief says so: no push or post, no peer or provider call, no spawned agents, no change to user settings or hooks, no write outside the named folders.
+- Unless the brief or the lead's grant above says so: no push or post, no peer or provider call, no spawned agents, no change to user settings or hooks, no write outside the named folders.
 
 ## Method
 

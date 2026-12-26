@@ -29,29 +29,28 @@
 - Lane ordering, 91-point Ready gate and review counts: `docs/WORKING-INSTRUCTIONS.md` and `ops/lead/plan/TRACKER.md`.
 - Gate 1 accepted the search-speed package on `e44bb06`. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [search-speed plan](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952).
 
-- Release rule (owner, 2026-12-26): the approval step added waiting and no check, so passed checks now suffice for push, merge to `main` and release here. Any other transfer outside the lead PC, real data, hooks and settings still need the owner.
+- Release rule (owner, 2026-12-26; replaces older text in `AGENTS.md` on `dev`): the approval step added waiting and no check, so passed checks now suffice for push, merge to `main` and release here. Any other transfer outside the lead PC, real data, hooks and settings still need the owner.
 - Without an answer from the owner the lead takes the recommended option and goes on, except where this file or `AGENTS.md` requires the owner's yes.
 - A merge takes only the commit that reviewers approved: 1 reviewer for docs only, otherwise 2 and the full suite. A new commit needs a new round.
 
 ## Open issues
 
-- External-drive backup, install and upgrade checks remain NOT_RUN.
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
 - Browser walkthrough time pending; reviewer follow-ups: `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
 - The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). No Hermes trial run has taken place. Steps 1 and 2 wait for the owner (Next steps, Q1).
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
-- The full suite waits for the shared test lock on the lead PC, which another project holds; a hold on suites ends 2026-12-27 00:00 KST.
+- The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - The guard hook on the lead PC counts a mere mention of a file name as polling. A fix changes a hook, so it needs the owner's yes.
 - Not checked: whether the subagent default (Sonnet, set 2026-12-26 with the owner's yes) takes effect.
-- Tool updates left for a moment without running sessions (owner's yes given 2026-12-26 for these; later versions need a new yes): Claude Code 2.1.358, Git for Windows 2.56.1.windows.2 and PeerHub 0.47.20. Installed: 2.1.357, 2.56.0.windows.3 and 0.47.18 (no `statusline` command).
+- Tool updates left for a moment without running sessions (owner's yes given 2026-12-26 for these; later versions need a new yes): Claude Code 2.1.358, Git for Windows 2.56.1.windows.2 and PeerHub 0.47.20. Installed: 2.1.357, 2.56.0.windows.3 and 0.47.18.
 
 ## Next steps
 
 1. Merge `deps/deps-1226`, then `lane/env-1226`, if `origin/dev` lacks them.
-   - Lead PC: check `private/running.md` and the merge queue first. If no process waits, restart from the live package (not the copy in `ops/lead/`): `_pkg/tools/merge_deps.sh deps/deps-1226 <FULL_TIP>`, then `_pkg/tools/merge_after.sh merge_lane env-1226 "<TITLE>"`.
+   - Lead PC: check `_pkg/private/running.md` and the merge queue first. If no process waits, restart from the live package (not the copy in `ops/lead/`): `_pkg/tools/merge_deps.sh deps/deps-1226 <FULL_TIP>`, then `_pkg/tools/merge_after.sh merge_lane env-1226 "<TITLE>"`.
    - Clone only: on a side branch from `dev`, run `git merge --no-ff origin/<BRANCH>`, `uv sync --locked --extra torch` and the suite command in `ops/lead/README.md`. When green: `git push origin <SIDE_BRANCH>:dev`.
-2. After both merges: rerun `env_check.py` and `clone_proof.py` from `_pkg/tools/`, then remove the two worktrees, branches and temporary review files.
-3. Decide whether to bring `main` up to `dev` (allowed after passed checks) and record the release scope. Best after step 2.
+2. After both merges: rerun `env_check.py` and `clone_proof.py <CLONE> dev` from `_pkg/tools/`, then remove the two worktrees, branches and temporary review files.
+3. Then decide whether to bring `main` up to `dev` (allowed after passed checks) and record the release scope. A release first needs the install, upgrade and external-drive checks.
 4. In a moment without running sessions, install the tool updates listed under Open issues.
 5. **Q1, waiting for the owner.** Start Hermes trial steps 1 and 2 only after the owner approves the trial and its residual risks, confirms the exact live-home path, and confirms that live Hermes and all scheduled or automatic starts will stay idle throughout the trial. See [Steps 1 and 2, section 6](../ops/lead/plan/hermes-trial/STEP12.md#6-owner-decisions) for the full start gate. The plan scored 100/100 and the fake endpoint passed its self-check. No Hermes trial run has taken place (NOT_RUN). Once approved, build the invented base, then run the plumbing check against the fake endpoint on 127.0.0.1. The search comparison ([Measurements, section 1.2](MEASUREMENTS.md#12-other-quality-and-parity-checks)) and the note checker for step 3 are complete. Step 4 needs the local model, and step 5 (checks and report, no model) follows it. The real link is not approved.
 

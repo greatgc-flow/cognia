@@ -262,4 +262,9 @@ Reopen only at the owner’s request. Before any trial step, obtain the owner’
 
 ## Push, merge to main and release without asking (OWNER DECISION, 2026-12-26)
 
-The owner allowed the lead to push, merge to `main` and release in `greatgc-flow/cognia` without asking each time, once the checks have passed. Reason: the approval step added waiting and no check. Unchanged: no force push, nothing private in public text, no real knowledge-base data, and any other transfer outside the lead PC needs the owner's own approval.
+The owner allowed the lead to push, merge to `main` and release in `greatgc-flow/cognia` without asking each time, once the checks have passed. Reason: the approval step added waiting and no check. Unchanged: no force push, nothing private in public text, no real knowledge-base data, and any other transfer outside the lead PC needs the owner's own approval. This decision overrides the older "never merge main without approval" text in the design package, which stays as written.
+
+## Working defaults on the lead PC (OWNER DECISION, 2026-12-26)
+
+- Claude Code subagents run on Sonnet unless a call names another model, to spread quota use.
+- Without an answer from the owner, the lead takes the recommended option and goes on, except where a rule requires the owner's yes.
