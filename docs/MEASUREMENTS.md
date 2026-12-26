@@ -77,9 +77,24 @@ Repeat on the ranked index (`a322330`, busy host, `ops/lead/plan/results/scale-a
 | 750 | 3.47 s (CPU 2.75 s) | 0.48 s |
 | 1,000 | 4.89 s (CPU 3.81 s) | 0.72 s |
 
-The index saves time only when most files cannot match. A word that is in every file still opens every file, so its time stays above the 1 s target. The old and the new series ran under different load, so 3.19 s against 4.89 s does not show a slowdown; only an idle-PC run of both commits would compare them.
+At `a322330`, the ranked index saved time when most files could be ruled out. A word that appeared in every file still opened every file and exceeded the 1 s target. Host load differed between the `46043d2` and `a322330` runs, which limits the comparison of their wall medians. See the raw outputs above.
 
-CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (both runs on a busy host, median of 3); the target is below 1 s. Lead's inference, not a measurement: these busy-host CPU figures are not an idle-host floor. If the search runs on one thread (not checked; wall time was above CPU time in both runs) and its CPU cost stays similar on an idle PC, both commits are likely to miss the target. These three-sample figures are historical evidence for starting the speed work, not an acceptance check. The target is now read as below 1 s for the in-process CPU median of five or more samples at 1,000 files, with wall time reported beside it (section 8; record in `ops/lead/plan/search-speed/PLAN.md`, section 5). The separate idle-PC run of both commits was dropped by owner decision of 2026-12-25 (`docs/DECISIONS.md`).
+CPU time of the common-word search at 1,000 files was 3.08 s on `46043d2` and 3.81 s on `a322330` (busy host, median of three, raw outputs above). These runs prompted the speed work. The acceptance target is below 1 s for the in-process CPU median of at least five samples at 1,000 files, with wall time reported alongside it. The owner dropped the separate idle-PC run of the two older commits on 2026-12-25. See [Decisions](DECISIONS.md) and [the search-speed plan, section 5](../ops/lead/plan/search-speed/PLAN.md#5-record-lead).
+
+On 2026-12-26 from 09:46 to 09:51, the lead ran `kb_scale.py measure --samples 7` on merged `dev` at `e44bb06` with the kept 1,000-file invented corpus. The host busy fraction was 0.68 at the start while another project's tests were running. Both columns for each commit are medians of seven in-process samples. The baseline is the Gate 0 recomputation at `79afa1a`, [record lines 40 to 45](../ops/lead/plan/results/search-speed-79afa1a.jsonl). The merged run is in [measure-dev-e44bb06.jsonl](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
+
+| Query | `79afa1a` CPU | `79afa1a` wall | `e44bb06` CPU | `e44bb06` wall |
+|---|---:|---:|---:|---:|
+| `morado` | 1.969 s | 1.978 s | 0.406 s | 0.402 s |
+| `rare00` | 0.328 s | 0.318 s | 0.250 s | 0.246 s |
+| `morado rare00` | 4.469 s | 4.611 s | 0.313 s | 0.308 s |
+| `morado rare00 rare01` | 4.531 s | 4.587 s | 0.297 s | 0.300 s |
+
+Gate 1 passed SS-1 through SS-10 as scoped on `e44bb06`. The common word met the CPU target and both partial-tier queries were also below 1 s. The `e44bb06` record shows 0 ingest calls, 0 migration calls and 458,897,580 service bytes before and after. The plan records that `git diff --name-only bf7bdfa e44bb06 -- src/cognia/contracts/` listed no files. The merge suite and reviews supply the evidence for output parity, authority, recovery and bounded opens. See the [Gate 1 acceptance in section 5](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952).
+
+The SS-3 gate at `9d55be8` passed with a candidate-to-baseline CPU median ratio of 0.847 against the 1.10 limit. It used the same-session, interleaved `79afa1a` baseline with seven rounds of ten repeats per side and matching outputs. See [compare-fix5-rare00.jsonl](../ops/lead/plan/results/gate1/compare-fix5-rare00.jsonl). SS-9 at `9d55be8` passed the +50 MiB bound. In table order, the maximum peak working set changed by -0.4, +0.5, -6.3 and -5.9 MiB against `bf7bdfa`, using three fresh workers per query on each side. See the [baseline memory record](../ops/lead/plan/results/gate1/memory-baseline-fix5.jsonl) and the [candidate memory record](../ops/lead/plan/results/gate1/memory-fix5.jsonl).
+
+Both results carry to `e44bb06` because `git diff --name-only 9d55be8 e44bb06 -- src` listed no files. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. Larger corpora were outside this run. See the [Gate 1 acceptance record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952).
 
 ### 2.2 Dense scan (`wave-1227` D8a, `numpy` matmul)
 - Setting: `D8A-BENCH.txt`, lane tip `2d6b22e`, 2026-12-23 00:38, host busy (full suite running), Python 3.12.16, `numpy 2.5.5`, dim 384.
@@ -239,12 +254,12 @@ Not found in allowed folders: raw QW1/QW2 per-model VRAM peak, exact load time, 
 
 ## 7. How to repeat
 
-Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) using `D:/Engram2/workspace/cognia/.venv/Scripts/python.exe`.
+Run from the repository root or a worktree with `PYTHONPATH=<WT>/src`. `<PY>` is the Python interpreter from the project environment.
 
 | Measurement | Command / script | Inputs |
 |---|---|---|
 | Meaning search unit/floor/weight sweep | `ops/lead/tools/semantic_bench.py SET_DIR RUNNER_PY MODEL_DIR CACHE_DIR [--threads 4] [--units ...] [--floors 0,.82,.84] [--weights 1,.5]` | Open synthetic set (`corpus/*.md`, `questions.jsonl`, `terms.json`, `lengths.json`, `answers.jsonl`, `compare.py`), `run_cognia.py`, pinned `e5-small` dir. Never point at the sealed set. |
-| Scale ingest & search (80–1,000 files) | `PYTHONPATH=<WT>/src <PY> ops/lead/tools/bench/kb_scale.py N STEP [profile] [again] [LINES]` | Synthetic generated text (seed 7, default 60 lines/file). Writes under `%LOCALAPPDATA%\cognia-search-run\<uuid>` and cleans up. |
+| Scale ingest & search | Run `<PY> ops/lead/tools/bench/kb_scale.py` with one of these argument sets: `prepare --root <ROOT> --files 1000`, `measure --root <ROOT> --samples 7`, `profile --root <ROOT> --samples 3`, or `compare --root <ROOT> --baseline-src <BASE-SRC> --candidate-src <CAND-SRC> --baseline-rev <BASE-REV> --candidate-rev <CAND-REV>`. For SS-3, add `--gate ss3 --results-file <RECORD>`. | Invented text (seed 7, default 60 lines/file). Create the folder `%LOCALAPPDATA%/cognia-search-run` first (`prepare` refuses a run root whose parent folder is missing), choose a new run root below it for `prepare` and reuse the kept publication for the other modes. Use separate checked-out source trees for `compare`; with `--gate ss3` the baseline tree must be the source of commit `79afa1a`, whatever `<BASE-REV>` says. The harness file stays the current one. For `prepare`, `measure` and `profile`, `PYTHONPATH=<SRC>` selects the measured source; `compare` sets the source of each run itself from `--baseline-src` and `--candidate-src`. To repeat the recorded comparison, reuse the kept fixture. The recorded fixture cannot be recreated: every `prepare` run draws a new fixture identifier and stamps the commit of the source it imports, and records carrying another identifier are refused. A fresh `prepare` (with `PYTHONPATH` set to the `src` folder of a checkout of `79afa1a` for an SS-3 baseline) starts a new fixture with new records, and its figures are not a repeat of the recorded ones. |
 | Whole user path (Windows only, 600 s limit) | `<PY> -B _pkg/plan/user-path/user_path.py` (copy from `ops/lead/plan/user-path/`); exit 0 pass, 1 fail, 2 incomplete, 3 not started | Invented text; makes one new folder in the user's profile and keeps it. |
 | Full non-live suite (sharded) | `<PY> ops/lead/tools/pt_shards.py --root <WT> --log <LOG> --shards 3 tests` | Test tree + `ops/lead/tools/pt_durations.json` for balancing. |
 | Dense scan (`D8a`) | Copy `ops/lead/plan/wave-1227/evidence/bench_dense.py` / `bench_hybrid.py` (3,000 x 384; 5,000 units) | `numpy` float32, dim 384. |
@@ -256,7 +271,6 @@ Run from `D:/Engram2/workspace/cognia` (or worktree with `PYTHONPATH=<WT>/src`) 
 ## 8. Not measured yet
 
 - **Sealed C2 semantic search run**: done once and scored privately. Raw results stay private and aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
-- **Search speed at 1,000 files after `INDEX` + `RANKIDX`**: target `< 1 s` as the in-process CPU median of five or more samples, with wall time reported beside it (reading recorded in `ops/lead/plan/search-speed/PLAN.md`, section 5; no separate idle-PC run, `docs/DECISIONS.md`, 2026-12-25). Baseline at `79afa1a` before the speed work (seven in-process samples, record `ops/lead/plan/results/search-speed-79afa1a.jsonl`, lines 40 to 45): a word in every file has a median of 1.969 s CPU and 1.978 s wall, which misses the target; a rare word has 0.328 s CPU. The measurement after the first change set (Gate 1 of the plan) is pending. Historical wall times on a busy PC (section 2.1, three samples, not the criterion): 0.72 s for a rare word and 4.89 s for a word in every file.
 - **Folder add of 1,000 files** (`wave-1241` L4): limit 30 min.
 - **Cold disk read of `e5-small` weights** (~470 MiB) in `read_arm_pins` (`wave-1239` PLAN M6): only in-memory SHA-256 (~0.34 s) was measured.
 - **Real `e5-small` throughput, RAM peak, and cosine gap** on `tests/application/semantic_calibration.json` (live test).
