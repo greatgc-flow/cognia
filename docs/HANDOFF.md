@@ -8,12 +8,10 @@
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
 - The smaller MCP tool schemas merged as `f1aee19` on 2026-12-27 after two approvals (91/100 and 96/100) and 4,233 passes in the full non-live suite: 242,885 bytes became 26,987 ([Measurements, section 3.2](MEASUREMENTS.md#32-size-of-the-mcp-tool-schemas-2026-12-27)).
-- No product lane is open. Earlier lanes and scores are in the [tracker archive](../ops/lead/plan/archive/TRACKER-2026-12.md).
+- One product lane is open: `schema-inline`, approved and not merged. Its commit `2e0f5b3` is on `origin/lane/schema-inline`, so a fresh clone can continue it (Next steps, 3). Earlier lanes and scores are in the [tracker archive](../ops/lead/plan/archive/TRACKER-2026-12.md).
+- `uv.lock` was updated on 2026-12-27 without a lane, as the owner asked (regex 2026.12.28, sse-starlette 4.0.3, typer 0.30.1). The MCP, web, CLI and contract tests passed (933 passed, 1 skipped). The full non-live suite is NOT_RUN on this lock file. If it fails, first compare with the lock file of `8b74d90`.
 - The lead tools (merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check) passed an independent re-review on 2026-12-25 (97 and 94) and run real lanes. NOT_RUN: the real suite-stop path. Follow-ups: [Backlog, lead tools](BACKLOG.md#f-lead-tools-re-review-of-2026-12-25).
-- Both reviewed branches of 2026-12-26 are merged and their branches are removed. Each passed the full non-live suite first (4,216 passed, 9 skipped):
-  - `6f957b5`, `uv.lock` only: fastapi 0.168.5, regex 2026.12.25, rpds-py 2026.12.2, sse-starlette 4.0.2.
-  - `8d20e33`, docs, lead tools and their tests: one entry point per role in `AGENTS.md`, host paths replaced, a public-text check before each push, growth limits per folder, open lessons moved into the canonical docs, and the 2026-12-26 release rule.
-- After the merges the environment check on the lead PC had no open finding except the merge hold, which ended at 00:00, and the clone proof of `dev` at `8d20e33` gave 8 pass, 0 fail.
+- `6f957b5` (lock file) and `8d20e33` (docs, lead tools: one entry point per role, public-text check, growth limits) merged on 2026-12-26 after the full non-live suite (4,216 passed, 9 skipped each).
 
 ## How to continue
 
@@ -44,7 +42,7 @@
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - The guard hook on the lead PC no longer counts a mere mention of a file name (fixed 2026-12-27 with the owner's yes; [env check](../ops/lead/tools/ENV-CHECK.md)).
 - Not checked: whether the subagent default (Sonnet, set 2026-12-26 with the owner's yes) takes effect.
-- Tool versions on the lead PC, checked 2026-12-26: Claude Code 2.1.358, Git for Windows 2.56.1.windows.2, PeerHub 0.47.20. Later versions need a new yes from the owner.
+- Tool versions on the lead PC, checked 2026-12-27: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, uv 0.14.0 and Node.js 26.15.1 installed; PeerHub 0.47.20. PeerHub 0.47.21 is not installed yet: `peerhub update --plan` was blocked by running asks of other projects that share the store. The owner's rule since 2026-12-27: at a clean-up update packages and tools at once, and deal with a fault when it shows.
 
 ## Next steps
 

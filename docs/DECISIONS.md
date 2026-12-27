@@ -268,3 +268,7 @@ The owner allowed the lead to push, merge to `main` and release in `greatgc-flow
 
 - Claude Code subagents run on Sonnet unless a call names another model, to spread quota use.
 - Without an answer from the owner, the lead takes the recommended option and goes on, except where a rule requires the owner's yes.
+
+## Updates at a clean-up (OWNER DECISION, 2026-12-27)
+
+At a clean-up the lead updates dependency packages and tools to their latest versions at once and deals with a fault when it shows. A pin with a written reason stays, and a tool that shares a store or an environment with running sessions waits until they are idle. This replaces the separate yes per version of 2026-12-26 for Claude Code, Codex, Git and PeerHub.

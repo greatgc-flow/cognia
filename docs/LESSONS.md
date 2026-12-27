@@ -29,6 +29,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 
 | What happened | Do this |
 |---|---|
+| A short trial of 4 questions (about 8 minutes, 2 threads) showed three faults that would have spoiled the planned run of 75 minutes (2026-12-27) | Before a long run try a few cases of each kind with a small model, and read the raw calls as well as the score |
+| A scorer accepted "NOT FOUND" from a model whose every search had been refused | A negative answer passes only with proof that the search itself worked |
 | A result log of an earlier run was read as the result of the new run (2026-12-23) | Write each result to a file that names the commit, and check the commit and the time before quoting a number |
 | A red run on an old commit used the new source by accident | Export the complete old tree and give it its own `--rootdir` and `PYTHONPATH` |
 | A regression test failed for a reason unrelated to the bug | Read the traceback and confirm that the expected assertion or error caused the failure |
@@ -44,6 +46,11 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 
 | What happened | Do this |
 |---|---|
+| A local model never made a valid call to our tools: every field was a `$ref`, and the chat template printed it with an empty type (2026-12-27) | Render the prompt that the model really gets (llama.cpp `/apply-template`) and check that names, types and allowed values are in it. A small schema is not yet a readable one |
+| An MCP client showed a refusal without its reason, because the error result had no text | Put the error code and the safe message in `content`; do not rely on structured fields alone |
+| A PowerShell runner set variables to `$null` through `[Environment]::SetEnvironmentVariable`; on current .NET they stayed as empty strings, and the program under test found no shell (2026-12-27) | Use `Remove-Item Env:NAME`, and print the child's environment once before the real run |
+| A clean-up step stopped a process of another project, because Windows had reused the process id (2026-12-27) | Record the id together with the start time, and compare both before stopping |
+| Stopping a waiting job left its queue lock and request behind | After every stop look at the locks and remove only your own |
 | 250 scripts, each for one wave with fixed names and limits, drifted apart (removed 2026-12-21) | Extend the general tool or `lane.conf` |
 | A hand-over document changed while lanes ran, and their checks stopped with "Stale base" | Documents go in one lead lane; recover a stopped lane with `lane_rejoin.sh` |
 | Concurrent lane starts can exhaust a shared allowance | Use `cx_admit.sh` to space new cx starts by the configured interval and apply the configured pacing limit |
