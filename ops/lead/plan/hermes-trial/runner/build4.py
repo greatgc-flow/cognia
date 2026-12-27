@@ -56,5 +56,5 @@ if repo:  # a lane's code under test, run by the clone's interpreter
     import subprocess
     git = lambda d: subprocess.run(['git', '-C', d, 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
     clone = '{{REPOSITORY}}'
-    out = sub(out, f"$Cognia = '{clone}'; $Py = \"$Cognia/", f"$Cognia = '{repo}'; $Py = \"{clone}/"); out = sub(out, f"-ne '{git(clone)}'", f"-ne '{git(repo)}'")
+    out = sub(out, f"$Cognia = '{clone}'; $Py = \"$Cognia/", f"$Cognia = '{repo}'; $Py = \"{clone}/"); out = sub(out, f"-ne '{git(clone)}'", f"-ne '{git(repo)}'"); out = sub(out, "command: '<COGNIA>/.venv/", f"command: '{clone}/.venv/")
 (out_dir / 'run4.ps1').write_text(out, encoding='utf-8'); print(prof, threads, [c['id'] for c in cases], len(out))

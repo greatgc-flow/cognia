@@ -16,10 +16,10 @@ Purpose: questions H1, H2, H3 and H5 of `PLAN.md`, and the samples for H4 and H6
 - Connections of the tracked processes are sampled about every second; a shorter connection can be missed.
 
 ## Commands
-Paused by the owner on 2026-12-27: `docs/HANDOFF.md`, Next steps, 3, gives the order and says when to start.
+Paused by the owner on 2026-12-27: `docs/requests.md` gives the order; the owner says when to start.
 `runner/build4.py PROFILE THREADS CASE_IDS|all [COGNIA_WORKTREE]` writes `run4.ps1` and `cases.json` into the private run folder and pins the tested commit, so build it after the last commit. The tested tree must be clean, and the trial folder `%LOCALAPPDATA%/cognia-search-run/hermes-trial` must not exist.
 Run the builder from the clone root with `.venv/Scripts/python.exe -B ../_pkg/plan/hermes-trial/runner/build4.py`, and `run4.ps1` in its private run folder. The builder takes the Hermes interpreter from the install under `AI_Agent/hermes`; compare it with the live install first.
-1. Short trial: `build4.py gemma4-12b 2 Q01,N01,T01,B01 <WORKTREE>`. Whole set: `build4.py qwen4 8 all`.
+1. Short trial: `build4.py gemma4-12b 2 Q01,N01,T01,B01 <ABSOLUTE_WORKTREE>` (the worktree gives the code, the clone gives the interpreter). Whole set: `build4.py qwen4 8 all`.
 2. `pwsh -NoProfile -File run4.ps1 > run4.out`; it must end with `RESULT NATURAL_EXIT` and no survivors.
 3. Copy `logs/`, `hermes-home/outbox` and `logs/calls.json` of the trial folder to one new folder, then `step4/score.py FOLDER [--partial]`. Notes: `check_note.py`.
 4. Look at the trial folder, then delete it. Check that the model server has ended.

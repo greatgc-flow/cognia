@@ -17,9 +17,9 @@ First read State and Next steps in [Handoff](../../docs/HANDOFF.md): a pause the
 
 ### An unmerged lane
 
-- Handoff names the branch and the approved commit. If the local branch is missing, create it for the merge tools: `git branch lane/NAME origin/lane/NAME`. Compare the commit.
-- The merge gate reads the review receipts in `_pkg/briefs` of the PC where the reviews ran; they are not in Git. Where they are present, the approvals hold for the same commit. Where they are missing: `git worktree add .worktrees/NAME lane/NAME`, write the lane's ownership brief again from its plan (`tools/BRIEF_TEMPLATES.md`), run `tools/lane_reci.sh NAME`, then one new review round `tools/lane_review.sh NAME 2 'EVIDENCE'`.
-- From `_pkg`, `bash tools/merge_lane.sh NAME 'MESSAGE'` runs the full suite and merges only when it passes; it ends with `MERGED_PUSHED`. When a suite hold is set, `tools/suite_gap.sh HHMM 15` opens a slot (pre-suite check in the [tracker](plan/TRACKER.md)).
+- Handoff names the branch and the approved commit. If the local branch is missing, create it for the merge tools: `git branch lane/NAME origin/lane/NAME`. Compare the commit, then `git worktree add .worktrees/NAME lane/NAME` if the worktree is missing.
+- The merge gate reads the review receipts in `_pkg/briefs` of the PC where the reviews ran; they are not in Git. Where they are present, the approvals hold for the same commit. Where they are missing: write the lane's ownership brief again from its plan (`tools/BRIEF_TEMPLATES.md`), then from `_pkg` run `bash tools/lane_reci.sh NAME` and one new review round, `bash tools/lane_review.sh NAME 2 'EVIDENCE'`.
+- From `_pkg`, `bash tools/merge_lane.sh NAME 'MESSAGE'` runs the full suite and merges only when it passes; it ends with `MERGED_PUSHED`. When a suite hold is set, `tools/suite_gap.sh HHMM 15` opens a slot (pre-suite check in the [tracker](plan/TRACKER.md#next-work-and-waiting-items)).
 
 ## Inputs outside Git
 

@@ -4,7 +4,7 @@ The workspace base rules apply (`AGENTS.md` one folder up, or the [copy](ops/lea
 
 - **Lead.** Start with State and Next steps in [Handoff](docs/HANDOFF.md). See the [lead guide](ops/lead/README.md) for restore and Working Instructions for dispatch and close.
 - **Implementer.** Follow the brief, ownership and red/green rules below.
-- **Reviewer.** Use the assigned revision and evidence. Follow Reply below.
+- **Reviewer.** Use the assigned revision and evidence. See Reply.
 - **Subagent, cx or ag.** Follow the assigned role. The brief or launch prompt names goal, acceptance, owned paths or exact commit, checks and output; report what is missing.
 
 Peers read only what the brief names, including named decision sections. Handoff is lead-only unless assigned. The immutable design package is normative. Use English for code, comments, docs and commits.
@@ -37,7 +37,7 @@ Peers read only what the brief names, including named decision sections. Handoff
 
 ## Commands (Windows)
 
-- Use `<CLONE>/.venv/Scripts/python.exe` with the absolute clone path; no leading `cd`, no `cmd /c`.
+- Use `<CLONE>/.venv/Scripts/python.exe` (absolute path); no leading `cd`, no `cmd /c`.
 - Tests in a worktree: set `PYTHONPATH=<worktree>/src`, then `python -m pytest -q <worktree>/tests/<path> --rootdir <worktree>`. Default marker filter `-m "not live"`.
 - Use a writable implementation ask for tests. Run focused tests by default. Run full or live checks only as assigned and authorized.
 
@@ -53,7 +53,7 @@ Start each review with `VERDICT: approve` or `VERDICT: changes`, then `SCORE: n/
 
 ## File and document discipline (owner rule, mandatory)
 
-- One canonical file per purpose (`docs/HANDOFF.md` state, `docs/DECISIONS.md` decisions, this file rules). No duplicate plans, reviews, summaries, handoffs, policy or status files; a new agent, session, date or name is no reason to copy or delete.
+- One canonical file per purpose (`docs/HANDOFF.md` state, `docs/requests.md` requests, `docs/DECISIONS.md` decisions, this file rules). No duplicate plans, reviews, summaries, handoffs, policy or status files; a new agent, session, date or name is no reason to copy or delete.
 - Never alter protected originals (`docs/design/package/`), fixed records, required history or provenance; work on linked derived copies.
 - One writer per file per working copy; parallel work only in separate worktrees, integrated by the lead.
 - Use authorized workspace `_pkg` scratch or the assigned worktree `VERDICT.md` for temporaries. Exception (owner 2026-12-13): private-storage (M2) test fixtures under `%LOCALAPPDATA%\cognia-tests\`, created per run and removed by the tests. Before moving or deleting anything, check unsaved or unsynced work, references, active tasks and retention; flag uncertain items and continue safe work.
