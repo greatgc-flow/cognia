@@ -109,19 +109,24 @@ def test_r1_advertises_no_references_definitions_or_embedded_documents(run_guard
             assert not child.keys() & {"$ref", "$defs", "$id", "$schema"}, (tool, child)
 
 
-def _property_and_item_schemas(schema):
-    if isinstance(schema, dict):
-        yield from schema.get("properties", {}).values()
-        yield from schema.get("patternProperties", {}).values()
-        if "items" in schema:
-            yield schema["items"]
-        yield from schema.get("prefixItems", [])
-        unconditional = {
-            key: value for key, value in schema.items()
-            if key not in {"$defs", "if", "then", "else", "not", "dependentSchemas"}
-        }
-        for child in DRAFT202012.subresources_of(unconditional):
-            yield from _property_and_item_schemas(child)
+def _property_and_item_schemas(schema, path=()):
+    if not isinstance(schema, dict):
+        return
+    for keyword, value in schema.items():
+        if keyword in {"$defs", "if", "then", "else", "not", "dependentSchemas"}:
+            continue
+        children = list(DRAFT202012.subresources_of({keyword: value}))
+        if not children:
+            continue
+        if children[0] is value:
+            locations = [(path + (keyword,), value)]
+        else:
+            keys = range(len(children)) if isinstance(value, list) else value.keys()
+            locations = [(path + (keyword, key), child) for key, child in zip(keys, children, strict=True)]
+        for location, child in locations:
+            if keyword in {"properties", "patternProperties", "items", "prefixItems"}:
+                yield location, child
+            yield from _property_and_item_schemas(child, location)
 
 
 @LISTING_MODES
@@ -129,13 +134,79 @@ def test_r2_advertises_string_types_for_property_and_item_values(run_guarded, li
     for tool, schema in _schemas(run_guarded, listed).items():
         version = schema["properties"]["version"]
         assert version.get("type") == "string", (tool, version)
-        for child in _property_and_item_schemas(schema):
+        for _, child in _property_and_item_schemas(schema):
             if isinstance(child, dict):
                 values = child.get("enum", [])
                 if isinstance(child.get("const"), str) or (
                     values and all(isinstance(value, str) for value in values)
                 ):
                     assert child.get("type") == "string", (tool, child)
+
+
+@LISTING_MODES
+def test_t1_every_property_and_item_outside_conditions_has_a_type(run_guarded, listed):
+    untyped = [
+        (tool, path)
+        for tool, schema in _schemas(run_guarded, listed).items()
+        for path, child in _property_and_item_schemas(schema)
+        if not isinstance(child, dict) or "type" not in child
+    ]
+    assert not untyped, f"Missing types at {len(untyped)} places: {untyped!r}"
+
+
+@pytest.mark.parametrize(("tool", "path", "kinds"), [
+    pytest.param(
+        "kb_read", ("properties", "ref"),
+        {"knowledge", "wiki", "atom", "span", "chunk", "source_version", "report"}, id="read-ref",
+    ),
+    pytest.param(
+        "kb_evidence", ("properties", "ref"),
+        {"source_version", "span", "chunk", "atom", "knowledge", "wiki", "index_unit"}, id="trace-ref",
+    ),
+    pytest.param(
+        "kb_propose", ("oneOf", 0, "properties", "arguments", "properties", "base_ref"),
+        {"wiki"}, id="patch-base-ref",
+    ),
+    pytest.param(
+        "kb_propose", ("oneOf", 0, "properties", "arguments", "properties", "changes", "items",
+                       "oneOf", 2, "properties", "item_refs", "items"),
+        {"knowledge"}, id="patch-item-ref",
+    ),
+    pytest.param(
+        "kb_propose", ("oneOf", 1, "properties", "arguments", "properties", "target_ref"),
+        {"atom", "knowledge", "wiki"}, id="correct-target-ref",
+    ),
+    pytest.param(
+        "kb_propose", ("oneOf", 1, "properties", "arguments", "properties", "supporting_anchors",
+                       "items", "properties", "source"),
+        {"source_version"}, id="correct-supporting-source",
+    ),
+    pytest.param(
+        "kb_propose", ("oneOf", 1, "properties", "arguments", "properties", "refuting_anchors",
+                       "items", "properties", "source"),
+        {"source_version"}, id="correct-refuting-source",
+    ),
+])
+def test_t2_reference_is_a_closed_object_with_narrowed_kinds(run_guarded, tool, path, kinds):
+    reference = _schemas(run_guarded, listed=False)[tool]["properties"]["payload"]
+    for key in path:
+        reference = reference[key]
+
+    assert "allOf" not in reference
+    assert reference["type"] == "object"
+    assert reference["additionalProperties"] is False
+    fields = {"namespace", "kind", "id", "revision"}
+    assert sorted(reference["required"]) == sorted(fields)
+    assert reference["properties"].keys() == fields
+    kind = reference["properties"]["kind"]
+    assert kind["type"] == "string"
+    assert len(kind["enum"]) == len(kinds) and set(kind["enum"]) == kinds
+    if path[-1] == "source":
+        assert reference["properties"]["id"] == {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+            "not": {"pattern": r"^[A-Za-z]:|[/\\]|\.\."},
+        }
 
 
 def test_r2_allow_list_search_exposes_fields_and_string_values(run_guarded):
@@ -165,6 +236,10 @@ def _requests(operation, listed):
             continue
         label, body = case["id"], case["instance"]
         yield label, body
+        if label == "read.request.valid":
+            ref = body["payload"]["ref"]
+            yield "read.ref-as-string", body | {"payload": {"ref": ref["id"]}}
+            yield "read.ref-kind-allowed-only-by-wide-branch", body | {"payload": {"ref": ref | {"kind": "raw"}}}
         if listed and case["expect"] != "SCHEMA_REJECT" and operation in SERVED:
             payload = body["payload"] | {
                 field: list(values) if field == "views" else values[0]

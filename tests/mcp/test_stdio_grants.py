@@ -127,6 +127,22 @@ def _assert_unfiltered_schema(advertised, operation):
             values = node.get("enum", [node.get("const")])
             if values and all(isinstance(value, str) for value in values):
                 expected.setdefault("type", "string")
+            if "allOf" in node and node["allOf"][0].get("$ref", "").endswith("#/$defs/RefV1"):
+                reference, overlay = expected.pop("allOf")
+                fields = reference["properties"].copy()
+                narrowing = overlay["properties"]
+                kind_overlay = narrowing["kind"]
+                kinds = kind_overlay["enum"] if "enum" in kind_overlay else [kind_overlay["const"]]
+                fields["kind"] = fields["kind"] | {
+                    "enum": [kind for kind in fields["kind"]["enum"] if kind in kinds],
+                }
+                if "id" in narrowing:
+                    fields["id"] = fields["id"] | narrowing["id"]
+                expected.update(reference, properties=fields)
+            if "oneOf" in expected and all(
+                isinstance(branch, dict) and branch.get("type") == "object" for branch in expected["oneOf"]
+            ):
+                expected.setdefault("type", "object")
         return expected
 
     assert advertised == expand(original, registry.resolver(root_id)), operation

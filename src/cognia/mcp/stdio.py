@@ -48,10 +48,96 @@ _SCHEMA_LISTS = {"allOf", "anyOf", "oneOf", "prefixItems"}
 _SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas"}
 _CONDITION_SCHEMAS = {"if", "then", "else", "not", "dependentSchemas"}
 _STRING_TYPE_POSITIONS = {"properties", "patternProperties", "items", "prefixItems"}
+_JOINABLE_ASSERTIONS = {
+    "type", "enum", "const", "pattern", "minLength", "maxLength", "minimum", "maximum", "not",
+}
+
+
+def _join_property_assertions(closed: dict | bool, overlay: dict | bool) -> dict | None:
+    if not isinstance(closed, dict) or not isinstance(overlay, dict):
+        return None
+    value_keywords = {"enum", "const"}
+    for assertions in (closed, overlay):
+        if assertions.keys() - _JOINABLE_ASSERTIONS or value_keywords <= assertions.keys():
+            return None
+
+    joined = closed | overlay
+    shared = closed.keys() & overlay.keys()
+    # Compare the allowed values as a single restriction when an enum meets another enum or const.
+    if "enum" in joined and closed.keys() & value_keywords and overlay.keys() & value_keywords:
+        left = closed.get("enum", [closed.get("const")])
+        right = overlay.get("enum", [overlay.get("const")])
+        if all(isinstance(value, str) for value in (*left, *right)):
+            joined["enum"] = [value for value in left if value in right]
+            if not joined["enum"]:
+                return None
+            joined.pop("const", None)
+            shared.discard("enum")
+        elif "const" in joined:
+            return None
+
+    for keyword in shared:
+        if json.dumps(closed[keyword], sort_keys=True) != json.dumps(overlay[keyword], sort_keys=True):
+            return None
+    return joined
+
+
+def _join_closed_object(node: dict) -> dict | None:
+    if "allOf" not in node or node.keys() - {"allOf", "description"}:
+        return None
+    closed = None
+    overlays = []
+    for branch in node["allOf"]:
+        if not isinstance(branch, dict):
+            return None
+        if branch.get("type") == "object" and branch.get("additionalProperties") is False:
+            if closed is not None or branch.keys() - {"type", "properties", "required", "additionalProperties"}:
+                return None
+            closed = branch
+        elif branch.keys() == {"properties"}:
+            overlays.append(branch["properties"])
+        else:
+            return None
+    if closed is None:
+        return None
+
+    properties = closed.get("properties", {}).copy()
+    for overlay in overlays:
+        if overlay.keys() - properties.keys():
+            return None
+        for name, assertions in overlay.items():
+            joined = _join_property_assertions(properties[name], assertions)
+            if joined is None:
+                return None
+            properties[name] = joined
+    joined = closed.copy()
+    if "properties" in closed:
+        joined["properties"] = properties
+    if "description" in node:
+        joined["description"] = node["description"]
+    return joined
+
+
+def _add_combination_type(node: dict) -> None:
+    if "type" in node:
+        return
+    for keyword in ("allOf", "oneOf", "anyOf"):
+        branch_types = [
+            branch.get("type") if isinstance(branch, dict) else None
+            for branch in node.get(keyword, ())
+        ]
+        if keyword == "allOf":
+            branch_types = [value for value in branch_types if value is not None]
+        if not branch_types:
+            continue
+        first_type = branch_types[0]
+        if isinstance(first_type, str) and branch_types.count(first_type) == len(branch_types):
+            node["type"] = first_type
+            return
 
 
 def _resolve_schema(schema: dict) -> dict:
-    """Inline a tool schema's references and expose string types to clients."""
+    """Inline a tool schema's references and expose field types to clients."""
     root_id = schema.get("$id")
     documents: dict[str | None, dict] = {root_id: schema.get("$defs", {})}
     for part in documents[root_id].values():
@@ -118,6 +204,10 @@ def _resolve_schema(schema: dict) -> dict:
             values = part.get("enum", [])
             if isinstance(part.get("const"), str) or (values and all(isinstance(value, str) for value in values)):
                 resolved.setdefault("type", "string")
+            joined = _join_closed_object(resolved)
+            if joined is not None:
+                return joined
+            _add_combination_type(resolved)
         return resolved
 
     return visit(schema, root_id, frozenset())
