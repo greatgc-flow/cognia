@@ -198,6 +198,8 @@ The tests give each request to the old and the new schema, with and without an a
 
 Since `f0233fd` every reference is resolved in place, string fields carry their type, and no definition is served: 22,530 bytes for all nine tools, 1,994 for `kb_search`, 2,052 for `kb_read`, 7,607 for `kb_propose` (`json.dumps` of `stdio._input_schema` without spaces). Merged after 4,249 passes in the full non-live suite; the short trial on this version got 4 of 4 `kb_search` accepted ([STEP4, Runs](../ops/lead/plan/hermes-trial/STEP4.md#runs)).
 
+Since `e28c1b6` every served field has a type of its own and closed references are joined: 21,024 bytes for all nine tools, 1,994 for `kb_search`, 1,834 for `kb_read`, 2,565 for `kb_evidence`, 6,537 for `kb_propose` (same method). Merged after 4,277 passes in the full non-live suite.
+
 ## 4. Test suite
 
 ### 4.1 Speedups and tooling

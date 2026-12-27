@@ -4,7 +4,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- Hermes trial: steps 1 to 3 done, and the smaller tool schemas are merged (`f1aee19`, `plan/schema-size/`). Step 4 allowed 2026-12-27; its short trial found that a model cannot see our field types nor the reason of a refusal: lane `schema-inline` (`plan/schema-inline/`) passed its short trial and is merged (`f0233fd`, 2026-12-27); lane `schema-type` (`plan/schema-type/`) is running; order: `docs/requests.md`. Merged lanes are in Git history.
+- Hermes trial: steps 1 to 3 done, and the smaller tool schemas are merged (`f1aee19`, `plan/schema-size/`). Step 4 allowed 2026-12-27; its short trial found that a model cannot see our field types nor the reason of a refusal: lane `schema-inline` (`plan/schema-inline/`) passed its short trial and is merged (`f0233fd`, 2026-12-27); lane `schema-type` (`plan/schema-type/`) is merged (`e28c1b6`); order: `docs/requests.md`. Merged lanes are in Git history.
 - No step in the previous lane chain is open. Start a new chain only after written predecessor handover, refreshed plan, independent score >=91 and a Ready line.
 - Before a full suite, use `tools/suite_gap.sh HHMM 15`; it checks shared host capacity and the merge hold. Coordinate GPU and suite use.
 - Tool updates: at a clean-up at once (owner, 2026-12-27; `docs/DECISIONS.md`, last section). Documented pins stay, shared stores and environments wait until idle, PeerHub until `peerhub update --plan` shows no block; versions are under Open issues in `docs/HANDOFF.md`. Install lease follow-up is in `docs/BACKLOG.md` (POSIX-only lease outside staging).
