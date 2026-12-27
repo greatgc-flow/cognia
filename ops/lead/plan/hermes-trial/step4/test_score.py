@@ -241,4 +241,26 @@ def test_the_whole_repeat_passes_only_with_an_answer_to_every_question(tmp_path,
     assert score.main([str(pilot), str(rest), "--partial"]) == 0
     capsys.readouterr()
     code, output = run("changed", digest="0" * 64)
-    assert code == 2 and "changed since the run was built" in output.err
+    assert code == 2 and "changed since changed was built" in output.err
+
+
+def test_every_recorded_digest_is_checked_in_any_order(tmp_path, capsys):
+    right = hashlib.sha256((score.HERE / "questions.json").read_text("utf-8").encode("utf-8")).hexdigest()
+
+    def make(name, case, digest=None):
+        run = write_run(tmp_path / name, {case: ("EXIT", [result("NOT FOUND")])})
+        if digest:
+            manifest = run / "logs" / "run.json"
+            manifest.write_text(json.dumps(json.loads(manifest.read_text("utf-8")) | {"questions_sha256": digest}), "utf-8")
+        return str(run)
+
+    old, new, changed = make("old", "Q01"), make("new", "Q02", right), make("changed", "Q03", "0" * 64)
+    for folders in ([old, new], [new, old]):
+        assert score.main([*folders, "--partial"]) == 0
+        out = capsys.readouterr().out
+        assert "NOT_VERIFIED old" in out and "NOT_VERIFIED new" not in out
+        assert score.main([*folders, "--h1-stop"]) == 0
+        assert "NOT_VERIFIED" not in capsys.readouterr().out  # the runner reads one word
+    for folders in ([old, changed], [changed, old], [new, changed]):
+        assert score.main([*folders, "--partial"]) == 2
+        assert "questions.json changed since changed was built" in capsys.readouterr().err

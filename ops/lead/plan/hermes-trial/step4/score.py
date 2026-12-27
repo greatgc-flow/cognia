@@ -19,18 +19,17 @@ def read_json(path):
     return json.loads(path.read_text("utf-8-sig"))
 
 
-def use(name, digest=None):
-    """Score against one question file of this folder. Without a rule for the plain side it has no H5 pairs."""
+def use(name):
+    """Score against one question file of this folder and return its digest. Without a rule for the plain side it has no H5 pairs."""
     global PLAN, PAIRS, KINDS
     if Path(name).name != name:
         raise ValueError(f"question file outside {HERE.name}: {name}")
     text = (HERE / name).read_text("utf-8")
-    if digest and hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
-        raise ValueError(f"{name} changed since the run was built")
     PLAN = json.loads(text)
     PAIRS = tuple(case["id"][1:] for case in PLAN["answerable"][::4]) if "rule_without_base" in PLAN else ()
     KINDS = {case["id"]: kind for kind in ("answerable", "unanswerable", "notes") for case in PLAN[kind]}
     KINDS.update({f"B{pair}": "baseline" for pair in PAIRS})
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 use(QUESTIONS)
@@ -82,7 +81,7 @@ def answered(case, text):
 
 
 def load_runs(folders, allow_legacy):
-    cases, runs, settings = {}, [], None
+    cases, runs, unverified, settings, loaded = {}, [], [], None, None
     use(QUESTIONS)
     for root in folders:
         logs = root / "logs"
@@ -109,8 +108,14 @@ def load_runs(folders, allow_legacy):
             current = (commit, meta["profile"], meta["threads"], meta["settings"], meta.get("questions", QUESTIONS))
             if settings is not None and current != settings:
                 raise ValueError("different tested commits or model settings or questions")
+            if settings is None:  # read once, so that every run is held to the text that is scored
+                loaded = use(current[-1])
             settings = current
-            use(current[-1], meta.get("questions_sha256"))  # older runs have no digest
+            digest = meta.get("questions_sha256")
+            if not digest:
+                unverified.append(f"{root.name} has no digest of {current[-1]}")
+            elif digest != loaded:
+                raise ValueError(f"{current[-1]} changed since {root.name} was built")
             ids = meta["cases"]
             statuses = {}
             rows, errors = records(logs / "case-results.jsonl")
@@ -132,7 +137,7 @@ def load_runs(folders, allow_legacy):
             if case in cases:
                 raise ValueError(f"duplicate case {case}")
             cases[case] = (root, statuses.get(case), files)
-    return cases, runs
+    return cases, runs, unverified
 
 
 def case_log(case, evidence):
@@ -348,11 +353,13 @@ def main(argv=None):
     mode.add_argument("--h1-stop", action="store_true")
     args = parser.parse_args(argv)
     try:
-        cases, runs = load_runs(args.folders, args.partial and len(args.folders) == 1)
+        cases, runs, unverified = load_runs(args.folders, args.partial and len(args.folders) == 1)
         if args.h1_stop:
             wrong, _, unverified, ghosts, _ = h1(cases)
             print("STOP" if h1_failed(wrong + unverified) or ghosts else "CONTINUE")
             return 0
+        for line in unverified:
+            print(f"NOT_VERIFIED {line}")
         passed = report(cases, runs)
         return 0 if args.partial or passed else 1
     except (OSError, ValueError, KeyError, TypeError) as error:
