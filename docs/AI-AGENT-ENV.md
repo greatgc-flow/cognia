@@ -1,5 +1,7 @@
 # AI_Agent environment (Hermes, OpenClaw, local LLM) — test bed guide
 
+On the lead PC OpenClaw is removed since 2026-12-27 (owner: not used): its folder, its entry in the local `agents.json` and its launchers. The kit in `ops/ai-agent/` still supports it. To set up the kit again without it: `setup.ps1 -Components llm,hermes`, then drop the `openclaw` entry from the local `agents.json`.
+
 Set up the test bed under `<Engram>\workspace\AI_Agent` and start it through `engram open`. See section 5 for the Cognia integration points.
 Source of all files: `ops/ai-agent/` in this repo. Secrets stay outside the repo and outside `AI_Agent`'s JSON files.
 
