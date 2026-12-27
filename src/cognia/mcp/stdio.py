@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -46,62 +46,81 @@ _SINGLE_SCHEMA = {
 }
 _SCHEMA_LISTS = {"allOf", "anyOf", "oneOf", "prefixItems"}
 _SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas"}
+_CONDITION_SCHEMAS = {"if", "then", "else", "not", "dependentSchemas"}
+_STRING_TYPE_POSITIONS = {"properties", "patternProperties", "items", "prefixItems"}
 
 
-def _prune_embedded_definitions(schema: dict) -> None:
-    """Keep the embedded definitions reachable from the tool's own schemas."""
-    def references(part: dict | bool) -> Iterator[str]:
-        if isinstance(part, bool):
-            return
-        if "$ref" in part:
-            yield part["$ref"]
-        for keyword, child in part.items():
-            if keyword in _SINGLE_SCHEMA:
-                yield from references(child)
-            elif keyword in _SCHEMA_LISTS:
-                for item in child:
-                    yield from references(item)
-            elif keyword in _SCHEMA_MAPS:
-                for item in child.values():
-                    yield from references(item)
+def _resolve_schema(schema: dict) -> dict:
+    """Inline a tool schema's references and expose string types to clients."""
+    root_id = schema.get("$id")
+    documents: dict[str | None, dict] = {root_id: schema.get("$defs", {})}
+    for part in documents[root_id].values():
+        if isinstance(part, dict) and "$id" in part:
+            documents[part["$id"]] = part.get("$defs", {})
 
-    root_id = schema["$id"]
-    definitions = schema["$defs"]
-    embedded = {name: part for name, part in definitions.items() if isinstance(part, dict) and "$id" in part}
-    own = {name: part for name, part in definitions.items() if name not in embedded}
-    by_id = {part["$id"]: part["$defs"] for part in embedded.values()}
-    by_id[root_id] = own
-
-    # The root and its local definitions all survive, so each is a starting point.
-    pending = [(root_id, ref) for part in (schema, *own.values()) for ref in references(part)]
-    reached = {(root_id, name) for name in own}
-    while pending:
-        base, ref = pending.pop()
+    def resolve_ref(part, base, active, *, type_place, in_condition):
+        ref = part["$ref"]
+        if part.keys() - {"$ref", "description"}:
+            raise ValueError(f"Unsupported keywords beside schema reference: {ref!r}")
         if not isinstance(ref, str):
             raise ValueError(f"Unsupported schema reference: {ref!r}")
-        uri, _, pointer = ref.partition("#")
+        uri, separator, pointer = ref.partition("#")
         parent, _, name = pointer.rpartition("/")
-        if parent != "/$defs" or not name or any(char in name for char in "#~%"):
+        if (not separator or (uri and not uri.startswith("urn:"))
+                or parent != "/$defs" or not name or any(char in name for char in "#~%")):
             raise ValueError(f"Unsupported schema reference: {ref!r}")
         document_id = uri or base
-        targets = by_id.get(document_id)
-        if targets is None or name not in targets:
+        target = documents.get(document_id, {}).get(name)
+        if target is None or (isinstance(target, dict) and "$id" in target):
             raise ValueError(f"Unresolvable schema reference {ref!r} in {base!r}")
-        target = (document_id, name)
-        if target not in reached:
-            reached.add(target)
-            pending.extend((document_id, child) for child in references(targets[name]))
+        key = (document_id, name)
+        if key in active:
+            raise ValueError(f"Recursive schema reference {ref!r} in {base!r}")
+        resolved = visit(target, document_id, active | {key}, type_place=type_place, in_condition=in_condition)
+        if "description" in part:
+            if isinstance(resolved, bool):
+                resolved = {"allOf": [resolved]}
+            if "description" in resolved:
+                raise ValueError(f"Two descriptions for schema reference: {ref!r}")
+            resolved["description"] = part["description"]
+        return resolved
 
-    kept = {}
-    for name, part in definitions.items():
-        if name in own:
-            kept[name] = part
-        else:
-            document_id = part["$id"]
-            retained = {key: value for key, value in part["$defs"].items() if (document_id, key) in reached}
-            if retained:
-                kept[name] = {"$schema": part["$schema"], "$id": document_id, "$defs": retained}
-    schema["$defs"] = kept
+    def visit(part, base, active, *, type_place=False, in_condition=False):
+        if isinstance(part, bool):
+            return part
+        if "$dynamicRef" in part:
+            raise ValueError("Unsupported schema keyword: $dynamicRef")
+        if "$ref" in part:
+            return resolve_ref(part, base, active, type_place=type_place, in_condition=in_condition)
+
+        resolved = {}
+        for keyword, child in part.items():
+            child_type_place = keyword in _STRING_TYPE_POSITIONS
+            child_condition = in_condition or keyword in _CONDITION_SCHEMAS
+            if keyword in _SINGLE_SCHEMA:
+                resolved[keyword] = visit(
+                    child, base, active, type_place=child_type_place, in_condition=child_condition,
+                )
+            elif keyword in _SCHEMA_LISTS:
+                resolved[keyword] = [
+                    visit(item, base, active, type_place=child_type_place, in_condition=child_condition)
+                    for item in child
+                ]
+            elif keyword in _SCHEMA_MAPS:
+                resolved[keyword] = {
+                    name: visit(item, base, active, type_place=child_type_place, in_condition=child_condition)
+                    for name, item in child.items()
+                }
+            elif keyword != "$defs":
+                resolved[keyword] = deepcopy(child)
+
+        if type_place and not in_condition:
+            values = part.get("enum", [])
+            if isinstance(part.get("const"), str) or (values and all(isinstance(value, str) for value in values)):
+                resolved.setdefault("type", "string")
+        return resolved
+
+    return visit(schema, root_id, frozenset())
 
 
 def _input_schema(
@@ -131,8 +150,7 @@ def _input_schema(
     if fills_deadline:
         schema["required"].remove("deadline_at")
         schema["properties"]["deadline_at"]["description"] = "Optional here; the server sets it when left out."
-    _prune_embedded_definitions(schema)
-    return schema
+    return _resolve_schema(schema)
 
 
 def _grant(name: str, facade: Facade, identity: AuthorityContext, schema: dict) -> str:
@@ -165,7 +183,7 @@ def _grant(name: str, facade: Facade, identity: AuthorityContext, schema: dict) 
     fanout = getattr(facade, "fanout_cap", None)
     if fanout is not None:
         clauses.append(("budget", f"budget.max_fanout at most {fanout}"))
-    if name == "kb_search" and "hybrid" in schema["$defs"]["Payload"]["properties"]["mode"]["enum"]:
+    if name == "kb_search" and "hybrid" in schema["properties"]["payload"]["properties"]["mode"]["enum"]:
         clauses.append(("payload", 'payload.mode "hybrid" also finds passages by meaning'))
     return f"Request fields: {'; '.join(text for field, text in clauses if field in schema['properties'])}."
 
@@ -242,8 +260,13 @@ async def serve(
             _, outcome = facade.execute(operation, request, identity=identity, client="mcp")
         except Exception:
             raise MCPError(types.INTERNAL_ERROR, "Cognia request failed.") from None
+        error = outcome["error"]
         return types.CallToolResult(
-            content=[], structured_content=outcome, is_error=outcome["error"] is not None,
+            content=[] if error is None else [
+                types.TextContent(type="text", text=f"{error['code']}: {error['safe_message']}"),
+            ],
+            structured_content=outcome,
+            is_error=error is not None,
         )
 
     server = Server("cognia", on_list_tools=list_tools, on_call_tool=call_tool)

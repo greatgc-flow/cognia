@@ -11,6 +11,8 @@ import pytest
 from mcp.client.session import ClientSession
 from mcp.shared.exceptions import MCPError
 from mcp.shared.memory import create_client_server_memory_streams
+from referencing import Registry
+from referencing.jsonschema import DRAFT202012
 
 from cognia.application import evidence
 from cognia.application.dispatch import Dispatcher
@@ -90,19 +92,44 @@ def _todays_schema(operation):
 
 
 def _assert_unfiltered_schema(advertised, operation):
-    expected = _todays_schema(operation)
-    for name, document in list(expected["$defs"].items()):
-        if not isinstance(document, dict) or "$id" not in document:
-            continue
-        if name not in advertised["$defs"]:
-            del expected["$defs"][name]
-            continue
-        expected["$defs"][name] = {
-            "$schema": document["$schema"],
-            "$id": document["$id"],
-            "$defs": {key: document["$defs"][key] for key in advertised["$defs"][name]["$defs"]},
-        }
-    assert advertised == expected, operation
+    original = _todays_schema(operation)
+    root_id = original["$id"]
+    registry = Registry().with_resource(root_id, DRAFT202012.create_resource(original)).crawl()
+
+    def expand(node, resolver, keyword=None, conditional=False):
+        if isinstance(node, bool):
+            return node
+        if "$ref" in node:
+            target = resolver.lookup(node["$ref"])
+            resolved = expand(target.contents, target.resolver, keyword, conditional)
+            if "description" in node:
+                return resolved | {"description": node["description"]}
+            return resolved
+
+        expected = {}
+        for name, value in node.items():
+            if name == "$defs":
+                continue
+            children = list(DRAFT202012.subresources_of({name: value}))
+            if not children:
+                expected[name] = value
+                continue
+            under_condition = conditional or name in {"if", "then", "else", "not", "dependentSchemas"}
+            expanded = [expand(child, resolver, name, under_condition) for child in children]
+            if children[0] is value:
+                expected[name] = expanded[0]
+            elif isinstance(value, list):
+                expected[name] = expanded
+            else:
+                expected[name] = dict(zip(value, expanded, strict=True))
+
+        if not conditional and keyword in {"properties", "patternProperties", "items", "prefixItems"}:
+            values = node.get("enum", [node.get("const")])
+            if values and all(isinstance(value, str) for value in values):
+                expected.setdefault("type", "string")
+        return expected
+
+    assert advertised == expand(original, registry.resolver(root_id)), operation
 
 
 def test_tool_list_states_the_grant(run_guarded):
@@ -189,7 +216,7 @@ def _from_description(tool, payload):
 
 def _offered(tool, name):
     """The first value the tool's schema offers for a payload field."""
-    field = tool.input_schema["$defs"]["Payload"]["properties"][name]
+    field = tool.input_schema["properties"]["payload"]["properties"][name]
     return field["items"]["enum"][:1] if name == "views" else field["enum"][-1]
 
 
@@ -382,7 +409,7 @@ def test_read_only_schemas_offer_only_served_values(run_guarded):
     async def check():
         async with _read_only(FakeFacade()) as session:
             tools = await _listed(session)
-        properties = {name: tool.input_schema["$defs"]["Payload"].get("properties", {})
+        properties = {name: tool.input_schema["properties"]["payload"].get("properties", {})
                       for name, tool in tools.items()}
         assert properties["kb_search"]["mode"]["enum"] == ["exact", "lexical"]
         assert properties["kb_evidence"]["direction"]["enum"] == ["ancestors"]

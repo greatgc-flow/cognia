@@ -174,7 +174,7 @@ def _semantic_request(tool, payload):
 
 
 def _modes(tool):
-    return tool.input_schema["$defs"]["Payload"]["properties"]["mode"]["enum"]
+    return tool.input_schema["properties"]["payload"]["properties"]["mode"]["enum"]
 
 
 def _inject_hybrid(monkeypatch):
