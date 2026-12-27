@@ -107,6 +107,8 @@ plan/layered-gather/*
 plan/search-speed/*.md
 plan/schema-size/*
 plan/schema-size-score/*.md
+plan/schema-inline/*
+plan/schema-inline-score/*.md
 plan/rebuild-50mb/*.md
 plan/llm-trial/RESULT.md
 plan/results/*

@@ -71,9 +71,9 @@ Snapshot before; $CopyStart = Get-Date
 & "$env:SystemRoot/System32/robocopy.exe" $Source $Stage /E /XJ /MT:16 /R:0 /W:0 /NFL /NDL /NJH /NP /BYTES /XD .git node_modules .venv venv __pycache__ .cache .hermes /XF .git .env .envrc .npmrc *.pyc *.pyo .bytecode-fingerprint install-stamp.json .hermes-bootstrap-complete .hermes-update-in-progress.lock > "$L/stage.txt"
 if ($LASTEXITCODE -ne 1) { throw 'Unexpected stage copy result; inspect the summary' }
 "Copy seconds $(((Get-Date)-$CopyStart).TotalSeconds)" | Set-Content -LiteralPath "$L/meta.txt"
-$Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source; $Keep = 'SystemRoot','SystemDrive','windir','ComSpec','PATHEXT','LOCALAPPDATA'
+$Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source; $Keep = 'SystemRoot','SystemDrive','windir','ComSpec','PATHEXT','LOCALAPPDATA','ProgramFiles'
 $RunEnv = @{PATH="$(Split-Path $Git);$env:SystemRoot\System32;$env:SystemRoot"; HERMES_HOME="$Trial/hermes-home"; HERMES_INSTALL_ROOT=$Stage; HERMES_INSTALL_STATE_DIR="$Trial/install-state"; HERMES_RUNTIME_DIR="$Trial/tools"; HERMES_GATEWAY_LOCK_DIR="$Trial/gateway-locks"; HERMES_CONFIG_BACKEND='file'; HERMES_DISABLE_LAZY_INSTALLS='1'; PYTHONPATH="$Cognia/src"; PYTHONDONTWRITEBYTECODE='1'; PYTHONNOUSERSITE='1'; PYTHONUTF8='1'; TMP="$Trial/tmp"; TEMP="$Trial/tmp"; TMPDIR="$Trial/tmp"; HOME="$Trial/account"; USERPROFILE="$Trial/account"; APPDATA="$Trial/account"; NO_PROXY='127.0.0.1'; GIT_OPTIONAL_LOCKS='0'}
-foreach ($e in Get-ChildItem Env:) { if ($e.Name -notin $Keep) { [Environment]::SetEnvironmentVariable($e.Name,$null,'Process') } }
+foreach ($e in Get-ChildItem Env:) { if ($e.Name -notin $Keep) { Remove-Item -LiteralPath "Env:$($e.Name)" } }
 foreach ($e in $RunEnv.GetEnumerator()) { [Environment]::SetEnvironmentVariable($e.Key,$e.Value,'Process') }
 function Assert-Cognia { $rev = & $Git -C $Cognia rev-parse --short HEAD; if ($LASTEXITCODE -ne 0 -or $rev -ne 'e44bb06') { throw 'Wrong Cognia revision' }; $dirty = & $Git -C $Cognia status --porcelain; if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Cognia status is unavailable or dirty' } }
 Assert-Cognia; $Started = Get-Date

@@ -39,10 +39,10 @@
 
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
 - Browser walkthrough time pending; reviewer follow-ups: `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
-- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). Hermes trial steps 1 to 3 are done; steps 4 and 5, with a real local model, are NOT_RUN.
+- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). Hermes trial steps 1 to 3 are done. A short trial of step 4 with a real local model (2026-12-27) got no accepted `kb_search`: the model sees our request fields without their types, and a refusal without its reason. The full step 4 and step 5 are NOT_RUN.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
-- The guard hook on the lead PC counts a mere mention of a file name as polling. A fix changes a hook, so it needs the owner's yes.
+- The guard hook on the lead PC no longer counts a mere mention of a file name (fixed 2026-12-27 with the owner's yes; [env check](../ops/lead/tools/ENV-CHECK.md)).
 - Not checked: whether the subagent default (Sonnet, set 2026-12-26 with the owner's yes) takes effect.
 - Tool versions on the lead PC, checked 2026-12-26: Claude Code 2.1.358, Git for Windows 2.56.1.windows.2, PeerHub 0.47.20. Later versions need a new yes from the owner.
 
@@ -50,6 +50,6 @@
 
 1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
 2. Hermes trial steps 1 and 2 passed on 2026-12-27, approved by the owner on that day ([Measurements, section 3.1](MEASUREMENTS.md#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)). The smaller tool schemas that step 4 waited for are merged.
-3. **Q1, owner.** Hermes trial step 4: 25 questions and 5 note tasks on invented text with the local model, about an hour. The [plan](../ops/lead/plan/hermes-trial/PLAN.md) allows it only if the model already runs or the owner allows a start. Recommendation: allow it now. Step 5 (checks and report) follows. The real link is not approved.
+3. Hermes trial step 4, allowed by the owner on 2026-12-27 (local model, invented text). First lane `schema-inline` ([plan](../ops/lead/plan/schema-inline/PLAN.md)): resolved tool schemas and readable refusals. Then a second short trial, the [whole step 4](../ops/lead/plan/hermes-trial/STEP4.md) on 2026-12-28, and step 5 (checks and report). The real link is not approved.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

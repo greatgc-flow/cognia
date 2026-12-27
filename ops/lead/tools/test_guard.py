@@ -333,6 +333,21 @@ def test_parse_failure_uses_legacy_text_and_labels_refusal(hook):
     assert result[1] == ["guard: shell parsing failed; used legacy text rules."]
 
 
+def test_parse_failure_does_not_count_named_files(hook):
+    for _ in range(3):
+        allowed(hook(tool="Read", path="worker.log"))
+    output, _ = hook("tail other.log; rm worker.log; echo 'open")
+    assert "permissionDecision" not in output
+    denied(hook(tool="Read", path="worker.log"), "worker.log already ran 3x")
+
+
+def test_parse_failure_still_counts_the_exact_command(hook):
+    for _ in range(3):
+        output, _ = hook("tail worker.log; echo 'open")
+        assert "permissionDecision" not in output
+    denied(hook("tail worker.log; echo 'open"), "this exact command already ran 3x")
+
+
 @pytest.mark.parametrize("command", ["echo 'open", "cat <<END\nunfinished", "echo ready &&", "(echo x"])
 def test_parse_failure_labels_allowed_call(hook, command):
     output, warnings = hook(command)

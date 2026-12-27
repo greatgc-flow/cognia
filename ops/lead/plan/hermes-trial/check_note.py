@@ -5,7 +5,7 @@ usage: check_note.py NOTE_OR_FOLDER... [--log SESSION.jsonl] [--base KB_FOLDER]
 --base  folder of the base: every id in based_on must exist there, and copied text needs its id
 Prints one line per note, "ACCEPT name" or "REFUSE name: reason; reason". Exit code 1 if any is refused.
 """
-import argparse, datetime, re, sys
+import argparse, datetime, json, re, sys
 from pathlib import Path
 
 KINDS = ("own-run", "received-text")
@@ -26,6 +26,15 @@ def parse(text):
 
 def ids(value):
     return [p.strip().strip("'\"") for p in value.strip("[]").split(",") if p.strip()]
+
+
+def base_calls(log):
+    """The calls of the base's tools and their results. The rest of the log, such as the call that wrote the note, is no evidence of reading."""
+    return "\n".join(l for l in log.splitlines() if l.strip() and READ_TOOL.search(json.loads(l).get("name") or ""))
+
+
+def seen(name, calls):
+    return re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w-])", calls)
 
 
 def long_lines(text):
@@ -50,10 +59,11 @@ def reasons(text, log="", base=None):
     if not body.strip():
         out.append("no lesson text")
     named = ids(marks.get("based_on", ""))
-    if READ_TOOL.search(log) and not named:
+    calls = base_calls(log)
+    if calls and not named:
         out.append("the session read the base but based_on is empty")
     if log:
-        out += [f"based_on names an entry the session did not read: {n}" for n in named if n not in log]
+        out += [f"based_on names an entry the session did not read: {n}" for n in named if not seen(n, calls)]
     if base:
         root = Path(base).resolve()
         for n in named:

@@ -1,6 +1,6 @@
 # Trial: Hermes and the knowledge base, both ways, on invented text
 
-Status: steps 1 to 3 done (step 3 on 2026-12-23, steps 1 and 2 on 2026-12-27, `docs/MEASUREMENTS.md` section 3.1); steps 4 and 5 NOT_RUN. The owner approved steps 1 and 2 only; that is not an approval of the real link.
+Status: steps 1 to 3 done (step 3 on 2026-12-23, steps 1 and 2 on 2026-12-27, `docs/MEASUREMENTS.md` section 3.1); step 4 in progress (`STEP4.md`), step 5 NOT_RUN. The owner approved steps 1 and 2 on 2026-12-27 and, the same day, step 4 with the local model and step 5; that is not an approval of the real link.
 Starts after the search comparison (TRACKER row C2). No real KB file, no change to the live Hermes home, no Telegram.
 
 ## Questions the trial must answer
@@ -24,12 +24,12 @@ Starts after the search comparison (TRACKER row C2). No real KB file, no change 
 |---|---|---|
 | 1 | Build the invented base (reuse the generator of the search trial), separate home, config, outbox | no |
 | 2 | Plumbing run against a small fake endpoint on 127.0.0.1 that always calls `kb_search`, then `kb_read` | no |
-| 3 | DONE 2026-12-23: `check_note.py` with `samples/` (1 good note accepted, 5 bad ones refused, each for its planted reason) | no |
+| 3 | DONE 2026-12-23: `check_note.py` with `samples/` (1 good note accepted, 6 bad ones refused, each for its planted reason) | no |
 | 4 | H1, H2, H3, H5 with the local model, one question at a time: `hermes chat --oneshot -Q --format stream-json --toolsets <cognia set, file>` | yes, only if qwen4 already runs or the owner allows a start |
 | 5 | H4 and H6, result table here, report to the owner | no |
 
 ## Known limits before we start
-- About 111 s per one-line question on the local model today: 30 questions take about an hour.
+- About 111 s per one-line question on the local model (earlier reading): 30 questions take about an hour.
 - The Cognia server must answer `discover` within 10 s; a cold start under load was slower once.
 - In real use the base may offer only entries that the owner has approved for the recipient.
 

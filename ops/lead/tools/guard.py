@@ -518,17 +518,10 @@ def _command_paths(commands, config, powershell, depth=0):
 
 
 def _legacy(command, config):
-    extensions = "|".join(map(re.escape, config["log_extensions"]))
-    looks = "|".join(map(re.escape, [word for word in config["look_commands"]
-                                      if word not in config["single_path_commands"]]))
+    # Unparsed text cannot tell a file that is read from one that is only named, so only the exact command counts.
     directories = "|".join(map(re.escape, config["directory_commands"]))
-    targets = re.findall(rf"([\w./\\:-]+\.(?:{extensions}))", command, re.I) if re.search(
-        rf"\b(?:{looks})\b", command, re.I
-    ) else []
     normalized = re.sub(r"\s+", " ", command.strip())
-    keys = {"cmd:" + _digest(normalized)} if command else set()
-    keys.update(key for path in targets if (key := _file_key(path, config)))
-    return bool(re.match(rf"\s*(?:{directories})\s", command)), keys
+    return bool(re.match(rf"\s*(?:{directories})\s", command)), {"cmd:" + _digest(normalized)}
 
 
 def _digest(value):
