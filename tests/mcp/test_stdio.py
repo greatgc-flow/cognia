@@ -394,6 +394,145 @@ def _advertised_validator(schema):
     return Draft202012Validator(schema, registry=registry)
 
 
+def _closed_value(field):
+    return {
+        "type": "object", "properties": {"field": field},
+        "required": ["field"], "additionalProperties": False,
+    }
+
+
+def _value_overlay(field):
+    return {"properties": {"field": field}}
+
+
+@pytest.mark.parametrize(("closed_field", "overlay_field", "expected_field"), [
+    pytest.param(
+        {"type": "string"}, {"pattern": "^a"}, {"type": "string", "pattern": "^a"}, id="pattern",
+    ),
+    pytest.param(
+        {"type": "string"}, {"const": "a"}, {"type": "string", "const": "a"}, id="const",
+    ),
+    pytest.param(
+        {"type": "string", "pattern": "^a"}, {"not": {"pattern": "z$"}},
+        {"type": "string", "pattern": "^a", "not": {"pattern": "z$"}}, id="not",
+    ),
+])
+def test_t4_join_keeps_one_sided_assertions(closed_field, overlay_field, expected_field):
+    value = {
+        "description": "Fixture value",
+        "allOf": [_closed_value(closed_field), _value_overlay(overlay_field)],
+    }
+    resolved = stdio._resolve_schema({"properties": {"value": value}})["properties"]["value"]
+
+    assert resolved == _closed_value(expected_field) | {"description": value["description"]}
+
+
+@pytest.mark.parametrize(("keyword", "branches"), [
+    pytest.param(
+        "oneOf", [
+            _closed_value({"type": "string", "const": "a"}),
+            _closed_value({"type": "string", "const": "b"}),
+        ], id="oneOf-objects",
+    ),
+    pytest.param(
+        "allOf", [_closed_value({"type": "string"}), {"required": ["field"]}], id="unjoinable-allOf",
+    ),
+])
+def test_t4_types_a_combination_that_implies_an_object(keyword, branches):
+    schema = {"properties": {"value": {keyword: branches}}}
+
+    resolved = stdio._resolve_schema(schema)["properties"]["value"]
+
+    assert resolved == {"type": "object", keyword: branches}
+
+
+@pytest.mark.parametrize(("branches", "value", "valid"), [
+    pytest.param(
+        [_closed_value({"type": "string"}), {"properties": {"other": {"type": "string"}}}],
+        {"field": "a", "other": "b"}, False, id="unknown-property",
+    ),
+    pytest.param(
+        [_closed_value({"type": "string"}),
+         {"type": "object", "properties": {"other": {"type": "string"}}, "additionalProperties": False}],
+        {"field": "a"}, False, id="two-closed-branches",
+    ),
+    pytest.param(
+        [_closed_value({"type": "string", "pattern": "^a"}), _value_overlay({"pattern": "z$"})],
+        {"field": "abc"}, False, id="different-patterns",
+    ),
+    pytest.param(
+        [_closed_value({"type": "string", "enum": ["a"]}), _value_overlay({"type": "string", "enum": ["b"]})],
+        {"field": "b"}, False, id="disjoint-enums",
+    ),
+    pytest.param(
+        [_closed_value({"type": "string"}), {"properties": {}, "required": ["other"]}],
+        {"field": "a"}, False, id="overlay-required",
+    ),
+    pytest.param(
+        [_closed_value({"type": "array", "items": {"type": "string", "pattern": "^a"}}),
+         _value_overlay({"items": {"type": "string", "pattern": "z$"}})],
+        {"field": ["abc"]}, False, id="items-on-both-sides",
+    ),
+    pytest.param(
+        [_closed_value({"type": "string", "enum": ["a", "b"]}),
+         _value_overlay({"type": "string", "enum": ["a"], "const": "b"})],
+        {"field": "a"}, False, id="enum-and-const-in-overlay",
+    ),
+    pytest.param(
+        [_closed_value({"type": "string", "enum": ["a", "b"]}),
+         _value_overlay({"type": "string", "enum": ["a"]}),
+         _value_overlay({"type": "string", "enum": ["b"]})],
+        {"field": "b"}, False, id="mutually-exclusive-overlays",
+    ),
+    pytest.param(
+        [_closed_value({"const": 1}), _value_overlay({"const": True})],
+        {"field": 1}, False, id="numeric-and-boolean-const",
+    ),
+    pytest.param(
+        [_closed_value(False), _value_overlay({"type": "string"})],
+        {"field": "a"}, False, id="false-property",
+    ),
+    pytest.param(
+        [_closed_value({"type": "string"}), False],
+        {"field": "a"}, False, id="boolean-branch",
+    ),
+])
+def test_t4_unsafe_allof_keeps_its_branches_and_verdict(branches, value, valid):
+    schema = {"properties": {"value": {"allOf": branches}}}
+
+    resolved = stdio._resolve_schema(schema)
+
+    assert resolved["properties"]["value"]["allOf"] == branches
+    assert Draft202012Validator(resolved).is_valid({"value": value}) is valid
+
+
+def test_t4_mixed_oneof_keeps_its_branches_without_a_type():
+    value = {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+    schema = {"properties": {"value": value}}
+
+    resolved = stdio._resolve_schema(schema)
+
+    assert resolved["properties"]["value"] == value
+    validator = Draft202012Validator(resolved)
+    assert validator.is_valid({"value": 1})
+    assert validator.is_valid({"value": "a"})
+
+
+@pytest.mark.parametrize("condition", ["if", "not"])
+def test_t4_allof_below_a_condition_keeps_its_branches_and_verdict(condition):
+    value = {"allOf": [_closed_value({"type": "string"}), _value_overlay({"const": "a"})]}
+    schema = {condition: {"properties": {"value": value}}}
+    if condition == "if":
+        schema["then"] = False
+
+    resolved = stdio._resolve_schema(schema)
+
+    assert resolved == schema
+    validator = Draft202012Validator(resolved)
+    assert validator.is_valid({"value": {"field": "b"}})
+    assert not validator.is_valid({"value": {"field": "a"}})
+
+
 def test_mfx34_ingest(run_guarded):
     async def check():
         facade = FakeFacade()
