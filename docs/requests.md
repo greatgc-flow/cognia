@@ -1,19 +1,18 @@
 # Collected requests
 
-Open requests of the owner and open steps, collected during the pause of 2026-12-27, to be done in one go. **Start nothing here before the owner says to go on.** State and background: [Handoff](HANDOFF.md). Remove an item when it is done and its result is recorded.
+Open requests of the owner and open steps. The owner ended the pause on 2026-12-27 at 14:03; the steps run in this order. State and background: [Handoff](HANDOFF.md). Remove an item when it is done and its result is recorded.
 
 ## To do, in this order
 
 | # | Step | How | Done when |
 |---|---|---|---|
-| 1 | Agree on a time with the other sessions that share the PC | Short trial 8 min, full suite 13 min, long run 75 min. One line to them at start and end of each heavy run | They agreed |
-| 2 | Second short trial, on the code of lane `schema-inline` (`2e0f5b3`) | [STEP4, Commands](../ops/lead/plan/hermes-trial/STEP4.md#commands). Only on the lead PC: needs the local model and the Hermes install | At least one accepted `kb_search`, recorded in STEP4 |
-| 3 | Full non-live suite and merge of `schema-inline` | [An unmerged lane](../ops/lead/README.md#an-unmerged-lane). First full suite on the lock file `caf8c4b` too: if it fails, compare with the lock file of `8b74d90` | `MERGED_PUSHED`. Then: two low review follow-ups ([plan](../ops/lead/plan/schema-inline/PLAN.md)) to the backlog, item 89 closed, listing size in Measurements |
-| 4 | Whole step 4 of the Hermes trial | STEP4, Commands, after the last commit (the run pins it) | 20 + 5 + 5 cases scored |
+| 3 | Full non-live suite and merge of `schema-inline`, alone on the PC, when the session with first call on the PC gives the lock. The short trial passed: 4 accepted `kb_search` ([STEP4, Runs](../ops/lead/plan/hermes-trial/STEP4.md#runs)) | [An unmerged lane](../ops/lead/README.md#an-unmerged-lane). First full suite on the lock file `caf8c4b` too: if it fails, compare with the lock file of `8b74d90` | `MERGED_PUSHED`. Then: two low review follow-ups ([plan](../ops/lead/plan/schema-inline/PLAN.md)) to the backlog, item 89 closed, listing size in Measurements |
+| 4 | Whole step 4 of the Hermes trial, alone on the PC, when that session offers the time, at the latest Monday 2026-12-28 after 10:00; it may run in parts | STEP4, Commands, after the last commit (the run pins it) | 20 + 5 + 5 cases scored |
+| 4a | Lane for [backlog item 90](BACKLOG.md): a type for every served field | Plan, score, lane, two reviews; it shares the suite of step 3 if it is ready in time and holds up neither step 3 nor step 4 | Merged, item 90 closed |
 | 5 | Step 5: checks, result table, report to the owner | [Trial plan](../ops/lead/plan/hermes-trial/PLAN.md) | H1 to H6 answered |
 | 6 | PeerHub 0.47.22 or later | Only when `peerhub update --plan` shows no block (shared store). A read-only ag ask then first needs one pass of `peerhub probe --live --only ag.read_only_tools` per config home; for a shared home ask the other sessions first | Version noted in Handoff |
 
-If step 2 again gets no accepted call, do not merge: find the cause in the server log first.
+Steps 1 (times agreed with the other sessions) and 2 (short trial) are done. One line goes to the other sessions at start and end of each heavy run.
 
 ## Waiting for the owner
 
