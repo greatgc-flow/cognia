@@ -272,3 +272,12 @@ The owner allowed the lead to push, merge to `main` and release in `greatgc-flow
 ## Updates at a clean-up (OWNER DECISION, 2026-12-27)
 
 At a clean-up the lead updates dependency packages and tools to their latest versions at once and deals with a fault when it shows. A pin with a written reason stays, and a tool that shares a store or an environment with running sessions waits until they are idle. This replaces the separate yes per version of 2026-12-26 for Claude Code, Codex, Git and PeerHub.
+
+## After the Hermes trial (OWNER DECISION, 2026-12-27)
+
+The owner took every recommendation of the report on the trial:
+
+- The first release leaves the Hermes link out. Its scope is fixed after the install, upgrade and external-drive checks.
+- Hermes is not linked to a real knowledge base yet. First the repeat for H2 with a stop rule ([requests](requests.md), 5a) must pass; then the link is read-only and covers only entries the owner has approved for this recipient. The owner names those entries then.
+- The PyPI name is chosen when publishing is planned.
+- On the lead PC new lead sessions start on Opus, and a bare `git stash` and stopping programs by name are denied in the user settings. The automatic clear of a resting session is not installed for now.

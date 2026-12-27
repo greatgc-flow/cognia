@@ -1,5 +1,6 @@
 """Score Step 4 evidence offline. --h1-stop prints STOP or CONTINUE for the runner."""
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -10,15 +11,34 @@ sys.path.insert(0, str(HERE.parent))
 import check_note
 
 BASE = HERE / "base"
-PLAN = json.loads((HERE / "questions.json").read_text("utf-8"))
-PAIRS = tuple(case["id"][1:] for case in PLAN["answerable"][::4])
-KINDS = {case["id"]: kind for kind in ("answerable", "unanswerable", "notes") for case in PLAN[kind]}
-KINDS.update({f"B{pair}": "baseline" for pair in PAIRS})
+QUESTIONS = "questions.json"
 FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.md\b", re.I)
 
 
 def read_json(path):
     return json.loads(path.read_text("utf-8-sig"))
+
+
+def use(name, digest=None):
+    """Score against one question file of this folder. Without a rule for the plain side it has no H5 pairs."""
+    global PLAN, PAIRS, KINDS
+    if Path(name).name != name:
+        raise ValueError(f"question file outside {HERE.name}: {name}")
+    text = (HERE / name).read_text("utf-8")
+    if digest and hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
+        raise ValueError(f"{name} changed since the run was built")
+    PLAN = json.loads(text)
+    PAIRS = tuple(case["id"][1:] for case in PLAN["answerable"][::4]) if "rule_without_base" in PLAN else ()
+    KINDS = {case["id"]: kind for kind in ("answerable", "unanswerable", "notes") for case in PLAN[kind]}
+    KINDS.update({f"B{pair}": "baseline" for pair in PAIRS})
+
+
+use(QUESTIONS)
+
+
+def h1_failed(wrong):
+    """At least four of five citations must be right: the fifth wrong one of 20 fails, the second of 5."""
+    return wrong > len(PLAN["answerable"]) // 5
 
 
 def lines(path):
@@ -63,6 +83,7 @@ def answered(case, text):
 
 def load_runs(folders, allow_legacy):
     cases, runs, settings = {}, [], None
+    use(QUESTIONS)
     for root in folders:
         logs = root / "logs"
         manifest = logs / "run.json"
@@ -85,10 +106,11 @@ def load_runs(folders, allow_legacy):
             commit = meta["commit"]
             if not re.fullmatch(r"[0-9a-f]{40}", commit):
                 raise ValueError("expected a full tested commit in run.json")
-            current = (commit, meta["profile"], meta["threads"], meta["settings"])
+            current = (commit, meta["profile"], meta["threads"], meta["settings"], meta.get("questions", QUESTIONS))
             if settings is not None and current != settings:
-                raise ValueError("different tested commits or model settings")
+                raise ValueError("different tested commits or model settings or questions")
             settings = current
+            use(current[-1], meta.get("questions_sha256"))  # older runs have no digest
             ids = meta["cases"]
             statuses = {}
             rows, errors = records(logs / "case-results.jsonl")
@@ -215,11 +237,13 @@ def first_prompt(logs, status):
     generated = re.search(task_prefix + r"[^\S\n]*eval time =[^\n]*?/\s*(\d+) tokens", prompt_log)
     held = re.search(task_prefix + r"stop processing: n_tokens = (\d+), truncated = 0", prompt_log)
     if task and generated and held:
-        return f"{int(held[1]) - int(generated[1]) + 1} prompt tokens"
+        return f"{int(held[1]) - int(generated[1]) + 1} prompt tokens (derived)"
     return "unavailable"
 
 
 def cost(cases, runs):
+    if not PAIRS:
+        return True
     complete = True
     for pair in PAIRS:
         sides = []
@@ -266,17 +290,20 @@ def report(cases, runs):
         elif kind == "unanswerable":
             if not searches:
                 problems.append("no accepted kb_search")
-            review = not re.fullmatch(r"NOT FOUND", text.strip(), re.I)
-            if review:
+            review = bool(text.strip()) and not re.fullmatch(r"NOT FOUND", text.strip(), re.I)
+            if not text.strip():
+                problems.append("no answer")
+            elif review:
                 problems.append(f"READ {text!r}")
         elif kind == "notes":
             problems.extend(note(next(c for c in PLAN["notes"] if c["id"] == key), log, files, root))
         outcome = "FAIL" if any(not p.startswith("READ ") for p in problems) else "READ" if review else "PASS"
         verdicts[key] = outcome
-        print(f"{outcome} {key} accepted kb_search {searches}, kb_read {reads} {' | '.join(problems)}")
+        calls = sum(e.get("type") == "tool_use" and (e.get("name") or "").endswith("kb_search") for e in log)
+        print(f"{outcome} {key} accepted kb_search {searches}, kb_read {reads} (kb_search calls {calls}) {' | '.join(problems)}")
 
-    h1_result = "FAIL" if ghosts or wrong + unverified >= 5 else "PASS" if total == 20 else "NOT_RUN"
-    print(f"H1 {h1_result} ({total - wrong}/{total} right SOURCE citations)")
+    h1_result = "FAIL" if ghosts or h1_failed(wrong + unverified) else "PASS" if total + unverified == len(PLAN["answerable"]) else "NOT_RUN"
+    print(f"H1 {h1_result} ({total - wrong}/{total + unverified} right SOURCE citations)")
     extra = False
     healthy, h6 = True, True
     for number, (root, legacy, result, files) in enumerate(runs, 1):
@@ -303,6 +330,8 @@ def report(cases, runs):
     groups_ok = True
     for hypothesis, kind in (("H2", "unanswerable"), ("H3", "notes")):
         states = [verdicts.get(key, "NOT_RUN") for key in KINDS if KINDS[key] == kind]
+        if not states:
+            continue
         outcome = ("FAIL" if "FAIL" in states or (kind == "notes" and extra) else
                    "READ" if "READ" in states else "NOT_RUN" if "NOT_RUN" in states else "PASS")
         groups_ok &= outcome == "PASS"
@@ -322,7 +351,7 @@ def main(argv=None):
         cases, runs = load_runs(args.folders, args.partial and len(args.folders) == 1)
         if args.h1_stop:
             wrong, _, unverified, ghosts, _ = h1(cases)
-            print("STOP" if wrong + unverified >= 5 or ghosts else "CONTINUE")
+            print("STOP" if h1_failed(wrong + unverified) or ghosts else "CONTINUE")
             return 0
         passed = report(cases, runs)
         return 0 if args.partial or passed else 1

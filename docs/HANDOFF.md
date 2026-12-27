@@ -47,7 +47,7 @@
 ## Next steps
 
 1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
-2. Hermes trial: finished on 2026-12-27, result in the [trial plan](../ops/lead/plan/hermes-trial/PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs). Proposed next: a short repeat with a stop rule for questions without an answer.
-3. The real link of Hermes to a knowledge base is not approved; it waits for the owner. The order of the steps, the collected requests and the open questions are in [requests](requests.md).
+2. Hermes trial: finished on 2026-12-27, result in the [trial plan](../ops/lead/plan/hermes-trial/PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs). Next, approved on that day: a short repeat with a stop rule for questions without an answer ([plan](../ops/lead/plan/hermes-trial/STEP4.md#repeat-for-h2-with-a-stop-rule)).
+3. The real link of Hermes to a knowledge base is not approved; it waits for a pass of that repeat and for the owner's list of entries ([Decisions](DECISIONS.md#after-the-hermes-trial-owner-decision-2026-12-27)). The order of the steps, the collected requests and the open questions are in [requests](requests.md).
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

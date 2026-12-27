@@ -26,7 +26,7 @@ Starts after the search comparison (TRACKER row C2). No real KB file, no change 
 What it means:
 - Finding and quoting works. Recognising that the base has no answer works too, but costs about five times the time of a found answer, and once it did not end.
 - N01 made 18 searches and 10 accepted reads. The searches answered `OK` with other lines of the base, so nothing told the model to stop, and the instruction of the trial sets no number of tries. That this is the cause is an assumption: it is not tested.
-- Proposed before a real link: one stop rule in the instruction (after three searches without the fact, reply `NOT FOUND`), then five new questions without an answer plus five Q cases as a control. About 20 to 25 minutes at the measured times, at most 70 at the case limit, plus the start of the model.
+- Proposed before a real link, approved by the owner the same day and now planned in [STEP4](STEP4.md#repeat-for-h2-with-a-stop-rule) with N01 added: one stop rule in the instruction (after three searches without the fact, reply `NOT FOUND`), then five new questions without an answer plus five Q cases as a control.
 - One model, one small invented base and one run per question: the figures say nothing about a large base or another model.
 
 ## Shape

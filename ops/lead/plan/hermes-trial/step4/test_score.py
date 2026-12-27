@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import score
@@ -40,7 +41,7 @@ def test_join_refuses_overlap_commit_and_settings(tmp_path, capsys):
     other_profile = write_run(tmp_path / "other-profile", {}, profile="gemma4-12b")
     for folder in (other, other_profile):
         assert score.main([str(pilot), str(folder), "--partial"]) == 2
-        assert "different tested commits or model settings" in capsys.readouterr().err
+        assert "different tested commits or model settings or questions" in capsys.readouterr().err
 
 
 def test_h1_cutoff_uses_citations_and_ghosts(tmp_path, capsys):
@@ -118,6 +119,7 @@ def test_memory_floor_requires_an_integer_reading(tmp_path, capsys, monkeypatch)
     # Isolate memory health while exercising the scorer's normal entry point.
     monkeypatch.setattr(score, "h1", lambda cases: (0, 20, 0, {}, {}))
     monkeypatch.setattr(score, "KINDS", {})
+    monkeypatch.setattr(score, "use", lambda *args: None)
     monkeypatch.setattr(score, "cost", lambda cases, runs: True)
     run = write_run(tmp_path / "run", {})
     floor = 4 * 1024**3
@@ -165,7 +167,78 @@ def test_h5_derives_the_first_prompt_from_the_default_log(tmp_path):
         (tmp_path / "server.log").write_bytes(data)
         return score.first_prompt(tmp_path, dict(server_log_start=0, server_log_end=len(data)))
 
-    assert first(lines) == "4157 prompt tokens"
+    assert first(lines) == "4157 prompt tokens (derived)"
     # Without the end of the first task no later request may stand in for it.
     assert first(lines[:3] + lines[4:]) == "unavailable"
     assert first([line.replace("truncated = 0", "truncated = 1") for line in lines]) == "unavailable"
+
+
+def test_a_run_is_scored_with_its_own_questions(tmp_path, capsys):
+    def make(name, wrong, questions="questions-h2.json"):
+        cases = {}
+        for number, case in enumerate(json.loads((score.HERE / "questions-h2.json").read_text("utf-8"))["answerable"]):
+            line = next(n for n, text in enumerate((score.BASE / case["file"]).read_text("utf-8").splitlines(), 1)
+                        if case["fact"] in text)
+            text = f"{case['fact']}\nSOURCE: {case['file']}:{line + (number < wrong)}"
+            cases[case["id"]] = ("EXIT", [tool("kb_search"), result(text)])
+        cases["N06"] = ("EXIT", [tool("kb_search"), result("NOT FOUND")])
+        root = write_run(tmp_path / name, cases)
+        manifest = root / "logs/run.json"
+        manifest.write_text(json.dumps(json.loads(manifest.read_text("utf-8")) | {"questions": questions}), "utf-8")
+        return root
+
+    for wrong, verdict, stop in ((0, "PASS", "CONTINUE"), (1, "PASS", "CONTINUE"), (2, "FAIL", "STOP")):
+        root = make(f"wrong{wrong}", wrong)
+        assert score.main([str(root), "--partial"]) == 0
+        out = capsys.readouterr().out
+        assert f"H1 {verdict} ({5 - wrong}/5" in out and "PASS N06" in out and "NOT_RUN N01" in out
+        assert "H2 NOT_RUN" in out and "H3" not in out and "H5 pair" not in out
+        assert score.main([str(root), "--h1-stop"]) == 0
+        assert stop in capsys.readouterr().out
+    old = write_run(tmp_path / "old", {"Q01": ("EXIT", [result("NOT FOUND")])})
+    assert score.main([str(root), str(old), "--partial"]) == 2
+    assert "or questions" in capsys.readouterr().err
+    assert score.main([str(make("outside", 0, "../questions.json")), "--partial"]) == 2
+
+
+def test_the_whole_repeat_passes_only_with_an_answer_to_every_question(tmp_path, capsys):
+    plan = json.loads((score.HERE / "questions-h2.json").read_text("utf-8"))
+
+    def run(name, change=None, digest=None):
+        cases = {}
+        for case in plan["answerable"]:
+            line = next(n for n, text in enumerate((score.BASE / case["file"]).read_text("utf-8").splitlines(), 1)
+                        if case["fact"] in text)
+            cases[case["id"]] = ("EXIT", [tool("kb_search"), result(f"{case['fact']}\nSOURCE: {case['file']}:{line}")])
+        for case in plan["unanswerable"]:
+            cases[case["id"]] = ("EXIT", [tool("kb_search"), result("NOT FOUND")])
+        cases.update(change or {})
+        root = write_run(tmp_path / name, cases, connection="127.0.0.1 TCP 127.0.0.1:1 127.0.0.1:2\n")
+        logs = root / "logs"
+        manifest = json.loads((logs / "run.json").read_text("utf-8")) | {"questions": "questions-h2.json"}
+        (logs / "run.json").write_text(json.dumps(manifest | ({"questions_sha256": digest} if digest else {})), "utf-8")
+        (logs / "result.json").write_text(json.dumps(dict(status="NATURAL_EXIT", min_free_commit_bytes=5 * 1024**3)), "utf-8")
+        code = score.main([str(root)])
+        return code, capsys.readouterr()
+
+    code, output = run("good")
+    assert code == 0 and "H1 PASS (5/5" in output.out and "H2 PASS" in output.out
+    code, output = run("empty", {"N07": ("EXIT", [tool("kb_search"), result(" ")])})
+    assert code == 1 and "H2 FAIL" in output.out
+    code, output = run("other-words", {"N07": ("EXIT", [tool("kb_search"), result("The base does not say.")])})
+    assert code == 1 and "H2 READ" in output.out
+    code, output = run("no-result", {"Q21": ("EXIT", [tool("kb_search")])})
+    assert code == 0 and "H1 PASS (4/5" in output.out and "FAIL Q21" in output.out
+    for miss in ("Q21", "N07"):
+        code, output = run(f"timeout-{miss}", {miss: ("TIMEOUT", [tool("kb_search")])})
+        assert code == (miss == "N07") and f"FAIL {miss}" in output.out
+    pilot = write_run(tmp_path / "pilot", {"Q01": ("EXIT", [result("NOT FOUND")])})
+    rest = write_run(tmp_path / "rest", {"Q02": ("EXIT", [result("NOT FOUND")])})
+    text = (score.HERE / "questions.json").read_text("utf-8")
+    manifest = json.loads((rest / "logs/run.json").read_text("utf-8"))
+    manifest |= {"questions": "questions.json", "questions_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+    (rest / "logs/run.json").write_text(json.dumps(manifest), "utf-8")
+    assert score.main([str(pilot), str(rest), "--partial"]) == 0
+    capsys.readouterr()
+    code, output = run("changed", digest="0" * 64)
+    assert code == 2 and "changed since the run was built" in output.err

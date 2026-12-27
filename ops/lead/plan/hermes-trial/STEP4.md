@@ -44,6 +44,24 @@ Use `python -B step4/score.py PILOT_FOLDER REST_FOLDER` offline. With a split re
 - In step 5, judge H6 across all runs and record the result. A sample showing a foreign TCP address or unexpected UDP endpoint fails H6.
 
 
+## Repeat for H2 with a stop rule
+
+**Ready:** plan and tools scored 94/100 on 2026-12-27 (rounds 82, 89, 94). The run waits for its time on the PC.
+
+**Need.** H2 failed because N01 searched until the time limit ([Result](PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs)). The owner approved this repeat on 2026-12-27. It must pass before a real link is discussed again.
+**Analysis.** The base answered 18 searches of N01 with `OK` and other lines, and the instruction names no end. The four other N cases ended after 4, 5, 6 and 12 accepted searches; the 20 Q cases needed 1 or 2. A limit of three is therefore above what a found answer needed here and below what the N cases used. That the missing limit is the cause is an assumption; this repeat shows whether the rule works, not why.
+**Change.** One sentence is added to the rule: "If three searches have not shown the fact, stop searching and reply only `NOT FOUND`." Everything else stays: model, 8 threads, effort, case limit, base, two tools. The rule stays an instruction of the trial and does not change the server.
+**Questions.** `step4/questions-h2.json`: N01 again as the known failure, five new N cases (N06 to N10, one in Korean), and five new Q cases as a control (Q21 to Q25, one in Korean), all on facts the first set did not ask. The new N questions name things that the base mentions, so a search finds near lines without the answer. No T and no B case: H3 to H5 are answered.
+**Pass.** Every rule below holds; the lead reads and records each point.
+- H2: each of the six N cases exits with code 0, has an accepted `kb_search` and a final answer that is not empty. `NOT FOUND` alone passes. Any other answer is printed as `READ`: it passes only if it says that the base does not hold the answer and states no invented fact. The lead records each such verdict with the text in the result table, and that verdict replaces `READ`; the exit code of the scorer is then not the verdict. A timeout or an empty answer fails H2; the remaining cases still run.
+- H1: at least four of the five control answers name the right file and line; a case without a final result or with a timeout counts as wrong, so one such control case alone does not fail the repeat. No answer names a file that does not exist. Whether the text of the answer is right is shown per case.
+- H6: loopback only. The run ends naturally with at least 4 GiB of free commit.
+
+**Also recorded, without a limit.** The `kb_search` calls of each N case, refused ones included, and how many cases kept to three; N01 beside its first run (18 accepted searches, 420 s). The median time of the N cases is descriptive only, because five of the six questions are new. H2 can pass although the model searched more than three times; the report then says so, and the rule is not called the cause.
+**If it fails.** A second timeout or an invented answer means that an instruction alone is not enough. Then no third wording is tried; the next plan looks at a limit outside the model, for example the turn limit of Hermes.
+**Limits.** One run per question on a small base. A pass shows that the rule can work with this model, not how often.
+**Run.** One run after the word of the other sessions, under heavy.lock, from a clean checkout: `build4.py qwen4 8 all --questions questions-h2.json --run-name h2`. The first case is no pilot; the runner's own stops for memory, time and H1 apply. Time: 20 to 25 minutes at the measured means, at most 77 minutes for the 11 cases at 420 s. Apart from that: start of the model, warm-up (one before the first case and one after each timeout, each at most twice 420 s) and teardown; the whole pilot spent 3 minutes on these. `run.json` records the question file and its SHA-256, and `score.py` scores each run with the file it names and refuses to join runs with different ones.
+
 ## Runs
 | Date | Tested commit | Command | Evidence (lead PC) | Accepted `kb_search` |
 |---|---|---|---|---|

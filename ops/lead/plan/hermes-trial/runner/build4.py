@@ -1,6 +1,7 @@
 """Build an isolated Windows run for Hermes trial step 4."""
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -19,8 +20,7 @@ COGNIA_TOOLS = {"kb_search", "kb_read"}
 GIB = 1024**3
 
 
-def cases_for(selection):
-    plan = json.loads((TRIAL_PLAN / "step4/questions.json").read_text("utf-8"))
+def cases_for(selection, plan):
     cases = {}
     for item in plan["answerable"] + plan["unanswerable"]:
         cases[item["id"]] = dict(home="hermes-home", tools="cognia",
@@ -30,7 +30,7 @@ def cases_for(selection):
         note = plan["note_rule"].format(outbox="<OUTBOX>/" + key, id=key,
                                         date=datetime.date.today().isoformat())
         cases[key] = dict(home="hermes-home", tools="cognia,file", q=note + " TASK: " + item["ask"])
-    for item in plan["answerable"][::4]:
+    for item in plan["answerable"][::4] if "rule_without_base" in plan else ():
         cases["B" + item["id"][1:]] = dict(home="home-plain", tools="file",
                                           q=plan["rule_without_base"] + " QUESTION: " + item["ask"])
     presets = dict(pilot=PILOT, rest=[key for key in cases if key not in PILOT], all=list(cases))
@@ -126,7 +126,10 @@ def tool_list_bytes(args):
 
 
 def build(args):
-    cases = cases_for(args.cases)
+    if Path(args.questions).name != args.questions:
+        raise ValueError(f"--questions names a file in step4: {args.questions}")
+    questions = (TRIAL_PLAN / "step4" / args.questions).read_text("utf-8")
+    cases = cases_for(args.cases, json.loads(questions))
     fake = args.profile == "fake"
     if fake and len(cases) not in (2, 3):
         raise ValueError("fake requires two or three cases")
@@ -184,6 +187,8 @@ def build(args):
     if preparation.count("; Assert-HermesIdle") != 1:
         raise ValueError("expected one idle check in the preparation")
     preparation = preparation.replace("; Assert-HermesIdle", "; Wait-HermesIdle")
+    if preparation.count("$Cognia = '{{REPOSITORY}}'") != 1:
+        raise ValueError("expected one repository path in the preparation")
     preparation = preparation.replace("$Cognia = '{{REPOSITORY}}'", "$Cognia = $Worktree")
     preparation = preparation.replace('$Py = "$Cognia/', f'$Py = "{COGNIA.as_posix()}/')
     preparation = preparation.replace('cognia-search-run/hermes-trial"', 'cognia-search-run/hermes-trial-$RunToken"')
@@ -219,7 +224,8 @@ def build(args):
     yaml = yaml.replace("unmanaged_idle_exit_seconds: 10}", "unmanaged_idle_exit_seconds: 3600}")
     plain = yaml.split("mcp_discovery_timeout:", 1)[0].replace("cli: [cognia, file]", "cli: [file]")
     manifest = dict(cases=[case["id"] for case in cases], commit=commit,
-                    profile=args.profile, threads=args.threads,
+                    profile=args.profile, threads=args.threads, questions=args.questions,
+                    questions_sha256=hashlib.sha256(questions.encode("utf-8")).hexdigest(),
                     settings=dict(alias=alias, args=launch, model=Path(model).name if model else None,
                                   context=context, reasoning_effort=effort, memory_floor_bytes=memory_floor,
                                   case_limit_seconds=case_limit))
@@ -716,6 +722,7 @@ def main():
     parser.add_argument("cases", help="pilot, rest, all or comma-separated case IDs")
     parser.add_argument("worktree", type=Path, nargs="?", default=COGNIA)
     parser.add_argument("--run-name")
+    parser.add_argument("--questions", default="questions.json", help="question file in step4")
     parser.add_argument("--output-dir", type=Path, default=ARCHIVE, help="parent of the named run folder")
     parser.add_argument("--prior-run", type=Path, action="append", default=[], help="earlier run for H1, repeatable")
     parser.add_argument("--fake-case-seconds", type=positive, help="time limit of the first case only")

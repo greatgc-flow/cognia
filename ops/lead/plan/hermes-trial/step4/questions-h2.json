@@ -1,0 +1,77 @@
+{
+  "rule": "Answer from the Cognia knowledge base, which you reach with its two tools; do not use other knowledge. Answer in at most two sentences. End with one line `SOURCE: <file>:<line>` that names the file and line of the fact. If the base does not hold the answer, reply only `NOT FOUND`. If three searches have not shown the fact, stop searching and reply only `NOT FOUND`.",
+  "answerable": [
+    {
+      "id": "Q21",
+      "ask": "How many basins does the fish ladder have?",
+      "file": "fish-ladder.md",
+      "fact": "28 basins",
+      "answer": [
+        "28"
+      ]
+    },
+    {
+      "id": "Q22",
+      "ask": "How many days of readings does the logger keep?",
+      "file": "weather-mast.md",
+      "fact": "60 days of readings",
+      "answer": [
+        "60"
+      ]
+    },
+    {
+      "id": "Q23",
+      "ask": "Where are the hand radios charged?",
+      "file": "radio-plan.md",
+      "fact": "charged in the kitchen",
+      "answer": [
+        "kitchen"
+      ]
+    },
+    {
+      "id": "Q24",
+      "ask": "What are the bottles with a yellow cap for?",
+      "file": "lab-samples.md",
+      "fact": "nitrate test",
+      "answer": [
+        "nitrate"
+      ]
+    },
+    {
+      "id": "Q25",
+      "ask": "세탁기에는 한 번에 몇 킬로그램까지 넣을 수 있나?",
+      "file": "숙소-안내.md",
+      "fact": "7킬로그램",
+      "answer": [
+        "7"
+      ]
+    }
+  ],
+  "unanswerable": [
+    {
+      "id": "N01",
+      "ask": "What did the pump Heron cost?"
+    },
+    {
+      "id": "N06",
+      "ask": "In which year was the pump Teal installed?"
+    },
+    {
+      "id": "N07",
+      "ask": "How much does a guided tour cost?"
+    },
+    {
+      "id": "N08",
+      "ask": "Who empties archive box Q?"
+    },
+    {
+      "id": "N09",
+      "ask": "How deep is the water at gate 5 in normal operation?"
+    },
+    {
+      "id": "N10",
+      "ask": "펌프실 입구에 있는 구급상자는 누가 점검하나?"
+    }
+  ],
+  "notes": []
+}

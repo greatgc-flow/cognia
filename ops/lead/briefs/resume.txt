@@ -4,7 +4,7 @@ CURRENT STATE
 - State checked at `dev` head `7c1af7f`; later commits are in Git history. Details: `docs/HANDOFF.md`. The owner ended the pause on 2026-12-27 at 14:03. Latest product merge: a type for every served MCP field `e28c1b6`.
 - Clone proof on `5fc1586` (2026-12-27): 8 pass, 0 fail; an independent reader then rated the clone 93/100 as a start.
 - Search-speed package: Gate 1 accepted on merged `dev` `e44bb06` (SS-1 to SS-10 pass; a word in every file 0.41 s CPU at 1,000 files on a busy PC); no separate C2 stage was needed because both items of its section 2 (2A and 2D) went in with C1; `plan/search-speed/PLAN.md` section 5 holds the record.
-- Next, in the order of `docs/requests.md`: the owner's answer on the Hermes link. The Hermes trial is done: H2 failed, the rest passed or is measured (`plan/hermes-trial/PLAN.md`, Result). Closed: KURE-v3 trial (`docs/DECISIONS.md`, 2026-12-26), Gemma model trial (`plan/llm-trial/RESULT.md`), 50 MB rebuild.
+- Next, in the order of `docs/requests.md`: the repeat of the Hermes trial for H2 (step 5a, approved 2026-12-27). The Hermes trial is done: H2 failed, the rest passed or is measured (`plan/hermes-trial/PLAN.md`, Result). Closed: KURE-v3 trial (`docs/DECISIONS.md`, 2026-12-26), Gemma model trial (`plan/llm-trial/RESULT.md`), 50 MB rebuild.
 - Start a further lane only after written handover, refreshed plan, score >=91 and Ready line.
 - Meaning-search sealed run is done and privately scored; retain raw results privately; aggregate figures are not published (owner 2026-12-25).
 - Whole user path on `6ed7e60`: 79 pass, M04 diagnostic, 3 not run; install, upgrade, external drive not measured.
