@@ -185,7 +185,7 @@ Runs 1 and 2 stopped at the fake: it did not answer Hermes' probes of a local se
 
 ### 3.2 Size of the MCP tool schemas (2026-12-27)
 
-Since `f1aee19` a tool schema carries only the shared definitions it reaches. Bytes of compact JSON for the list without an allow-list, from [`estimate.py`](../ops/lead/plan/schema-size/estimate.py) on the merged product; "before" is rebuilt from the contract files.
+Since `f1aee19` a tool schema carries only the shared definitions it reaches. Bytes of compact JSON for the list without an allow-list, from [`estimate.py`](../ops/lead/plan/schema-size/estimate.py) on that product (it needs the `$defs` that later versions no longer serve); "before" is rebuilt from the contract files.
 
 | Tool | Before | After |
 |---|---|---|
@@ -195,6 +195,8 @@ Since `f1aee19` a tool schema carries only the shared definitions it reaches. By
 | all nine tools | 242,885 | 26,987 (89% less) |
 
 The tests give each request to the old and the new schema, with and without an allow-list, and get equal verdicts. Merged after 4,233 passes in the full non-live suite. A short trial with a real local model on 2026-12-27 got no accepted `kb_search` (`docs/HANDOFF.md`, Open issues). NOT_RUN: the full comparison.
+
+Since `f0233fd` every reference is resolved in place, string fields carry their type, and no definition is served: 22,530 bytes for all nine tools, 1,994 for `kb_search`, 2,052 for `kb_read`, 7,607 for `kb_propose` (`json.dumps` of `stdio._input_schema` without spaces). Merged after 4,249 passes in the full non-live suite; the short trial on this version got 4 of 4 `kb_search` accepted ([STEP4, Runs](../ops/lead/plan/hermes-trial/STEP4.md#runs)).
 
 ## 4. Test suite
 
