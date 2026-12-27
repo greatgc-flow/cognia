@@ -19,7 +19,6 @@ If step 2 again gets no accepted call, do not merge: find the cause in the serve
 
 | Question | Recommendation |
 |---|---|
-| May the unused local folder `l5-control` be deleted? The owner said it is not used. All commits are on GitHub; only caches would be lost | Yes |
 | Which scope has a first release? Install, upgrade and external-drive checks are NOT_RUN | Decide after step 5 |
 | May Hermes be linked to the real knowledge base, and which entries may it read? Closed until a new decision | Decide after the report of step 5 |
 | Which distribution name, if it is ever published on PyPI? `cognia` is taken by another project | Only when publishing is planned |

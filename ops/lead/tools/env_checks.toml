@@ -171,7 +171,7 @@ id = "downloads-size"
 kind = "size"
 severity = "LOW"
 targets = ["{PKG}/downloads"]
-max_mb = 3200
+max_mb = 2400
 fix = "Keep only builds and models that a pin in docs/DECISIONS.md or an open task names; ask the owner before deleting a model."
 
 [[check]]

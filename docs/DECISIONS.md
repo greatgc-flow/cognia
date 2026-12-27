@@ -220,7 +220,7 @@ The owner's standing order to take the recommended option covers the questions b
 - Canon writing stays outside Cognia: the requirements R08 and C17 to C22 are STOPPED under the external-canon decision. The code that exists stays; no new work starts on them.
 - The real knowledge base is not connected, and real private documents are not added (M-O03), until the one measurement of the meaning search is done and reported. NOT APPROVED until then, and the report alone approves nothing. After that it still needs its own approval by the owner, which names the allowed document classes, the backup place and the way to withdraw a document.
 - Wave-1231 lanes N and C and item C3 remain on hold pending separate approval for local-model access to real documents.
-- Working files in `_pkg/briefs` that are older than 7 days and that no current text names go into a checked archive and are then removed. `_pkg/downloads` stays.
+- Working files in `_pkg/briefs` that are older than 7 days and that no current text names go into a checked archive and are then removed. `_pkg/downloads` stays, except unpacked copies whose archive is kept there (owner, 2026-12-27: delete what the workspace does not use).
 
 ## Search by meaning: what a vector covers (lead, 2026-12-23; measured)
 
