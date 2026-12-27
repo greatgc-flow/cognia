@@ -1,0 +1,12 @@
+# A type for every served field: design
+
+A step in `_resolve_schema`, after the parts of a node are resolved, at property and item places outside conditions only.
+
+- **Join `allOf` (T2).** Join only if the node has no keyword beside `allOf` except `description`; exactly one branch is closed (`type: object`, `additionalProperties: false`) and uses only `type`, `properties`, `required`, `additionalProperties`; every other branch has only `properties`, and each of its names stands in the closed branch.
+  For such a name the two property schemas are joined keyword by keyword, if both use only assertions that do not depend on their neighbours: `type`, `enum`, `const`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`, `not`. A keyword on one side only, or equal on both, is taken over. String `enum` against string `enum` gives the common values in the order of the closed branch; string `enum` against string `const` gives an `enum` with that one value if it is in the list. With more than one overlay each is joined to the result so far, not to the original. Do not join this node on an empty result, a schema with both `enum` and `const` on one side, any other keyword or any other difference.
+  "Equal" means the same JSON text (keys sorted), so `1` and `true` differ. A boolean schema in a place that the join has to read (a branch, a named property) means: do not join; a boolean branch states no type.
+  Why the verdict holds: the closed branch already forces an object and forbids other names, so the other branches can only narrow named properties; and each allowed keyword is judged alone, so all of them side by side say the same as two schemas in `allOf`. No field name is written into the rule.
+- **Type beside a combination (T1).** If a node still has `allOf`, `oneOf` or `anyOf` and no `type`: for `oneOf` and `anyOf` add the `type` that all branches state with the same single value; for `allOf` add the one that a branch states, if the stating branches agree. The added `type` follows from the branches, so no verdict changes. If there is none, the node stays as it is; the T1 test then names the field.
+- The input is not changed by the call; `if`, `not` and the root-level `allOf` stay as the contract has them.
+
+**Not in this lane:** field names of `oneOf` branches for templates that print only `properties` (`kb_propose` is not granted in the trial); the wording of a refusal; a shorter request form.

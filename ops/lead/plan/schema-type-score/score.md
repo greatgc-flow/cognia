@@ -1,0 +1,20 @@
+VERDICT: CHANGES
+SCORE: 75/100
+
+## Findings
+
+- **−12, requirements and design, PLAN.md:13,20–21,27–32.** The two proposal anchor lists use a source overlay with `kind: {const: "source_version"}` and `id: {not: {pattern: …}}` (correct.request.schema.json:105–124). The join rejects it. Adding `type: object` to the retained source leaves the overlay's `id` property untyped in both listings. Its schema is outside the `not` subtree and accepts nonstrings on its own. T1 and T2 therefore fail as written. Fix the inventory and specify a bounded, field-name-independent join for this shape. Intersect the string enum with the singleton const and preserve the negated pattern alongside the base string type and positive pattern. Keep the original combination when those guards fail.
+- **−7, ownership and green gate, PLAN.md:40–45.** test_stdio_grants.py:94–132,434–446 compares each unfiltered listing with an expansion that retains the predecessor's combinations and adds only string types. Even the correct read join breaks that exact equality, and this lane cannot edit the test under the listed ownership. Add test_stdio_grants.py to the lane and revise its schema assertion for the intended shape change. Retain the tool descriptions and deadline behavior checks and keep the independent verdict oracle.
+- **−4, structural checks, PLAN.md:44,49–55.** T2 promises a plain reference for every location but checks only read and trace. A proposal field could retain its combination, acquire a type and satisfy T1 and T3 while violating T2. Parameterize the T2 assertion across the listed references, including both anchor sources, and check the required members, closure and exact permitted kinds. Retain the existing rejected anchor-ID case to catch loss of the negated pattern.
+- **−2, red gate and verdict cases, PLAN.md:44,53–55.** T4's listed preservation cases already keep their combinations on the base. Verdict comparisons between identical before and after schemas pass there too. Use explicit positive shape assertions to establish red, including the inferred proposal object types, and use targeted instances for the fallback and condition guards. The existing read vector and mutation loop already cover valid read, missing revision and extra ref fields. Add the explicit string and `raw` cases through the request inputs while keeping the oracle body intact.
+
+## Checked
+
+- Confirmed clean schema-inline HEAD `2e0f5b3` before and after checks. Traced stdio.py's resolver and both listing paths through cks.py, the nine request schemas and their shared and staging definitions. Read the relevant tests in tests/mcp.
+- Called the predecessor's `_input_schema` for all nine tools in both default listing modes and walked property and item schemas with the resolver's condition boundaries. Each mode had 11 untyped locations, including the two anchor overlay IDs. The base unfiltered listing totaled 22,530 compact JSON bytes.
+- The five enum-only reference occurrences have the same non-enum constraints on `kind` after existing string-type insertion. Intersecting their string enums preserves the closed object's constraints. An identical explicit type across the alternatives is entailed by a successful oneOf or anyOf, and a stated branch type is entailed by a successful allOf.
+- Ran `python -B -m pytest -q -p no:cacheprovider` from the predecessor worktree with its src on PYTHONPATH and bytecode writes disabled. Ran one node at a time with the clone's interpreter and the worktree as rootdir.
+  - PASS, 2 cases. `tests/mcp/test_stdio_schema_size.py::test_r3_full_and_advertised_schemas_give_equal_request_verdicts`.
+  - PASS, 1 case. `tests/mcp/test_stdio_grants.py::test_full_tool_list_is_unchanged`. The post-change conflict follows from reading its exact comparison.
+
+NOT_RUN — Proposed red/green checks and post-change size and verdict checks (design only). Remaining MCP and contract tests, CI, full non-live suite, integration and Hermes trial/template verification were outside this focused review.
