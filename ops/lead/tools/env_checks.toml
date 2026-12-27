@@ -159,6 +159,22 @@ max_files = 250
 fix = "Review archive retention with the owner."
 
 [[check]]
+id = "test-data-size"
+kind = "size"
+severity = "LOW"
+targets = ["{LOCALAPPDATA}/cognia-tests", "{LOCALAPPDATA}/cognia-search-run"]
+max_mb = 200
+fix = "Tests and trials remove their own folders. When none is running, look at the leftovers. Keep the comparison base (docs/MEASUREMENTS.md section 7) and retained evidence, remove only confirmed abandoned folders and find the test that left them."
+
+[[check]]
+id = "downloads-size"
+kind = "size"
+severity = "LOW"
+targets = ["{PKG}/downloads"]
+max_mb = 3200
+fix = "Keep only builds and models that a pin in docs/DECISIONS.md or an open task names; ask the owner before deleting a model."
+
+[[check]]
 id = "system-logs-size"
 kind = "size"
 severity = "LOW"

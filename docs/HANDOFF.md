@@ -18,7 +18,7 @@
 1. Clone with `git clone -b dev https://github.com/greatgc-flow/cognia` and compare Git history to this state. The lead may push, merge to `main` and release once the checks have passed (owner, 2026-12-26); no release is planned yet.
 2. Follow `ops/lead/README.md` to install/restore lead files. In clone, `_pkg/X` maps to `ops/lead/X`; local private files are not in Git.
 3. Read `ops/lead/briefs/resume.txt`, then open work and handover steps in `ops/lead/plan/TRACKER.md`. Read working rules before a lane; consult decisions, measurements or backlog only as needed.
-4. Continue with the first open step under Next steps. No prior approval needs repeating. New work requires written handover, refreshed plan, score >=91 and Ready line. Before a full suite, follow the tracker's pre-suite check.
+4. Continue with the first open step under Next steps. Approvals stay valid on the same commit; a merge on a PC without the review receipts needs a new round ([why](../ops/lead/README.md#an-unmerged-lane)). New work requires written handover, refreshed plan, score >=91 and Ready line. Before a full suite, follow the tracker's pre-suite check.
 5. On Windows, use Python 3.12+, Git/Git Bash and uv. Install/restore and test commands are in `ops/lead/README.md`; downloads are required for optional torch/model checks.
 
 ## Decisions
@@ -29,9 +29,9 @@
 - Lane ordering, 91-point Ready gate and review counts: `docs/WORKING-INSTRUCTIONS.md` and `ops/lead/plan/TRACKER.md`.
 - Gate 1 accepted the search-speed package on `e44bb06`. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [search-speed plan](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952).
 
-- Release rule (owner, 2026-12-26; replaces older text in `AGENTS.md` on `dev`): the approval step added waiting and no check, so passed checks now suffice for push, merge to `main` and release here. Any other transfer outside the lead PC, real data, hooks and settings still need the owner.
-- Without an answer from the owner the lead takes the recommended option and goes on, except where this file or `AGENTS.md` requires the owner's yes.
-- A merge takes only the commit that reviewers approved: 1 reviewer for docs only, otherwise 2 and the full suite. A new commit needs a new round.
+- Release rule (owner, 2026-12-26): passed checks suffice for push, merge to `main` and release here. Any other transfer outside the lead PC, real data, hooks and settings still need the owner.
+- Without an answer from the owner the lead takes the recommended option and goes on, except where this file or `AGENTS.md` requires the owner's yes. A pause ends only with the owner's word.
+- A merge takes only the commit that reviewers approved; a new commit needs a new round. Review counts and suite: Working Instructions, Efficient delivery.
 
 ## Open issues
 
@@ -42,12 +42,12 @@
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - The guard hook on the lead PC no longer counts a mere mention of a file name (fixed 2026-12-27 with the owner's yes; [env check](../ops/lead/tools/ENV-CHECK.md)).
 - Not checked: whether the subagent default (Sonnet, set 2026-12-26 with the owner's yes) takes effect.
-- Tool versions on the lead PC, checked 2026-12-27: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, uv 0.14.0 and Node.js 26.15.1 installed; PeerHub 0.47.20. PeerHub 0.47.21 is not installed yet: `peerhub update --plan` was blocked by running asks of other projects that share the store. The owner's rule since 2026-12-27: at a clean-up update packages and tools at once, and deal with a fault when it shows.
+- Tool versions on the lead PC, checked 2026-12-27: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, uv 0.14.0 and Node.js 26.15.1 installed; PeerHub 0.47.20. PeerHub 0.47.21 is not installed yet: `peerhub update --plan` was blocked by running asks of other projects that share the store. Update rule: `docs/DECISIONS.md`, last section.
 
 ## Next steps
 
 1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
 2. Hermes trial steps 1 and 2 passed on 2026-12-27, approved by the owner on that day ([Measurements, section 3.1](MEASUREMENTS.md#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)). The smaller tool schemas that step 4 waited for are merged.
-3. **Paused by the owner on 2026-12-27; start nothing here before the owner says to go on.** Then in one go: Hermes trial step 4, allowed by the owner on 2026-12-27 (local model, invented text). Lane `schema-inline` ([plan](../ops/lead/plan/schema-inline/PLAN.md): resolved tool schemas and readable refusals) is implemented and approved by both reviewers (`2e0f5b3`, 92 and 97), not merged: the full suite is NOT_RUN. Order: a second short trial on the lane, suite and merge, the [whole step 4](../ops/lead/plan/hermes-trial/STEP4.md), step 5 (checks and report). The real link is not approved.
+3. **Paused by the owner on 2026-12-27; start nothing here before the owner says to go on.** Then in one go: Hermes trial step 4, allowed by the owner on 2026-12-27 (local model, invented text). Lane `schema-inline` ([plan](../ops/lead/plan/schema-inline/PLAN.md): resolved tool schemas and readable refusals) is implemented and approved by both reviewers (`2e0f5b3`, 92 and 97), not merged: the full suite is NOT_RUN. The reviews came before it, against the order in Working Instructions; a product change after the suite needs a new round. On another PC see [an unmerged lane](../ops/lead/README.md#an-unmerged-lane). Order: a second short trial on the lane, suite and merge, the [whole step 4](../ops/lead/plan/hermes-trial/STEP4.md), step 5 (checks and report). The real link is not approved.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

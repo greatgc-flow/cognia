@@ -75,6 +75,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A base-guidance file reached its byte limit (2026-12-26) | Compress the text and keep the limit |
 | Documents still pointed to archived files | Run `link_check.py` after every clean-up |
 | A clean-up that deleted every empty folder also deleted the lock folders of two running lanes, and one lane stopped (2026-12-23) | Remove only folders that the clean-up itself emptied (`archive_plan.py` does this); an empty folder can be a lock |
+| The handoff looked complete to its author, and every automatic check passed. A peer with only a fresh clone gave 65/100 (2026-12-27): start pages disagreed on the order of the next steps, and a merge needs review receipts that Git does not hold | Before a restart let an independent reader start from a fresh clone; automatic checks find missing files, not contradictions |
 | Transcripts are removed after 30 days and temporary files after 7 | Results and decisions go to these documents on the same day |
 
 ## GPU

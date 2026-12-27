@@ -194,7 +194,7 @@ Since `f1aee19` a tool schema carries only the shared definitions it reaches. By
 | `kb_propose` (largest) | 31,308 | 6,216 |
 | all nine tools | 242,885 | 26,987 (89% less) |
 
-The tests give each request to the old and the new schema, with and without an allow-list, and get equal verdicts. Merged after 4,233 passes in the full non-live suite. NOT_RUN: a new Hermes request with the smaller schemas, and any effect on a real model.
+The tests give each request to the old and the new schema, with and without an allow-list, and get equal verdicts. Merged after 4,233 passes in the full non-live suite. A short trial with a real local model on 2026-12-27 got no accepted `kb_search` (`docs/HANDOFF.md`, Open issues). NOT_RUN: the full comparison.
 
 ## 4. Test suite
 

@@ -1,11 +1,11 @@
 # Cognia session start
 
-The workspace base rules apply (`AGENTS.md` one folder above the clone; [copy](ops/lead/workspace/AGENTS.md)). Use [Working Instructions](docs/WORKING-INSTRUCTIONS.md), COMMON and the relevant cases (usually A, plus C for data, sync or external operations).
+The workspace base rules apply (`AGENTS.md` one folder up, or the [copy](ops/lead/workspace/AGENTS.md)). Use [Working Instructions](docs/WORKING-INSTRUCTIONS.md), COMMON and the relevant cases (usually A, plus C for data, sync or external operations).
 
 - **Lead.** Start with State and Next steps in [Handoff](docs/HANDOFF.md). See the [lead guide](ops/lead/README.md) for restore and Working Instructions for dispatch and close.
 - **Implementer.** Follow the brief, ownership and red/green rules below.
 - **Reviewer.** Use the assigned revision and evidence. Follow Reply below.
-- **Subagent, cx or ag.** Follow the assigned role. A subagent's launch prompt is its brief and names the role, goal, scope, checks and output.
+- **Subagent, cx or ag.** Follow the assigned role. The brief or launch prompt names goal, acceptance, owned paths or exact commit, checks and output; report what is missing.
 
 Peers read only what the brief names, including named decision sections. Handoff is lead-only unless assigned. The immutable design package is normative. Use English for code, comments, docs and commits.
 
@@ -49,7 +49,7 @@ A task is done only with its result, its records and clean-up; name anything unf
 
 Report files, exact commands, counts, red causes, test changes and contract proposals as applicable. Label evidence by runner, preserve failures and give reasons for `NOT_RUN`. Use COMMON §§6–7 for status and finding classes.
 
-Start each review with `VERDICT: approve` or `VERDICT: changes`, then `SCORE: n/100`. Copy any supplied `REVIEW` binding above both lines. Approve from 91/100. Give all findings in one pass with severity, file and line, impact and fix. Explain each deduction. Re-review the delta and open findings. Flag missing context or scope changes.
+Start each review with `VERDICT: approve` or `VERDICT: changes`, then `SCORE: n/100`. Copy any supplied `REVIEW` binding above both lines. Approve from 91/100. Give all findings in one pass with severity, file and line, impact, fix and deduction. Re-review the delta and open findings. Flag scope changes.
 
 ## File and document discipline (owner rule, mandatory)
 

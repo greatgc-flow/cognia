@@ -25,7 +25,7 @@ Starts after the search comparison (TRACKER row C2). No real KB file, no change 
 | 1 | Build the invented base (reuse the generator of the search trial), separate home, config, outbox | no |
 | 2 | Plumbing run against a small fake endpoint on 127.0.0.1 that always calls `kb_search`, then `kb_read` | no |
 | 3 | DONE 2026-12-23: `check_note.py` with `samples/` (1 good note accepted, 6 bad ones refused, each for its planted reason) | no |
-| 4 | H1, H2, H3, H5 with the local model, one question at a time: `hermes chat --oneshot -Q --format stream-json --toolsets <cognia set, file>` | yes, only if qwen4 already runs or the owner allows a start |
+| 4 | H1, H2, H3, H5 with the local model, one question at a time: `hermes chat --oneshot -Q --format stream-json --toolsets <cognia set, file>` | yes; the start was allowed on 2026-12-27, then paused (`docs/HANDOFF.md`, Next steps, 3) |
 | 5 | H4 and H6, result table here, report to the owner | no |
 
 ## Known limits before we start

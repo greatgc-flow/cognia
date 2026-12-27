@@ -136,7 +136,7 @@ The real knowledge base is read only through a snapshot export (`docs/DECISIONS.
 ## Also noted (check before a release)
 
 - The name `cognia` is taken on PyPI by an unrelated project (0.1.0, seen 2026-12-27). Never install this project by name from PyPI. Choose another distribution name before a release there.
-- The growth limits in `ops/lead/tools/env_checks.toml` cover no folder outside the workspace. Storage tests of 2026-12-22 to 2026-12-25 left 59 folders (2.4 GB of invented data) in `%LOCALAPPDATA%\cognia-tests`, removed by hand on 2026-12-27. Add a check of that folder and of `%LOCALAPPDATA%\cognia-search-run`. Later suites left nothing.
+- Storage tests of 2026-12-22 to 2026-12-25 left 59 folders (2.4 GB of invented data) in `%LOCALAPPDATA%\cognia-tests`, removed by hand on 2026-12-27. Later suites left nothing. The environment check now has a limit for that folder, for `%LOCALAPPDATA%\cognia-search-run` and for the downloads. Open: which test left them, if it happens again.
 - A running MCP session keeps its startup grants. Decide whether to reload grants or deny requests after a grant change.
 - On POSIX, keep the install lease file outside the staging tree so staging cleanup cannot remove it.
 - `src/cognia/retrieval/exact_dense.py` (UNVERIFIED): scratch memory is bounded by row count, not bytes/dimension; `_TIE_MARGIN = 1e-9` is fixed regardless of dimension.

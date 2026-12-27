@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -521,8 +522,8 @@ def substitute(node, variables):
 
 
 def config_variables(data):
-    """[vars] of env_checks.toml in file order; env_check.py uses these two functions as well."""
-    variables = {}
+    """[vars] of env_checks.toml in file order, after the built-in LOCALAPPDATA; env_check.py uses these two functions as well."""
+    variables = {"LOCALAPPDATA": os.environ.get("LOCALAPPDATA", "~/AppData/Local").replace("\\", "/")}
     for name, value in data.get("vars", {}).items():
         variables[name] = substitute(value, variables)
     return variables
