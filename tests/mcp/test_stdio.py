@@ -22,6 +22,7 @@ from cognia.application.sdk import Client
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext
 from cognia.mcp import stdio
+from tests.application.test_facade import _Service
 
 
 PROTOCOL_VERSION = "2026-07-28"
@@ -163,6 +164,50 @@ def test_mfx33_tools(run_guarded):
             assert result.structured_content == sdk_outcome | {"status": "FAILED"}
             assert result.structured_content["error"]["code"] == "NOT_FOUND"
             assert facade.calls[-1] == ("search", request, RESTRICTED, "mcp")
+
+    run_guarded(check)
+
+
+def test_r4_invalid_payload_text_names_the_field_without_echoing_the_value(run_guarded):
+    async def check():
+        service = _Service()
+        marker = "fixture string supplied as payload"
+        request = _request("search") | {"snapshot": "M1", "payload": marker}
+        async with _session(service.new_facade()) as session:
+            result = await session.call_tool("kb_search", request)
+        assert service.calls == []
+        assert result.is_error and result.structured_content["status"] == "FAILED"
+        error = result.structured_content["error"]
+        assert error["code"] == "INVALID_REQUEST"
+        assert "payload" in error["safe_message"]
+        assert marker not in error["safe_message"]
+        assert result.content == [
+            types.TextContent(type="text", text=f"INVALID_REQUEST: {error['safe_message']}"),
+        ]
+
+    run_guarded(check)
+
+
+@pytest.mark.parametrize("status", ["failed", "partial"])
+def test_r4_only_dispatcher_outcomes_with_an_error_have_text(run_guarded, status):
+    async def check():
+        service = _Service()
+        service.result = _vector("search", f"result.valid_{status}")
+        request = _request("search")
+        async with _session(service.new_facade()) as session:
+            result = await session.call_tool("kb_search", request)
+        assert len(service.calls) == 1
+        cks.validate_result("search", result.structured_content)
+        assert result.structured_content["status"] == status.upper()
+        error = result.structured_content["error"]
+        if status == "failed":
+            assert result.is_error and error["code"] == "NOT_FOUND"
+            assert result.content == [
+                types.TextContent(type="text", text=f"NOT_FOUND: {error['safe_message']}"),
+            ]
+        else:
+            assert not result.is_error and error is None
+            assert result.content == []
 
     run_guarded(check)
 

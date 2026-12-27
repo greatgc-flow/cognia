@@ -12,7 +12,14 @@ from cognia.application.served import SERVED
 from cognia.contracts import cks
 from cognia.mcp import stdio
 
-from .test_stdio import IDENTITY, TOOL_CASES, FakeFacade, _advertised_validator, run_guarded  # noqa: F401
+from .test_stdio import (  # noqa: F401  (run_guarded is a pytest fixture)
+    IDENTITY,
+    TOOL_CASES,
+    FakeFacade,
+    _advertised_validator,
+    _vector,
+    run_guarded,
+)
 from .test_stdio_grants import _listed, _served, _todays_schema
 
 
@@ -86,24 +93,69 @@ def _reachable(schema):
     return reached
 
 
+def _subschemas(schema):
+    if isinstance(schema, dict):
+        for child in DRAFT202012.subresources_of(schema):
+            if isinstance(child, dict):
+                yield child
+                yield from _subschemas(child)
+
+
 @LISTING_MODES
-def test_r1_keeps_exactly_the_reachable_embedded_definitions(run_guarded, listed):
+def test_r1_advertises_no_references_definitions_or_embedded_documents(run_guarded, listed):
     for tool, schema in _schemas(run_guarded, listed).items():
-        full = _full_schema(OPERATIONS[tool], listed)
-        reached = _reachable(full)
-        expected = {}
-        for key, document in _embedded(full).items():
-            names = [name for name in document["$defs"] if (document["$id"], name) in reached]
-            if names:
-                expected[key] = names
-        actual = {key: list(document["$defs"]) for key, document in _embedded(schema).items()}
-        assert actual == expected, tool
+        assert "$ref" not in schema and "$defs" not in schema, tool
+        for child in _subschemas(schema):
+            assert not child.keys() & {"$ref", "$defs", "$id", "$schema"}, (tool, child)
+
+
+def _property_and_item_schemas(schema):
+    if isinstance(schema, dict):
+        yield from schema.get("properties", {}).values()
+        yield from schema.get("patternProperties", {}).values()
+        if "items" in schema:
+            yield schema["items"]
+        yield from schema.get("prefixItems", [])
+        unconditional = {
+            key: value for key, value in schema.items()
+            if key not in {"$defs", "if", "then", "else", "not", "dependentSchemas"}
+        }
+        for child in DRAFT202012.subresources_of(unconditional):
+            yield from _property_and_item_schemas(child)
 
 
 @LISTING_MODES
-def test_r2_all_advertised_references_resolve_in_isolation(run_guarded, listed):
-    for schema in _schemas(run_guarded, listed).values():
-        _advertised_validator(schema)
+def test_r2_advertises_string_types_for_property_and_item_values(run_guarded, listed):
+    for tool, schema in _schemas(run_guarded, listed).items():
+        version = schema["properties"]["version"]
+        assert version.get("type") == "string", (tool, version)
+        for child in _property_and_item_schemas(schema):
+            if isinstance(child, dict):
+                values = child.get("enum", [])
+                if isinstance(child.get("const"), str) or (
+                    values and all(isinstance(value, str) for value in values)
+                ):
+                    assert child.get("type") == "string", (tool, child)
+
+
+def test_r2_allow_list_search_exposes_fields_and_string_values(run_guarded):
+    properties = _schemas(run_guarded, listed=True)["kb_search"]["properties"]
+    payload, budget, version = (properties[name] for name in ("payload", "budget", "version"))
+    assert payload.get("type") == budget.get("type") == "object", (payload, budget)
+    assert payload["properties"].keys() == {"query", "views", "mode", "strict", "top_k", "cursor"}
+    assert budget["properties"].keys() == {"max_items", "max_bytes", "max_tokens", "max_fanout"}
+    mode = payload["properties"]["mode"]
+    assert (mode.get("type"), mode["enum"]) == ("string", ["exact", "lexical"])
+    assert (version.get("type"), version["enum"]) == ("string", [cks.REQUEST_VERSION])
+
+
+def test_r2_leaves_string_constants_inside_conditions_as_written(run_guarded):
+    for schema in _schemas(run_guarded, listed=True)["kb_search"]["allOf"]:
+        if "if" in schema:
+            assert schema["then"]["properties"]["snapshot"]["not"] == {"const": "latest"}
+            break
+    else:
+        pytest.fail("Search's cursor condition is missing")
 
 
 def _requests(operation, listed):
@@ -223,6 +275,28 @@ def test_r3_full_and_advertised_schemas_give_equal_request_verdicts(run_guarded,
         _assert_coverage(full, seeds.values())
 
 
+@LISTING_MODES
+@pytest.mark.parametrize("operation", ["search", "kb_propose"], ids=["cursor-snapshot", "anchor-source-id"])
+def test_r3_conditions_reject_single_value_changes(run_guarded, listed, operation):
+    if operation == "search":
+        tool = "kb_search"
+        valid = _vector(operation, "request.dto01_cursor_on_pinned_manifest")
+        valid["payload"].update(mode="lexical", views=["evidence"])
+        refused = valid | {"snapshot": "latest"}
+    else:
+        tool = "kb_propose"
+        valid = _vector(operation, "request.correct")
+        refused = deepcopy(valid)
+        refused["payload"]["arguments"]["supporting_anchors"][0]["source"]["id"] = "C:fixture"
+
+    full = _full_schema(operation, listed)
+    advertised = _schemas(run_guarded, listed)[tool]
+    for label, schema in (("baseline", full), ("advertised", advertised)):
+        validator = _advertised_validator(schema)
+        assert validator.is_valid(valid), (operation, label, list(validator.iter_errors(valid)))
+        assert not validator.is_valid(refused), (operation, label)
+
+
 def test_r5_unfiltered_schemas_total_less_than_35000_bytes(run_guarded):
     total = sum(
         len(json.dumps(schema, separators=(",", ":")).encode("utf-8"))
@@ -235,60 +309,99 @@ def _document(name, **definitions):
     return {"$schema": SCHEMA_DIALECT, "$id": f"urn:fixture:{name}", "$defs": definitions}
 
 
-def test_helper_keeps_transitive_cycles_and_drops_unreached_definitions_and_documents():
-    first = _document("first", Start={"$ref": "urn:fixture:second#/$defs/Next"},
-                      Back={"$ref": "urn:fixture:first#/$defs/Start"},
-                      Left={"$ref": "#/$defs/Right"}, Right={"$ref": "#/$defs/Left"})
-    second = _document("second", Next={"$ref": "urn:fixture:first#/$defs/Back"})
-    schema = _document("root", Payload={"$ref": "urn:fixture:first#/$defs/Start"},
-                       first=first | {"title": "Extra metadata", "type": "string"}, second=second,
-                       unused=_document("unused", Standalone={"type": "string"}))
-    schema["$ref"] = "#/$defs/Payload"
-    expected = deepcopy(schema)
-    expected["$defs"] = {
-        "Payload": schema["$defs"]["Payload"],
-        "first": _document("first", Start=first["$defs"]["Start"], Back=first["$defs"]["Back"]),
-        "second": second,
-    }
+@pytest.mark.parametrize("cross_document", [False, True], ids=["one-document", "two-documents"])
+def test_r5_rejects_recursive_references(cross_document):
+    if cross_document:
+        second = _document("second", Next={"$ref": "urn:fixture:root#/$defs/Start"})
+        schema = _document("root", Start={"$ref": "urn:fixture:second#/$defs/Next"}, second=second)
+    else:
+        schema = _document("root", Start={"$ref": "#/$defs/Next"}, Next={"$ref": "#/$defs/Start"})
+    schema["properties"] = {"value": {"$ref": "#/$defs/Start"}}
 
-    stdio._prune_embedded_definitions(schema)
-
-    assert schema == expected
-    assert list(schema["$defs"]["first"]["$defs"]) == ["Start", "Back"]
+    with pytest.raises(ValueError):
+        stdio._resolve_schema(schema)
 
 
 @pytest.mark.parametrize("ref", [
-    pytest.param("#/$defs/Kept/properties/name", id="unsupported-reference-form"),
+    pytest.param("urn:fixture:embedded#/$defs/Kept/properties/name", id="unsupported-reference-form"),
     pytest.param("urn:fixture:unknown#/$defs/Kept", id="unknown-document"),
-    pytest.param("#/$defs/embedded", id="whole-embedded-document"),
+    pytest.param("urn:fixture:embedded", id="whole-embedded-document-urn"),
+    pytest.param("#/$defs/embedded", id="whole-embedded-document-local-path"),
     pytest.param("urn:fixture:embedded#/$defs/Missing", id="missing-definition"),
 ])
-def test_helper_rejects_unsupported_or_unresolvable_references(ref):
-    schema = _document("root", embedded=_document("embedded", Kept={"type": "string"}))
-    schema["$ref"] = ref
+def test_r5_rejects_unsupported_or_unresolvable_references(ref):
+    target = {"type": "object", "properties": {"name": {"type": "string"}}}
+    schema = _document("root", embedded=_document("embedded", Kept=target))
+    schema["properties"] = {"value": {"$ref": ref}}
 
     with pytest.raises(ValueError):
-        stdio._prune_embedded_definitions(schema)
+        stdio._resolve_schema(schema)
 
 
-def test_helper_treats_a_property_named_ref_as_a_property_schema():
-    embedded = _document("embedded", Kept={"type": "string"}, Unused={"type": "number"})
-    schema = _document("root", embedded=embedded)
-    schema["properties"] = {"$ref": {"$ref": "urn:fixture:embedded#/$defs/Kept"}}
+def test_r5_rejects_dynamic_ref_in_an_item_schema():
+    schema = _document("root", Value={"$dynamicAnchor": "value", "type": "string"})
+    schema["properties"] = {"values": {"type": "array", "items": {"$dynamicRef": "#value"}}}
 
-    stdio._prune_embedded_definitions(schema)
+    with pytest.raises(ValueError):
+        stdio._resolve_schema(schema)
 
-    assert schema["$defs"]["embedded"] == _document("embedded", Kept={"type": "string"})
+
+@pytest.mark.parametrize(("sibling", "target"), [
+    pytest.param(
+        {"additionalProperties": False}, {"properties": {"name": {"type": "string"}}},
+        id="non-description-sibling",
+    ),
+    pytest.param({"description": "Reference"}, {"description": "Target"}, id="two-descriptions"),
+])
+def test_r5_rejects_reference_siblings_that_cannot_be_preserved(sibling, target):
+    schema = _document("root", Value=target)
+    schema["properties"] = {"value": {"$ref": "#/$defs/Value", **sibling}}
+
+    with pytest.raises(ValueError):
+        stdio._resolve_schema(schema)
+
+
+def test_r5_resolves_a_document_own_urn():
+    schema = _document("root", Value={"type": "string"})
+    schema["properties"] = {"value": {"$ref": "urn:fixture:root#/$defs/Value"}}
+
+    assert stdio._resolve_schema(schema)["properties"] == {"value": {"type": "string"}}
+
+
+def test_r5_treats_a_property_named_ref_as_a_property_schema():
+    schema = _document("root", embedded=_document("embedded", Value={"type": "string"}))
+    schema["properties"] = {"$ref": {"$ref": "urn:fixture:embedded#/$defs/Value"}}
+
+    assert stdio._resolve_schema(schema)["properties"] == {"$ref": {"type": "string"}}
 
 
 @pytest.mark.parametrize("keyword", ["enum", "const", "default", "examples"])
-def test_helper_ignores_ref_in_instance_data(keyword):
-    schema = _document("root", embedded=_document("embedded", Unused={"type": "string"}))
-    data = {"$ref": "urn:fixture:embedded#/$defs/Unused"}
-    schema[keyword] = [data] if keyword in {"enum", "examples"} else data
-    expected = deepcopy(schema)
-    expected["$defs"] = {}
+def test_r5_preserves_ref_in_instance_data(keyword):
+    data = {"$ref": "urn:fixture:unknown#/$defs/Value"}
+    value = [data] if keyword in {"enum", "examples"} else data
+    schema = _document("root", Value={keyword: value})
+    schema["properties"] = {"value": {"$ref": "#/$defs/Value"}}
 
-    stdio._prune_embedded_definitions(schema)
+    assert stdio._resolve_schema(schema)["properties"] == {"value": {keyword: value}}
 
-    assert schema == expected
+
+def test_r5_resolution_leaves_the_input_schema_unchanged():
+    embedded = _document("embedded", Value={"enum": ["a", "b"]})
+    schema = _document("root", embedded=embedded)
+    schema["title"] = "Fixture schema"
+    schema["properties"] = {
+        "value": {"$ref": "urn:fixture:embedded#/$defs/Value", "description": "Fixture annotation"},
+    }
+    original = deepcopy(schema)
+
+    resolved = stdio._resolve_schema(schema)
+
+    assert schema == original
+    assert resolved == {
+        "$id": schema["$id"],
+        "$schema": SCHEMA_DIALECT,
+        "title": schema["title"],
+        "properties": {
+            "value": {"type": "string", "enum": ["a", "b"], "description": "Fixture annotation"},
+        },
+    }
