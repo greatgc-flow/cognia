@@ -156,7 +156,7 @@ Reference host (`docs/DECISIONS.md`, M-O01): Windows 11 Pro for Workstations, RT
 | `Qwen3-1.7B Q4_K_M` (`llama.cpp b13171` cuda13) | GPU0, 127.0.0.1, ctx 4096, temp 0, seed 7 | VRAM cap **8 GiB** (est. `~1.1 + 0.25 + 4 = ~5.4 GiB` under old 1 MiB/tok formula); RAM cap **12 GiB**. Target `>= 20 tok/s` (QW1 live run 3 passed on GPU). Ready 120 s / req 60 s / run 300 s. | Approved X-PROFILE (2026-12-20); fail closed, no CPU/cloud fallback | `x-profile-packet/PACKET.md` and `PLAN_DETAILED.md` L0 (historical sources outside the clone) |
 | `gemma4-12b` | `llama-server`, GPU0 monitored, two runs with the registered profile settings | 2026-12-26 11:10:32 report entry, startup 15 s. Free RAM / free commit (GB), GPU0 used (MiB) before **14.5 / 15.0, 1327**, at start **7.9 / 6.9, 8926**, after runs **7.5 / 6.4, 8931**, after stop **14.2 / 14.7, 1336**. Process private / working set at start **8585 / 7067 MB**, private after runs **8695 MB**. Logged prompt eval **130.58 ms / 21 tokens**, **6.22 ms/token**, **160.82 tok/s**. Logged generation **575.79 ms / 25 tokens**, **23.99 ms/token**, **41.68 tok/s**. **9/10** in each run, case 8 failed, **0** servers after stop. | trial only, no decision | [model trial report](../ops/lead/plan/llm-trial/RESULT.md) |
 | `gemma4-12b-std` | `llama-server`, GPU0 monitored, two runs with the registered profile settings | 2026-12-26 11:15:22 report entry, startup 13 s. Free RAM / free commit (GB), GPU0 used (MiB) before **14.8 / 15.3, 1335**, at start **7.3 / 6.3, 9554**, after runs **7.1 / 6.2, 9563**, after stop **14.7 / 15.2, 1337**. Process private / working set at start **9207 / 7687 MB**, private after runs **9346 MB**. Logged prompt eval **124.89 ms / 21 tokens**, **5.95 ms/token**, **168.15 tok/s**. Logged generation **725.71 ms / 29 tokens**, **25.92 ms/token**, **38.58 tok/s**. **9/10** in each run, case 8 failed, **0** servers after stop. | trial only, no decision | [model trial report](../ops/lead/plan/llm-trial/RESULT.md) |
-| Local model question latency | Hermes trial estimate | ~111 s per one-line question (30 questions ~1 h) | Known limit for Hermes trial | `hermes-trial/PLAN.md` |
+| Local model question latency | Hermes trial, `qwen4` (Qwen4-35B-A3B), 8 threads, 20 answerable questions with the base | median 42.6 s, 26.9 to 115.8 s | One run per question, small invented base; replaces the estimate of ~111 s | `hermes-trial/PLAN.md`, Result |
 | `intfloat/multilingual-e5-small` | Rev `614241f622f53c4eeff9890bdc4f31cfecc418b3`, CPU, safetensors, mean pooling, 384-d, max 512 tok, batch 16 | ~470 MiB on disk; SHA-256 ~0.34 s in memory; disk est. 1.7 MB / 1k lines, 167 MB / 100k lines (computed) | Approved X-PROFILE embedder | `docs/DECISIONS.md`; `wave-1239/ANALYSIS.md` §5 |
 | `intfloat/multilingual-e5-large` | 1024-d, CPU, safetensors | Est. ~3x slower and larger RAM than e5-small (not directly measured here) | QW2 comparison arm only (replaced `bge-m3`, which ships pickle) | `docs/DECISIONS.md` (2026-12-18); `PACKET.md` §3 |
 | Acceptance / repro suites | `audit-1222` H1 (`490150b` vs `95aab15`); `audit-1222b` (9 tests); `audit-1222c` (4 tests); `audit-1223` (`8c2a697`, 9 tests); `audit-1225` (`7abb388`, 38 tests); `v1-gap` (`7abb388`, 6 tests) | H1 rerun: 33 passed (6 re-captures + 31 s real deadline ACCEPTED). `1222b`: 7 failed (HOST-a, 3.99 s) + 2 failed (HOST-b, 11.94 s). `1222c`: 4 failed (8.75 s). `1223`: 9 failed (27 s). `1225`: 11 failed / 27 passed (40 s). `v1-gap`: 6 failed (7.74 s). | All bugs reproduced on host before fix | Respective `HOST-RESULT.txt` / `HOST-*.log`; `TRACKER.md` |
@@ -199,6 +199,20 @@ The tests give each request to the old and the new schema, with and without an a
 Since `f0233fd` every reference is resolved in place, string fields carry their type, and no definition is served: 22,530 bytes for all nine tools, 1,994 for `kb_search`, 2,052 for `kb_read`, 7,607 for `kb_propose` (`json.dumps` of `stdio._input_schema` without spaces). Merged after 4,249 passes in the full non-live suite; the short trial on this version got 4 of 4 `kb_search` accepted ([STEP4, Runs](../ops/lead/plan/hermes-trial/STEP4.md#runs)).
 
 Since `e28c1b6` every served field has a type of its own and closed references are joined: 21,024 bytes for all nine tools, 1,994 for `kb_search`, 1,834 for `kb_read`, 2,565 for `kb_evidence`, 6,537 for `kb_propose` (same method). Merged after 4,277 passes in the full non-live suite.
+
+### 3.2 Hermes trial with a real local model (2026-12-27, `7c1af7f`, invented text)
+Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs).
+
+| Point | Reading |
+|---|---|
+| Right file and line | 20 of 20 |
+| No answer in the base | 4 of 5 said `NOT FOUND`, 1 timeout at 420 s, 0 invented |
+| Lesson notes | 5 of 5 accepted; 3 of 3 copies without their entry ID refused |
+| Median time | 42.6 s (answer found), 199.3 s (no answer in the base) |
+| Five pairs, mean | 40.8 s with the base, 25.4 s without |
+| First request | 479 tokens more with the base; served list of two tools 4,685 bytes |
+| Connections | loopback only, 2,788 samples |
+| Lowest free commit | 6.1 GiB |
 
 ## 4. Test suite
 
@@ -338,6 +352,6 @@ Run from the repository root or a worktree with `PYTHONPATH=<WT>/src`. `<PY>` is
 - **QW1/QW2 raw per-model VRAM peak, load time, and measured tok/s**: not present in the readable files (may be in archived briefs or outside allowed workspaces).
 - **Gemma trial evidence gaps (NOT_RUN)** are listed in [section 3](#3-models-and-gpu).
 - **KURE-v3 and `e5-base`** were not downloaded or measured. The KURE-v3 trial records give no publisher, immutable revision, size or licence. Package and model downloads remain on hold pending owner approval. The KURE-v3 trial was deferred by the [lead decision of 2026-12-26](DECISIONS.md#kure-v3-practice-trial-deferred-e5-small-stays-lead-decision-2026-12-26).
-- **Hermes trial questions H1 to H5** with a real local model (NOT_RUN). `check_note.py` and the plumbing check with a fake model are done ([section 3.1](#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)); H6 was sampled in that check only.
+- **Hermes with a stop rule for questions without an answer**, with a larger base, and with a second model (NOT_RUN); H1 to H6 are answered for one model and a small base ([section 3.2](#32-hermes-trial-with-a-real-local-model-2026-12-27-7c1af7f-invented-text)).
 - **100k-unit SLOs (M-O06 / V2)**: FTS p95 <= 300 ms, hybrid p95 <= 1.5 s (V2 stopped under external-canon decision).
 - **Per-lane dollar / token cost** and **real power cut / truly full disk / Linux portability run (`wave-1231` FU8)**.

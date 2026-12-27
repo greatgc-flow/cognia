@@ -37,7 +37,7 @@
 
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
 - Browser walkthrough time pending; reviewer follow-ups: `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
-- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). Hermes trial steps 1 to 3 are done. A short trial of step 4 with a real local model (2026-12-27) got no accepted `kb_search`: the model sees our request fields without their types, and a refusal without its reason. The second short trial, on `2e0f5b3`, got 4 accepted `kb_search` and 6 refused `kb_read` ([STEP4, Runs](../ops/lead/plan/hermes-trial/STEP4.md#runs)); the cause, three fields without a type, is removed by `schema-type`. The full step 4 and step 5 are NOT_RUN.
+- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). The Hermes trial is done ([Measurements, section 3.2](MEASUREMENTS.md#32-hermes-trial-with-a-real-local-model-2026-12-27-7c1af7f-invented-text)): five of six questions passed or measured, H2 failed because one question without an answer ran into the time limit.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - The guard hook on the lead PC no longer counts a mere mention of a file name (fixed 2026-12-27 with the owner's yes; [env check](../ops/lead/tools/ENV-CHECK.md)).
@@ -47,7 +47,7 @@
 ## Next steps
 
 1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
-2. Hermes trial steps 1 and 2 passed on 2026-12-27, approved by the owner on that day ([Measurements, section 3.1](MEASUREMENTS.md#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)). The smaller tool schemas that step 4 waited for are merged.
-3. The owner ended the pause on 2026-12-27 at 14:03. Hermes trial step 4, allowed by the owner on 2026-12-27 (local model, invented text). Lane `schema-inline` ([plan](../ops/lead/plan/schema-inline/PLAN.md): resolved tool schemas and readable refusals) is merged (`f0233fd`, reviews 92 and 97, full non-live suite 4,249 passed). The follow-up `schema-type` gives the last untyped fields a type and is merged too (`e28c1b6`, reviews 97 and 97, 4,277 passed). The order of the steps, the commands, the owner's collected requests and the open questions are in [requests](requests.md). The real link is not approved.
+2. Hermes trial: finished on 2026-12-27, result in the [trial plan](../ops/lead/plan/hermes-trial/PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs). Proposed next: a short repeat with a stop rule for questions without an answer.
+3. The real link of Hermes to a knowledge base is not approved; it waits for the owner. The order of the steps, the collected requests and the open questions are in [requests](requests.md).
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

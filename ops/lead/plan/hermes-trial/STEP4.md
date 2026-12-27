@@ -49,6 +49,12 @@ Use `python -B step4/score.py PILOT_FOLDER REST_FOLDER` offline. With a split re
 |---|---|---|---|---|
 | 2026-12-27 10:44 | `6bdaefa01081f679f272af0afe87ffbadd3cff3b` (from the Git reflog, not in the log) | `build4.py gemma4-12b 2 Q01,N01,T01,B01` | `private/hermes-trial-1227/smoke1` | 0; causes: lane `schema-inline` |
 | 2026-12-27 14:12 | `2e0f5b38a6deabe668b2725f6441934bf4b481e1` (lane `schema-inline`) | `build4.py gemma4-12b 2 Q01,N01,T01,B01` | `private/hermes-trial-1227/smoke2` | 4 of 4 that reached the server; all 6 `kb_read` refused |
+| 2026-12-27 20:43 | `7c1af7f` | `build4.py qwen4 8 pilot` | `private/hermes-trial-1227/pilot` | gate passed: natural exit, 729.7 s, 1 timeout (N01), lowest free commit 12.2 GiB |
+| 2026-12-27 21:02 | `7c1af7f` | `build4.py qwen4 8` with Q02 to Q11 | `private/hermes-trial-1227/rest1` | natural exit, 558.2 s, lowest free commit 6.6 GiB |
+| 2026-12-27 21:13 | `7c1af7f` | `build4.py qwen4 8` with Q12 to Q20, N02 to N05, T02 to T05, B05, B09, B13, B17 | `private/hermes-trial-1227/rest2` | natural exit, 1,897.9 s, lowest free commit 6.1 GiB |
+
+**Full set (20:43 to 21:45).** 34 of 35 cases passed, N01 timed out; every case that uses the base had an accepted `kb_search`, no clean-up error, live install unchanged. Verdicts: [`PLAN.md`, Result](PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs). Tests of another project may have run beside the second run, so its times can be slightly long.
+The server writes its default log, which lacks the first request size; the scorer derives it from the end of the request (`n_tokens` less the generated tokens plus 1), within 1% of the log's own figures.
 
 **Run of 14:12.** Q01 reached the 420 s limit without an answer. The lead then ended the model server because another project needed the memory: N01 was cut off, T01 and B01 are NOT_RUN, and the run ended with `RESULT ERROR`, no survivors. The live install differed only in the time stamp of one lease folder. Q01 made 10 calls that reached our server; Hermes itself held back 3 more searches after the refusals.
 Cause of the refused reads: `payload.ref` is served as `allOf` without a `type` beside it. The Gemma chat template prints only `type` and `properties`, so the model saw no type and sent a string (an id, a file name). The template of `qwen4` prints the whole schema. The same form stands in `kb_evidence` (`payload.ref`) and `kb_propose` (`payload`, `oneOf`): [backlog item 90](../../../../docs/BACKLOG.md).

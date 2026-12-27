@@ -210,6 +210,12 @@ def first_prompt(logs, status):
     full = re.search(task_prefix + r"new prompt[^\n]*(?:n_prompt_tokens|task\.n_tokens)\s*=\s*(\d+)", prompt_log)
     if full:
         return f"{full[1]} prompt tokens"
+    # The default log level has no such line. The context at the end of the task
+    # holds the prompt and every generated token but the last one.
+    generated = re.search(task_prefix + r"[^\S\n]*eval time =[^\n]*?/\s*(\d+) tokens", prompt_log)
+    held = re.search(task_prefix + r"stop processing: n_tokens = (\d+), truncated = 0", prompt_log)
+    if task and generated and held:
+        return f"{int(held[1]) - int(generated[1]) + 1} prompt tokens"
     return "unavailable"
 
 

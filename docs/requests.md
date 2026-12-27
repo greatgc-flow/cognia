@@ -6,18 +6,17 @@ Open requests of the owner and open steps. The owner ended the pause on 2026-12-
 
 | # | Step | How | Done when |
 |---|---|---|---|
-| 4 | Step 4 of the Hermes trial with `qwen4`, alone on the PC, when that session offers the time, at the latest Monday 2026-12-28 after 10:00. Two runs: a pilot of 4 cases, then the rest only if the pilot passes its gate | STEP4, Commands, after the last commit (the run pins it) | 35 cases scored, or stopped by a rule of STEP4 with the cause recorded |
-| 5 | Step 5: checks, result table, report to the owner | [Trial plan](../ops/lead/plan/hermes-trial/PLAN.md) | H1 to H6 answered |
+| 5a | Repeat of the Hermes trial for H2 with a stop rule in the instruction: five new questions without an answer, five answerable ones as a control. Needs the PC alone | [Trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs); proposed to the owner 2026-12-27 | H2 answered again, H1 not worse |
 | 6 | PeerHub 0.47.22 or later | Only when `peerhub update --plan` shows no block (shared store). A read-only ag ask then first needs one pass of `peerhub probe --live --only ag.read_only_tools` per config home; for a shared home ask the other sessions first | Version noted in Handoff |
 
-Steps 1 (times agreed with the other sessions), 2 (short trial) and 3 (`schema-inline` merged, `f0233fd`; `schema-type` merged, `e28c1b6`) are done. One line goes to the other sessions at start and end of each heavy run.
+Steps 1 to 5 are done (times agreed, short trial, `schema-inline`, `schema-type`, Hermes trial steps 4 and 5). One line goes to the other sessions at start and end of each heavy run.
 
 ## Waiting for the owner
 
 | Question | Recommendation |
 |---|---|
-| Which scope has a first release? Install, upgrade and external-drive checks are NOT_RUN | Decide after step 5 |
-| May Hermes be linked to the real knowledge base, and which entries may it read? Closed until a new decision | Decide after the report of step 5 |
+| Which scope has a first release? Install, upgrade and external-drive checks are NOT_RUN | Leave Hermes out of the first release; run the three checks first, then fix the scope |
+| May Hermes be linked to the real knowledge base, and which entries may it read? Closed until a new decision | Not yet: first step 5a. Then read-only, and only entries the owner has approved for this recipient |
 | Which distribution name, if it is ever published on PyPI? `cognia` is taken by another project | Only when publishing is planned |
 
 ## Standing requests of the owner

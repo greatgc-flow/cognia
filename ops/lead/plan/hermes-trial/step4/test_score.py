@@ -148,3 +148,24 @@ def test_h5_uses_first_full_prompt_size(tmp_path):
     (tmp_path / "server.log").write_bytes(old + new)
     status = dict(server_log_start=len(old), server_log_end=len(old + new))
     assert score.first_prompt(tmp_path, status) == "345 prompt tokens"
+
+
+def test_h5_derives_the_first_prompt_from_the_default_log(tmp_path):
+    lines = [
+        "slot launch_slot_: id  0 | task 19 | processing task, is_child = 0",
+        "slot print_timing: id  0 | task 19 | prompt eval time =    2817.66 ms /    89 tokens (   31.66 ms per token)",
+        "slot print_timing: id  0 | task 19 |        eval time =    9065.05 ms /   240 tokens (   37.93 ms per token)",
+        "slot      release: id  0 | task 19 | stop processing: n_tokens = 4396, truncated = 0",
+        "slot launch_slot_: id  0 | task 261 | processing task, is_child = 0",
+        "slot      release: id  0 | task 261 | stop processing: n_tokens = 6538, truncated = 0",
+    ]
+
+    def first(kept):
+        data = "\n".join(kept).encode()
+        (tmp_path / "server.log").write_bytes(data)
+        return score.first_prompt(tmp_path, dict(server_log_start=0, server_log_end=len(data)))
+
+    assert first(lines) == "4157 prompt tokens"
+    # Without the end of the first task no later request may stand in for it.
+    assert first(lines[:3] + lines[4:]) == "unavailable"
+    assert first([line.replace("truncated = 0", "truncated = 1") for line in lines]) == "unavailable"
