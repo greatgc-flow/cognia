@@ -50,6 +50,6 @@
 
 1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
 2. Hermes trial steps 1 and 2 passed on 2026-12-27, approved by the owner on that day ([Measurements, section 3.1](MEASUREMENTS.md#31-hermes-plumbing-check-2026-12-27-product-9b673c6-invented-text-fake-model)). The smaller tool schemas that step 4 waited for are merged.
-3. Hermes trial step 4, allowed by the owner on 2026-12-27 (local model, invented text). First lane `schema-inline` ([plan](../ops/lead/plan/schema-inline/PLAN.md)): resolved tool schemas and readable refusals. Then a second short trial, the [whole step 4](../ops/lead/plan/hermes-trial/STEP4.md) on 2026-12-28, and step 5 (checks and report). The real link is not approved.
+3. **Paused by the owner on 2026-12-27; start nothing here before the owner says to go on.** Then in one go: Hermes trial step 4, allowed by the owner on 2026-12-27 (local model, invented text). Lane `schema-inline` ([plan](../ops/lead/plan/schema-inline/PLAN.md): resolved tool schemas and readable refusals) is implemented and approved by both reviewers (`2e0f5b3`, 92 and 97), not merged: the full suite is NOT_RUN. Order: a second short trial on the lane, suite and merge, the [whole step 4](../ops/lead/plan/hermes-trial/STEP4.md), step 5 (checks and report). The real link is not approved.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

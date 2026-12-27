@@ -29,4 +29,6 @@ This lane owns `src/cognia/mcp/stdio.py`, `tests/mcp/test_stdio.py`, `tests/mcp/
 
 **Score:** round 1, 77/100 (`plan/schema-inline-score/score.md`). All four findings accepted and worked in. Round 2, 100/100, approved (`score2.md`). Added afterwards: `$dynamicRef` and both spellings of a whole embedded document, which closes backlog item 89.
 
+**State 2026-12-27:** implemented (`2e0f5b3`), red 24 failed, green 84 passed, lane CI 110 passed, reviews 92 and 97. Full suite and merge NOT_RUN. Low follow-ups of the second review, for the backlog at the merge: refuse an `$id` on a nested subschema; refuse two documents with the same URN.
+
 Ready SCHEMAINLINE: score 100, base 6bdaefa, carried 
