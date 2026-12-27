@@ -11,7 +11,7 @@ Open requests of the owner and open steps, collected during the pause of 2026-12
 | 3 | Full non-live suite and merge of `schema-inline` | [An unmerged lane](../ops/lead/README.md#an-unmerged-lane). First full suite on the lock file `caf8c4b` too: if it fails, compare with the lock file of `8b74d90` | `MERGED_PUSHED`. Then: two low review follow-ups ([plan](../ops/lead/plan/schema-inline/PLAN.md)) to the backlog, item 89 closed, listing size in Measurements |
 | 4 | Whole step 4 of the Hermes trial | STEP4, Commands, after the last commit (the run pins it) | 20 + 5 + 5 cases scored |
 | 5 | Step 5: checks, result table, report to the owner | [Trial plan](../ops/lead/plan/hermes-trial/PLAN.md) | H1 to H6 answered |
-| 6 | PeerHub 0.47.21 | Only when `peerhub update --plan` shows no block (shared store) | Version noted in Handoff |
+| 6 | PeerHub 0.47.22 or later | Only when `peerhub update --plan` shows no block (shared store). A read-only ag ask then first needs one pass of `peerhub probe --live --only ag.read_only_tools` per config home; for a shared home ask the other sessions first | Version noted in Handoff |
 
 If step 2 again gets no accepted call, do not merge: find the cause in the server log first.
 

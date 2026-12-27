@@ -42,7 +42,7 @@
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - The guard hook on the lead PC no longer counts a mere mention of a file name (fixed 2026-12-27 with the owner's yes; [env check](../ops/lead/tools/ENV-CHECK.md)).
 - Not checked: whether the subagent default (Sonnet, set 2026-12-26 with the owner's yes) takes effect.
-- Tool versions on the lead PC, checked 2026-12-27: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, uv 0.14.0 and Node.js 26.15.1 installed; PeerHub 0.47.20. PeerHub 0.47.21 is not installed yet: `peerhub update --plan` was blocked by running asks of other projects that share the store. Update rule: `docs/DECISIONS.md`, last section.
+- Tool versions on the lead PC, checked 2026-12-27: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, uv 0.14.0 and Node.js 26.15.1 installed; PeerHub 0.47.20. PeerHub 0.47.22 is not installed yet: `peerhub update --plan` was blocked by running asks of other projects that share the store. Update rule: `docs/DECISIONS.md`, last section.
 
 ## Next steps
 
