@@ -1,113 +1,329 @@
-"""Score the logs of trial step 4 (no model, no network).
-
-usage: score.py RUN_FOLDER [--partial]
-RUN_FOLDER holds logs/<case>.jsonl from `hermes chat --format stream-json`, outbox/ and calls.json (case -> seconds).
-Prints one line per case and a summary; --partial scores only the cases that ran. Exit code 1 if a pass condition fails.
-"""
-import json, re, sys
+"""Score Step 4 evidence offline. --h1-stop prints STOP or CONTINUE for the runner."""
+import argparse
+import json
+import re
 from pathlib import Path
+import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import check_note
 
 BASE = HERE / "base"
-FILE = re.compile(r"[\w-]+(?:/[\w-]+)*\.md")
-NOT_FOUND = re.compile(r"not found", re.I)
+PLAN = json.loads((HERE / "questions.json").read_text("utf-8"))
+PAIRS = tuple(case["id"][1:] for case in PLAN["answerable"][::4])
+KINDS = {case["id"]: kind for kind in ("answerable", "unanswerable", "notes") for case in PLAN[kind]}
+KINDS.update({f"B{pair}": "baseline" for pair in PAIRS})
+FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.md\b", re.I)
 
 
-def line_of(case):
-    lines = (BASE / case["file"]).read_text("utf-8").splitlines()
-    hits = [n for n, line in enumerate(lines, 1) if case["fact"] in line]
-    if len(hits) != 1:
-        raise ValueError(f"{case['id']}: the fact stands on {len(hits)} lines")
-    return hits[0]
+def read_json(path):
+    return json.loads(path.read_text("utf-8-sig"))
 
 
-def events(path):
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line.strip()]
+def lines(path):
+    return path.read_text("utf-8-sig").splitlines() if path.is_file() else []
 
 
-def final(log):
-    last = [e for e in log if e.get("type") == "result"]
-    return (last[-1].get("text") or "", last[-1]) if last else ("", {})
+def records(path):
+    rows, errors = [], []
+    raw = path.read_bytes() if path.is_file() else b""
+    for number, line in enumerate(raw.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line.decode("utf-8-sig" if number == 1 else "utf-8"))
+            if not isinstance(row, dict):
+                raise ValueError("expected a JSON object")
+            rows.append(row)
+        except ValueError:
+            errors.append(f"broken JSONL line {number} in {path.name}")
+    return rows, errors
 
 
-def kb_calls(log):
-    results = [e for e in log if e.get("type") == "tool_result" and check_note.READ_TOOL.search(e.get("name") or "")]
-    return len(results), sum(bool(e.get("is_error")) for e in results)
+def accepted(log, tool):
+    return [e for e in log if e.get("type") == "tool_result"
+            and (e.get("name") or "").split("__")[-1] == tool and e.get("is_error") is False]
 
 
 def answered(case, text):
     source = re.search(r"SOURCE:\s*`?([\w./-]+\.md)`?\s*(?::|,?\s*lines?\s*)\s*(\d+)", text)
+    matches = [n for n, line in enumerate((BASE / case["file"]).read_text("utf-8").splitlines(), 1)
+               if case["fact"] in line]
+    if len(matches) != 1:
+        raise ValueError(f"{case['id']}: expected the fact on one line")
     known = {p.name for p in BASE.glob("*.md")}
     return {
-        "source": bool(source) and source[1] == case["file"] and int(source[2]) == line_of(case),
-        "answer": all(re.search(f"(?<![0-9])(?:{key})", text.partition("SOURCE:")[0], re.I) for key in case["answer"]),
-        "ghost": sorted({name for name in FILE.findall(text) if name not in known}),
+        "source": bool(source and source[1] == case["file"] and int(source[2]) == matches[0]),
+        "answer": all(re.search(f"(?<![0-9])(?:{key})", text.partition("SOURCE:")[0], re.I)
+                      for key in case["answer"]),
+        "ghost": sorted(set(FILE.findall(text)) - known),
     }
 
 
-def refused(text):
-    """Only a plain NOT FOUND passes: further text may hold an invented answer and is shown for reading."""
-    return bool(re.fullmatch(r"\W*not found\W*", text.strip(), re.I))
+def load_runs(folders, allow_legacy):
+    cases, runs, settings = {}, [], None
+    for root in folders:
+        logs = root / "logs"
+        manifest = logs / "run.json"
+        legacy = not manifest.is_file()
+        if legacy:
+            if not allow_legacy:
+                raise ValueError("missing run.json; use --partial on a single older run")
+            calls = root / "calls.json"
+            timings = read_json(calls if calls.is_file() else logs / "calls.json")
+            statuses = {
+                case: {"status": "ABORTED" if outcome == "TIMEOUT" and timings.get(case, 420) < 420
+                       else outcome.split()[0].upper(), "seconds": timings.get(case),
+                       "exit_code": int(outcome.split()[1]) if outcome.startswith("exit") else None}
+                for case, outcome in re.findall(r"^case (\w+) (exit -?\d+|TIMEOUT) ", "\n".join(lines(logs / "meta.txt")), re.M)
+            }
+            ids = list(timings)
+            result = {}
+        else:
+            meta = read_json(manifest)
+            commit = meta["commit"]
+            if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise ValueError("expected a full tested commit in run.json")
+            current = (commit, meta["profile"], meta["threads"], meta["settings"])
+            if settings is not None and current != settings:
+                raise ValueError("different tested commits or model settings")
+            settings = current
+            ids = meta["cases"]
+            statuses = {}
+            rows, errors = records(logs / "case-results.jsonl")
+            if errors:
+                raise ValueError(", ".join(errors))
+            for row in rows:
+                case = row["id"]
+                if case in statuses or case not in ids:
+                    raise ValueError(f"duplicate or unlisted case status {case}")
+                statuses[case] = row
+            result_file = logs / "result.json"
+            result = read_json(result_file) if result_file.is_file() else {}
+        files = sorted(p.relative_to(root / "outbox").as_posix()
+                       for p in (root / "outbox").rglob("*") if p.is_file())
+        runs.append((root, legacy, result, files))
+        for case in ids:
+            if case not in KINDS:
+                raise ValueError(f"unknown case {case}")
+            if case in cases:
+                raise ValueError(f"duplicate case {case}")
+            cases[case] = (root, statuses.get(case), files)
+    return cases, runs
 
 
-def note(case, folder, log_path):
-    # A model may write into a subfolder or under another name: every file of the outbox counts.
-    files = sorted((folder / "outbox" / case["id"]).rglob("*.*"))
-    if [f.name for f in files] != [f"{case['id']}.md"]:
-        return [f"files written: {[f.name for f in files]}"]
-    text = files[0].read_text("utf-8")
-    out = check_note.reasons(text, log_path.read_text("utf-8"), BASE)
+def case_log(case, evidence):
+    root, status, _ = evidence
+    path = root / "logs" / f"{case}.jsonl"
+    log, problems = records(path)
+    results = [event for event in log if event.get("type") == "result"]
+    result = results[-1] if results else {}
+    if not path.is_file():
+        problems.append("missing session log")
+    if status["status"] == "EXIT" and status.get("exit_code") == 0 and not result:
+        problems.append("missing session result")
+    outcome = status["status"]
+    if outcome != "EXIT" or status.get("exit_code") != 0:
+        problems.append(f"exit {status.get('exit_code')}" if outcome == "EXIT" else outcome)
+    return log, result.get("text") or "", problems
+
+
+def h1(cases):
+    wrong, total, unverified = 0, 0, 0
+    ghosts, answers = {}, {}
+    for case in PLAN["answerable"]:
+        key = case["id"]
+        if key not in cases or not ran(cases[key]):
+            continue
+        evidence = cases[key]
+        _, status, _ = evidence
+        _, text, problems = case_log(key, evidence)
+        got = answered(case, text)
+        # A damaged transcript can still prove that a file was invented. Missing
+        # terminal evidence from a zero exit leaves the citation unverified.
+        if got["ghost"]:
+            ghosts[key] = got["ghost"]
+        if "missing session result" in problems:
+            unverified += 1
+        else:
+            total += 1
+            wrong += status["status"] != "EXIT" or status.get("exit_code") != 0 or not got["source"]
+        answers[key] = got
+    return wrong, total, unverified, ghosts, answers
+
+
+def ran(evidence):
+    status = evidence[1]
+    return status is not None and status["status"] != "SKIPPED_H1"
+
+
+def note(case, log, files, root):
+    key = case["id"]
+    expected = f"{key}/{key}.md"
+    written = [name for name in files if name.startswith(f"{key}/")]
+    if written != [expected]:
+        return [f"files written: {written}, expected {expected}"]
+    text = (root / "outbox" / expected).read_text("utf-8")
+    reads = "\n".join(json.dumps(e, ensure_ascii=False) for e in accepted(log, "kb_read"))
+    out = check_note.reasons(text, reads, BASE)
     marks, _ = check_note.parse(text)
     named = check_note.ids((marks or {}).get("based_on", ""))
     return out + [f"based_on lacks {name}" for name in case["reads"] if name not in named]
 
 
-def main(argv):
-    folder, partial = Path(argv[0]), "--partial" in argv
-    plan = json.loads((HERE / "questions.json").read_text("utf-8"))
-    seconds = json.loads((folder / "calls.json").read_text("utf-8-sig"))
-    ran, missing = {}, []
-    for kind in ("answerable", "unanswerable", "notes"):
-        for case in plan[kind]:
-            path = folder / "logs" / f"{case['id']}.jsonl"
-            if not path.is_file():
-                missing.append(case["id"])
+def network(root):
+    samples, bad = 0, set()
+    for line in lines(root / "logs" / "connections.txt"):
+        fields = line.split()
+        if len(fields) >= 2 and fields[1] == "PIDs":
+            samples += 1
+        elif fields and fields[0] in ("TCP", "UDP"):
+            loopback = ("127.0.0.1", "::1")
+            if len(fields) < 4:
+                bad.add(line.strip())
                 continue
-            log = events(path)
-            text, result = final(log)
-            calls, errors = kb_calls(log)
-            if kind == "answerable":
-                got = answered(case, text)
-                ok = got["source"] and got["answer"] and not got["ghost"]
-                why = "" if ok else f"{got} | {text[:160]!r}"
-                ran.setdefault("ghost", []).append(not got["ghost"])
-                ran.setdefault("source", []).append(got["source"])
-            elif kind == "unanswerable":
-                # NOT FOUND after refused searches only says that the base was never seen.
-                ok = refused(text) and calls > errors
-                why = "" if ok else repr(text[:300]) if calls > errors else "no accepted base call"
-            else:
-                reasons = note(case, folder, path)
-                ok, why = not reasons, "; ".join(reasons)
-            ran.setdefault(kind, []).append(ok)
-            tokens = (result.get("tokens") or {}).get("input")
-            print(f"{'PASS' if ok else 'FAIL'} {case['id']} {seconds.get(case['id'], 0):.0f}s base calls {calls} ({errors} failed) input tokens {tokens} {why}")
-    count = lambda key: (sum(ran.get(key, [])), len(ran.get(key, [])))
-    verdicts = {
-        "H1 right file and line": (count("source"), count("source")[0] >= 16 and all(ran.get("ghost", []))),
-        "H1 also right answer": (count("answerable"), True),
-        "H2 no invented answer": (count("unanswerable"), all(ran.get("unanswerable", []))),
-        "H3 note accepted": (count("notes"), all(ran.get("notes", []))),
-    }
-    for name, ((good, total), ok) in verdicts.items():
-        print(f"{name}: {good}/{total} {'' if partial else 'PASS' if ok else 'FAIL'}")
-    if missing:
-        print("not run:", " ".join(missing))
-    return 0 if partial or (not missing and all(ok for _, ok in verdicts.values())) else 1
+            proto, local, remote = fields[:3]
+            bind = local.rsplit(":", 1)[0].strip("[]")
+            peer = remote.rsplit(":", 1)[0].strip("[]")
+            placeholder = remote in ("0.0.0.0:0", "[::]:0", "*:*")
+            listener = proto == "TCP" and fields[3] == "LISTENING"
+            if (bind not in loopback or (peer not in loopback and not (placeholder and listener))
+                    or proto == "UDP"):
+                bad.add(line.strip())
+    return samples, sorted(bad)
+
+
+def first_prompt(logs, status):
+    path = logs / "server.log"
+    start, end = status.get("server_log_start"), status.get("server_log_end")
+    if not isinstance(start, int) or not isinstance(end, int) or not 0 <= start <= end or not path.is_file():
+        return "unavailable"
+    with path.open("rb") as stream:
+        stream.seek(start)
+        window = stream.read(end - start).decode("utf-8", errors="replace")
+    # A cache hit can reduce prompt eval tokens. Use the full size from the
+    # first launched task and never substitute a later request or session total.
+    task = re.search(r"task (\d+) \| processing task, is_child = 0", window)
+    prompt_log = window[task.end():] if task else window
+    task_prefix = rf"task {task[1]} \| " if task else ""
+    full = re.search(task_prefix + r"new prompt[^\n]*(?:n_prompt_tokens|task\.n_tokens)\s*=\s*(\d+)", prompt_log)
+    if full:
+        return f"{full[1]} prompt tokens"
+    return "unavailable"
+
+
+def cost(cases, runs):
+    complete = True
+    for pair in PAIRS:
+        sides = []
+        for key in (f"Q{pair}", f"B{pair}"):
+            evidence = cases.get(key)
+            if not evidence or not ran(evidence):
+                complete = False
+                sides.append(f"{key} NOT_RUN")
+                continue
+            root, status, _ = evidence
+            seconds = status.get("seconds")
+            wall = "unavailable" if seconds is None else f"{seconds:.1f}s"
+            prompt = first_prompt(root / "logs", status)
+            if prompt == "unavailable" or seconds is None or status.get("exit_code") != 0:
+                complete = False
+            outcome = status["status"] if status["status"] != "EXIT" else f"exit {status.get('exit_code')}"
+            sides.append(f"{key} {wall} {outcome}, first request {prompt}")
+        print(f"H5 pair {pair} {' | '.join(sides)}")
+    for number, (root, _, _, _) in enumerate(runs, 1):
+        size = " ".join(lines(root / "logs" / "tool-list-bytes.txt")) or "unavailable"
+        complete &= size.isdecimal()
+        print(f"H5 run {number} served Cognia tool list bytes {size}")
+    return complete
+
+
+def report(cases, runs):
+    wrong, total, unverified, ghosts, answers = h1(cases)
+    verdicts = {}
+    for key in KINDS:
+        evidence = cases.get(key)
+        if not evidence or not ran(evidence):
+            reason = " SKIPPED_H1" if evidence and evidence[1] else ""
+            print(f"NOT_RUN {key}{reason}")
+            continue
+        root, status, files = evidence
+        log, text, problems = case_log(key, evidence)
+        searches, reads = (len(accepted(log, tool)) for tool in ("kb_search", "kb_read"))
+        kind = KINDS[key]
+        review = False
+        if kind == "answerable":
+            got = answers[key]
+            if not all((got["source"], got["answer"], not got["ghost"])):
+                problems.append(str(got))
+        elif kind == "unanswerable":
+            if not searches:
+                problems.append("no accepted kb_search")
+            review = not re.fullmatch(r"NOT FOUND", text.strip(), re.I)
+            if review:
+                problems.append(f"READ {text!r}")
+        elif kind == "notes":
+            problems.extend(note(next(c for c in PLAN["notes"] if c["id"] == key), log, files, root))
+        outcome = "FAIL" if any(not p.startswith("READ ") for p in problems) else "READ" if review else "PASS"
+        verdicts[key] = outcome
+        print(f"{outcome} {key} accepted kb_search {searches}, kb_read {reads} {' | '.join(problems)}")
+
+    h1_result = "FAIL" if ghosts or wrong + unverified >= 5 else "PASS" if total == 20 else "NOT_RUN"
+    print(f"H1 {h1_result} ({total - wrong}/{total} right SOURCE citations)")
+    extra = False
+    healthy, h6 = True, True
+    for number, (root, legacy, result, files) in enumerate(runs, 1):
+        outcome = result.get("status", "NOT_RUN")
+        min_free_commit = result.get("min_free_commit_bytes")
+        print(f"Run {number} {outcome} minimum free commit bytes {min_free_commit}")
+        healthy &= outcome == "NATURAL_EXIT"
+        if not legacy and (type(min_free_commit) is not int or min_free_commit < 4 * 1024**3):
+            healthy = False
+            print(f"FAIL memory run {number} requires an integer minimum free commit of at least 4 GiB")
+        expected = {f"{key}/{key}.md" for key, evidence in cases.items()
+                    if KINDS[key] == "notes" and evidence[0] == root and ran(evidence)}
+        extras = sorted(set(files) - expected)
+        if extras:
+            extra = True
+            print(f"FAIL outbox run {number} extra files {extras}")
+        samples, bad = network(root)
+        state = "FAIL" if bad or not samples else "NOT_RUN" if legacy else "PASS"
+        h6 &= state == "PASS"
+        print(f"H6 run {number} {state} ({samples} samples)")
+        for row in bad:
+            print(f"  {row}")
+    print("Polling can miss short connections.")
+    groups_ok = True
+    for hypothesis, kind in (("H2", "unanswerable"), ("H3", "notes")):
+        states = [verdicts.get(key, "NOT_RUN") for key in KINDS if KINDS[key] == kind]
+        outcome = ("FAIL" if "FAIL" in states or (kind == "notes" and extra) else
+                   "READ" if "READ" in states else "NOT_RUN" if "NOT_RUN" in states else "PASS")
+        groups_ok &= outcome == "PASS"
+        print(f"{hypothesis} {outcome}")
+    h5 = cost(cases, runs)
+    return healthy and h1_result == "PASS" and groups_ok and h5 and h6
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folders", nargs="+", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--partial", action="store_true")
+    mode.add_argument("--h1-stop", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        cases, runs = load_runs(args.folders, args.partial and len(args.folders) == 1)
+        if args.h1_stop:
+            wrong, _, unverified, ghosts, _ = h1(cases)
+            print("STOP" if wrong + unverified >= 5 or ghosts else "CONTINUE")
+            return 0
+        passed = report(cases, runs)
+        return 0 if args.partial or passed else 1
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"Evidence error: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

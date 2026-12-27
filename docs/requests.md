@@ -6,8 +6,8 @@ Open requests of the owner and open steps. The owner ended the pause on 2026-12-
 
 | # | Step | How | Done when |
 |---|---|---|---|
-| 4 | Whole step 4 of the Hermes trial, alone on the PC, when that session offers the time, at the latest Monday 2026-12-28 after 10:00; it may run in parts | STEP4, Commands, after the last commit (the run pins it) | 20 + 5 + 5 cases scored |
-| 4a | **Running.** Lane for [backlog item 90](BACKLOG.md): a type for every served field | Lane from the [approved plan](../ops/lead/plan/schema-type/PLAN.md) (100/100), suite, two reviews. It does not hold up step 4: the `qwen4` template shows the whole schema | Merged, item 90 closed |
+| 3a | **Approved (97 and 97), waits for the suite.** Runs in the same slot, before step 4. Lane for [backlog item 90](BACKLOG.md): a type for every served field | Lane from the [approved plan](../ops/lead/plan/schema-type/PLAN.md) (100/100), suite, two reviews. It does not hold up step 4: the `qwen4` template shows the whole schema | Merged, item 90 closed |
+| 4 | Step 4 of the Hermes trial with `qwen4`, alone on the PC, when that session offers the time, at the latest Monday 2026-12-28 after 10:00. Two runs: a pilot of 4 cases, then the rest only if the pilot passes its gate | STEP4, Commands, after the last commit (the run pins it) | 35 cases scored, or stopped by a rule of STEP4 with the cause recorded |
 | 5 | Step 5: checks, result table, report to the owner | [Trial plan](../ops/lead/plan/hermes-trial/PLAN.md) | H1 to H6 answered |
 | 6 | PeerHub 0.47.22 or later | Only when `peerhub update --plan` shows no block (shared store). A read-only ag ask then first needs one pass of `peerhub probe --live --only ag.read_only_tools` per config home; for a shared home ask the other sessions first | Version noted in Handoff |
 
