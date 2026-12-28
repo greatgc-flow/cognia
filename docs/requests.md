@@ -2,13 +2,17 @@
 
 The ordered list of open steps and of what the owner is asked. State: [Handoff](HANDOFF.md). Remove a step when its result is recorded.
 
+**Paused by the owner on 2026-12-28, 18:23.** Nothing runs and nothing new starts until the owner resumes. New requests are only collected here; then they are worked off together.
+
 ## To do, in this order
 
 | # | Step | How | Done when |
 |---|---|---|---|
-| 10 | Tool update (owner order of 2026-12-28, first) | [Rest of step 10](#rest-of-step-10-tool-update) | Every line there done or put to the owner |
+| 10 | Rest of the tool update: package of the shared standard (17 files: base rules for every peer, hooks and limits moved to the project) | Passed twice on a copy (43 and 65 checks, no new environment finding, undo exact). Then: yes of the owner, apply, disk check, one restart, live gate | [R1](#collected-for-the-next-start) answered and the gate passed |
+| 12 | Backlog 94: an older program must say why it refuses newer data, and `remove` must not write to it | Plan in `_pkg/plan/wave-1245`, scored 78, 90, then 97/100 (approve); lane A (23 files, product, two reviews, one full suite), then lane B (runner, 3 files) | Both merged; upgrade check passes |
+| 13 | Routing rule "pace of cc below the others" | Draft on copies in `_pkg/plan/cc-pace-gate`: setting `PACE_BELOW_<family>`. Its first test run shows failures in the new checks (at least 3 of 7), cause not looked at; repair, test beside the other lead tools, short review, install after step 10 | Setting active in the lead's routing |
 | 7 | Install and upgrade checks, then the external drive | Done on 2026-12-28 on `0384d6a` ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)): installs for Python 3.12, 3.13 and 3.14 and the upgrade 7 to 7 pass; the upgrade 6 to 7 passes except for one message: an older program on newer data does not say why it refuses (backlog 94, to be fixed before the first release; the data stays unchanged). Open: the external drive, which needs a USB drive from the owner (NOT_RUN) | Release scope proposed to the owner |
-| 11 | Clean-up and self-improvement (same order, second; starts only when step 10 is complete) | [Scope of step 11](#scope-of-step-11-clean-up-and-self-improvement) | Each point done or listed with a reason |
+| 11 | Clean-up and self-improvement | Done: closed folders for walks, self-test in nine parts (337 checks, 228 s), lessons. Open: clone proof on a quiet PC, old plans, the rest of the [scope](#scope-of-step-11-clean-up-and-self-improvement) | Each point done or listed with a reason |
 | 9 | Read-only Hermes link with invented text | Plan approved (96/100, [plan](../ops/lead/plan/hermes-link/PLAN.md)); work in the findings of its last score, then the lanes, after the release checks | Trial with invented text passed; real access stays with the owner |
 
 One line goes to the other sessions at start and end of each heavy run.
@@ -60,6 +64,18 @@ The owner's points of 2026-12-28; each ends as done or as a proposal with a reas
 8. When the input of running work changes: stop it, finish the predecessor, check again, go on.
 9. Improve the environment from the findings.
 
+## Collected for the next start
+
+Answers can be given together, at any time:
+
+| # | Question to the owner | Recommendation |
+|---|---|---|
+| R1 | Apply the package of step 10 to the live settings and lead tools, with one restart of Claude Code? | Yes, if the maintainer's score is 91 or more; the knowledge-base session restarts first |
+| R2 | A USB drive for the external-drive check | Any empty drive; the check writes only into its own folder |
+| R3 | Licence, version and scope of the first release | After step 12; a proposal follows then |
+| R4 | Is the sealed comparison set outside the folder for credentials? | Only the folder path is needed, to close it for walks |
+| R5 | Delete the work folder of the release checks on drive C (1.8 GB) | The lead's tool refuses; the command is in the session record |
+
 ## Waiting for the owner
 
 The owner approved the four proposals of 2026-12-28 on the same day:
@@ -77,6 +93,7 @@ Asked later, each with a recommendation: a USB drive when the external-drive che
 
 ## Standing requests of the owner
 
+- Keep the PeerHub quota pace of cc below that of the other families, cx and so on (2026-12-28).
 - Route work by live quota, not by a fixed profile. Take the recommended option without waiting; collect what is unclear and report it together.
 - At a clean-up update packages and tools at once; record every lesson and measurement; keep the repository alone sufficient to continue.
 - Finish a predecessor step completely before its successor starts.
