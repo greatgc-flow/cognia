@@ -7,18 +7,44 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 | # | Step | How | Done when |
 |---|---|---|---|
 | 10 | Tool update (owner order of 2026-12-28, first) | [Rest of step 10](#rest-of-step-10-tool-update) | Every line there done or put to the owner |
-| 7 | Install and upgrade checks, then the external drive | The runner passed its review ([guide](../ops/lead/plan/user-path/RELEASE-RUN.md)); run it on the frozen `dev` head in an agreed PC slot (about 35 minutes, estimate; package downloads into throwaway environments are approved), then ask for the drive | Results in Measurements, release scope proposed to the owner |
+| 7 | Install and upgrade checks, then the external drive | The first real start on 2026-12-28 stopped at the runner's own start conditions, before any install (NOT_RUN); the start is being repaired and gets a check of its own that needs no slot. Then run the runner ([guide](../ops/lead/plan/user-path/RELEASE-RUN.md)) on the frozen `dev` head in an agreed PC slot (about 35 minutes, estimate; package downloads into throwaway environments are approved), then ask for the drive | Results in Measurements, release scope proposed to the owner |
 | 11 | Clean-up and self-improvement (same order, second; starts only when step 10 is complete) | [Scope of step 11](#scope-of-step-11-clean-up-and-self-improvement) | Each point done or listed with a reason |
 | 9 | Read-only Hermes link with invented text | Plan approved (96/100, [plan](../ops/lead/plan/hermes-link/PLAN.md)); work in the findings of its last score, then the lanes, after the release checks | Trial with invented text passed; real access stays with the owner |
 
 One line goes to the other sessions at start and end of each heavy run.
 
+### Plan and time estimates (2026-12-28, 15:52)
+
+Working time of the agents, parallel where the order allows, without waiting for the PC or the owner. Basis is this day's logs: a review 2 to 8 minutes, a fix round 8, the full suite 4, a merge with its queue 16 to 58. Everything else is an estimate.
+
+| Step | Units and order | Parallel | Net time | Waits for |
+|---|---|---|---|---|
+| 10 rest | Guard and hand-over hook: design, red tests, change, review, install | Both at once | 30 to 45 min | Hook: the maintainer of the shared standard |
+| 7a | Install and upgrade run, then evaluation and records | One slot, alone on the PC | 45 min | The agreed slot |
+| 7b | External drive: review the draft, run, records | Review during 7a | 45 min | A USB drive |
+| 11 | Three read-only audits (growth and leftovers; start from a clone and reading cost per role; lessons and records), one combined fix, one review, one clone proof | Audits may be prepared during 7a | 60 to 90 min | Steps 10 and 7a |
+| 9 | Findings of the last score, lane 0, lanes 1 to 3, lane 4, model run | Lanes 1 to 3 | 4 to 5 h | Step 11; the exporter's maintainer; an administrator step of the owner |
+
+Together about 7 to 9 hours of net time; step 9 is more than half of it. If an input of a running unit changes, the unit stops and its predecessor is finished and checked first.
+
+**What cost too much, and the change**
+
+| Seen on 2026-12-28 | Change | Expected effect (estimate) |
+|---|---|---|
+| Lead tools took four scored rounds (56, 71, 82, 90), the check runner four (48, 51, 88, 100): code was written before the acceptance points were settled | Half a page of design with acceptance points before each package, all findings in one pass | Two rounds instead of four: about 25 minutes and half of the review asks per package |
+| Three small changes went through three merges with a full suite each | Approved changes that are ready together share one merge and one suite | One suite instead of three: 8 minutes less load, two queue waits less |
+| A long job died with the session restart and left an empty log | No restart while a job runs; long jobs print a line per stage | No repeated 8-minute runs |
+| The check runner passed its review with a mocked start and failed on the real PC at three start conditions, one after the other | A runner proves its start on the real PC, without a slot, before one is booked | No lost slot |
+| The ag probe stood as a fixed step although it is needed only after a refusal | Check the need before a step is listed | One disturbance of other sessions less |
+
+**Low return, not worked on unless the owner wants it:** low-ranked and unverified backlog rows (take them only when a lane touches the same file); the crash seen once in backlog 46 (wait for a second case); further tuning of overlapping permission rules, idle-clear checks and the skill list; a repeat of the speed gate while the search code is unchanged.
+
 ### Rest of step 10 (tool update)
 
 Done on 2026-12-28: audit of rules, hooks, settings, permissions and lead tools; packages; new lead tools; start-up check of the base rules per provider ([Lessons](LESSONS.md#reviews-and-peers-peerhub)). Open:
 
-1. PeerHub 0.47.20 to 0.47.24 with `annotated-types` 0.9.0, only in the lead's own environment. Every session that shares the store must have no ask running: agree a quiet moment with the other sessions, then `peerhub update --plan`, apply, `peerhub diag health`, `peerhub diag --plan`. No migration is needed. Before the first read-only ag ask run `peerhub probe --live --only ag.read_only_tools` once, but only after the other sessions agree: older clients that share the configuration then refuse such asks.
-2. The four proposals Q1 to Q4 below, after the owner's answer. Test each with harmless files first.
+1. PeerHub 0.47.24 with `annotated-types` 0.9.0 is installed in the lead's own environment (2026-12-28). `peerhub probe --live --only ag.read_only_tools` is needed only if a read-only ag ask is refused, and then only with the agreement of the sessions that share the configuration.
+2. Q1 and Q2 are done and tested with an invented folder. Q3 and Q4 are being written (see below).
 
 ### Scope of step 11 (clean-up and self-improvement)
 
@@ -36,14 +62,14 @@ The owner's points of 2026-12-28; each ends as done or as a proposal with a reas
 
 ## Waiting for the owner
 
-Asked on 2026-12-28, no answer yet (hooks, settings and permissions change only with the owner's yes; recommendation: yes to all four):
+The owner approved the four proposals of 2026-12-28 on the same day:
 
-| # | Today | Proposed |
+| # | Change | State |
 |---|---|---|
-| Q1 | The folder for credentials is forbidden in the rules only; the Claude settings do not block it | Add read-deny rules for it |
-| Q2 | Forced branch deletion and `pip install` run without any check | Take both out of the automatic allow list; push and issues stay |
-| Q3 | Every interactive session in the workspace is treated as the lead by the hand-over hook and may see the lead's private record | Show it only to a session registered as lead |
-| Q4 | The command guard counts different logs with the same file name as one, and its hand-over notice does not match the real way | Tell files apart by full path, correct the notice |
+| Q1 | Read-deny rules for the folder for credentials | Done. An invented folder was refused to the read and search tools and to `cat` and `Get-Content`; a script that opens a file itself is not covered |
+| Q2 | Forced branch deletion and `pip install` out of the automatic allow list | Done |
+| Q3 | The hand-over hook shows the lead's private record only to a session registered as lead | Patch written and tested. The maintainer of the shared standard wants it as a setting per workspace; rework after a pending change there; not installed |
+| Q4 | The command guard tells files apart by full path; its hand-over notice matches the real way | First version scored 67 (repeated log reads were no longer stopped); fix round, not installed |
 
 Three more audit points need no change now: overlapping deny and ask rules, the idle-clear checks, the skill list.
 
