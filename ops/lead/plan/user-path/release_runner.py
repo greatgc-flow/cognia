@@ -25,11 +25,12 @@ import user_path as path_run
 Blocked = path_run.Blocked
 OverTime = path_run.OverTime
 SYSTEM = path_run.SYSTEM
-POWERSHELL = SYSTEM / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 BASELINES = {"acc0569": 6, "6ed7e60": 7}
+MINORS = {"3.12", "3.13", "3.14"}
 MEMBER = Path("src/cognia/storage/publish.py")
 MARKER = ".release-check-owner"
 DEADLINES = {"install": 15 * 60, "upgrade": 18 * 60}
+START_SECONDS = 60
 OUTSIDE_SCOPE = ("G04", "E1", "E2", "E3a", "E3b", "E4")
 class ProductFailure(Exception):
     """The check ran against its subject and the observed result missed its oracle."""
@@ -68,7 +69,7 @@ def outcome(rows, *, stopped=False, cleanup=([], [])):
 
 
 
-def safe_path(value, *, exists=None, folder=True, parent=False):
+def safe_path(value, *, exists=None, folder=True, parent=False, allow_hardlinks=False):
     path = Path(value)
     if (not path.is_absolute() or not re.fullmatch(r"[A-Za-z]:\\", path.anchor)
             or any(part in (".", "..") or re.search(r'[%!&|<>"^:\x00-\x1f]', part)
@@ -92,10 +93,17 @@ def safe_path(value, *, exists=None, folder=True, parent=False):
             raise Blocked(f"non-directory ancestor: {part}")
     if info is not None and not (stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode)):
         raise Blocked(f"unexpected path type: {path}")
-    if info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+    if not allow_hardlinks and info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
         raise Blocked(f"hard-linked file: {path}")
     if exists is not None and (info is not None) != exists:
         raise Blocked(f"expected {'existing' if exists else 'new'} path: {path}")
+    return path
+
+
+def installed_executable(value):
+    path = safe_path(value, exists=True, folder=False, allow_hardlinks=True)
+    if path.suffix.lower() != ".exe":
+        raise Blocked(f"expected an installed executable: {path}")
     return path
 
 
@@ -117,7 +125,14 @@ def add_owned(path, token):
     safe_path(path.parent, exists=True, parent=True)
     safe_path(path, exists=False)
     path.mkdir()
-    (path / MARKER).write_text(token, encoding="ascii")
+    marker = path / MARKER
+    try:
+        with marker.open("x", encoding="ascii") as stream:
+            stream.write(token)
+    except BaseException:
+        safe_path(marker, folder=False).unlink(missing_ok=True)
+        path.rmdir()
+        raise
     return path
 
 
@@ -165,37 +180,42 @@ def basic_env():
 
 
 
-def child_env(profile, scripts=None, *, change=None, read_only=False):
+def child_env(profile, scripts=None, *, change=None):
     env = basic_env()
     local, roaming, temp = (profile / item for item in ("AppData/Local", "AppData/Roaming", "Temp"))
     for folder in (local, roaming, temp):
         if change:
             change("mkdir", folder, parents=True, exist_ok=True)
-        if not read_only:
-            safe_path(folder, exists=True)
+        safe_path(folder, exists=True)
     env.update(USERPROFILE=str(profile), HOME=str(profile), HOMEDRIVE=profile.drive,
                HOMEPATH=str(profile)[len(profile.drive):], LOCALAPPDATA=str(local), APPDATA=str(roaming),
                TEMP=str(temp), TMP=str(temp), PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1",
                HF_HOME=str(profile / "hf"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", CUDA_VISIBLE_DEVICES="",
                NO_PROXY="127.0.0.1", HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
                ALL_PROXY="http://127.0.0.1:9", GIT_CONFIG_NOSYSTEM="1",
-               GIT_CONFIG_GLOBAL="NUL", GIT_CONFIG_SYSTEM="NUL", GIT_TERMINAL_PROMPT="0")
+               GIT_CONFIG_GLOBAL="NUL", GIT_CONFIG_SYSTEM="NUL", GIT_TERMINAL_PROMPT="0",
+               GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
     if scripts:
         env["PATH"] = f"{scripts};{env['PATH']}"
     return env
 
 
 
-def interpreter(args, execute):
+def python_command(args):
     if args.python:
-        exe = safe_path(args.python, exists=True, folder=False)
+        exe = installed_executable(args.python)
         reject_venv(exe)
         argv = [str(exe)]
     else:
         launcher = shutil.which("py.exe")
         if not launcher:
             raise Blocked("Windows Python launcher unavailable")
-        argv = [str(safe_path(Path(launcher).absolute(), exists=True, folder=False)), f"-{args.minor}"]
+        argv = [str(installed_executable(Path(launcher).absolute())), f"-{args.minor}"]
+    return argv
+
+
+def interpreter(args, execute):
+    argv = python_command(args)
     code, out, err = execute([*argv, "-I", "-S", "-B", "-X", "utf8", "-c",
         "import sys; print(sys.implementation.name, sys.version.split()[0]); print(sys._base_executable)"])
     version_line, _, base = out.strip().partition("\n")
@@ -208,9 +228,9 @@ def interpreter(args, execute):
         raise BoundaryError(f"unrecognized Python version probe output: {out.strip()}")
     if not base.strip():
         raise BoundaryError("Python version probe omitted its base executable")
-    runtime = safe_path(base.strip(), exists=True, folder=False)
+    runtime = installed_executable(base.strip())
     reject_venv(runtime)
-    if args.python and runtime != exe:
+    if args.python and runtime != Path(argv[0]):
         raise Blocked("selected Python is a shim for another runtime")
     return argv, {"version": version_line.rstrip(), "readme_launcher": not bool(args.python),
                   "runtime": str(runtime)}
@@ -236,40 +256,78 @@ def absolute_env_paths():
 
 
 
-def ps(script):
-    return [str(POWERSHELL), "-NoProfile", "-NonInteractive", "-Command",
-            "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script]
+def private_parent(parent):
+    """Read the owner and DACL without starting a process or writing a profile."""
+    ptr = ctypes.c_void_p
+    out = ctypes.POINTER(ptr)
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.LocalFree.argtypes = [ptr]
+    kernel.LocalFree.restype = ptr
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ptr, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    adv.ConvertSidToStringSidW.argtypes = [ptr, ctypes.POINTER(wintypes.LPWSTR)]
+    adv.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, out, out, out, out, out,
+    ]
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.IsValidAcl.argtypes = [ptr]
+    adv.GetAce.argtypes = [ptr, wintypes.DWORD, out]
 
+    def refuse(reason):
+        raise Blocked(f"cannot admit private internal parent {parent}: {reason}")
 
+    def sid(address):
+        value = wintypes.LPWSTR()
+        if not address or not adv.ConvertSidToStringSidW(address, ctypes.byref(value)):
+            refuse("cannot read SID")
+        try:
+            return value.value
+        finally:
+            kernel.LocalFree(value)
 
-def literal(value):
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-
-def private_parent(parent, execute):
-    # Validate the inherited ACL before creating the run root. The installed
-    # product independently validates its actual synthetic roots after install.
-    query = (
-        "$p=Get-Item -LiteralPath " + literal(parent) + "; $first=$true; "
-        "$trust=@([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,"
-        "'S-1-5-18','S-1-5-32-544',"
-        "'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'); "
-        "while($p){ $a=Get-Acl -LiteralPath $p.FullName; "
-        "if($a.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trust){exit 7}; "
-        "$raw=[Security.AccessControl.RawSecurityDescriptor]::new($a.GetSecurityDescriptorBinaryForm(),0); "
-        "if($null -eq $raw.DiscretionaryAcl){exit 7}; "
-        "foreach($e in $raw.DiscretionaryAcl){ "
-        "if($e.AceType -eq 'AccessDenied'){continue}; if($e.AceType -ne 'AccessAllowed'){exit 7}; "
-        "$sid=$e.SecurityIdentifier.Value; $inheritOnly=([int]$e.AceFlags -band 8); "
-        "if($sid -in $trust -or $sid -eq 'S-1-3-4' -or ($inheritOnly -and (!$first -or $sid -eq 'S-1-3-0'))){continue}; "
-        "$allowed=[uint32]2685534377; if(!$first){$allowed=$allowed -bor 6}; "
-        "if(([int64]$e.AccessMask -band 4294967295) -band (4294967295 -bxor $allowed)){exit 7} }; "
-        "$first=$false; $p=$p.Parent }; 'private'"
-    )
-    code, out, err = execute(ps(query))
-    if code or out.strip() != "private":
-        raise Blocked(f"cannot admit private internal parent {parent}: {err.strip() or code}")
+    # GetCurrentProcessToken pseudo-handle, TokenUser.
+    user = ctypes.create_string_buffer(128)
+    size = wintypes.DWORD()
+    if not adv.GetTokenInformation(wintypes.HANDLE(-4), 1, user, len(user), ctypes.byref(size)):
+        refuse(f"cannot read process user: WinError {ctypes.get_last_error()}")
+    trusted = {sid(ptr.from_buffer(user).value), "S-1-5-18", "S-1-5-32-544",
+               "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
+    for path in (parent, *parent.parents):
+        owner, acl, descriptor = ptr(), ptr(), ptr()
+        # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        status = adv.GetNamedSecurityInfoW(str(path), 1, 5, ctypes.byref(owner), None,
+                                          ctypes.byref(acl), None, ctypes.byref(descriptor))
+        try:
+            if status:
+                refuse(f"cannot read ACL at {path}: WinError {status}")
+            if sid(owner.value) not in trusted:
+                refuse(f"untrusted owner at {path}")
+            if not acl.value or not adv.IsValidAcl(acl):
+                refuse(f"missing or invalid DACL at {path}")
+            ancestor = path != parent
+            allowed = 0xA01200A9 | (0x06 if ancestor else 0)
+            count = wintypes.WORD.from_address(acl.value + 4).value
+            for index in range(count):
+                ace = ptr()
+                if not adv.GetAce(acl, index, ctypes.byref(ace)) or not ace.value:
+                    refuse(f"cannot read ACE at {path}")
+                kind, flags = (ctypes.c_ubyte * 2).from_address(ace.value)
+                length = wintypes.WORD.from_address(ace.value + 2).value
+                if kind == 1:  # ACCESS_DENIED_ACE_TYPE
+                    continue
+                if kind != 0 or length < 16:
+                    refuse(f"unsupported ACE at {path}")
+                principal = sid(ace.value + 8)
+                if principal in trusted or principal == "S-1-3-4" or (flags & 8 and
+                        (ancestor or principal == "S-1-3-0")):
+                    continue
+                if wintypes.DWORD.from_address(ace.value + 4).value & ~allowed:
+                    refuse(f"access granted to an untrusted principal at {path}")
+        finally:
+            if descriptor.value:
+                kernel.LocalFree(descriptor)
 
 
 
@@ -492,13 +550,18 @@ class ReleaseRun(path_run.Run):
         if code:
             raise BoundaryError(f"git archive failed: {err.strip()}")
         self.change("mkdir", dest, parents=True)
+        rehearsal = getattr(self.args, "start_only", False)
         with zipfile.ZipFile(archive) as bundle:
             for member in bundle.infolist():
+                if rehearsal:
+                    self.left()
                 name = dest / member.filename
                 self.path_arg(name)
                 if not name.is_relative_to(dest) or stat.S_ISLNK(member.external_attr >> 16):
                     raise BoundaryError(f"unsafe Git archive member: {member.filename}")
             for member in bundle.infolist():
+                if rehearsal:
+                    self.left()
                 target = dest / member.filename
                 if member.is_dir():
                     self.change("mkdir", target, parents=True, exist_ok=True)
@@ -849,21 +912,26 @@ def mcp_request(r, method, params):
 
 
 def options(args):
+    errors = []
     required = ("work", "repo", "candidate", "minor" if args.release_phase == "install" else "baseline")
     if missing := [key for key in required if not getattr(args, key)]:
-        raise Blocked(f"missing options: {', '.join(missing)}")
+        errors.append(f"missing options: {', '.join(missing)}")
     if args.python and not args.minor:
-        raise Blocked("--python requires an explicit --minor")
-    args.minor = args.minor or "3.13"
-    if args.minor not in {"3.12", "3.13", "3.14"}:
-        raise Blocked("choose Python 3.12, 3.13 or 3.14")
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", args.candidate):
-        raise Blocked("--candidate must be a full Git commit")
-    args.candidate = args.candidate.lower()
-    if args.release_phase == "upgrade" and args.baseline not in BASELINES:
-        raise Blocked("choose the approved baseline 6ed7e60 or acc0569")
+        errors.append("--python requires an explicit --minor")
+    if not args.minor and args.release_phase == "upgrade" and not args.python:
+        args.minor = "3.13"
+    if args.minor and args.minor not in MINORS:
+        errors.append("choose Python 3.12, 3.13 or 3.14")
+    if args.candidate:
+        args.candidate = args.candidate.lower()
+        if not re.fullmatch(r"[0-9a-f]{40}", args.candidate):
+            errors.append("--candidate must be a full Git commit")
+    if args.release_phase == "upgrade" and args.baseline and args.baseline not in BASELINES:
+        errors.append("choose the approved baseline 6ed7e60 or acc0569")
     if args.release_phase == "install" and args.baseline:
-        raise Blocked("--baseline applies to upgrade")
+        errors.append("--baseline applies to upgrade")
+    if errors:
+        raise Blocked("\n  ".join(errors))
 
 
 def volume(parent):
@@ -881,25 +949,56 @@ def volume(parent):
     return guid.value, info.st_dev, info.st_ino
 
 
-def admit_parent(parent, execute):
-    identity = volume(parent)
-    script = ("(Get-Partition -DriveLetter " + literal(parent.drive[0]) +
-              " | Get-Disk).BusType.ToString()")
-    code, out, _ = execute(ps(script))
-    bus = out.strip().upper()
-    if code or bus not in {"ATA", "SATA", "NVME", "SAS", "RAID", "SCSI", "MMC", "UFS"}:
+def disk_bus(parent):
+    # Query the mounted volume's STORAGE_DEVICE_DESCRIPTOR with zero requested
+    # access. The PowerShell Storage provider can require elevated access.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
+                                       wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                       ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW("\\\\.\\" + parent.drive, 0, 7, None, 3, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise Blocked(f"cannot open volume for storage query: WinError {ctypes.get_last_error()}")
+    try:
+        query = (wintypes.DWORD * 3)()  # StorageDeviceProperty, PropertyStandardQuery
+        descriptor = ctypes.create_string_buffer(4096)
+        count = wintypes.DWORD()
+        if not kernel.DeviceIoControl(handle, 0x2D1400, query, ctypes.sizeof(query), descriptor,
+                                      len(descriptor), ctypes.byref(count), None):
+            raise Blocked(f"cannot query storage device: WinError {ctypes.get_last_error()}")
+    finally:
+        kernel.CloseHandle(handle)
+    # RemovableMedia is byte 10. BusType is the DWORD at offset 28.
+    buses = {1: "SCSI", 3: "ATA", 8: "RAID", 10: "SAS", 11: "SATA", 13: "MMC", 17: "NVME", 19: "UFS"}
+    bus = buses.get(int.from_bytes(descriptor[28:32], "little"))
+    if count.value < 36 or descriptor[10] != b"\0" or not bus:
         raise Blocked("cannot verify an internal disk bus")
+    return bus
+
+
+def disk_space(parent):
     if shutil.disk_usage(parent).free < 8192 * 1024**2:
         raise Blocked("the internal parent needs 8 GiB free")
-    private_parent(parent, execute)
+
+
+def admit_parent(parent, check):
+    identity = check("fixed NTFS volume and canonical parent", lambda: volume(parent))
+    bus = check("internal disk bus", lambda: disk_bus(parent)) if identity else None
+    check("8 GiB free", lambda: disk_space(parent))
+    check("private parent ACL", lambda: private_parent(parent))
     return identity, bus
 
 
-def read_only_command(argv, env, deadline, outer, events):
+def bootstrap_command(argv, env, cwd, deadline, outer, events, process_errors):
+    quiescent()
     label = f"admission {Path(argv[0]).name}"
     end = min(deadline, time.monotonic() + 60)
     remaining(end, label)
-    tree = path_run.Tree(argv, env, SYSTEM, outer)
+    tree = path_run.Tree(argv, env, cwd, outer)
     code = None
     try:
         tree.proc.stdin.close()
@@ -907,23 +1006,33 @@ def read_only_command(argv, env, deadline, outer, events):
     except subprocess.TimeoutExpired as exc:
         raise OverTime(label) from exc
     finally:
-        survivors = tree.end(outer)
+        try:
+            survivors = tree.end(outer)
+        except Exception as exc:
+            process_errors.append(f"admission child cleanup: {exc}")
+            raise
         out, err = tree.text()
         events.append((label, f"--- stdout\n{out}\n--- stderr\n{err}",
                        {"argv": argv, "exit": code, "timed_out": code is None, "survivors": survivors}))
         if survivors:
-            raise BoundaryError(f"admission children survived: {survivors}")
+            message = f"admission children survived: {survivors}"
+            process_errors.append(message)
+            raise BoundaryError(message)
         for pipe in (tree.proc.stdout, tree.proc.stderr):
             pipe.close()
     return code, out, err
 
 
-def checkout_input(args, execute):
+def checkout_location(args):
     repo = safe_path(args.repo, exists=True)
     git = shutil.which("git.exe")
     if not git:
         raise Blocked("Git executable unavailable")
-    git = str(safe_path(Path(git).absolute(), exists=True, folder=False))
+    return repo, str(installed_executable(Path(git).absolute()))
+
+
+def checkout_input(args, execute):
+    repo, git = checkout_location(args)
     state = git_state(git, repo, execute)
     pinned_commit(state, repo, args.candidate)
     return repo, git, state
@@ -944,6 +1053,46 @@ def load_checks():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def local_wheels(value):
+    wheelhouse = qualify_tree(safe_path(value, exists=True))
+    wheels = [path for path in wheelhouse.glob("*.whl") if path.is_file()]
+    if not wheels:
+        raise Blocked("wheelhouse has no wheels")
+    for path in wheels:
+        if not zipfile.is_zipfile(path):
+            raise Blocked(f"invalid wheel archive: {path.name}")
+    return wheelhouse
+
+
+def long_paths(r, *, python_ready=False):
+    parent = r.work / "long-path-probe"
+    while len(str(parent)) < 260:
+        parent /= "x" * 40
+    r.change("mkdir", parent, parents=True)
+    probe = r.target(parent / "probe.txt", folder=False)
+    with r.change("open", probe, "xb") as stream:
+        stream.write(b"long path")
+    if probe.read_bytes() != b"long path":
+        raise BoundaryError("long-path write did not round-trip")
+    if python_ready:
+        code, out, err = r.execute([*r.interpreter, "-I", "-B", "-c",
+                                   "from pathlib import Path; import sys; print(Path(sys.argv[1]).read_text())",
+                                   str(probe)], "selected Python long-path read", r.envs["bootstrap"], cwd=r.neutral)
+        if code or out.strip() != "long path":
+            raise BoundaryError(f"selected Python could not read a long path: {err.strip() or out.strip()}")
+    r.change("unlink", probe)
+
+
+def remove_root(root, token):
+    check_owned(root, token)
+    qualify_tree(root)
+    shutil.rmtree(root)
+
+
+def bootstrap_stop(tree, label, outer):
+    return "", "", tree.end(outer)
 
 
 def finish(r, start, process, boundary):
@@ -985,11 +1134,19 @@ def finish(r, start, process, boundary):
     return code
 
 
+def startup_rows(r, admission, *, rehearsal=False, checkout_ready=False):
+    r.row("P00", "private internal work parent, Python and pinned Git checkout", admission)
+    if rehearsal and not checkout_ready:
+        r.system_row("P03", "candidate README command bindings", "not_run", "needs pinned checkout")
+    else:
+        r.row("P03", "candidate README command bindings", lambda: readme_bindings(r, r.repo),
+              () if rehearsal else ("P00",))
+
+
 def run_phase(r, admission, start, caller):
     boundary = None
     try:
-        r.row("P00", "private internal work parent, Python and pinned Git checkout", admission)
-        r.row("P03", "candidate README command bindings", lambda: readme_bindings(r, r.repo), ("P00",))
+        startup_rows(r, admission)
         checks = load_checks()
         (checks.fresh_install if r.args.release_phase == "install" else checks.upgrade)(r)
     except (Exception, KeyboardInterrupt) as exc:
@@ -1014,64 +1171,178 @@ def run_phase(r, admission, start, caller):
     return finish(r, start, process, boundary)
 
 
+def protected_parent(args):
+    if not args.work:
+        raise Blocked("missing options: work")
+    parent = safe_path(args.work, exists=True)
+    protected = [Path.home(), Path(__file__).absolute(), Path(path_run.__file__).absolute(),
+                 Path(__file__).with_name("release_checks.py").absolute(), *absolute_env_paths(),
+                 *(Path(path) for path in (args.repo, args.python, args.wheelhouse) if path)]
+    if lead := shutil.which("cognia.exe"):
+        protected.append(Path(lead).parent)
+    disjoint(parent, protected)
+    return parent
+
+
 def main(args):
     caller, start = dict(os.environ), time.monotonic()
-    outer = start + DEADLINES[args.release_phase]
-    bootstrap_logs, token = [], uuid4().hex
-    try:
-        if not args.work:
-            raise Blocked("missing options: work")
-        parent = safe_path(args.work, exists=True)
-        protected = [Path.home(), *absolute_env_paths(),
-                     *(Path(path) for path in (args.repo, args.python, args.wheelhouse) if path)]
-        if lead := shutil.which("cognia.exe"):
-            protected.append(Path(lead).parent)
-        disjoint(parent, protected)
-        work = parent / f"release-{args.release_phase}-{token[:12]}"
-        env = child_env(work / "admission", read_only=True)
-        execute = lambda argv: read_only_command(argv, env, outer - path_run.CLEANUP_SECONDS, outer, bootstrap_logs)
-        identity, bus = admit_parent(parent, execute)
-        problem = None
-        argv, facts, checkout, wheelhouse = None, {}, None, None
+    start_only = getattr(args, "start_only", False)
+    outer = start + (START_SECONDS + path_run.CLEANUP_SECONDS if start_only else DEADLINES[args.release_phase])
+    bootstrap_logs, token, problems = [], uuid4().hex, []
+    cleanup_errors, bootstrap_errors = [], []
+    work = r = None
+    owned = False
+    result = None
+
+    def check(label, operation):
         try:
-            options(args)
-            argv, facts = interpreter(args, execute)
-            checkout = checkout_input(args, execute)
-            if args.wheelhouse:
-                wheelhouse = qualify_tree(safe_path(args.wheelhouse, exists=True))
-                if not list(wheelhouse.glob("*.whl")):
-                    raise Blocked("wheelhouse has no wheels")
-        except (Exception, KeyboardInterrupt) as exc:
-            problem = exc
-        private_parent(parent, lambda argv: read_only_command(argv, env, outer, outer, bootstrap_logs))
-        if identity != volume(parent):
-            raise Blocked("internal work parent changed before creation")
-        add_owned(work, token)
-        r = ReleaseRun(args, work, work / "evidence", outer)
-        r.token, r.wheelhouse = token, wheelhouse
-        r.change("mkdir", r.records / "raw", parents=True)
-        print(f"Records {r.records}", flush=True)
+            return operation()
+        except Exception as exc:
+            problems.append((label, exc))
+            return None
 
-        def admission():
-            for label, body, fields in bootstrap_logs:
-                r.record(label, body, **fields)
-            if problem:
-                raise problem
-            r.interpreter, r.launch_facts = argv, facts
-            r.repo, r.git_exe, r.checkout = checkout
-            r.envs["bootstrap"] = r.profile(work / "bootstrap")
-            r.prepare()
-            return {"work": work, "filesystem": "NTFS", "bus": bus, "volume": identity[0],
-                    "checkout": r.checkout, "wheelhouse": wheelhouse,
-                    "mode": "offline repeat" if wheelhouse else "online release check", **facts}
+    def skip(label, reason):
+        if start_only:
+            print(f"NOT_RUN {label}: {reason}")
 
-        return run_phase(r, admission, start, caller)
+    def execute(argv):
+        return bootstrap_command(argv, r.envs["bootstrap"], r.neutral, r.deadline,
+                                 outer, bootstrap_logs, bootstrap_errors)
+
+    try:
+        parent = check("work parent and protected paths", lambda: protected_parent(args))
+        check("phase options", lambda: options(args))
+        wheelhouse = check("offline wheelhouse", lambda: local_wheels(args.wheelhouse)) if args.wheelhouse else None
+        source_ready = not args.wheelhouse or wheelhouse is not None
+
+        if parent:
+            count = len(problems)
+            identity, bus = admit_parent(parent, check)
+            if len(problems) == count:
+                def create_work():
+                    nonlocal work, owned
+                    if identity != volume(parent):
+                        raise Blocked("internal work parent changed before creation")
+                    work = parent / f"release-{args.release_phase}-{token[:12]}"
+                    add_owned(work, token)
+                    owned = True
+                    run = ReleaseRun(args, work, work / "evidence", outer)
+                    run.token, run.wheelhouse = token, wheelhouse
+                    run.change("mkdir", run.records / "raw", parents=True)
+                    return run
+                r = check("fresh owned run root and evidence sink", create_work)
+        prepared = False
+        if r:
+            def prepare():
+                r.envs["bootstrap"] = r.profile(work / "bootstrap")
+                r.prepare()
+                return True
+            prepared = check("synthetic profile, environment and working directories", prepare)
+
+        selected = checkout = None
+        valid_checkout_args = args.repo and re.fullmatch(r"[0-9a-f]{40}", args.candidate or "")
+        if args.minor in MINORS:
+            if prepared:
+                selected = check("launcher or selected CPython", lambda: interpreter(args, execute))
+            else:
+                check("launcher or selected CPython", lambda: python_command(args))
+                skip("CPython runtime probe", "needs an admitted and prepared run root")
+        else:
+            skip("CPython runtime probe", "needs a supported Python minor")
+        if valid_checkout_args:
+            if prepared:
+                checkout = check("Git and pinned clean checkout", lambda: checkout_input(args, execute))
+            else:
+                check("Git and pinned clean checkout", lambda: checkout_location(args))
+                skip("Git checkout probe", "needs an admitted and prepared run root")
+        else:
+            skip("Git checkout probe", "needs a repository and full candidate commit")
+        if r:
+            if selected:
+                r.interpreter, r.launch_facts = selected
+            if checkout:
+                r.repo, r.git_exe, r.checkout = checkout
+
+            def admission():
+                for label, body, fields in bootstrap_logs:
+                    r.record(label, body, **fields)
+                if problems:
+                    message = "\n".join(f"{label}: {exc}" for label, exc in problems)
+                    if all(isinstance(exc, Blocked) for _, exc in problems):
+                        raise Blocked(message)
+                    raise Inconclusive(message) if start_only else BoundaryError(message)
+                return {"work": work, "filesystem": "NTFS", "bus": bus, "volume": identity[0],
+                        "checkout": r.checkout, "wheelhouse": wheelhouse,
+                        "mode": "offline repeat" if wheelhouse else "online release check", **r.launch_facts}
+
+            if start_only:
+                startup_rows(r, admission, rehearsal=True, checkout_ready=bool(checkout))
+                for row in r.rows:
+                    reported = (row["id"] == "P00" and problems and row["status"] in {"blocked", "inconclusive"})
+                    if row["status"] not in {"pass", "not_run"} and not reported:
+                        error = Blocked if row["status"] == "blocked" else BoundaryError
+                        problems.append((row["title"], error(row["observed"]["reason"])))
+                if r.sink_errors:
+                    problems.append(("startup results sink", BoundaryError("; ".join(r.sink_errors))))
+                r.step, r.events = "start", []
+                if not r.halted:
+                    check("long paths", lambda: long_paths(r, python_ready=bool(selected)))
+                    checks = check("release checks module", load_checks)
+                    if checks:
+                        checks.rehearse_start(r, check, skip, python_ready=bool(selected),
+                                              checkout_ready=bool(checkout), source_ready=source_ready)
+                else:
+                    skip("long paths and source rehearsal", "startup rows stopped the run")
+                if checkout and not r.halted:
+                    def verify_checkout():
+                        probe = lambda argv: r.execute(argv, "postflight Git", r.envs["bootstrap"], cwd=r.neutral)
+                        if git_state(r.git_exe, r.repo, probe) != r.checkout:
+                            raise BoundaryError("tracked checkout changed")
+                    check("postflight checkout", verify_checkout)
+                else:
+                    skip("postflight checkout", "needs pinned checkout and a working results sink")
+            else:
+                print(f"Records {r.records}", flush=True)
+                r.process_errors.extend(bootstrap_errors)
+                bootstrap_errors.clear()
+                result = run_phase(r, admission, start, caller)
+        else:
+            skip("P00, P03, long paths and source rehearsal", "needs an admitted run root and evidence sink")
     except (Exception, KeyboardInterrupt) as exc:
-        # If there is no admitted record sink, preserve the refusal on the console.
-        survivors, errors = path_run.cleanup(type("Admission", (), {
-            "outer": outer, "stop": staticmethod(lambda tree, label: ("", "", tree.end(outer)))})())
-        code = 1 if survivors or errors else 3 if isinstance(exc, Blocked) else 2
-        print(f"{('PASS', 'FAIL', 'INCOMPLETE', 'NOT STARTED')[code]} P00 (exit {code}): {exc}")
-        print(f"not_in_scope {' '.join(OUTSIDE_SCOPE)}")
-        return code
+        problems.append(("runner startup", exc))
+    finally:
+        cleanup = r if r else type("Admission", (), {
+            "outer": outer, "stop": staticmethod(lambda tree, label: bootstrap_stop(tree, label, outer))})()
+        survivors, errors = path_run.cleanup(cleanup)
+        process_errors = bootstrap_errors + (r.process_errors if r and result is None else []) + errors
+        if survivors or process_errors:
+            cleanup_errors.append(f"owned process cleanup: {survivors} {process_errors}")
+        if owned and (start_only or r is None):
+            if survivors or path_run.Tree.live or path_run.Tree.lost:
+                cleanup_errors.append(f"owned run root retained because child exit could not be verified: {work}")
+            else:
+                try:
+                    remove_root(work, token)
+                except Exception as exc:
+                    cleanup_errors.append(f"owned run root cleanup: {exc}")
+                    try:
+                        remove_root(work, token)
+                    except Exception as retry:
+                        cleanup_errors.append(f"owned run root cleanup retry: {retry}")
 
+    if result is not None and not cleanup_errors:
+        return result
+    if start_only and dict(os.environ) != caller:
+        problems.append(("caller environment", BoundaryError("changed during startup")))
+    if problems or cleanup_errors:
+        code = 1 if cleanup_errors else 3 if all(isinstance(exc, Blocked) for _, exc in problems) else 2
+        for error in cleanup_errors:
+            print(f"FAIL {error}")
+        for label, exc in problems:
+            print(f"FAIL {label}: {exc}")
+        print(f"{'FAIL' if cleanup_errors else 'NOT STARTED'} {'start-only' if start_only else 'P00'} (exit {code})")
+        if not start_only:
+            print(f"not_in_scope {' '.join(OUTSIDE_SCOPE)}")
+        return code
+    print(f"PASS start-only {args.release_phase} {args.baseline or args.minor} (exit 0). Removed {work}")
+    return 0

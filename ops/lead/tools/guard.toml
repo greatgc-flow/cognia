@@ -24,7 +24,8 @@ powershell_wrappers = ["pwsh", "powershell"]
 duration_wrappers = ["timeout"]
 script_wrappers = ["python", "python3", "py"]
 
-handoff = "update the repo handoff, commit it, give the owner a one-line new-session prompt, then stop."
+handoff_registration = "{{WORKSPACE}}/.claude/continuity/leads.json"
+handoff_key = "cognia.handoff"
 wait_tool = "waitfor.py FILE MARKER"
 wait_tool_location = "{{SYSTEM}}/tools/devbin"
 

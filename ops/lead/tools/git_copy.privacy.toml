@@ -42,6 +42,7 @@ email = [
   '''(?i)[^@]+@users\.noreply\.github\.com''',  # GitHub's no-reply domain
 ]
 drive_path = [
+  '''(?i)[a-z]:[\\/]+example(?:[\\/].*)?''',  # the one placeholder for made-up paths in tests
   '''(?i)[a-z]:[\\/]+(?:Users[\\/]+(?:you|YourName)|path[\\/]+to|\.\.\.)(?:[\\/].*)?''',  # generic user and path placeholders
   '''(?i)[a-z]:[\\/]+(?:src[\\/]+cognia|Cognia|cognia-backup-1)(?:[\\/].*)?''',  # documented example checkout locations
   '''(?i)c:[\\/]+Program Files[\\/]+Git(?:[\\/].*)?''',  # Git's default installation folder, same on every PC
@@ -49,4 +50,7 @@ drive_path = [
 ]
 home_path = [
   '''(?i)/(?:home|Users)/(?:you|YourName|user|runner)''',  # generic user placeholders, and the CI runner's user
+]
+shell_drive_path = [
+  '''(?i)/[a-z]/example(?:/.*)?''',  # the same placeholder as other shells write it
 ]

@@ -130,6 +130,8 @@ Both results carry to `e44bb06` because `git diff --name-only 9d55be8 e44bb06 --
 
 Second run, 2026-12-25 01:55, after `wave-1244` (`dev` `6ed7e60`, same script, one run, 149 s): **79 pass, 1 fail, 3 not run**. The one is M04 (diagnostic, old MCP handshake); install, upgrade and the external drive are still not run.
 
+Install checks, 2026-12-28 16:57 to 17:02, candidate `0384d6a`, from a clean clone into throwaway environments with real package downloads. Python 3.12 and 3.14 (run at the same time): 14 pass each, 0 fail, 70 s. Python 3.13.17 (alone): 46 pass, 0 fail, 150 s, but INCOMPLETE: W00 blocked, so W01, W02 and W06 did not run. The cause is the runner: it refuses the web rows when `nvidia-smi` is in a PATH folder, which is so on every PC with an NVIDIA driver. NOT_RUN: both upgrade checks (they need a passing 3.13 run) and the external drive.
+
 ### 2.5 Ingest cost by line count (pilot for the 50 MB rebuild item)
 
 The lead ran `kb_scale.py prepare` once per shape on clean `dev` at `e44bb06` on 2026-12-26, 10:10:47–10:14:38. Times are wall time for the whole process. The host was busy with other work, with 77% CPU load and 15.0 GiB free RAM at the start. See [pilot.log](../ops/lead/plan/results/rebuild-50mb/pilot.log).

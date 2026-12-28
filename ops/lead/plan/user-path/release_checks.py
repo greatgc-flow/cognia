@@ -62,9 +62,18 @@ class PackageProxy(socketserver.StreamRequestHandler):
 
 
 
+class RehearsalProxy(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(1)
+        try:
+            self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+        except OSError:
+            pass
+
+
 @contextmanager
-def package_proxy():
-    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), PackageProxy) as server:
+def package_proxy(handler=PackageProxy):
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler) as server:
         server.daemon_threads = True
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         thread.start()
@@ -77,32 +86,48 @@ def package_proxy():
 
 
 @contextmanager
-def package_source(wheelhouse, env):
+def package_source(wheelhouse, env, *, rehearsal=False):
     if wheelhouse:
         qualify_tree(wheelhouse)
         env.update(PIP_NO_INDEX="1", PIP_FIND_LINKS=wheelhouse.as_uri())
         yield
     else:
-        with package_proxy() as proxy:
+        with package_proxy(RehearsalProxy if rehearsal else PackageProxy) as proxy:
             env.update(PIP_INDEX_URL="https://pypi.org/simple", PIP_PROXY=proxy, HTTP_PROXY=proxy,
                        HTTPS_PROXY=proxy, ALL_PROXY=proxy)
             yield
 
 
-def pip_install(r, source, venv, label, *, upgrade=False):
+def pip_environment(r):
     env = dict(r.envs["bootstrap"])
-    report = r.records / f"pip-{label}.json"
     cache = r.work / "cache" / "pip"
     r.change("mkdir", cache, parents=True, exist_ok=True)
-    r.target(report, folder=False)
-    if upgrade:
-        recipe = f'call "{venv / "Scripts" / "activate.bat"}" && {path_run.DOC["G03"][0]}'
-    elif venv == source / ".venv":
-        recipe = path_run.DOC["B00"][1]
-    else:
-        recipe = f'"{version_probe(venv)}" -m pip install .'
     env.update(PIP_CONFIG_FILE="NUL", PIP_CACHE_DIR=str(cache), PIP_DISABLE_PIP_VERSION_CHECK="1",
                PIP_NO_INPUT="1", PIP_USER="0")
+    return env
+
+
+def pip_command(source, venv, action, *, upgrade=False):
+    if upgrade:
+        prefix = path_run.DOC["G03"][0].split(" install ", 1)[0]
+        return f'call "{venv / "Scripts" / "activate.bat"}" && {prefix} {action}'
+    prefix = (path_run.DOC["B00"][1].split(" install ", 1)[0] if venv == source / ".venv"
+              else f'"{version_probe(venv)}" -m pip')
+    return f"{prefix} {action}"
+
+
+def activation_command(r, source, venv, action):
+    if venv == source / ".venv":
+        activation = path_run.DOC["B00"][2] + f' && cd /d "{r.neutral}"'
+        return f"{activation} && {action}", source
+    return f'call "{venv / "Scripts" / "activate.bat"}" && {action}', r.neutral
+
+
+def pip_install(r, source, venv, label, *, upgrade=False):
+    env = pip_environment(r)
+    report = r.records / f"pip-{label}.json"
+    r.target(report, folder=False)
+    recipe = pip_command(source, venv, "install --upgrade ." if upgrade else "install .", upgrade=upgrade)
     with package_source(r.wheelhouse, env):
         code, out, err = r.cmd(recipe + f' --report "{report}"', f"pip {label}", env, cwd=source, limit=300)
     if code:
@@ -113,19 +138,10 @@ def pip_install(r, source, venv, label, *, upgrade=False):
         raise ProductFailure("successful README source install", {"exit": code, "report": str(report)})
     if not report.is_file():
         raise BoundaryError("successful pip child produced no install report")
-    if venv == source / ".venv":
-        activate = path_run.DOC["B00"][2]
-    else:
-        activate = f'call "{venv / "Scripts" / "activate.bat"}"'
     check_env = env | {"PIP_PROXY": "", "HTTP_PROXY": "http://127.0.0.1:9",
                        "HTTPS_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9"}
-    relative_activation = venv == source / ".venv"
-    check = activate
-    if relative_activation:
-        check += f' && cd /d "{r.neutral}"'
-    check += " && where.exe python && where.exe cognia && python -m pip check"
-    code, out, err = r.cmd(check, "README activation and pip check", check_env,
-                           cwd=source if relative_activation else r.neutral)
+    check, cwd = activation_command(r, source, venv, "where.exe python && where.exe cognia && python -m pip check")
+    code, out, err = r.cmd(check, "README activation and pip check", check_env, cwd=cwd)
     require(0, code)
     locations = [Path(line) for line in out.splitlines() if Path(line).is_absolute()]
     python = next((p for p in locations if p.name.lower() == "python.exe"), None)
@@ -145,7 +161,7 @@ def pip_install(r, source, venv, label, *, upgrade=False):
 
 
 
-def make_venv(r, source, venv, label):
+def create_venv(r, source, venv):
     env = dict(r.envs["bootstrap"])
     argv = [*r.interpreter, "-m", "venv", str(r.target(venv))]
     if not r.args.python and venv == source / ".venv":
@@ -156,14 +172,43 @@ def make_venv(r, source, venv, label):
         code, out, err = r.execute(argv, "venv", env, cwd=source, limit=300)
     if code:
         if re.search(r"no suitable python|no installed python", out + err, re.I):
-            raise Blocked("the requested Python launcher runtime is missing")
+            raise Blocked(f"the requested Python launcher runtime is missing: {err.strip() or out.strip()}")
         raise ProductFailure("working venv creation", {"exit": code, "stderr": err})
     code, out, err = r.execute([str(version_probe(venv)), "-I", "-S", "-B", "-X", "utf8", "-c",
                                 "import sys; print(sys._base_executable)"],
                                "venv base runtime", env, cwd=r.neutral)
     if code or Path(out.strip()).resolve() != Path(r.launch_facts["runtime"]):
         raise BoundaryError(f"venv base runtime differs from selection: {out.strip()} {err.strip()}")
+
+
+def make_venv(r, source, venv, label):
+    create_venv(r, source, venv)
     return pip_install(r, source, venv, label)
+
+
+def probe_pip(r, source, venv, *, upgrade=False):
+    env = pip_environment(r)
+    with package_source(r.wheelhouse, env, rehearsal=True):
+        recipe = pip_command(source, venv, "config list", upgrade=upgrade)
+        code, out, err = r.cmd(recipe, "seeded pip configuration", env, cwd=source)
+    if code:
+        raise Blocked(f"seeded pip configuration failed: {err.strip() or out.strip()}")
+    # pip config list uses repr() for values. Compare the representation to
+    # the environment so inherited config, including unexpected keys, fails.
+    expected = {f":env:.{key[4:].lower().replace('_', '-')}={value!r}"
+                for key, value in env.items() if key.startswith("PIP_")}
+    if set(out.splitlines()) != expected:
+        raise Blocked("seeded pip configuration differs from the isolated package source")
+
+
+def probe_activation(r, source, venv):
+    command, cwd = activation_command(r, source, venv, "where.exe python && where.exe pip && pip --version")
+    code, out, err = r.cmd(command, "venv activation and PATH", pip_environment(r), cwd=cwd)
+    locations = [Path(line) for line in out.splitlines() if Path(line).is_absolute()]
+    python = next((p for p in locations if p.name.lower() == "python.exe"), None)
+    pip = next((p for p in locations if p.name.lower() == "pip.exe"), None)
+    if code or (python, pip) != (version_probe(venv), venv / "Scripts" / "pip.exe"):
+        raise Blocked(f"cmd activation did not resolve venv Python and seeded pip: {err.strip() or out.strip()}")
 
 
 def manifest(bundle):
@@ -840,6 +885,39 @@ def check_old_read(reply):
 
 
 
+def resolve_baseline(r):
+    code, out, err = r.git("rev-parse", "--verify", f"{r.args.baseline}^{{commit}}")
+    if code or not re.fullmatch(r"[0-9a-f]{40}", out.strip()):
+        raise Blocked(f"historical baseline unavailable: {err.strip()}")
+    baseline = out.strip()
+    r.baseline = baseline
+    return baseline
+
+
+def require_ancestor(r, revision):
+    code, _, err = r.git("merge-base", "--is-ancestor", revision, r.args.candidate)
+    if code:
+        raise Blocked(f"required historical source {revision} is outside candidate ancestry: {err.strip()}")
+    return revision
+
+
+def upgrade_sources(r, prefix="", target_commit=None):
+    target_commit = target_commit or r.args.candidate
+    baseline = resolve_baseline(r)
+    for revision in (baseline, target_commit):
+        require_ancestor(r, revision)
+    source = r.archive(baseline, r.work / "src" / (prefix + baseline))
+    candidate = r.archive(target_commit, r.work / "src" / (prefix + target_commit))
+    return source, candidate
+
+
+def reference_needed(r, source):
+    if r.args.baseline == "6ed7e60" and source and r.args.candidate != REFERENCE:
+        version = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        return version != "0.0.1"
+    return False
+
+
 def upgrade_case(r, prefix="", target_commit=None):
     target_commit = target_commit or r.args.candidate
     schema = BASELINES.get(r.args.baseline)
@@ -853,17 +931,7 @@ def upgrade_case(r, prefix="", target_commit=None):
                      requirement=id_.split("-")[0])
 
     def build():
-        code, out, err = r.git("rev-parse", "--verify", f"{r.args.baseline}^{{commit}}")
-        if code or not re.fullmatch(r"[0-9a-f]{40}", out.strip()):
-            raise Blocked(f"historical baseline unavailable: {err.strip()}")
-        baseline = out.strip()
-        r.baseline = baseline
-        for revision in (baseline, target_commit):
-            code, _, _ = r.git("merge-base", "--is-ancestor", revision, r.args.candidate)
-            if code:
-                raise Blocked("required historical source is outside candidate ancestry")
-        source = r.archive(baseline, r.work / "src" / (prefix + baseline))
-        candidate = r.archive(target_commit, r.work / "src" / (prefix + target_commit))
+        source, candidate = upgrade_sources(r, prefix, target_commit)
         r.candidate_source = candidate
         primary, control = source / ".venv", source / ".old-control"
         state.update(candidate=candidate, primary=primary, control=control)
@@ -872,7 +940,7 @@ def upgrade_case(r, prefix="", target_commit=None):
         require(state["old"]["fingerprint"], state["old_control"]["fingerprint"])
         r.select_venv(primary)
         case_env(r, env)
-        return {"baseline": baseline, "target": target_commit, "old": state["old"], "control": state["old_control"]}
+        return {"baseline": r.baseline, "target": target_commit, "old": state["old"], "control": state["old_control"]}
 
     def seed_baseline():
         if schema == 7:
@@ -1023,8 +1091,75 @@ def upgrade_case(r, prefix="", target_commit=None):
 def upgrade(r):
     upgrade_case(r)
     source = getattr(r, "candidate_source", None)
-    if r.args.baseline == "6ed7e60" and source and r.args.candidate != REFERENCE:
-        version = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-        if version != "0.0.1":
-            upgrade_case(r, prefix="same-version-", target_commit=REFERENCE)
+    if reference_needed(r, source):
+        upgrade_case(r, prefix="same-version-", target_commit=REFERENCE)
+
+
+def rehearse_start(r, check, skip, *, python_ready, checkout_ready, source_ready):
+    def archive(label, revision, prefix=""):
+        if not revision:
+            skip(f"{label} ancestry and archive", "needs a resolved revision")
+            return None
+        if not check(f"{label} ancestry", lambda: require_ancestor(r, revision)):
+            skip(f"{label} archive", "needs verified ancestry")
+            return None
+        return check(f"{label} archive", lambda: r.archive(revision, r.work / "src" / (prefix + revision)))
+
+    def build(label, source, name):
+        if not source or not python_ready:
+            skip(f"{label} venv, activation and pip", "needs archived source and selected Python")
+            return None
+        venv = source / name
+
+        def create():
+            create_venv(r, source, venv)
+            return venv
+
+        if not check(f"{label} venv and bundled pip seeding", create):
+            skip(f"{label} activation and pip", "needs a seeded venv")
+            return None
+        check(f"{label} activation and PATH", lambda: probe_activation(r, source, venv))
+        if source_ready:
+            check(f"{label} pip configuration", lambda: probe_pip(r, source, venv))
+        else:
+            skip(f"{label} pip configuration", "needs an admitted package source")
+        r.select_venv(venv)
+        return venv
+
+    def upgrade_build(label, source, target):
+        primary = build(f"{label} primary", source, ".venv")
+        build(f"{label} control", source, ".old-control")
+        if primary:
+            r.select_venv(primary)
+        if primary and target and source_ready:
+            check(f"{label} target pip configuration", lambda: probe_pip(r, target, primary, upgrade=True))
+        else:
+            skip(f"{label} target pip configuration", "needs seeded primary venv, archived target and package source")
+
+    if not checkout_ready:
+        skip("source archives, venv, activation and pip", "needs pinned checkout")
+        return
+    if r.args.release_phase == "install":
+        source = check("candidate archive", lambda: r.archive(r.args.candidate))
+        build("candidate", source, ".venv")
+        return
+
+    if r.args.baseline in BASELINES:
+        baseline = check("baseline resolution", lambda: resolve_baseline(r))
+    else:
+        skip("baseline resolution", "needs an approved baseline")
+        baseline = None
+    source = archive("baseline", baseline)
+    target = archive("candidate", r.args.candidate)
+    upgrade_build("upgrade", source, target)
+    if not target or r.args.baseline not in BASELINES:
+        skip("same-version reference selection", "needs candidate archive and an approved baseline")
+        return
+    needed = check("same-version reference selection", lambda: reference_needed(r, target))
+    if needed is None:
+        skip("same-version archives and venvs", "needs a successful reference selection")
+    elif needed:
+        reference = archive("same-version reference", REFERENCE, "same-version-")
+        reference_base = archive("same-version baseline", baseline, "same-version-")
+        upgrade_build("same-version upgrade", reference_base, reference)
 

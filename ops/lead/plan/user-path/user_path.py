@@ -1392,18 +1392,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--work", help="existing private internal parent for release checks, or a new folder for the default run")
     parser.add_argument("--release-phase", choices=("install", "upgrade"))
+    parser.add_argument("--start-only", action="store_true", help="rehearse release startup without installing Cognia")
     for name in ("repo", "candidate", "minor", "python", "baseline", "wheelhouse"):
         parser.add_argument("--" + name)
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if args.release_phase:
+        sys.dont_write_bytecode = True  # Admission precedes runner-owned writes.
         spec = importlib.util.spec_from_file_location("release_runner", Path(__file__).with_name("release_runner.py"))
         release = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = release
         sys.modules["user_path"] = sys.modules[__name__]
         spec.loader.exec_module(release)
         return release.main(args)
-    if any(value is not None for key, value in vars(args).items() if key not in ("work", "release_phase")):
+    if args.start_only or any(value is not None for key, value in vars(args).items()
+                              if key not in ("work", "release_phase", "start_only")):
         print("Release options require --release-phase.")
         return 3
     if WORKSPACE == HERE or not (REPO / "README.md").is_file():

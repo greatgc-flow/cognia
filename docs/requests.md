@@ -7,7 +7,7 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 | # | Step | How | Done when |
 |---|---|---|---|
 | 10 | Tool update (owner order of 2026-12-28, first) | [Rest of step 10](#rest-of-step-10-tool-update) | Every line there done or put to the owner |
-| 7 | Install and upgrade checks, then the external drive | The first real start on 2026-12-28 stopped at the runner's own start conditions, before any install (NOT_RUN); the start is being repaired and gets a check of its own that needs no slot. Then run the runner ([guide](../ops/lead/plan/user-path/RELEASE-RUN.md)) on the frozen `dev` head in an agreed PC slot (about 35 minutes, estimate; package downloads into throwaway environments are approved), then ask for the drive | Results in Measurements, release scope proposed to the owner |
+| 7 | Install and upgrade checks, then the external drive | First real run on 2026-12-28 ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)): Python 3.12 and 3.14 pass; 3.13 is incomplete, because the runner blocks its web rows on every PC with an NVIDIA driver; the upgrades wait for it (NOT_RUN). Repair the runner, rehearse it without a slot, then run 3.13 and both upgrades ([guide](../ops/lead/plan/user-path/RELEASE-RUN.md)) in an agreed PC slot (about 15 minutes, estimate; package downloads into throwaway environments are approved), then ask for the drive | Results in Measurements, release scope proposed to the owner |
 | 11 | Clean-up and self-improvement (same order, second; starts only when step 10 is complete) | [Scope of step 11](#scope-of-step-11-clean-up-and-self-improvement) | Each point done or listed with a reason |
 | 9 | Read-only Hermes link with invented text | Plan approved (96/100, [plan](../ops/lead/plan/hermes-link/PLAN.md)); work in the findings of its last score, then the lanes, after the release checks | Trial with invented text passed; real access stays with the owner |
 
@@ -44,14 +44,14 @@ Together about 7 to 9 hours of net time; step 9 is more than half of it. If an i
 Done on 2026-12-28: audit of rules, hooks, settings, permissions and lead tools; packages; new lead tools; start-up check of the base rules per provider ([Lessons](LESSONS.md#reviews-and-peers-peerhub)). Open:
 
 1. PeerHub 0.47.24 with `annotated-types` 0.9.0 is installed in the lead's own environment (2026-12-28). `peerhub probe --live --only ag.read_only_tools` is needed only if a read-only ag ask is refused, and then only with the agreement of the sessions that share the configuration.
-2. Q1 and Q2 are done and tested with an invented folder. Q3 and Q4 are being written (see below).
+2. Q1, Q2 and Q4 are done and tested. Q3 is in its second fix round (see below).
 
 ### Scope of step 11 (clean-up and self-improvement)
 
 The owner's points of 2026-12-28; each ends as done or as a proposal with a reason:
 
 1. Tidy temporary folders, the workspace root and what would be deleted later anyway; check for folders and files that keep growing and propose how each is limited (`retention.py`, `env_check.py` growth limits).
-2. The Git repository alone is enough to continue: complete what is missing and prove it with `clone_proof.py`.
+2. The Git repository alone is enough to continue: complete what is missing and prove it with `clone_proof.py`. First split `merge_selftest.sh` (781 lines, one sequence) into parts that do not depend on each other, run them at the same time and give each its own time limit; the proof of 2026-12-28 ran into the limit of 1,200 s there.
 3. Start reading with few tokens, per role (lead, writer, reviewer, scorer): purpose, scope, steps, checkpoints, closing, feedback. Check docs, onboarding and harness for gaps.
 4. Packages and tools at the newest version at once; handle trouble when it appears.
 5. Stop background processes and shells that nobody needs (only own ones, by id).
@@ -68,8 +68,8 @@ The owner approved the four proposals of 2026-12-28 on the same day:
 |---|---|---|
 | Q1 | Read-deny rules for the folder for credentials | Done. An invented folder was refused to the read and search tools and to `cat` and `Get-Content`; a script that opens a file itself is not covered |
 | Q2 | Forced branch deletion and `pip install` out of the automatic allow list | Done |
-| Q3 | The hand-over hook shows the lead's private record only to a session registered as lead | Patch written and tested. The maintainer of the shared standard wants it as a setting per workspace; rework after a pending change there; not installed |
-| Q4 | The command guard tells files apart by full path; its hand-over notice matches the real way | First version scored 67 (repeated log reads were no longer stopped); fix round, not installed |
+| Q3 | The hand-over hook shows the lead's private record only to a session registered as lead | Patch with a setting per workspace; the maintainer of the shared standard scored it 74; the findings are fixed, a duplicate is being removed, then the second score. Not installed |
+| Q4 | The command guard tells files apart by full path; its hand-over notice matches the real way | Done and installed 2026-12-28, also registered for compactions. Scores 67, 84, 86; the last three findings are fixed and covered by tests (152 passed) and 14 real hook calls, not scored again |
 
 Three more audit points need no change now: overlapping deny and ask rules, the idle-clear checks, the skill list.
 

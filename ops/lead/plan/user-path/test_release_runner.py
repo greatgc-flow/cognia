@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+import zipfile
 
 
 HERE = Path(__file__).resolve().parent
@@ -203,7 +205,15 @@ class RunnerTests(unittest.TestCase):
         target = self.root.resolve(strict=True)
         self.assertEqual((self.root, HERE), (target, target.parent))
         release.check_owned(target, self.token)
-        shutil.rmtree(target)
+
+        def remove_readonly_object(operation, name, error):
+            path = release.safe_path(name, exists=True, folder=False)
+            if not isinstance(error, PermissionError) or not path.is_relative_to(target / "repository" / ".git"):
+                raise error
+            path.chmod(stat.S_IWRITE)
+            operation(path)
+
+        shutil.rmtree(target, onexc=remove_readonly_object)
 
     def args(self, phase="install", **changes):
         values = dict(work=str(self.root / "work"), repo=str(self.root / "repository"),
@@ -236,9 +246,12 @@ class RunnerTests(unittest.TestCase):
     def test_unsafe_parent_refuses_without_writes(self):
         parent = self.root / "work"
         parent.mkdir()
-        with patch.object(release, "admit_parent", side_effect=release.Blocked("wrong filesystem")) as admit:
+        with patch.object(release, "volume", side_effect=release.Blocked("wrong filesystem")) as admit, \
+                patch.object(legacy, "Tree") as child:
+            child.live, child.lost = set(), []
             self.assertEqual(3, release.main(self.args()))
             admit.assert_called_once()
+            child.assert_not_called()
         self.assertEqual([], list(parent.iterdir()))
         self.assertIn("not_in_scope", self.output.getvalue())
         with patch.object(release, "admit_parent") as admit:
@@ -279,18 +292,21 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual([], list(parent.iterdir()))
             order.append(step)
             return result
-        def wrong_python(*args):
-            observe("python", None)
+        def wrong_python(_args, execute):
+            order.append("python")
+            execute([sys.executable, "-I", "-B", "-c", "print('fixture interpreter probe')"])
             raise release.Blocked("wrong Python minor")
         with patch.object(release, "admit_parent", side_effect=lambda *a: observe("parent", ("guid", "NVME"))), \
                 patch.object(release, "interpreter", side_effect=wrong_python), \
-                patch.object(release, "private_parent", side_effect=lambda *a: observe("privacy", None)), \
+                patch.object(release, "checkout_input", side_effect=release.Blocked("fixture has no checkout")), \
                 patch.object(release, "volume", side_effect=lambda *a: observe("volume", "guid")):
             self.assertEqual(3, release.main(self.args()))
-        self.assertEqual(["parent", "python", "privacy", "volume"], order)
+        self.assertEqual(["parent", "volume", "python"], order)
         summary = next(parent.glob("*/evidence/summary.txt"))
         rows = self.read_rows(summary.parent)
         self.assertEqual("blocked", rows["P00"]["status"])
+        self.assertEqual(1, len(rows["P00"]["commands"]))
+        self.assertTrue((summary.parent / "raw" / rows["P00"]["commands"][0]["record"]).is_file())
         self.assertEqual("not_run", rows["B00"]["status"])
         self.assertEqual("not_in_scope", rows["E3b"]["status"])
         self.assertIn("exit 3", summary.read_text(encoding="utf8"))
@@ -315,6 +331,37 @@ class RunnerTests(unittest.TestCase):
         with patch.object(r, "change", side_effect=PermissionError("record sink refused")):
             self.assertEqual(1, release.finish(r, time.monotonic(), ([123], []), None))
         self.assertIn("exit 1", self.output.getvalue())
+
+    def test_rehearsal_sink_and_cleanup_failure(self):
+        parent = self.root / "work"
+        parent.mkdir()
+        original_change = release.ReleaseRun.change
+        original_remove = release.remove_root
+
+        def change(run, operation, path, *args, **kwargs):
+            if Path(path).name == "results.jsonl":
+                raise PermissionError("fixture results sink refused")
+            return original_change(run, operation, path, *args, **kwargs)
+
+        def remove(path, token):
+            self.assertFalse(legacy.Tree.live or legacy.Tree.lost)
+            if remove_calls.call_count == 1:
+                raise PermissionError("fixture cleanup refused once")
+            original_remove(path, token)
+
+        with patch.object(release, "admit_parent", return_value=("guid", "NVME")), \
+                patch.object(release, "volume", return_value="guid"), \
+                patch.object(release, "interpreter", return_value=(["fixture"], {})), \
+                patch.object(release, "checkout_input", return_value=(self.root, "git", {})), \
+                patch.object(release.ReleaseRun, "change", change), \
+                patch.object(release, "load_checks") as checks_module, \
+                patch.object(release, "remove_root", side_effect=remove) as remove_calls:
+            self.assertEqual(1, release.main(self.args(start_only=True)))
+            checks_module.assert_not_called()
+            self.assertEqual(2, remove_calls.call_count)
+        self.assertEqual([], list(parent.iterdir()))
+        self.assertIn("fixture results sink refused", self.output.getvalue())
+        self.assertIn("fixture cleanup refused once", self.output.getvalue())
 
     def test_bad_readme_and_status_boundaries(self):
         r = self.runner()
@@ -572,6 +619,174 @@ class RunnerTests(unittest.TestCase):
                 expected += " && where.exe python && where.exe cognia && python -m pip check"
                 self.assertEqual(expected, command)
                 self.assertEqual(source if relative else r.neutral, cwd)
+
+    def test_real_acl_and_cli_aggregate_failures(self):
+        parent = self.root / "work"
+        parent.mkdir()
+        missing_repo = self.root / "missing-repo"
+        missing_wheels = self.root / "missing-wheels"
+        cmd = [sys.executable, "-I", str(HERE / "user_path.py"), "--release-phase", "install",
+               "--start-only", "--minor", "3.13", "--work", str(parent), "--repo", str(missing_repo),
+               "--candidate", CANDIDATE, "--wheelhouse", str(missing_wheels), "--python", str(self.fake)]
+        seen = subprocess.run(cmd, capture_output=True, encoding="utf-8", timeout=120)
+        self.assertEqual(3, seen.returncode, seen.stdout + seen.stderr)
+        for condition in ("offline wheelhouse", "launcher or selected CPython", "Git and pinned clean checkout"):
+            self.assertIn(f"FAIL {condition}:", seen.stdout)
+        self.assertEqual([], list(parent.iterdir()))
+
+        self.assertIn("NOT_RUN CPython runtime probe", seen.stdout)
+        self.assertIn("NOT_RUN Git checkout probe", seen.stdout)
+
+    def startup_fixture(self):
+        repo = self.root / "repository"
+        repo.mkdir()
+        work = release.add_owned(self.root / "run", self.token)
+        r = release.ReleaseRun(self.args(repo=str(repo)), work, work / "evidence", time.monotonic() + 150)
+        r.token, r.wheelhouse = self.token, None
+        (r.records / "raw").mkdir(parents=True)
+        r.envs["bootstrap"] = r.profile(work / "bootstrap")
+        r.prepare()
+
+        def execute(argv):
+            return r.execute(argv, "real startup command", r.envs["bootstrap"], cwd=r.neutral)
+
+        git = release.installed_executable(shutil.which("git.exe"))
+        code, out, err = execute(release.git_command(str(git), repo, "init", "--template="))
+        self.assertEqual(0, code, err)
+        member = repo / release.MEMBER
+        member.parent.mkdir(parents=True)
+        member.write_text("# synthetic startup fixture\n", encoding="utf-8")
+        for words in (("add", "."), ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                     "-c", "commit.gpgSign=false", "commit", "-m", "Fixture")):
+            code, out, err = execute(release.git_command(str(git), repo, *words))
+            self.assertEqual(0, code, err)
+        r.args.candidate = release.git_state(str(git), repo, execute)["head"]
+        r.repo, r.git_exe, r.checkout = release.checkout_input(r.args, execute)
+        return r, execute
+
+    def test_real_archive_continues_after_missing_baseline(self):
+        r, execute = self.startup_fixture()
+        r.interpreter, r.launch_facts = release.interpreter(r.args, execute)
+        release.long_paths(r, python_ready=True)
+        linked = self.root / "git.exe"
+        os.link(self.fake, linked)
+        with self.assertRaisesRegex(release.Blocked, "hard-linked"):
+            release.safe_path(linked, exists=True, folder=False)
+        self.assertEqual(linked, release.installed_executable(linked))
+        linked.unlink()
+        r.args.release_phase, r.args.baseline = "upgrade", "acc0569"
+        failed, skipped = {}, {}
+
+        def aggregate(label, operation):
+            try:
+                return operation()
+            except release.Blocked as exc:
+                failed[label] = str(exc)
+                return None
+
+        checks.rehearse_start(r, aggregate, skipped.__setitem__, python_ready=True,
+                              checkout_ready=True, source_ready=True)
+        self.assertIn("historical baseline unavailable", failed["baseline resolution"])
+        self.assertIn("resolved revision", skipped["baseline ancestry and archive"])
+        self.assertIn("archived source", skipped["upgrade primary venv, activation and pip"])
+        self.assertTrue((r.work / "src" / r.args.candidate / release.MEMBER).is_file())
+        self.assertEqual(r.checkout, release.git_state(r.git_exe, r.repo, execute))
+        release.remove_root(r.work, self.token)
+        self.assertFalse(r.work.exists())
+
+    def test_real_venv_and_pip_startup_without_product_install(self):
+        # The seeded environment can create private temporary directories.
+        # Run this component only where the native ACL gate admits the fixture.
+        try:
+            release.private_parent(self.root)
+        except release.Blocked as exc:
+            self.skipTest(str(exc))
+        r, execute = self.startup_fixture()
+        r.interpreter, r.launch_facts = release.interpreter(r.args, execute)
+        release.long_paths(r, python_ready=True)
+
+        def check(_label, operation):
+            return operation()
+        checks.rehearse_start(r, check, lambda label, reason: self.fail(f"{label}: {reason}"),
+                              python_ready=True, checkout_ready=True, source_ready=True)
+        venv = r.work / "src" / r.args.candidate / ".venv"
+        self.assertTrue(release.version_probe(venv).is_file())
+        self.assertTrue((venv / "Lib" / "site-packages" / "pip").is_dir())
+        self.assertFalse((venv / "Scripts" / "cognia.exe").exists())
+        wheelhouse = self.root / "offline wheels"
+        wheelhouse.mkdir()
+        wheel = wheelhouse / "fixture-1-py3-none-any.whl"
+        wheel.touch()
+        with self.assertRaisesRegex(release.Blocked, "invalid wheel archive"):
+            release.local_wheels(wheelhouse)
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr("fixture.py", "# invented\n")
+        r.wheelhouse = release.local_wheels(wheelhouse)
+        checks.probe_pip(r, venv.parent, venv)
+        self.assertEqual(r.checkout, release.git_state(r.git_exe, r.repo, execute))
+        release.remove_root(r.work, self.token)
+        self.assertFalse(r.work.exists())
+
+    def test_rehearsal_proxy_rejects_local_client_without_upstream(self):
+        env = {}
+        with patch.object(checks.socket, "create_connection", side_effect=AssertionError("unexpected upstream")) as upstream:
+            with checks.package_source(None, env, rehearsal=True):
+                port = int(env["PIP_PROXY"].rsplit(":", 1)[1])
+                with socket.socket() as client:
+                    client.settimeout(2)
+                    client.connect(("127.0.0.1", port))
+                    self.assertIn(b"403 Forbidden", client.recv(4096))
+            upstream.assert_not_called()
+
+    def run_admitted_cli(self, phase):
+        parent, repo = self.root / "work", self.root / "repository"
+        parent.mkdir()
+        repo.mkdir()
+        git = release.installed_executable(shutil.which("git.exe"))
+        r = self.runner()
+
+        def git_run(*words):
+            code, out, err = r.execute(release.git_command(str(git), repo, *words), "fixture Git",
+                                       r.envs["bootstrap"], cwd=r.neutral)
+            self.assertEqual(0, code, err)
+            return out.strip()
+
+        def commit(message):
+            git_run("add", ".")
+            git_run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgSign=false", "commit", "-m", message)
+
+        git_run("init", "--template=")
+        (repo / "pyproject.toml").write_text('[project]\nname = "fixture"\nversion = "0.0.1"\n', encoding="utf-8")
+        commit("Baseline")
+        git_run("tag", "acc0569")
+        commands = "\n".join(line for step in legacy.STEPS for line in legacy.DOC.get(step.id, ()))
+        mcp = json.dumps({"mcpServers": {"cognia": legacy.MCP_ENTRY}})
+        fence = chr(96) * 3
+        (repo / "README.md").write_text(
+            f"{legacy.L_HELP}\n\n{fence}cmd\n{commands}\n{fence}\n\n{fence}json\n{mcp}\n{fence}\n", encoding="utf-8")
+        commit("Candidate")
+        candidate = git_run("rev-parse", "HEAD")
+        selection = ["--minor", "3.13"] if phase == "install" else ["--baseline", "acc0569"]
+        seen = subprocess.run([sys.executable, "-I", "-B", str(HERE / "user_path.py"), "--start-only",
+                               "--release-phase", phase, "--work", str(parent), "--repo", str(repo),
+                               "--candidate", candidate, *selection],
+                              capture_output=True, encoding="utf-8", timeout=110)
+        self.assertEqual([], list(parent.iterdir()), seen.stdout + seen.stderr)
+        if seen.returncode == 3 and "FAIL private parent ACL:" in seen.stdout:
+            self.assertIn("NOT_RUN CPython runtime probe", seen.stdout)
+            self.assertIn("NOT_RUN P00, P03, long paths and source rehearsal", seen.stdout)
+            self.skipTest(next(line for line in seen.stdout.splitlines() if line.startswith("FAIL private parent ACL:")))
+        self.assertEqual(0, seen.returncode, seen.stdout + seen.stderr)
+        self.assertRegex(seen.stdout, r"pass\s+P00")
+        self.assertRegex(seen.stdout, r"pass\s+P03")
+        self.assertIn(f"PASS start-only {phase}", seen.stdout)
+
+    def test_admitted_public_cli_install(self):
+        self.run_admitted_cli("install")
+
+    def test_admitted_public_cli_upgrade(self):
+        self.run_admitted_cli("upgrade")
 
     @staticmethod
     def read_rows(records):
