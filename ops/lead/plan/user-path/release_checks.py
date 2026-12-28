@@ -1,5 +1,7 @@
 """Install and upgrade checks used by the Windows release runner."""
 from contextlib import closing, contextmanager
+import ctypes
+from ctypes import wintypes
 from hashlib import sha256
 import json
 import ntpath
@@ -259,6 +261,7 @@ def graceful_web(r):
     clean = False
     try:
         require(None, tree.proc.poll())
+        web_console()
         tree.proc.send_signal(signal.CTRL_BREAK_EVENT)
         tree.proc.wait(min(20, r.left()))
         require([], tree.pids())
@@ -358,6 +361,60 @@ def replay_note_selector(r, step, key):
 
 
 
+GPU_IMAGE = """
+import ctypes, json, subprocess
+from ctypes import wintypes
+
+# Resolve exactly as the product does, and inspect the image before it runs.
+with subprocess.Popen(["nvidia-smi"], creationflags=4) as child:  # CREATE_SUSPENDED
+    try:
+        query = ctypes.WinDLL("kernel32", use_last_error=True).QueryFullProcessImageNameW
+        query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        path = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(path))
+        if not query(int(child._handle), 0, path, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        print(json.dumps(path.value))
+    finally:
+        child.kill()
+"""
+
+
+def web_admission(r):
+    runtime = Path(r.launch_facts["runtime"])
+    try:
+        seen = path_run.gpu_free(r, r.venv / "Scripts", runtime.parent)
+    except OSError as exc:
+        raise Blocked(f"cannot prepare GPU stand-in: {exc}") from exc
+    if seen["first"] != seen["stand_in"]:
+        raise Blocked(f'nvidia-smi.exe first: {seen["first"]}; stand-in: {seen["stand_in"]}')
+    code, out, err = r.execute([str(runtime), "-I", "-B", "-c", GPU_IMAGE],
+                               "Windows GPU tool lookup", path_run.web_env(r), cwd=r.webcwd, limit=10)
+    if code is None:
+        raise Blocked("Windows GPU tool lookup exceeded its short time limit")
+    if code:
+        raise Blocked(f"cannot resolve the GPU stand-in: {err.strip()}")
+    actual = Path(json.loads(out))
+    if actual != Path(seen["stand_in"]):
+        raise Blocked(f'nvidia-smi.exe first: {actual}; stand-in: {seen["stand_in"]}')
+    seen["first"] = str(actual)
+    return seen
+
+
+def web_console():
+    pids = (wintypes.DWORD * 1)()
+    if not ctypes.windll.kernel32.GetConsoleProcessList(pids, len(pids)):
+        raise Blocked("run the WebUI checks from a Windows console for Ctrl+Break shutdown")
+    return True
+
+
+def web_port():
+    try:
+        return path_run.free_port()
+    except OSError as exc:
+        raise Blocked(f"cannot bind an OS-assigned loopback port: {exc}") from exc
+
+
 def fresh_install(r):
     source = r.work / "src" / (r.args.candidate or "unadmitted")
     venv = source / ".venv"
@@ -417,15 +474,11 @@ def fresh_install(r):
     def web_start():
         r.creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
         try:
-            return legacy_check(r, steps["W01"])
+            seen = path_run.web_start(r, port=web_port())
+            require(steps["W01"].expect, seen)
+            return seen
         finally:
             r.creationflags = 0
-
-    def web_admission():
-        folders = (venv / "Scripts", *(Path(folder) for folder in basic_env()["PATH"].split(";")))
-        if any((folder / "nvidia-smi.exe").exists() for folder in folders):
-            raise Blocked("web smoke cannot qualify the GPU-free executable path")
-        return {"gpu_utility": "absent"}
 
     r.row("B00", "README install, activation, dependency and schema checks", install, ("P03",), requirement="I1")
     r.row("P02", "installed package and private synthetic profile",
@@ -437,7 +490,7 @@ def fresh_install(r):
         "W06": lambda: graceful_web(r), "M01": mcp_open, "M03": mcp_stop,
         "B07": lambda: replay_note_selector(r, steps["B07"], "next"),
         "F05": lambda: replay_note_selector(r, steps["F05"], "restore_next"),
-        "W00": web_admission,
+        "W00": lambda: web_admission(r),
         "W02": lambda: note_interface(r, path_run.api(r, "search", q="watermark"),
                                       lambda ref: path_run.api(r, "passage", id=ref["id"], revision=ref["revision"])),
         "M02": lambda: note_interface(r, path_run.call(r, "kb_search", {
@@ -456,6 +509,10 @@ def fresh_install(r):
             r.recipes.add(path_run.REFUSALS[id_][0])
         step = steps.get(id_)
         req = "I1" if id_ == "P04" else "I2" if id_.startswith(("I2", "B", "W", "M")) else "I3"
+        if id_ == "W06" and r.web is None:
+            deps += " W01"
+        if id_ == "M03" and r.mcp is None:
+            deps += " M01"
         r.row(id_, step.title if step else id_, custom.get(id_, lambda: legacy_check(r, step)),
               deps.split(), requirement=req)
 
@@ -1136,12 +1193,25 @@ def rehearse_start(r, check, skip, *, python_ready, checkout_ready, source_ready
         else:
             skip(f"{label} target pip configuration", "needs seeded primary venv, archived target and package source")
 
+    web = r.args.release_phase == "install" and r.args.minor == "3.13"
+    if web:
+        check("W01 loopback port", web_port)
+        check("W06 Ctrl+Break console", web_console)
     if not checkout_ready:
+        if web:
+            skip("W00 GPU stand-in", "needs the seeded candidate venv")
         skip("source archives, venv, activation and pip", "needs pinned checkout")
         return
     if r.args.release_phase == "install":
         source = check("candidate archive", lambda: r.archive(r.args.candidate))
-        build("candidate", source, ".venv")
+        venv = build("candidate", source, ".venv")
+        if web:
+            if venv:
+                seen = check("W00 GPU stand-in", lambda: web_admission(r))
+                if seen:
+                    print(f'pass         W00 nvidia-smi.exe first: {seen["first"]}')
+            else:
+                skip("W00 GPU stand-in", "needs the seeded candidate venv")
         return
 
     if r.args.baseline in BASELINES:

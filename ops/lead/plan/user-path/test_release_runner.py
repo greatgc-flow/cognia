@@ -235,6 +235,92 @@ class RunnerTests(unittest.TestCase):
                               encoding="utf8", timeout=5)
         return seen.returncode, seen.stdout, seen.stderr
 
+    def web_gpu_fixture(self):
+        r = self.runner()
+        scripts = self.root / "venv" / "Scripts"
+        runtime = self.root / "base-python"
+        system32 = self.root / "Windows" / "System32"
+        for folder in (scripts, runtime, system32):
+            folder.mkdir(parents=True)
+        r.launch_facts["runtime"] = str(runtime / "python.exe")
+        r.select_venv(scripts.parent)
+        env = r.envs["original"]
+        env["PATH"] = f"{scripts};{system32};{system32.parent}"
+        shutil.copyfile(legacy.SYSTEM / "System32" / "where.exe", system32 / "where.exe")
+        return r, (scripts, runtime, system32)
+
+    def test_web_admission_stand_in_wins_over_system32(self):
+        r, (_, _, system32) = self.web_gpu_fixture()
+        r.launch_facts["runtime"] = sys._base_executable
+        shutil.copyfile(legacy.CMD, system32 / "nvidia-smi.exe")
+        with patch.object(legacy, "SYSTEM", system32.parent):
+            seen = checks.web_admission(r)
+        stand_in = r.webcwd / "nvidia-smi.exe"
+        self.assertEqual(str(stand_in), seen["first"])
+        self.assertEqual((system32 / "where.exe").read_bytes(), stand_in.read_bytes())
+        code, out, err = r.execute([sys.executable, "-I", "-B", "-c",
+            "import subprocess; p = subprocess.run(['nvidia-smi', '--query-gpu=index,name,memory.total,memory.free', "
+            "'--format=csv,noheader,nounits'], capture_output=True); print(p.returncode); print(p.stdout.hex())"],
+            "Windows GPU tool lookup", legacy.web_env(r), cwd=r.webcwd)
+        self.assertEqual((0, "1", ""), (code, out.strip(), err))
+
+    def test_web_admission_uses_native_lookup_when_scripts_contains_a_hit(self):
+        r, (scripts, _, system32) = self.web_gpu_fixture()
+        r.launch_facts["runtime"] = sys.executable
+        with patch.object(legacy, "SYSTEM", system32.parent):
+            script_hit = scripts / "nvidia-smi.exe"
+            shutil.copyfile(legacy.CMD, script_hit)
+            seen = checks.web_admission(r)
+            self.assertEqual(str(r.webcwd / "nvidia-smi.exe"), seen["first"])
+
+    def test_web_shutdown_reports_early_exit_before_console_refusal(self):
+        r = self.runner()
+        r.web = SimpleNamespace(proc=SimpleNamespace(poll=lambda: 7))
+        with patch.object(checks, "web_console", side_effect=release.Blocked("no console")), \
+                patch.object(r, "stop") as stop:
+            with self.assertRaises(checks.ProductFailure):
+                checks.graceful_web(r)
+        stop.assert_called_once()
+
+    def test_w00_lookup_timeout_is_a_block_without_phase_halt(self):
+        r, (_, _, system32) = self.web_gpu_fixture()
+        with patch.object(legacy.Run, "execute", return_value=(None, "", "")):
+            self.assertEqual((None, "", ""), r.execute([], "short child", {}, limit=10))
+            with self.assertRaises(release.OverTime):
+                r.execute([], "phase child", {}, limit=60)
+        with patch.object(legacy, "SYSTEM", system32.parent), \
+                patch.object(r, "execute", return_value=(None, "", "")) as execute:
+            with self.assertRaisesRegex(release.Blocked, "short time limit"):
+                checks.web_admission(r)
+            self.assertEqual(10, execute.call_args.kwargs["limit"])
+            r.row("W00", "lookup", lambda: checks.web_admission(r))
+            self.assertEqual("blocked", r.rows[-1]["status"])
+            r.row("INDEPENDENT", "independent", lambda: {"ok": True})
+            self.assertEqual("pass", r.rows[-1]["status"])
+
+    def test_rehearsal_checks_w00_for_web_install_only(self):
+        r = self.runner()
+        r.launch_facts["runtime"] = sys._base_executable
+        source = self.root / "candidate"
+        source.mkdir()
+        calls = {}
+
+        def check(label, operation):
+            calls[label] = operation()
+            return calls[label]
+
+        with patch.object(r, "archive", return_value=source), \
+                patch.object(checks, "create_venv"), patch.object(checks, "probe_activation"), \
+                patch.object(checks, "probe_pip"), patch.object(checks, "web_console", return_value=True):
+            for minor in ("3.12", "3.14", "3.13"):
+                calls.clear()
+                r.args.minor = minor
+                checks.rehearse_start(r, check, lambda label, reason: self.fail(f"{label}: {reason}"),
+                                      python_ready=True, checkout_ready=True, source_ready=True)
+                web_checks = {label.split()[0] for label in calls if label.startswith("W")}
+                self.assertEqual({"W00", "W01", "W06"} if minor == "3.13" else set(), web_checks)
+            self.assertEqual(str(r.webcwd / "nvidia-smi.exe"), calls["W00 GPU stand-in"]["first"])
+
     def test_missing_flags(self):
         for phase, keys in (("install", ("work", "repo", "candidate", "minor")), ("upgrade", ("baseline",))):
             for key in keys:
@@ -242,6 +328,16 @@ class RunnerTests(unittest.TestCase):
                     release.options(self.args(phase, **{key: None}))
         with self.assertRaisesRegex(release.Blocked, "--minor"):
             release.options(self.args("upgrade", minor=None, python=sys.executable))
+
+    def test_admission_rejects_localized_paths_with_one_sentence(self):
+        localized = str(self.root / "한글")
+        message = "ASCII-only work, repository, and interpreter paths"
+        with self.assertRaisesRegex(release.Blocked, message):
+            release.options(self.args(work=localized))
+        with self.assertRaisesRegex(release.Blocked, message):
+            release.options(self.args(repo=localized))
+        with self.assertRaisesRegex(release.Blocked, message):
+            release.options(self.args(python=localized))
 
     def test_unsafe_parent_refuses_without_writes(self):
         parent = self.root / "work"

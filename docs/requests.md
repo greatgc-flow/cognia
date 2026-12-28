@@ -7,7 +7,7 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 | # | Step | How | Done when |
 |---|---|---|---|
 | 10 | Tool update (owner order of 2026-12-28, first) | [Rest of step 10](#rest-of-step-10-tool-update) | Every line there done or put to the owner |
-| 7 | Install and upgrade checks, then the external drive | First real run on 2026-12-28 ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)): Python 3.12 and 3.14 pass; 3.13 is incomplete, because the runner blocks its web rows on every PC with an NVIDIA driver; the upgrades wait for it (NOT_RUN). Repair the runner, rehearse it without a slot, then run 3.13 and both upgrades ([guide](../ops/lead/plan/user-path/RELEASE-RUN.md)) in an agreed PC slot (about 15 minutes, estimate; package downloads into throwaway environments are approved), then ask for the drive | Results in Measurements, release scope proposed to the owner |
+| 7 | Install and upgrade checks, then the external drive | First real run on 2026-12-28 ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)): Python 3.12 and 3.14 pass; 3.13 is incomplete, because the runner blocked its web rows; the upgrades wait for it (NOT_RUN). The runner is repaired (review 83, its four findings fixed with tests, not scored again) and its rehearsal passed for all five calls. Next: 3.13 and both upgrades ([guide](../ops/lead/plan/user-path/RELEASE-RUN.md)) in an agreed PC slot (about 15 minutes, estimate; package downloads into throwaway environments are approved), then ask for the drive | Results in Measurements, release scope proposed to the owner |
 | 11 | Clean-up and self-improvement (same order, second; starts only when step 10 is complete) | [Scope of step 11](#scope-of-step-11-clean-up-and-self-improvement) | Each point done or listed with a reason |
 | 9 | Read-only Hermes link with invented text | Plan approved (96/100, [plan](../ops/lead/plan/hermes-link/PLAN.md)); work in the findings of its last score, then the lanes, after the release checks | Trial with invented text passed; real access stays with the owner |
 
@@ -44,7 +44,7 @@ Together about 7 to 9 hours of net time; step 9 is more than half of it. If an i
 Done on 2026-12-28: audit of rules, hooks, settings, permissions and lead tools; packages; new lead tools; start-up check of the base rules per provider ([Lessons](LESSONS.md#reviews-and-peers-peerhub)). Open:
 
 1. PeerHub 0.47.24 with `annotated-types` 0.9.0 is installed in the lead's own environment (2026-12-28). `peerhub probe --live --only ag.read_only_tools` is needed only if a read-only ag ask is refused, and then only with the agreement of the sessions that share the configuration.
-2. Q1, Q2 and Q4 are done and tested. Q3 is in its second fix round (see below).
+2. Q1 to Q4 are done and tested (see below).
 
 ### Scope of step 11 (clean-up and self-improvement)
 
@@ -68,7 +68,7 @@ The owner approved the four proposals of 2026-12-28 on the same day:
 |---|---|---|
 | Q1 | Read-deny rules for the folder for credentials | Done. An invented folder was refused to the read and search tools and to `cat` and `Get-Content`; a script that opens a file itself is not covered |
 | Q2 | Forced branch deletion and `pip install` out of the automatic allow list | Done |
-| Q3 | The hand-over hook shows the lead's private record only to a session registered as lead | Patch with a setting per workspace; the maintainer of the shared standard scored it 74; the findings are fixed, a duplicate is being removed, then the second score. Not installed |
+| Q3 | The hand-over hook shows the lead's private record only to a session registered as lead | Done and installed 2026-12-28 from the shared standard, as a setting per workspace. Scores 74, 88; the last finding was fixed by the maintainer with tests, not scored again. Checked here: an unregistered session gets only the command to register, a registered one the record. A real `/clear` is NOT_RUN |
 | Q4 | The command guard tells files apart by full path; its hand-over notice matches the real way | Done and installed 2026-12-28, also registered for compactions. Scores 67, 84, 86; the last three findings are fixed and covered by tests (152 passed) and 14 real hook calls, not scored again |
 
 Three more audit points need no change now: overlapping deny and ask rules, the idle-clear checks, the skill list.

@@ -736,13 +736,23 @@ def simple(*words):
     return do
 
 
-def gpu_free(r):
-    config = (REPO / ".venv" / "pyvenv.cfg").read_text(encoding="utf-8")
-    home = re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config)
-    ahead = [SCRIPTS, *([Path(home.group(1))] if home else [])]
-    r.webcwd.mkdir(exist_ok=True)
-    shutil.copyfile(SYSTEM / "System32" / "where.exe", r.webcwd / "nvidia-smi.exe")
-    return {"real_first": [str(d) for d in ahead if (d / "nvidia-smi.exe").exists()], "base_known": bool(home)}
+def gpu_free(r, scripts=SCRIPTS, base=None):
+    if base is None:
+        config = (scripts.parent / "pyvenv.cfg").read_text(encoding="utf-8")
+        home = re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config)
+        base = Path(home.group(1)) if home else None
+    # For shell=False and a bare name, CreateProcess searches the application
+    # directory, then the caller's current directory, ahead of System32 and PATH.
+    # The native lookup from the actual server interpreter is authoritative.
+    ahead = (base,) if base else ()
+    r.change("mkdir", r.webcwd, exist_ok=True)
+    stand_in = r.webcwd / "nvidia-smi.exe"
+    # Windows services this system binary through hard links. Only the new
+    # private copy is a write target.
+    r.change("write_bytes", stand_in, (SYSTEM / "System32" / "where.exe").read_bytes())
+    earlier = [folder / stand_in.name for folder in ahead if (folder / stand_in.name).exists()]
+    return {"real_first": [str(path.parent) for path in earlier], "base_known": base is not None,
+            "first": str(earlier[0] if earlier else stand_in), "stand_in": str(stand_in)}
 
 
 def get(r, path):
@@ -770,9 +780,14 @@ def serve(port, executable=None):
     return [executable or COGNIA, *DOC["W01"][0].split()[1:], "--port", str(port), "--no-browser"]
 
 
-def web_start(r):
-    r.port = free_port()
-    r.web = r.launch(serve(r.port, getattr(r, "executable", None)), "cognia serve", r.envs["original"], r.webcwd)
+def web_env(r):
+    return {key: value for key, value in r.envs["original"].items()
+            if key.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+
+
+def web_start(r, *, port=None):
+    r.port = free_port() if port is None else port
+    r.web = r.launch(serve(r.port, getattr(r, "executable", None)), "cognia serve", web_env(r), r.webcwd)
     r.flags.add("web_started")
     listening = bool(r.wait(r.web, lambda: True if connects(r.port) else None))
     out = r.web.text()[0]

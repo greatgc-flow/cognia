@@ -229,6 +229,8 @@ def interpreter(args, execute):
     if not base.strip():
         raise BoundaryError("Python version probe omitted its base executable")
     runtime = installed_executable(base.strip())
+    if not str(runtime).isascii() or not str(Path(argv[0])).isascii():
+        raise Blocked("Release checks require ASCII-only work, repository, and interpreter paths.")
     reject_venv(runtime)
     if args.python and runtime != Path(argv[0]):
         raise Blocked("selected Python is a shim for another runtime")
@@ -442,7 +444,7 @@ class ReleaseRun(path_run.Run):
 
     def execute(self, argv, label, env, cwd=None, codec="utf-8", limit=None):
         result = super().execute(argv, label, env, cwd, codec, limit or 60)
-        if result[0] is None:
+        if result[0] is None and (limit is None or limit >= 60):
             raise OverTime(label)
         if path_run.Tree.lost:
             raise BoundaryError("a child could not join or leave its Job Object")
@@ -913,6 +915,8 @@ def mcp_request(r, method, params):
 
 def options(args):
     errors = []
+    if any(path and not str(path).isascii() for path in (args.work, args.repo, args.python)):
+        errors.append("Release checks require ASCII-only work, repository, and interpreter paths.")
     required = ("work", "repo", "candidate", "minor" if args.release_phase == "install" else "baseline")
     if missing := [key for key in required if not getattr(args, key)]:
         errors.append(f"missing options: {', '.join(missing)}")
@@ -1025,6 +1029,8 @@ def bootstrap_command(argv, env, cwd, deadline, outer, events, process_errors):
 
 def checkout_location(args):
     repo = safe_path(args.repo, exists=True)
+    if not str(repo).isascii():
+        raise Blocked("Release checks require ASCII-only work, repository, and interpreter paths.")
     git = shutil.which("git.exe")
     if not git:
         raise Blocked("Git executable unavailable")
@@ -1175,6 +1181,8 @@ def protected_parent(args):
     if not args.work:
         raise Blocked("missing options: work")
     parent = safe_path(args.work, exists=True)
+    if not str(parent).isascii():
+        raise Blocked("Release checks require ASCII-only work, repository, and interpreter paths.")
     protected = [Path.home(), Path(__file__).absolute(), Path(path_run.__file__).absolute(),
                  Path(__file__).with_name("release_checks.py").absolute(), *absolute_env_paths(),
                  *(Path(path) for path in (args.repo, args.python, args.wheelhouse) if path)]
@@ -1262,6 +1270,19 @@ def main(args):
                 r.interpreter, r.launch_facts = selected
             if checkout:
                 r.repo, r.git_exe, r.checkout = checkout
+            if start_only and prepared:
+                check("private synthetic profile ACL", lambda: private_parent(
+                    r.p1 if args.release_phase == "install" else work / "bootstrap"))
+                if selected:
+                    def sqlite_fts():
+                        code, _, err = execute([*r.interpreter, "-I", "-B", "-c",
+                            "import sqlite3; sqlite3.connect(':memory:').execute("
+                            "'CREATE VIRTUAL TABLE smoke USING fts5(text)')"])
+                        if code:
+                            raise Blocked(f"selected Python needs SQLite with FTS5: {err.strip()}")
+                    check("selected Python SQLite FTS5", sqlite_fts)
+                else:
+                    skip("selected Python SQLite FTS5", "needs the selected Python runtime")
 
             def admission():
                 for label, body, fields in bootstrap_logs:

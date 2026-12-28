@@ -25,7 +25,7 @@ duration_wrappers = ["timeout"]
 script_wrappers = ["python", "python3", "py"]
 
 handoff_registration = "{{WORKSPACE}}/.claude/continuity/leads.json"
-handoff_key = "cognia.handoff"
+handoff_key = "leads.cognia.handoff"
 wait_tool = "waitfor.py FILE MARKER"
 wait_tool_location = "{{SYSTEM}}/tools/devbin"
 

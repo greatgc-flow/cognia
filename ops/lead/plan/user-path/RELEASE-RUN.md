@@ -2,7 +2,11 @@
 
 Use `<private work parent>`, an existing private internal NTFS parent with at least 8 GiB free. Keep it outside the user profile, checkout, wheelhouse and other protected locations. Only the running user and trusted Windows system principals may have access beyond the runner's ACL limits. The ACL seen by the account that runs the checks is what matters. Each booked invocation creates a fresh child containing synthetic fixtures and evidence.
 
+Release checks require ASCII-only work, repository and interpreter paths.
+
 Run all five startup rehearsals before each booking, under the same account and with the same paths and Python selection planned for the slot. Exit 0 means startup passed and the rehearsal root was removed. Any other exit lists the failures and blocks the booking. The rehearsal archives local Git objects, creates venvs and requires successful offline seeding of bundled pip. It exercises the seeded pip entry point, activation, working directories, PATH and package source configuration. The online rehearsal binds a loopback listener that rejects every connection. Cognia installation, dependency resolution and wheel compatibility are booked checks. Only the completed online 3.13 install writes the upgrade gate receipt. Allow about a minute per rehearsal plus cleanup time if a child stalls.
+
+The rehearsals verify the inherited profile ACL and the selected Python's SQLite FTS5 support. Run the 3.13 install rehearsal and booked install from a Windows console so WebUI shutdown can use Ctrl+Break. The rehearsal probes an OS-assigned loopback port and checks which `nvidia-smi.exe` Windows resolves in the WebUI launch environment. The stand-in in the private server working directory must win. The booked W00 repeats that check and records the first executable in the evidence.
 
 ~~~powershell
 $Repo = '<absolute Cognia checkout>'
