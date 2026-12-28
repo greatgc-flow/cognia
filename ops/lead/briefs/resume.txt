@@ -1,4 +1,4 @@
-Cognia lead start. State checked at the commit after `dev` head `e8727e9` (2026-12-28).
+Cognia lead start. State checked at `dev` head `83733e8` (2026-12-28).
 
 1. Read State and Next steps in `docs/HANDOFF.md`, then the first open step in `docs/requests.md`.
 2. On the lead PC: read the first block of `_pkg/private/handoff.md`, then check existing jobs and restart only a missing one that still needs work. In a clone: restore with `ops/lead/README.md`.

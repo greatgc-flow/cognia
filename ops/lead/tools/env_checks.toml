@@ -397,7 +397,8 @@ fix = "Stop launching on this pool until its reset; route to another peer."
 # Default clone proof runs Python tests and these fully stubbed shell self-tests.
 [proof]
 shell_tests = ["peer_route_test.sh", "merge_selftest.sh"]
-shell_timeout_seconds = 1200   # merge_selftest.sh took 610 s on a busy PC
+shell_timeout_seconds = 1200
+shell_part_timeout_seconds = { "merge_selftest.sh" = 1200 }
 
 [[prerequisite]]
 id = "git"

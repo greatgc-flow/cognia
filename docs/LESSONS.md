@@ -18,6 +18,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A start-up check asked each provider for the base rules without opening a file: a Claude subagent and ag had them, cx had none, because Codex reads no `AGENTS.md` from a folder outside Git (one run each, 2026-12-28) | The launchers put the path of the base rules on top of each query; with that line cx answered all four questions correctly |
 | The largest deduction in the third review of the lead tools (56, 71, 82) was for a feature that a fix round had added; the runner for the release checks scored 48 and 51 until its scope was cut to install and upgrade, then 88 and 100 (2026-12-28) | After two rounds below 91 remove scope or the new feature instead of repairing it |
 | A valid approval counted as `changes` because its verdict line ended with two blanks; a text put on line 3 of a review query would have voided every approval, because the merge compares the brief from line 3 on (2026-12-28) | Read verdicts with trailing blanks removed. Launcher text belongs on lines 1 and 2; the self-test covers both |
+| Every Codex ask on Windows left a `Modify` right for its sandbox on the folders named in `ASK_DIRS`, also outside our workspace (2026-12-28) | Copy the inputs into the ask's own folder; never name a folder of another project |
 
 ## Design and scoring
 
@@ -27,6 +28,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A score without reasons did not help the planner | The scorer gives per point: reason, evidence, fix, test that proves it, points regained, and the five most useful changes |
 | The number of points still moved after two scores although only small points were open | Below 91 after the second score, make the plan smaller and score it again before starting |
 | Follow-up numbers were used twice (`FU-1` in two packages) | Put the wave in front of the number |
+| "Byte for byte the same" in a brief made the writer keep a second copy of the old code (2026-12-28) | Ask for the same behaviour and name the comparison |
 
 ## Tests and evidence
 
@@ -46,6 +48,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | Two product lanes ran with one reviewer; the second reviewer, asked later, found a blocking error while the lane already waited for its merge (2026-12-23) | Two reviewers for product code from the start; ask both before the lane enters the merge train |
 | One test failed once in a full suite with new packages. The cause was an old fault of the product: on Windows `Path.resolve()` misreports a file that another job creates or deletes at that moment (7,244 of 9,632 checks in a stress run) (2026-12-28) | Do not call a single failure flaky and do not blame the change; reproduce the suspected cause alone, then fix it |
 | A long self-test broke because its script was edited while it ran (2026-12-28) | Run long tests on a frozen copy |
+| The release runner passed review with a mocked start, then stopped at its first real start on four conditions of the PC, one after another (2026-12-28) | Give such a tool a start-only mode and run it on the real PC before the review |
+| A writer replaced 80 tests by 20 and reported "20 passed" (2026-12-28) | Compare the test names with the base, not only the result |
 
 ## Tools and work flow
 
@@ -67,6 +71,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | After an update with npm 12 the tool did not start: npm skips install scripts now | `npm i -g PACKAGE --allow-scripts=PACKAGE`, then start the tool once before going on |
 | Long command output can consume the review context | Limit every output; search for the marker line |
 | Repeated reads of the same file were blocked by a guard | Wait once in the background for the terminal marker, then read the bounded result once |
+| The lead's self-test ran one check after another: 7 minutes, over 20 on a busy PC; in nine parts, four at a time, 228 s with the same 337 checks (2026-12-28) | Split a slow check into independent parts, and prove that the list of checks is equal |
+| `link_check.py` ignored an unknown option and walked the whole workspace for two minutes, closed folders included (2026-12-28) | A tool refuses unknown options; walks skip the folders of `closed_folders.txt` |
 
 ## Files, hand-over and privacy
 

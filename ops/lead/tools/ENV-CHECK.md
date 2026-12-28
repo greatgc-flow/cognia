@@ -32,8 +32,18 @@ workspace under a disposable directory, restores, compares, checks prerequisites
 and runs offline Python and stubbed shell tool tests. Python needs pytest installed
 for the tool tests. The final line has the number of passed and failed steps.
 Use `--suite` to add `uv sync --locked` and the non-live repository tests.
-The time limit of one shell tool test is `shell_timeout_seconds` in the `[proof]`
-table of `env_checks.toml`; keep it above the time on a busy PC.
+Shell entry points are listed in `[proof].shell_tests` in `env_checks.toml`.
+Ordinary shell checks have `shell_timeout_seconds` to finish. Clone proof lists
+the merge self-test parts with `--list`, gives each part its configured
+`shell_part_timeout_seconds`, and prints the part summaries. Its outer deadline
+allows every part to finish even with one job.
+
+From the restored tools directory, `bash merge_selftest.sh` runs all parts.
+Use `bash merge_selftest.sh --list` to see the part names and
+`bash merge_selftest.sh -k deps recovery` to run just those parts and retain
+their logs and fixtures. Set `MERGE_SELFTEST_JOBS=1` to lower concurrency on
+a busy PC. By default the test uses half the logical CPUs, rounded up and
+capped at four jobs. Each part has its own repository, queue and logs.
 
 `pt_durations.json` (suite timings) is refreshed, and reported by `--check`, only together with another
 change under `tools/`, so a documents change does not carry it.

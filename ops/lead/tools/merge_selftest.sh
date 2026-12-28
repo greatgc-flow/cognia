@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
-# merge_selftest.sh [-k]: proof for the merge tools next to it (merge_gate, merge_lane, merge_after, merge_deps, hand_lane,
-# suite_gap, wait_merged, lane_reseat, lane_complete, lane_ready, recovery after a kill, routing settings). It builds a throwaway repo, origin, briefs folder and queue in a new temp folder and points the tools
-# there (MERGE_REPO, MERGE_BRIEFS, MERGE_QUEUE); a tiny script stands in for the full suite, uv sync, the reviewer ask and the
-# load reading. It starts no lane, peer, review or real suite and writes nothing in the workspace. -k keeps the temp folder.
-# Prints one line per check and "RESULT pass=N fail=M"; exit 0 only when no check failed. About 7 minutes, 10 on a busy PC.
-T=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
-X=$(mktemp -d) || exit 2
-if command -v cygpath > /dev/null; then T=$(cygpath -m "$T"); X=$(cygpath -m "$X"); fi
-[[ ${1:-} == -k ]] && echo "KEEP $X" || trap 'rm -rf "$X"' EXIT
+# merge_selftest.sh [-k] [PART ...]
+# Run the merge checks in isolated throwaway repositories. -k retains the logs and fixtures.
+# MERGE_SELFTEST_JOBS lowers concurrency. MERGE_SELFTEST_PART_TIMEOUT may extend the part deadline.
+
+setup(){
 R=$X/repo; B=$X/briefs; Q=$X/q; O=$X/out
-mkdir -p "$B" "$Q" "$O" "$X/bin"
+mkdir -p "$B" "$Q" "$O" "$X/bin" "$X/no-hooks" && cd -- "$X" || exit 2
 printf '#!/usr/bin/env bash\n[[ "$*" == "diag --plan --json --brief" ]] || exit 9\ncat "%s"\n' "$X/plan.json" > "$X/bin/peerhub"; chmod +x "$X/bin/peerhub"; export PATH="$(cygpath -u "$X" 2> /dev/null || echo "$X")/bin:$PATH"
 echo '{"v":"2.0","pool_cols":["ref","state","left_pct","pace_pp","action"],"pools":[["quota:cc:C-7D","ok",90,0,"use"],["quota:cx:X-7D","ok",90,0,"use"],["quota:ag:G-7D","ok",90,0,"use"]]}' > "$X/plan.json"
 unset MERGE_NEED ROUTE_CONF ROUTE_NOW HAND_BRANCH WM_BRIEFS WM_CANDIDATE EARLY REV_PROFILES REV_FALLBACK ASK_DIRS PT_SHARDS_FULL
-export MERGE_REPO=$R MERGE_BRIEFS=$B MERGE_QUEUE=$Q MERGE_SUITE=$X/suite.sh MERGE_SYNC=$X/sync.sh MERGE_POLL=1 MERGE_GATHER=1
+export MERGE_REPO=$R MERGE_BRIEFS=$B MERGE_QUEUE=$Q MERGE_SUITE=$X/suite.sh MERGE_SYNC=$X/sync.sh MERGE_POLL=0.2 MERGE_GATHER=0
 export MERGE_COPY_CHECK=$X/copy.sh
-export MERGE_ALONE=1 MERGE_PUSH_RETRY=0 LANE_CONF=$X/lane.conf HAND_ASK=$X/ask.sh WM_POLL=1
+export MERGE_ALONE=1 MERGE_PUSH_RETRY=0 LANE_CONF=$X/lane.conf HAND_ASK=$X/ask.sh WM_POLL=0.2
 export ROUTE_NOW="2026-12-25 12:00"
-export GAP_CONF=$X/gap.conf GAP_LOAD=$X/load.sh GAP_STOP=$X/stop.sh GAP_POLL=1 GAP_SETTLE=0
+export GAP_CONF=$X/gap.conf GAP_LOAD=$X/load.sh GAP_STOP=$X/stop.sh GAP_POLL=0.2 GAP_SETTLE=0
 # --- stand-ins
 sed '/private\/lane[.]private[.]conf/d' "$T/lane.conf" > "$LANE_CONF"
 printf 'COMMIT_TRAILER="Co-Authored-By: selftest <selftest@example.invalid>"\nCC_ONLY_UNTIL="2027-01-02 09:00"\n' >> "$LANE_CONF"
@@ -32,6 +28,7 @@ if [[ \$log == *.probe.log && -e $X/suite.probe.block ]]; then
   rm -f "$X/suite.probe.block" "$X/suite.kill"
   exit 1
 fi
+if [[ -e $X/suite.block ]]; then touch "$X/suite.started"; fi
 while [[ -e $X/suite.block && ! -e $X/suite.kill ]]; do sleep 0.2; done
 [[ -e $X/suite.kill ]] && { rm -f "$X/suite.kill" "$X/suite.block"; echo "stopped from outside" > "\$log"; exit 1; }
 n=\$(ls "\$root/tests" | wc -l)
@@ -73,17 +70,25 @@ chmod +x "$X"/*.sh; : > "$X/suite.runs"; : > "$X/ask.calls"; : > "$X/sync.log"
 
 # --- repo: dev with product code, tests, docs and a lock file; a bare origin
 git init -q -b dev "$R" && git -C "$R" config user.email selftest@example.invalid && git -C "$R" config user.name selftest
-git -C "$R" config commit.gpgsign false; git -C "$R" config core.autocrlf false
+git -C "$R" config core.hooksPath "$X/no-hooks"; git -C "$R" config commit.gpgsign false; git -C "$R" config core.autocrlf false
 mkdir -p "$R/src" "$R/tests" "$R/docs"
 echo base > "$R/src/a.txt"; echo "def test_a(): pass" > "$R/tests/test_x.py"; echo doc > "$R/docs/d.md"; echo lock0 > "$R/uv.lock"; echo ".worktrees/" > "$R/.gitignore"
-git -C "$R" add -A && git -C "$R" commit -q -m base && git init -q --bare "$X/origin.git" && git -C "$R" remote add origin "$X/origin.git" && git -C "$R" push -q origin dev || { echo "SETUP_FAIL $X"; exit 2; }
+git -C "$R" add -A && git -C "$R" commit -q -m base && git init -q --bare "$X/origin.git" && git -C "$X/origin.git" config core.hooksPath "$X/no-hooks" && git -C "$R" remote add origin "$X/origin.git" && git -C "$R" push -q origin dev || { echo "SETUP_FAIL $X"; exit 2; }
+}
 
-# --- helpers
-pass=0; fail=0; N=0
 ok(){ pass=$((pass + 1)); echo "ok   $1"; }
 no(){ fail=$((fail + 1)); echo "FAIL $1"; [[ -z ${2:-} ]] || head -n 12 "$2" | cut -c1-220 | sed 's/^/     | /'; }
-run(){ local n=$1; shift; timeout 120 "$@" > "$O/$n.txt" 2>&1; echo $? > "$O/$n.rc"; }       # run NAME CMD...: output and exit code under NAME
-bg(){ local n=$1; shift; ( timeout 120 "$@" > "$O/$n.txt" 2>&1; echo $? > "$O/$n.rc" ) & BG=$!; }
+# Command timeouts stay in the part's process group so the supervisor can reap descendants.
+run(){
+  local n=$1 status=0; shift
+  timeout --foreground --kill-after=10 120 "$@" > "$O/$n.txt" 2>&1 || status=$?
+  printf '%s\n' "$status" > "$O/$n.rc"
+  # The recovery cases deliberately hard-kill commands and expect exit 137.
+  if (( status == 124 )); then
+    printf '%s\n' "$n (exit $status)" >> "$O/timeouts"
+  fi
+}
+bg(){ run "$@" & BG=$!; }
 has(){ grep -qE -- "$2" "$O/$1.txt" && ok "$3" || no "$3 [no line matches: $2]" "$O/$1.txt"; }
 hasnt(){ grep -qE -- "$2" "$O/$1.txt" && no "$3 [a line matches: $2]" "$O/$1.txt" || ok "$3"; }
 rc(){ [[ $(cat "$O/$1.rc" 2> /dev/null) == "$2" ]] && ok "$3" || no "$3 [exit $(cat "$O/$1.rc" 2> /dev/null), expected $2]" "$O/$1.txt"; }
@@ -123,9 +128,34 @@ review(){
   done
   (( ${#seats[@]} == 0 )) || printf '%s\n' "$h" > "$B/rev-$s.astra.complete"
 }
-ML=$T/merge_lane.sh
-KST="20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} $(TZ=$ROUTE_TZ date +%Z)"
+hand(){ git -C "$R" worktree add -q -b "lane/$1" "$R/.worktrees/$1" dev > /dev/null 2>&1; mkdir -p "$(dirname "$R/.worktrees/$1/$2")"; echo hand > "$R/.worktrees/$1/$2"; echo "review this" > "$B/rev-$1-t1-r1.md"; cp "$B/rev-$1-t1-r1.md" "$B/rev-$1-t1-r2.md"; }
+gate(){ bash "$X/gate.sh" "$@"; }  # gate FUNCTION ARG...: one function of merge_gate.sh
+runs(){ wc -l < "$X/suite.runs"; }
+await(){ waitfor "$@" || exit 2; }
+make_gate(){
+printf '#!/usr/bin/env bash\n. "%s/merge_gate.sh" || exit 2\n"$@"\n' "$T" > "$X/gate.sh"
+}
 
+# Date-only fixtures use one instant for a relative input and its printed age.
+make_clock(){
+  mkdir "$X/clock" || exit 2
+  cat > "$X/clock/date" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == -d && $2 =~ ^[0-9]{2}:[0-9]{2}$ ]]; then
+  day=$("$REAL_DATE" -d "@$SELFTEST_NOW" +%F)
+  exec "$REAL_DATE" -d "$day $2" "${@:3}"
+fi
+if [[ $1 == +* ]]; then
+  exec "$REAL_DATE" -d "@$SELFTEST_NOW" "$@"
+fi
+exec "$REAL_DATE" "$@"
+EOF
+  chmod +x "$X/clock/date" || exit 2
+  CLOCK_PATH="$(cygpath -u "$X" 2> /dev/null || echo "$X")/clock:$PATH"
+  REAL_DATE=$(command -v date) || exit 2
+}
+
+part_approvals() {
 echo "== syntax"
 for f in merge_gate merge_lane merge_after merge_deps hand_lane suite_gap wait_merged lane_reseat lane_complete lane_after lane_review doc_gate peer_common merge_selftest; do yes "bash -n $f.sh" bash -n "$T/$f.sh"; done
 
@@ -145,8 +175,11 @@ lane b1 src/b1.txt one; review b1 "1 2"; old=$(short b1); more b1 src/b1.txt two
 run b1 bash "$ML" b1 "b1: fix after approval"
 has b1 "^STALE_APPROVAL b1 tip $(short b1) reviewed $old:" "b1: refused at the request, both commits named"
 rc b1 1 "b1: exit 1"
-lane b2 src/b2.txt one; review b2 "1 2"; old=$(short b2); echo $(( $(date +%s) + 3600 )) > "$Q/hold"   # the test ends the wait itself, so a slow machine changes nothing
-bg b2 bash "$T/merge_after.sh" merge_lane b2 "b2: fix while the lane waits"; waitfor test -s "$Q/b2.req"; ps -ef | grep -E "[b]ash [^ ]*merge_lane\.sh b2" > "$O/b2.ps"; more b2 src/b2.txt two; waitfor grep -q "^HOLD_WAIT b2 " "$O/b2.txt"; rm -f "$Q/hold"; wait "$BG"
+make_clock
+lane b2 src/b2.txt one; review b2 "1 2"; old=$(short b2)
+now=$(date +%s); echo $(( now + 3600 )) > "$Q/hold"
+bg b2 env PATH="$CLOCK_PATH" REAL_DATE="$REAL_DATE" SELFTEST_NOW="$now" bash "$T/merge_after.sh" merge_lane b2 "b2: fix while the lane waits"
+await test -s "$Q/b2.req"; ps -ef | grep -E "[b]ash [^ ]*merge_lane\.sh b2" > "$O/b2.ps"; more b2 src/b2.txt two; await grep -q "^HOLD_WAIT b2 " "$O/b2.txt"; rm -f "$Q/hold"; wait "$BG"
 yes "b2: the waiting train is in the process list as bash .../merge_lane.sh (lane_rereview.sh waits on that form)" test -s "$O/b2.ps"
 has b2 "^REQUEST b2 reviewed $old " "b2: the request recorded the approved commit"
 has b2 "^HOLD_WAIT b2 no suite before $KST \(epoch [0-9]+ in .*/hold, (59|60) min from now\); the wait ends then, or earlier when" "b2: the wait for the hold names the time in KST and what ends it"
@@ -206,16 +239,46 @@ review mixed "1 2"
 run mixed2 bash "$ML" mixed "mixed: all classes reviewed"
 has mixed2 "^REQUEST mixed .*need=2, classes=tests=1,documents=1,release_tooling=2,stored_data=2,security=2" "mixed: request shows every matched class"
 has mixed2 "^MERGED_PUSHED mixed " "mixed: merges with two"
-lane e2 tests/test_e2.py "def test_e2(): pass"; review e2 "1"; h=$(( $(date +%s) - 600 )); echo "$h" > "$Q/hold"
+lane e2 tests/test_e2.py "def test_e2(): pass"; review e2 "1"; now=$(date +%s); h=$(( now - 600 )); echo "$h" > "$Q/hold"
 run e2raise env MERGE_NEED=2 bash "$ML" e2 "e2: caller raises the floor"
 has e2raise "^NOT_APPROVED e2 1 of 2 approvals" "e2: caller can raise the test-only floor"
-run e2 bash "$ML" e2 "e2: tests only"
+run e2 env PATH="$CLOCK_PATH" REAL_DATE="$REAL_DATE" SELFTEST_NOW="$now" bash "$ML" e2 "e2: tests only"
 has e2 "^HOLD_PAST e2 hold $h = $KST ended 10 min ago: the suite starts without waiting" "e2: a hold that is already over is reported in one line"
 has e2 "^REQUEST e2 reviewed $(short e2) \(1 of 1 approvals" "e2: tests only needs one approval"
 has e2 "^MERGED_PUSHED e2 " "e2: merges"
 is "$(cat "$Q/hold")" "$h" "e2: the hold file is not changed by the train"
 rm -f "$Q/hold"
 
+echo "== 13 wait_merged.sh"
+run w1 bash "$T/wait_merged.sh" a1 e2
+has w1 "^ALL_MERGED a1 e2$" "wait: merged lanes are found"
+lane k1 src/k1.txt one  # an unmerged candidate from a killed train
+printf '%s q1 \n' "$(tip k1)" > "$Q/candidate"   # left by a killed train: no lock
+bg w2 env EARLY=1 bash "$T/wait_merged.sh" q1
+await grep -qE '^WAIT_MERGED waiting for: q1 |^ALL_MERGED' "$O/w2.txt"
+echo "WT_KEPT q1" > "$B/q1.merge.run.log"; wait "$BG"; rm -f "$Q/candidate"
+has w2 "^WAIT_MERGED waiting for: q1 " "wait: says what it waits for"
+hasnt w2 "ALL_MERGED" "wait: a candidate without a living train does not count"
+
+echo orphan > "$Q/zz.orphan"; run w3 bash "$T/wait_merged.sh" zz
+has w3 "^NOT_MERGED zz: requester exited" "wait: a dead request fails visibly"
+rm -f "$Q/zz.orphan"
+printf 'MERGE_WAIT_MAX=1\n' >> "$LANE_CONF"
+run w4 bash "$T/wait_merged.sh" missing
+has w4 "^WAIT_TIMEOUT: missing" "wait: an absent request ends with a deadline and remedy"
+sleep 3600 & sp=$!; printf '%s\n' "busy: in a long queue" "sha=$(dev)" "need=1" "pid=$sp" "born=1" > "$Q/busy.req"
+bg w5 bash "$T/wait_merged.sh" busy
+await grep -qE '^WAIT_MERGED waiting for: busy |^WAIT_TIMEOUT' "$O/w5.txt"
+status=0; timeout --foreground 5 tail --pid="$BG" -f /dev/null > /dev/null || status=$?
+if (( status == 124 )) && ! kill -0 "$BG" 2> /dev/null; then status=0; fi
+echo "WT_KEPT busy" > "$B/busy.merge.run.log"; wait "$BG"
+kill "$sp" 2> /dev/null; wait "$sp" 2> /dev/null; rm -f "$Q/busy.req"
+printf '%s\n' "$status" > "$O/w5.rc"
+hasnt w5 "WAIT_TIMEOUT" "wait: a lane with a living request has no deadline"
+rc w5 124 "wait: it was still waiting when the test ended it"
+}
+
+part_train() {
 echo "== 6 a request whose requester is gone"
 lane z9 src/z9.txt one; review z9 "1 2"; sleep 0 & gone=$!; wait "$gone"
 printf '%s\n' "z9: left behind" "sha=$(tip z9)" "need=2" "pid=$gone" "born=1" > "$Q/z9.req"; echo "z8: request in the old form" > "$Q/z8.req"
@@ -231,7 +294,7 @@ rm -f "$Q"/*.orphan
 
 echo "== 7 two lanes, one suite; visible queue"
 lane g1 src/g1.txt one; review g1 "1 2"; lane g2 docs/g2.md one; review g2 "1"; n=$(wc -l < "$X/suite.runs"); echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-bg g1 bash "$ML" g1 "g1: train"; p1=$BG; waitfor test -s "$Q/lock/pid"; bg g2 bash "$ML" g2 "g2: joins"; waitfor grep -q "^QUEUED g2 " "$O/g2.txt"; rm -f "$Q/hold"; wait "$p1" "$BG"
+bg g1 bash "$ML" g1 "g1: train"; p1=$BG; await test -s "$Q/lock/pid"; bg g2 bash "$ML" g2 "g2: joins"; await grep -q "^QUEUED g2 " "$O/g2.txt"; rm -f "$Q/hold"; wait "$p1" "$BG"
 has g1 "^TRAIN lanes: g1 g2$" "g1 g2: one train took both"
 has g1 "^SUITE_START lanes=g1 g2 candidate [0-9a-f]{7} at $KST, log " "g1 g2: the suite start is said"
 has g1 "^TRAIN g2: MERGED_PUSHED g2 " "g1: the train reports the other lane"
@@ -244,7 +307,7 @@ rm -f "$Q/hold"
 
 echo "== 8 result lines of failures keep their form"
 lane h1 src/h1.txt FAIL_ME; review h1 "1 2"; lane h2 src/h2.txt fine; review h2 "1 2"; echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-bg h1 bash "$ML" h1 "h1: fails"; p1=$BG; waitfor test -s "$Q/lock/pid"; bg h2 bash "$ML" h2 "h2: passes"; waitfor test -s "$Q/h2.req"; rm -f "$Q/hold"; wait "$p1" "$BG"; rm -f "$Q/hold"
+bg h1 bash "$ML" h1 "h1: fails"; p1=$BG; await test -s "$Q/lock/pid"; bg h2 bash "$ML" h2 "h2: passes"; await test -s "$Q/h2.req"; rm -f "$Q/hold"; wait "$p1" "$BG"; rm -f "$Q/hold"
 has h1 "FULL_FAIL 1 failed, [0-9]+ passed files=tests/test_x.py \(dev unchanged\)[.]" "h1: the lane that fails alone is refused"
 rc h1 1 "h1: exit 1"
 has h2 "MERGED_PUSHED h2 " "h2: the other lane of the failed suite merges in the next one"
@@ -277,9 +340,10 @@ has m2 "^NOT_APPROVED m2 0 of 2 approvals on [0-9a-f]{7}" "m2: a lane without a 
 has m2 "^WT_KEPT m2$" "m2: WT_KEPT keeps its form"
 rc m2 1 "m2: exit 1"
 yes "m2: the worktree is still there" test -d "$R/.worktrees/m2"
+}
 
+part_hand() {
 echo "== 10 hand_lane.sh"
-hand(){ git -C "$R" worktree add -q -b "lane/$1" "$R/.worktrees/$1" dev > /dev/null 2>&1; mkdir -p "$(dirname "$R/.worktrees/$1/$2")"; echo hand > "$R/.worktrees/$1/$2"; echo "review this" > "$B/rev-$1-t1-r1.md"; cp "$B/rev-$1-t1-r1.md" "$B/rev-$1-t1-r2.md"; }
 hand n1 docs/n1.md; echo approve > "$X/ask.mode"
 run n1 bash "$T/hand_lane.sh" n1 t1 1 docs "docs: n1" "n1: hand docs"
 has n1 "^r1 cc.deepthink: VERDICT: approve$" "n1: routed verdict shown"
@@ -305,127 +369,10 @@ has n5 "^REQUEST n5 reviewed [0-9a-f]{7} \(2 of 2 approvals, hand_lane receipt, 
 has n5 "^MERGED_PUSHED n5 " "n5: merges"
 hand n6 tests/n6.txt; echo $(( $(date +%s) + 3600 )) > "$Q/hold"
 bg n6 bash "$T/hand_lane.sh" n6 t1 1 tests "docs: n6" "n6: reviewed by hand"
-waitfor grep -q '^HOLD_WAIT n6' "$O/n6.txt"
+await grep -q '^HOLD_WAIT n6' "$O/n6.txt"
 review n6 ""; rm -f "$Q/hold"; wait "$BG"
 has n6 "STALE_HAND_ROUND" "n6: a newer same-tip review round invalidates the queued hand receipt"
 not "n6: never merged" indev lane/n6
-
-echo "== 11 dependency gate and hold"
-lane up1 uv.lock lock1 deps/up1; lane up2 uv.lock lock2 deps/up2; d=$(dev)
-u1=$(git -C "$R" rev-parse --short deps/up1)
-run u0 bash "$T/merge_deps.sh" deps/up1 "$u1"
-has u0 "^NOT_APPROVED up1 0 of 2 .*release_tooling=2" "up1: dependency branch requires reviews"
-REVIEW_REF=deps/up1 review up1 "1"
-run u1low env MERGE_NEED=1 bash "$T/merge_deps.sh" deps/up1 "$u1"
-has u1low "^NOT_APPROVED up1 1 of 2" "up1: a caller cannot reduce the lock-file review floor"
-REVIEW_REF=deps/up1 review up1 "1 2"
-echo "broken 123 hold" > "$Q/hold"
-bg u1 bash "$T/merge_deps.sh" deps/up1 "$u1"
-waitfor grep -q '^HOLD_BAD up1' "$O/u1.txt"
-is "$(dev)" "$d" "up1: malformed hold blocks the dependency merge"
-not "up1: malformed hold blocks dependency sync" test -s "$X/sync.log"
-echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-waitfor grep -q '^HOLD_WAIT up1' "$O/u1.txt"
-rm -f "$Q/hold"; wait "$BG"
-has u1 "^HOLD_BAD up1 .*Replace it with one epoch second" "up1: bad hold gives the repair"
-has u1 "^FULL [0-9]+ passed$" "up1: suite ran after hold repair and removal"
-has u1 "^MERGED_PUSHED up1 [0-9a-f]{7}$" "up1: merges and pushes"
-has u1 "^WORKTREE_REMOVED up1$" "up1: worktree removed"
-is "$(tail -n 1 "$X/sync.log")" lock1 "up1: the venv followed the new lock"
-d=$(dev); REVIEW_REF=deps/up2 review up2 "1 2"; run u2 bash "$T/merge_deps.sh" deps/up2 "$(git -C "$R" rev-parse --short deps/up2)"
-has u2 "^MERGE_CONFLICT up2:" "up2: conflict refused with the repair"
-rc u2 1 "up2: exit 1"
-is "$(git -C "$R" status --porcelain)$(ls "$R/.git/MERGE_HEAD" 2> /dev/null)" "" "up2: the dev checkout is clean, no merge in progress"
-lane up3 uv.lock lock3 deps/up3; REVIEW_REF=deps/up3 review up3 "1 2"; touch "$X/suite.fail"
-run u3 bash "$T/merge_deps.sh" deps/up3 "$(git -C "$R" rev-parse --short deps/up3)"; rm -f "$X/suite.fail"
-has u3 "^FULL_FAIL 1 failed" "up3: reports the test failure"
-has u3 "^VENV_RESTORED " "up3: the venv is synced back"
-is "$(dev) $(tail -n 1 "$X/sync.log")" "$d lock1" "up3: dev and the venv are as before the failure"
-not "merge_deps: the queue lock is free again" test -e "$Q/lock"
-
-echo "== 12 suite_gap.sh"
-lane p0 tests/p0.txt one; review p0 "1"; : > "$Q/hold"
-n=$(wc -l < "$X/suite.runs")
-bg p0 bash "$ML" p0 "p0: empty hold blocks the train"
-waitfor grep -q '^HOLD_BAD p0' "$O/p0.txt"
-is "$(wc -l < "$X/suite.runs")" "$n" "p0: no suite starts while the hold is unreadable"
-has p0 "^HOLD_BAD p0 .*Replace it with one epoch second" "p0: gives the operator a remedy"
-rm -f "$Q/hold"; wait "$BG"
-has p0 "^MERGED_PUSHED p0 " "p0: the lane merges after hold repair"
-future=$(( $(date +%s) + 3600 )); echo "$future" > "$Q/hold"
-lane p1 src/p1.txt one; review p1 "1 2"
-bg p1 bash "$ML" p1 "p1: waits for the gap"; waitfor grep -q "^HOLD_WAIT p1" "$O/p1.txt"
-run gap1 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; wait "$BG"
-has gap1 "^GAP_START $KST .*nearest scheduled time" "gap: selected start time is printed"
-has gap1 "lock 1, free commit 100/10 GB, CPU 5%$" "gap: the load line keeps its form"
-has gap1 "^GAP_OPEN hold $future = $KST lowered to [0-9]+ for lanes: p1; the gap closes when" "gap: says what it lowered and for whom"
-has gap1 "^HOLD_RESTORED $future = $KST$" "gap: says what it restored"
-has gap1 "^IN p1$" "gap: IN keeps its form"
-is "$(cat "$Q/hold")" "$future" "gap: the hold is back"
-has p1 "^MERGED_PUSHED p1 " "p1: merged in the gap"
-not "gap: the heavy lock is free again" test -e "$X/heavy"
-echo "zz: nobody waits" > "$Q/zz.req"
-run gap2 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date -d '30 minutes ago' +%H%M)" 5 1
-has gap2 "^GAP_LATE [0-9]{2}:[0-9]{2} was (29|30) min ago: the gap opens now$" "gap: a start time that has passed is said, the gap does not wait a day"
-has gap2 "^ORPHAN_REQUEST zz " "gap: a request without a requester is not waited for"
-has gap2 "^NO_LANES " "gap: NO_LANES"
-rc gap2 4 "gap: exit 4"
-is "$(cat "$Q/hold")" "$future" "gap: the hold is untouched"
-rm -f "$Q/zz.req"; sleep 60 & sp=$!
-printf '%s\n' "p3: its suite never ends" "sha=$(tip k1)" "need=2" "pid=$sp" "born=1" > "$Q/p3.req"
-run gap3 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 0 1; kill "$sp" 2> /dev/null; rm -f "$Q/p3.req"
-has gap3 "STOPPED after 0 minutes" "gap: stops the suite after MAX minutes"
-has gap3 "^HOLD_RESTORED $future = $KST$" "gap: restores the hold after the stop"
-has gap3 "^OUT p3$" "gap: OUT keeps its form"
-yes "gap: the stop is recorded for the train and the suite was stopped" eval '[[ -s $Q/suite-stopped && -e $X/gap.stopped ]]'
-rm -f "$Q/hold" "$Q/suite-stopped"
-lane p4 src/p4.txt one; review p4 "1 2"; touch "$X/suite.block"
-bg p4 bash "$ML" p4 "p4: suite stopped by the gap"; waitfor test -s "$Q/candidate"; sleep 1; date +%s > "$Q/suite-stopped"; touch "$X/suite.kill"; wait "$BG"
-has p4 "^SUITE_STOPPED lanes=p4: " "p4: a suite stopped by the gap is not a failure of the lane"
-hasnt p4 "FULL_FAIL" "p4: no FULL_FAIL"
-has p4 "^MERGED_PUSHED p4 " "p4: stays queued and merges with the next suite"
-
-lane p5 src/p5.txt one; review p5 "1 2"; lane p6 docs/p6.md two; review p6 "1"
-d=$(dev); echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-touch "$X/suite.fail" "$X/suite.probe.block"
-bg p5 bash "$ML" p5 "p5: shared failure"; p=$BG
-waitfor grep -q '^HOLD_WAIT p5' "$O/p5.txt"
-bg p6 bash "$ML" p6 "p6: shares the suite"; waitfor test -s "$Q/p6.req"
-rm -f "$Q/hold"; waitfor test -e "$X/probe.started"
-# The gap closes during the probe and leaves a future hold. Clearing only the synthetic
-# failure makes the next full suite pass without changing either reviewed branch.
-echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-run gap_probe bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 0 1
-has gap_probe "STOPPED after 0 minutes" "probe: the gap stops the active train probe"
-waitfor grep -q '^SUITE_STOPPED lanes=p5 p6:' "$O/p5.txt"
-yes "probe stop leaves both approvals queued" eval '[[ -f $Q/p5.req && -f $Q/p6.req ]]'
-is "$(dev)" "$d" "probe stop leaves dev unchanged"
-hasnt p5 "FULL_FAIL" "p5: stop during a probe is never a lane result"
-rm -f "$Q/hold"; wait "$p" "$BG"
-has p5 "^MERGED_PUSHED p5 " "p5: stays queued and merges after the retry"
-has p6 "^MERGED_PUSHED p6 " "p6: stays queued and merges after the retry"
-
-# A dependency merge waits for a gap like a lane does, and a gap that ends during its suite does not lose it.
-rm -f "$X/probe.started"; future=$(( $(date +%s) + 3600 )); echo "$future" > "$Q/hold"
-lane up6 uv.lock lock6 deps/up6; REVIEW_REF=deps/up6 review up6 "1 2"
-bg u6 bash "$T/merge_deps.sh" deps/up6 "$(git -C "$R" rev-parse --short deps/up6)"; waitfor grep -q '^HOLD_WAIT up6' "$O/u6.txt"
-not "up6: it waits for the hold without the queue lock" test -e "$Q/lock"
-run u6b bash "$T/merge_deps.sh" deps/up6 "$(git -C "$R" rev-parse --short deps/up6)"
-has u6b "^DUPLICATE_REQUEST up6 pid [0-9]+ " "up6: a second request for the same branch is refused"
-run gap6 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; wait "$BG"
-has gap6 "^GAP_OPEN hold $future .* for lanes: up6;" "gap: opens for a waiting dependency merge"
-has gap6 "^IN up6$" "gap: and reports its result"
-has u6 "^MERGED_PUSHED up6 " "up6: merged in the gap"
-is "$(cat "$Q/hold") $(ls "$Q" | grep up6)" "$future " "up6: the hold is back and the request is closed"
-rm -f "$Q/hold"
-lane up7 uv.lock lock7 deps/up7; REVIEW_REF=deps/up7 review up7 "1 2"; touch "$X/suite.block"
-bg u7 bash "$T/merge_deps.sh" deps/up7 "$(git -C "$R" rev-parse --short deps/up7)"; waitfor eval 'ls "$Q" | grep -q "^state[.]suite[.]"'
-sleep 1; date +%s > "$Q/suite-stopped"; touch "$X/suite.kill"; wait "$BG"
-has u7 "^SUITE_STOPPED up7: .*stays queued" "up7: a suite stopped by the gap is said"
-hasnt u7 "FULL_FAIL" "up7: and is no failure of the lock"
-has u7 "^MERGED_PUSHED up7 " "up7: merges with the next suite, without a new command"
-rc u7 0 "up7: exit 0"
-is "$(tail -n 1 "$X/sync.log") $(ls "$Q" | grep -E 'up7|state|lock')" "lock7 " "up7: the venv follows the new lock, nothing is left in the queue"
 
 echo "== 14 counts, seats and routing settings come from lane.conf"
 lane r1 docs/r1.md one; review r1 "1"; echo 'MERGE_COUNT_documents=2' >> "$LANE_CONF"
@@ -499,14 +446,139 @@ review s2 "1 2" approve low; run s2c bash "$T/lane_reseat.sh" s2 g3 2 2 "s2: low
 has s2c "^SEAT_HAS_VERDICT s2 seat2: LOW_SCORE" "reseat: nor is one that scored below the pass mark"
 is "$(wc -l < "$X/reseat.calls") $(dev)" "$n $d" "reseat: no review was spent, dev unchanged"
 unset RESEAT_REVIEW
+}
 
+part_deps() {
+echo "== 11 dependency gate and hold"
+lane up1 uv.lock lock1 deps/up1; lane up2 uv.lock lock2 deps/up2; d=$(dev)
+u1=$(git -C "$R" rev-parse --short deps/up1)
+run u0 bash "$T/merge_deps.sh" deps/up1 "$u1"
+has u0 "^NOT_APPROVED up1 0 of 2 .*release_tooling=2" "up1: dependency branch requires reviews"
+REVIEW_REF=deps/up1 review up1 "1"
+run u1low env MERGE_NEED=1 bash "$T/merge_deps.sh" deps/up1 "$u1"
+has u1low "^NOT_APPROVED up1 1 of 2" "up1: a caller cannot reduce the lock-file review floor"
+REVIEW_REF=deps/up1 review up1 "1 2"
+echo "broken 123 hold" > "$Q/hold"
+bg u1 bash "$T/merge_deps.sh" deps/up1 "$u1"
+await grep -q '^HOLD_BAD up1' "$O/u1.txt"
+is "$(dev)" "$d" "up1: malformed hold blocks the dependency merge"
+not "up1: malformed hold blocks dependency sync" test -s "$X/sync.log"
+echo $(( $(date +%s) + 3600 )) > "$Q/hold"
+await grep -q '^HOLD_WAIT up1' "$O/u1.txt"
+rm -f "$Q/hold"; wait "$BG"
+has u1 "^HOLD_BAD up1 .*Replace it with one epoch second" "up1: bad hold gives the repair"
+has u1 "^FULL [0-9]+ passed$" "up1: suite ran after hold repair and removal"
+has u1 "^MERGED_PUSHED up1 [0-9a-f]{7}$" "up1: merges and pushes"
+has u1 "^WORKTREE_REMOVED up1$" "up1: worktree removed"
+is "$(tail -n 1 "$X/sync.log")" lock1 "up1: the venv followed the new lock"
+d=$(dev); REVIEW_REF=deps/up2 review up2 "1 2"; run u2 bash "$T/merge_deps.sh" deps/up2 "$(git -C "$R" rev-parse --short deps/up2)"
+has u2 "^MERGE_CONFLICT up2:" "up2: conflict refused with the repair"
+rc u2 1 "up2: exit 1"
+is "$(git -C "$R" status --porcelain)$(ls "$R/.git/MERGE_HEAD" 2> /dev/null)" "" "up2: the dev checkout is clean, no merge in progress"
+lane up3 uv.lock lock3 deps/up3; REVIEW_REF=deps/up3 review up3 "1 2"; touch "$X/suite.fail"
+run u3 bash "$T/merge_deps.sh" deps/up3 "$(git -C "$R" rev-parse --short deps/up3)"; rm -f "$X/suite.fail"
+has u3 "^FULL_FAIL 1 failed" "up3: reports the test failure"
+has u3 "^VENV_RESTORED " "up3: the venv is synced back"
+is "$(dev) $(tail -n 1 "$X/sync.log")" "$d lock1" "up3: dev and the venv are as before the failure"
+not "merge_deps: the queue lock is free again" test -e "$Q/lock"
+
+# A dependency merge waits for a gap like a lane does, and a gap that ends during its suite does not lose it.
+rm -f "$X/probe.started"; future=$(( $(date +%s) + 3600 )); echo "$future" > "$Q/hold"
+lane up6 uv.lock lock6 deps/up6; REVIEW_REF=deps/up6 review up6 "1 2"
+bg u6 bash "$T/merge_deps.sh" deps/up6 "$(git -C "$R" rev-parse --short deps/up6)"; await grep -q '^HOLD_WAIT up6' "$O/u6.txt"
+not "up6: it waits for the hold without the queue lock" test -e "$Q/lock"
+run u6b bash "$T/merge_deps.sh" deps/up6 "$(git -C "$R" rev-parse --short deps/up6)"
+has u6b "^DUPLICATE_REQUEST up6 pid [0-9]+ " "up6: a second request for the same branch is refused"
+run gap6 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; wait "$BG"
+has gap6 "^GAP_OPEN hold $future .* for lanes: up6;" "gap: opens for a waiting dependency merge"
+has gap6 "^IN up6$" "gap: and reports its result"
+has u6 "^MERGED_PUSHED up6 " "up6: merged in the gap"
+is "$(cat "$Q/hold") $(ls "$Q" | grep up6)" "$future " "up6: the hold is back and the request is closed"
+rm -f "$Q/hold"
+lane up7 uv.lock lock7 deps/up7; REVIEW_REF=deps/up7 review up7 "1 2"; touch "$X/suite.block"
+bg u7 bash "$T/merge_deps.sh" deps/up7 "$(git -C "$R" rev-parse --short deps/up7)"; await test -e "$X/suite.started"
+ date +%s > "$Q/suite-stopped"; touch "$X/suite.kill"; wait "$BG"
+has u7 "^SUITE_STOPPED up7: .*stays queued" "up7: a suite stopped by the gap is said"
+hasnt u7 "FULL_FAIL" "up7: and is no failure of the lock"
+has u7 "^MERGED_PUSHED up7 " "up7: merges with the next suite, without a new command"
+rc u7 0 "up7: exit 0"
+is "$(tail -n 1 "$X/sync.log") $(ls "$Q" | grep -E 'up7|state|lock')" "lock7 " "up7: the venv follows the new lock, nothing is left in the queue"
+}
+
+part_gaps() {
+echo "== 12 suite_gap.sh"
+lane p0 tests/p0.txt one; review p0 "1"; : > "$Q/hold"
+n=$(wc -l < "$X/suite.runs")
+bg p0 bash "$ML" p0 "p0: empty hold blocks the train"
+await grep -q '^HOLD_BAD p0' "$O/p0.txt"
+is "$(wc -l < "$X/suite.runs")" "$n" "p0: no suite starts while the hold is unreadable"
+has p0 "^HOLD_BAD p0 .*Replace it with one epoch second" "p0: gives the operator a remedy"
+rm -f "$Q/hold"; wait "$BG"
+has p0 "^MERGED_PUSHED p0 " "p0: the lane merges after hold repair"
+future=$(( $(date +%s) + 3600 )); echo "$future" > "$Q/hold"
+lane p1 src/p1.txt one; review p1 "1 2"
+bg p1 bash "$ML" p1 "p1: waits for the gap"; await grep -q "^HOLD_WAIT p1" "$O/p1.txt"
+run gap1 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; wait "$BG"
+has gap1 "^GAP_START $KST .*nearest scheduled time" "gap: selected start time is printed"
+has gap1 "lock 1, free commit 100/10 GB, CPU 5%$" "gap: the load line keeps its form"
+has gap1 "^GAP_OPEN hold $future = $KST lowered to [0-9]+ for lanes: p1; the gap closes when" "gap: says what it lowered and for whom"
+has gap1 "^HOLD_RESTORED $future = $KST$" "gap: says what it restored"
+has gap1 "^IN p1$" "gap: IN keeps its form"
+is "$(cat "$Q/hold")" "$future" "gap: the hold is back"
+has p1 "^MERGED_PUSHED p1 " "p1: merged in the gap"
+not "gap: the heavy lock is free again" test -e "$X/heavy"
+echo "zz: nobody waits" > "$Q/zz.req"
+make_clock
+now=$(date +%s); late=$(TZ=$ROUTE_TZ date -d "@$((now - 1800))" +%H%M)
+run gap2 env PATH="$CLOCK_PATH" REAL_DATE="$REAL_DATE" SELFTEST_NOW="$now" bash "$T/suite_gap.sh" "$late" 5 1
+has gap2 "^GAP_LATE [0-9]{2}:[0-9]{2} was (29|30) min ago: the gap opens now$" "gap: a start time that has passed is said, the gap does not wait a day"
+has gap2 "^ORPHAN_REQUEST zz " "gap: a request without a requester is not waited for"
+has gap2 "^NO_LANES " "gap: NO_LANES"
+rc gap2 4 "gap: exit 4"
+is "$(cat "$Q/hold")" "$future" "gap: the hold is untouched"
+lane p3 src/p3.txt one  # the live request names a commit outside dev
+rm -f "$Q/zz.req"; sleep 3600 & sp=$!
+printf '%s\n' "p3: its suite never ends" "sha=$(tip p3)" "need=2" "pid=$sp" "born=1" > "$Q/p3.req"
+run gap3 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 0 1; kill "$sp" 2> /dev/null; wait "$sp" 2> /dev/null; rm -f "$Q/p3.req"
+has gap3 "STOPPED after 0 minutes" "gap: stops the suite after MAX minutes"
+has gap3 "^HOLD_RESTORED $future = $KST$" "gap: restores the hold after the stop"
+has gap3 "^OUT p3$" "gap: OUT keeps its form"
+yes "gap: the stop is recorded for the train and the suite was stopped" eval '[[ -s $Q/suite-stopped && -e $X/gap.stopped ]]'
+rm -f "$Q/hold" "$Q/suite-stopped"
+lane p4 src/p4.txt one; review p4 "1 2"; touch "$X/suite.block"
+bg p4 bash "$ML" p4 "p4: suite stopped by the gap"; await test -e "$X/suite.started"; date +%s > "$Q/suite-stopped"; touch "$X/suite.kill"; wait "$BG"
+has p4 "^SUITE_STOPPED lanes=p4: " "p4: a suite stopped by the gap is not a failure of the lane"
+hasnt p4 "FULL_FAIL" "p4: no FULL_FAIL"
+has p4 "^MERGED_PUSHED p4 " "p4: stays queued and merges with the next suite"
+
+lane p5 src/p5.txt one; review p5 "1 2"; lane p6 docs/p6.md two; review p6 "1"
+d=$(dev); echo $(( $(date +%s) + 3600 )) > "$Q/hold"
+touch "$X/suite.fail" "$X/suite.probe.block"
+bg p5 bash "$ML" p5 "p5: shared failure"; p=$BG
+await grep -q '^HOLD_WAIT p5' "$O/p5.txt"
+bg p6 bash "$ML" p6 "p6: shares the suite"; await test -s "$Q/p6.req"
+rm -f "$Q/hold"; await test -e "$X/probe.started"
+# The gap closes during the probe and leaves a future hold. Clearing only the synthetic
+# failure makes the next full suite pass without changing either reviewed branch.
+echo $(( $(date +%s) + 3600 )) > "$Q/hold"
+run gap_probe bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 0 1
+has gap_probe "STOPPED after 0 minutes" "probe: the gap stops the active train probe"
+await grep -q '^SUITE_STOPPED lanes=p5 p6:' "$O/p5.txt"
+yes "probe stop leaves both approvals queued" eval '[[ -f $Q/p5.req && -f $Q/p6.req ]]'
+is "$(dev)" "$d" "probe stop leaves dev unchanged"
+hasnt p5 "FULL_FAIL" "p5: stop during a probe is never a lane result"
+rm -f "$Q/hold"; wait "$p" "$BG"
+has p5 "^MERGED_PUSHED p5 " "p5: stays queued and merges after the retry"
+has p6 "^MERGED_PUSHED p6 " "p6: stays queued and merges after the retry"
+}
+
+part_recovery() {
 echo "== 16 leftovers of a hard kill"
-printf '#!/usr/bin/env bash\n. "%s/merge_gate.sh" || exit 2\n"$@"\n' "$T" > "$X/gate.sh"
-gate(){ bash "$X/gate.sh" "$@"; }  # gate FUNCTION ARG...: one function of merge_gate.sh
+make_gate
 owner_of(){ local f; for f in "$Q/state.$1".*; do f=${f##*.}; [[ $f == *-*-* ]] && { echo "${f%%-*}"; return; }; done; return 1; }  # the pid that a state file of KIND names
 states(){ ls "$Q" | grep '^state' | tr '\n' ' '; }
 # A process is its pid AND its start: another process under the same pid is not the owner.
-sleep 300 & sp=$!
+sleep 3600 & sp=$!
 live_id=$(gate mg_ident "$sp"); fake_id=${live_id%-*}-1000000000
 yes "identity: a live process is alive" gate mg_ident_alive "$live_id"
 not "identity: a later process with the same pid is not the owner" gate mg_ident_alive "$fake_id"
@@ -531,7 +603,7 @@ rm -f "$Q/state.gap.$live_id" "$Q/hold" "$X/heavy/who.txt"; rmdir "$X/heavy"
 # Kill in an open gap while no suite runs: the next gap puts the hold back and frees the lock first.
 future=$(( $(date +%s) + 3600 )); echo "$future" > "$Q/hold"
 printf '%s\n' "g1: waits" "sha=$(dev)" "need=2" "pid=$sp" "born=1" > "$Q/g1.req"
-bg kgap1 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; waitfor grep -q '^GAP_OPEN' "$O/kgap1.txt"
+bg kgap1 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; await grep -q '^GAP_OPEN' "$O/kgap1.txt"
 kill -9 "$(owner_of gap)"; wait "$BG"; rm -f "$Q/g1.req"
 yes "kill in a gap: the kill left the lowered hold and the heavy lock" eval '[[ $(cat "$Q/hold") != "$future" && -s $X/heavy/who.txt ]]'
 run kgap2 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1
@@ -543,10 +615,10 @@ is "$(cat "$Q/hold") $(ls -d "$X/heavy" 2> /dev/null)$(states)" "$future " "kill
 # Kill of the gap while the train runs its suite: the hold is put back at once, the heavy lock is freed when that suite ends.
 lane rk1 src/rk1.txt one; review rk1 "1 2"; lane rk2 tests/rk2.txt two; review rk2 "1"
 touch "$X/suite.block"
-bg rk1 bash "$ML" rk1 "rk1: suite outlives its gap"; rk1=$BG; waitfor grep -q '^HOLD_WAIT rk1' "$O/rk1.txt"
-bg kgap3 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; waitfor owner_of suite
+bg rk1 bash "$ML" rk1 "rk1: suite outlives its gap"; rk1=$BG; await grep -q '^HOLD_WAIT rk1' "$O/rk1.txt"
+bg kgap3 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; await owner_of suite
 kill -9 "$(owner_of gap)"; wait "$BG"
-bg rk2 bash "$ML" rk2 "rk2: asks after the kill"; rk2=$BG; waitfor grep -q RECOVERED "$O/rk2.txt"
+bg rk2 bash "$ML" rk2 "rk2: asks after the kill"; rk2=$BG; await grep -q RECOVERED "$O/rk2.txt"
 has rk2 "^GAP_RECOVERED .*hold restored to $future; heavy lock stays until the running suite ends$" "kill in a gap with a suite: hold back, lock kept"
 is "$(cat "$Q/hold")" "$future" "kill in a gap with a suite: the hold is the old one"
 yes "kill in a gap with a suite: the heavy lock still covers it" test -s "$X/heavy/who.txt"
@@ -559,7 +631,7 @@ has rk2 "^MERGED_PUSHED rk2 " "kill in a gap with a suite: the next lane merges"
 
 # Kill during the dependency sync: .venv is half way to a lock that dev never got.
 d=$(dev); lane up5 uv.lock lock5 deps/up5; REVIEW_REF=deps/up5 review up5 "1 2"; touch "$X/sync.block"
-bg k5 bash "$T/merge_deps.sh" deps/up5 "$(git -C "$R" rev-parse --short deps/up5)"; waitfor grep -q lock5 "$X/sync.log"
+bg k5 bash "$T/merge_deps.sh" deps/up5 "$(git -C "$R" rev-parse --short deps/up5)"; await grep -q lock5 "$X/sync.log"
 kill -9 "$(cat "$Q/lock/pid")"; rm -f "$X/sync.block"; wait "$BG"
 yes "kill in a sync: the kill left the lock, the state and the worktree" eval '[[ -s $Q/lock/pid && -n $(owner_of deps) && -e $R/.worktrees/merge-train-deps ]]'
 lane rk3 tests/rk3.txt three; review rk3 "1"; n=$(wc -l < "$X/suite.runs"); touch "$X/sync.fail"
@@ -568,7 +640,7 @@ has rk3a "^ORPHAN_REQUEST up5 requester pid [0-9]+ is gone; .*merge_deps.sh" "ki
 has rk3a "^VENV_NOT_RESTORED up5 .*uv sync --frozen" "kill in a sync: a failed repair gives the remedy"
 is "$(cat "$O/rk3a.rc") $(wc -l < "$X/suite.runs") $(dev)" "1 $n $d" "kill in a sync: no suite and no merge in a wrong environment"
 echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-bg rk3 bash "$ML" rk3 "rk3: after the kill"; waitfor grep -q '^HOLD_WAIT rk3' "$O/rk3.txt"
+bg rk3 bash "$ML" rk3 "rk3: after the kill"; await grep -q '^HOLD_WAIT rk3' "$O/rk3.txt"
 has rk3 "^DEPS_RECOVERED killed dependency merge up5: .venv synced to the dev lock, worktree removed, nothing of it was merged, ask for it again$" "kill in a sync: one line says what was put back"
 is "$(tail -n 1 "$X/sync.log")" "$(git -C "$R" show dev:uv.lock)" "kill in a sync: .venv follows the dev lock"
 is "$(dev) $(git -C "$X/origin.git" rev-parse dev)" "$d $d" "kill in a sync: dev and origin did not move"
@@ -579,7 +651,8 @@ not "kill in a sync: the killed candidate is not in dev" indev "$(git -C "$R" re
 
 # Kill of a train in its suite: its candidate is never used.
 lane rk4 src/rk4.txt four; review rk4 "1 2"; lane rk5 docs/rk5.md five; review rk5 "1"; touch "$X/suite.block"
-bg k4 bash "$ML" rk4 "rk4: killed in its suite"; waitfor owner_of suite
+rm -f "$X/suite.started"
+bg k4 bash "$ML" rk4 "rk4: killed in its suite"; await test -e "$X/suite.started"
 kill -9 "$(cat "$Q/lock/pid")"; wait "$BG"
 run rk5 bash "$ML" rk5 "rk5: after the kill"
 has rk5 "^SUITE_RECOVERED .*[(]pid 4242[)]$" "kill in a suite: the suite it left running is stopped"
@@ -587,15 +660,15 @@ is "$(ls "$X" | grep '^suite[.][bk]')" "" "kill in a suite: that suite has ended
 has rk5 "^TRAIN_RECOVERED .*candidate [0-9a-f]{7} .*not used" "kill in a suite: the next train says so"
 has rk5 "^MERGED_PUSHED rk5 " "kill in a suite: the next lane merges"
 not "kill in a suite: the killed lane is not in dev" indev "$(tip rk4)"
-kill "$sp" 2> /dev/null
+kill "$sp" 2> /dev/null; wait "$sp" 2> /dev/null
 is "$(ls "$Q" | grep -v '[.]orphan$' | tr '\n' ' ')" "" "after the kills the queue is clean"
 # The real stop, on two processes of this test that end by themselves when py.stop exists: only the one of this repo's train is stopped.
-printf 'import pathlib, sys, time\npathlib.Path(sys.argv[3]).touch()\nfor _ in range(600):\n    if pathlib.Path(sys.argv[4]).exists(): break\n    time.sleep(0.2)\n' > "$X/pt_shards.py"
+printf 'import pathlib, sys, time\npathlib.Path(sys.argv[3]).touch()\nfor _ in range(6000):\n    if pathlib.Path(sys.argv[4]).exists(): break\n    time.sleep(0.2)\n' > "$X/pt_shards.py"
 if command -v powershell > /dev/null; then
   root=$(cygpath -w "$R/.worktrees/merge-train-deps")
   "${PYTHON:-python}" "$X/pt_shards.py" --root "${root^^}" "$X/py1.on" "$X/py.stop" & py1=$!
   "${PYTHON:-python}" "$X/pt_shards.py" --root "$X/other/.worktrees/merge-train" "$X/py2.on" "$X/py.stop" & py2=$!
-  waitfor test -e "$X/py1.on"; waitfor test -e "$X/py2.on"
+  await test -e "$X/py1.on"; await test -e "$X/py2.on"
   run stop1 env -u GAP_STOP bash "$X/gate.sh" mg_stop_suite
   rc stop1 0 "stop: the process list could be read"
   has stop1 "^[0-9]+$" "stop: the pid of the stopped suite is told"
@@ -603,7 +676,10 @@ if command -v powershell > /dev/null; then
   yes "stop: a suite of another repo goes on" kill -0 "$py2"
   touch "$X/py.stop"; wait "$py1" "$py2"
 fi
+}
 
+part_completion() {
+make_gate
 echo "== 17 one reader of review replies, one pass score"
 P=$REVIEW_PASS; L=$((REVIEW_PASS - 1))
 while IFS='|' read -r want id body; do
@@ -650,7 +726,9 @@ echo "== 18 waits for running checks"
 for f in ci review; do printf '#!/usr/bin/env bash\nwhile [[ -e "%s/%s.block" ]]; do sleep 0.2; done\n' "$X" "$f" > "$X/lane_$f.sh"; touch "$X/$f.block"; done
 lane t3 src/t3.txt one; review t3 "1 2"; lane t4 src/t3.txt two; d=$(dev); echo 'CI_WAIT_MAX=2' >> "$LANE_CONF"
 bash "$X/lane_ci.sh" T_9.x & c1=$!; bash "$X/lane_review.sh" t4 & c2=$!
-bg t3 env -u MERGE_ALONE bash "$ML" t3 "t3: next to a check and a review"; waitfor grep -q '^DEV_WAIT' "$O/t3.txt"
+await eval 'ps -ef | grep -qE "[b]ash [^ ]*lane_ci[.]sh T_9[.]x"'
+await eval 'ps -ef | grep -qE "[b]ash [^ ]*lane_review[.]sh t4"'
+bg t3 env -u MERGE_ALONE bash "$ML" t3 "t3: next to a check and a review"; await grep -q '^DEV_WAIT' "$O/t3.txt"
 has t3 "^CI_WAIT t3 waits up to 2 s for lane checks to finish: .*T_9[.]x" "waits: a running check is named, with the limit of lane.conf"
 has t3 "^SUITE_START lanes=t3 " "waits: after the limit the suite starts next to the check"
 has t3 "^DEV_WAIT .*t4" "waits: dev does not move under a review that shares a file"
@@ -658,12 +736,28 @@ is "$(dev)" "$d" "waits: dev unchanged until then"
 rm -f "$X/review.block"; wait "$BG"
 has t3 "^MERGED_PUSHED t3 " "waits: merges when the review ends; the check without a shared file does not hold it"
 rm -f "$X/ci.block"; wait "$c1" "$c2"; sed -i '/^CI_WAIT_MAX=2$/d' "$LANE_CONF"
+}
 
+part_docs() {
 echo "== 19 a documents-only batch runs document checks, not the suite"
-runs(){ wc -l < "$X/suite.runs"; }
 lane o1 ops/lead/plan/w/PLAN.md one; review o1 "1"; lane o2 docs/o2.md two; review o2 "1"; n=$(runs); : > "$X/copy.calls"
 echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-bg o1 bash "$ML" o1 "o1: lead plan"; p=$BG; bg o2 bash "$ML" o2 "o2: docs"; wait "$p" "$BG"; rm -f "$Q/hold"
+# Let the first train gather until the second request is visible, even under load.
+real_sleep=$(command -v sleep) || exit 2
+mkdir "$X/gather" || exit 2
+cat > "$X/gather/sleep" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == 0.31 && -n $GATHER_REQUEST ]]; then
+  until [[ -s $GATHER_REQUEST ]]; do "$REAL_SLEEP" 0.2; done
+else
+  exec "$REAL_SLEEP" "$@"
+fi
+EOF
+chmod +x "$X/gather/sleep" || exit 2
+gather_path="$(cygpath -u "$X" 2> /dev/null || echo "$X")/gather:$PATH"
+bg o1 env PATH="$gather_path" MERGE_GATHER=0.31 GATHER_REQUEST="$Q/o2.req" REAL_SLEEP="$real_sleep" bash "$ML" o1 "o1: lead plan"
+p=$BG; await test -s "$Q/lock/pid"
+bg o2 bash "$ML" o2 "o2: docs"; wait "$p" "$BG"; rm -f "$Q/hold"
 has o1 "^REQUEST o1 .*need=1, classes=documents=1[)]" "docs: a lead plan is a document, one approval"
 has o1 "^MERGED_PUSHED o1 " "docs: merges under a future hold"
 has o2 "^MERGED_PUSHED o2 " "docs: the second documents lane merges"
@@ -683,7 +777,13 @@ lane o6 docs/o6.md one; review o6 "1"; run o6 bash "$ML" o6 "o6: next to an old 
 has o6 "^MERGED_PUSHED o6 " "docs: a link that was missing before does not block"
 git -C "$R" worktree add -q -b lane/o7 "$R/.worktrees/o7" dev > /dev/null 2>&1; git -C "$R/.worktrees/o7" rm -q docs/d.md; git -C "$R/.worktrees/o7" commit -q -m "o7: delete"
 review o7 "1"; n=$(runs); refused o7 "link check" "deleting a referenced document"
+}
 
+part_policy() {
+echo "== path classes and mixed batches"
+mkdir -p "$R/ops/lead/plan/w"
+echo one > "$R/ops/lead/plan/w/PLAN.md"
+git -C "$R" add -A && git -C "$R" commit -q -m "existing lead plan" && git -C "$R" push -q origin dev || exit 2
 lane o8 ops/lead/tools/x.sh one; review o8 "1"; run o8a bash "$ML" o8 "o8: lead tool"
 has o8a "^NOT_APPROVED o8 1 of 2 .*classes=release_tooling=2" "tools: a lead tool needs two approvals"
 review o8 "1 2"; n=$(runs); run o8b bash "$ML" o8 "o8: lead tool"
@@ -736,7 +836,7 @@ review o17 "1"; run o17 bash "$ML" o17 "o17: renamed Markdown and lead plan"
 has o17 "^REQUEST o17 .*need=1, classes=documents=1[)]" "docs: a renamed uppercase Markdown file with a lead plan needs one approval"
 has o17 "^DOCS_ONLY lanes=o17:" "docs: a renamed uppercase Markdown file with a lead plan skips the suite"
 lane q3 docs/q3.md one; review q3 "1"; lane q4 src/q4.txt two; review q4 "1 2"; n=$(runs); echo $(( $(date +%s) + 3600 )) > "$Q/hold"
-bg q4 bash "$ML" q4 "q4: product"; p=$BG; waitfor grep -q '^HOLD_WAIT q4' "$O/q4.txt"; bg q3 bash "$ML" q3 "q3: docs"; waitfor test -s "$Q/q3.req"; rm -f "$Q/hold"; wait "$p" "$BG"
+bg q4 bash "$ML" q4 "q4: product"; p=$BG; await grep -q '^HOLD_WAIT q4' "$O/q4.txt"; bg q3 bash "$ML" q3 "q3: docs"; await test -s "$Q/q3.req"; rm -f "$Q/hold"; wait "$p" "$BG"
 has q4 "^TRAIN lanes: q4 q3$" "mixed batch: one train"
 is "$(( $(runs) - n ))" 1 "mixed batch: the suite runs"
 has q3 "^FULL [0-9]+ passed lanes=q4 q3$" "mixed batch: the documents lane reports the suite"
@@ -758,24 +858,121 @@ release_tooling=2 ops/ai-agent/x.md
 release_tooling=2 ops/lead/plan/x.jsonl
 release_tooling=2,security=2 ops/lead/plan/security/x.md
 END
+}
 
-echo "== 13 wait_merged.sh"
-run w1 bash "$T/wait_merged.sh" a1 e2
-has w1 "^ALL_MERGED a1 e2$" "wait: merged lanes are found"
-printf '%s q1 \n' "$(tip k1)" > "$Q/candidate"   # left by a killed train: no lock
-run w2 env EARLY=1 timeout 4 bash "$T/wait_merged.sh" q1; rm -f "$Q/candidate"
-has w2 "^WAIT_MERGED waiting for: q1 " "wait: says what it waits for"
-hasnt w2 "ALL_MERGED" "wait: a candidate without a living train does not count"
+parts=(approvals train hand deps gaps recovery completion docs policy)
 
-echo orphan > "$Q/zz.orphan"; run w3 bash "$T/wait_merged.sh" zz
-has w3 "^NOT_MERGED zz: requester exited" "wait: a dead request fails visibly"
-rm -f "$Q/zz.orphan"
-printf 'MERGE_WAIT_MAX=1\n' >> "$LANE_CONF"
-run w4 bash "$T/wait_merged.sh" missing
-has w4 "^WAIT_TIMEOUT: missing" "wait: an absent request ends with a deadline and remedy"
-sleep 60 & sp=$!; printf '%s\n' "busy: in a long queue" "sha=$(dev)" "need=1" "pid=$sp" "born=1" > "$Q/busy.req"
-run w5 timeout 5 bash "$T/wait_merged.sh" busy; kill "$sp" 2> /dev/null; rm -f "$Q/busy.req"
-hasnt w5 "WAIT_TIMEOUT" "wait: a lane with a living request has no deadline"
-rc w5 124 "wait: it was still waiting when the test ended it"
-echo "RESULT pass=$pass fail=$fail"
-(( fail == 0 ))
+valid_part(){
+  local part
+  for part in "${parts[@]}"; do [[ $part != "$1" ]] || return 0; done
+  return 1
+}
+
+T=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
+if command -v cygpath > /dev/null; then T=$(cygpath -m "$T") || exit 2; fi
+
+if [[ ${1:-} == --worker && $# == 3 ]] && valid_part "$2"; then
+  X=$3; pass=0; fail=0; N=0
+  setup
+  ML=$T/merge_lane.sh
+  KST="20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} $(TZ=$ROUTE_TZ date +%Z)"
+  "part_$2"
+  if [[ -s $O/timeouts ]]; then
+    sed 's/^/COMMAND_TIMEOUT /' "$O/timeouts"
+    exit 2
+  fi
+  printf '%s %s\n' "$pass" "$fail" > "$X/result" || exit 2
+  (( fail == 0 ))
+  exit
+fi
+
+if [[ ${1:-} == --list && $# == 1 ]]; then printf '%s\n' "${parts[@]}"; exit; fi
+declare -a selected=()
+declare -A requested=() pids=() starts=() summaries=()
+keep=
+for arg; do
+  if [[ $arg == -k ]]; then
+    keep=1
+  elif valid_part "$arg"; then
+    if [[ ! ${requested[$arg]:-} ]]; then selected+=("$arg"); requested[$arg]=1; fi
+  else
+    echo "Usage: merge_selftest.sh [-k] [${parts[*]}] or --list" >&2
+    exit 2
+  fi
+done
+(( ${#selected[@]} )) || selected=("${parts[@]}")
+
+cores=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)}
+[[ $cores =~ ^[1-9][0-9]{0,5}$ ]] || cores=2
+jobs=$(( (cores + 1) / 2 ))
+(( jobs <= 4 )) || jobs=4
+job_limit=${MERGE_SELFTEST_JOBS:-$jobs}
+deadline=${MERGE_SELFTEST_PART_TIMEOUT:-1200}
+if [[ ! $job_limit =~ ^[1-9][0-9]{0,5}$ || ! $deadline =~ ^[1-9][0-9]{0,5}$ ]] || (( deadline < 1200 )); then
+  echo 'MERGE_SELFTEST_JOBS must be positive and MERGE_SELFTEST_PART_TIMEOUT must be at least 1200 seconds.' >&2
+  exit 2
+fi
+(( jobs < job_limit )) || jobs=$job_limit
+
+temp=$(mktemp -d) || exit 2
+cleanup(){ [[ $keep || ! $temp ]] || rm -rf -- "$temp"; }
+trap cleanup EXIT
+root=$(cd -- "$temp" && pwd -P) || exit 2
+if command -v cygpath > /dev/null; then root=$(cygpath -am "$root") || exit 2; fi
+temp=$root
+[[ ! $keep ]] || echo "KEEP $root"
+pass=0; fail=0; next=0; active=0; interrupted=0; shutdown_sent=0
+trap 'interrupted=1' INT TERM HUP
+
+finish(){
+  local part=$1 pid=${pids[$1]} log=$root/$1.log status=0 elapsed good=0 bad=0 reason=
+  wait "$pid" || status=$?
+  # A hard-killed worker may have left children in its timeout process group.
+  kill -KILL -- "-$pid" 2> /dev/null || true
+  elapsed=$(( SECONDS - starts[$part] ))
+  cat -- "$log"
+  read -r good bad < <(awk '/^ok   / {p++} /^FAIL / {f++} END {print p+0, f+0}' "$log")
+  if [[ $(cat -- "$root/$part/result" 2> /dev/null) != "$good $bad" ]] || (( status != (bad > 0) )); then
+    reason=" incomplete (exit $status)"
+    (( status != 124 )) || reason=" timed out after ${deadline}s"
+    bad=$((bad + 1))
+  fi
+  summaries[$part]="PART $part ${elapsed}s pass=$good fail=$bad$reason"
+  pass=$((pass + good)); fail=$((fail + bad)); active=$((active - 1))
+  unset "pids[$part]"
+}
+
+while (( next < ${#selected[@]} || active )); do
+  while (( ! interrupted && next < ${#selected[@]} && active < jobs )); do
+    part=${selected[next++]}
+    starts[$part]=$SECONDS
+    timeout --kill-after=10 "$deadline" bash "$T/merge_selftest.sh" --worker "$part" "$root/$part" > "$root/$part.log" 2>&1 &
+    pids[$part]=$!; active=$((active + 1))
+  done
+  if (( interrupted && ! shutdown_sent )); then
+    for part in "${!pids[@]}"; do kill -TERM "${pids[$part]}" 2> /dev/null || true; done
+    shutdown_sent=1
+  fi
+  for part in "${selected[@]}"; do
+    [[ ${pids[$part]:-} ]] || continue
+    if ! kill -0 "${pids[$part]}" 2> /dev/null; then finish "$part"; fi
+  done
+  (( ! interrupted || active )) || break
+  (( active )) && sleep 0.2
+done
+
+for part in "${selected[@]}"; do
+  if [[ ! ${summaries[$part]:-} ]]; then
+    summaries[$part]="PART $part 0s pass=0 fail=1 interrupted before start"
+    fail=$((fail + 1))
+  fi
+  printf '%s\n' "${summaries[$part]}"
+done
+if cleanup; then
+  temp=
+else
+  echo "FAIL cleanup $temp"
+  fail=$((fail + 1))
+fi
+printf 'RESULT pass=%s fail=%s\n' "$pass" "$fail"
+(( fail == 0 && ! interrupted ))

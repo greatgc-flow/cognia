@@ -21,17 +21,17 @@ class Proof:
         for name in ("TMP", "TEMP", "TMPDIR"):
             self.env[name] = str(folder)
 
-    def command(self, label, argv, cwd, timeout=180, show_output=False):
+    def command(self, label, argv, cwd, timeout=180, show_output=False, env=None, output_prefixes=()):
         log = self.folder / "command.log"
         try:
             with log.open("wb") as output:
-                result = subprocess.run(argv, cwd=cwd, env=self.env, stdout=output,
+                result = subprocess.run(argv, cwd=cwd, env=self.env if env is None else env, stdout=output,
                                         stderr=subprocess.STDOUT, timeout=timeout)
             with log.open("rb") as output:
                 output.seek(max(0, log.stat().st_size - 8192))
                 lines = output.read().decode("utf-8", errors="replace").splitlines()
-            if show_output:
-                for line in lines:
+            for line in lines:
+                if show_output or line.startswith(output_prefixes):
                     print(line)
             if result.returncode:
                 useful = [s.strip() for s in lines if s.strip()]
@@ -44,6 +44,32 @@ class Proof:
             return False
         self.passed += 1
         return True
+
+    def shell_test(self, name, tools, proof):
+        if Path(name).name != name or not name.endswith(".sh"):
+            raise ValueError(f"invalid shell self-test: {name}")
+        argv = ["bash", name]
+        limit = proof["shell_timeout_seconds"]
+        part_limit = proof.get("shell_part_timeout_seconds", {}).get(name)
+        if part_limit is None:
+            self.command(name, argv, tools, timeout=limit)
+            return
+        try:
+            listing = subprocess.run([*argv, "--list"], cwd=tools, env=self.env,
+                                     text=True, capture_output=True, check=True, timeout=limit)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            detail = getattr(error, "stderr", None) or ""
+            self.failures.append(f"{name} --list · {error} {detail.strip()[:320]}".rstrip())
+            return
+        parts = listing.stdout.split()
+        if not parts or len(set(parts)) != len(parts):
+            self.failures.append(f"{name} --list · expected a list of distinct parts")
+            return
+        # Allow even a one-job run to report every failure. Each part has ten
+        # additional seconds to stop its processes after its own deadline.
+        limit = max(limit, len(parts) * (part_limit + 10) + 60)
+        env = {**self.env, "MERGE_SELFTEST_PART_TIMEOUT": str(part_limit)}
+        self.command(name, argv, tools, timeout=limit, env=env, output_prefixes=("PART ", "RESULT "))
 
     def checkout_repository(self, git, repository, clone):
         args = [*git, "clone", "--no-hardlinks", "--no-checkout", "--"]
@@ -113,9 +139,7 @@ class Proof:
             config = tomllib.load(handle)
         proof = config.get("proof", {})
         for name in proof.get("shell_tests", []):
-            if Path(name).name != name or not name.endswith(".sh"):
-                raise ValueError(f"invalid shell self-test: {name}")
-            self.command(name, ["bash", name], tools, timeout=proof["shell_timeout_seconds"])
+            self.shell_test(name, tools, proof)
         if suite and self.command("uv sync", ["uv", "sync", "--locked"], clone, timeout=1800):
             suite_env = self.env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
             try:
