@@ -37,7 +37,7 @@
 
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
 - Browser walkthrough time pending; reviewer follow-ups: `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
-- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). The Hermes trial is done ([Measurements, section 3.2](MEASUREMENTS.md#32-hermes-trial-with-a-real-local-model-2026-12-27-7c1af7f-invented-text)): five of six questions passed or measured, H2 failed because one question without an answer ran into the time limit.
+- The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). The Hermes trial is done ([Measurements, section 3.3](MEASUREMENTS.md#33-hermes-trial-with-a-real-local-model-2026-12-27-7c1af7f-invented-text)): every question is passed or measured. H2 failed at first (one question without an answer ran into the time limit) and passed in the repeat of 2026-12-28 with a limit of three searches.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - The guard hook on the lead PC no longer counts a mere mention of a file name (fixed 2026-12-27 with the owner's yes; [env check](../ops/lead/tools/ENV-CHECK.md)).
@@ -47,7 +47,7 @@
 ## Next steps
 
 1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
-2. Hermes trial: finished on 2026-12-27, result in the [trial plan](../ops/lead/plan/hermes-trial/PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs). Next, approved on that day: a short repeat with a stop rule for questions without an answer ([plan](../ops/lead/plan/hermes-trial/STEP4.md#repeat-for-h2-with-a-stop-rule)).
-3. The real link of Hermes to a knowledge base is not approved; it waits for a pass of that repeat and for the owner's list of entries ([Decisions](DECISIONS.md#after-the-hermes-trial-owner-decision-2026-12-27)). The order of the steps, the collected requests and the open questions are in [requests](requests.md).
+2. Hermes trial: finished, the repeat for H2 passed on 2026-12-28 ([result](../ops/lead/plan/hermes-trial/PLAN.md#result-of-the-repeat-for-h2-2026-12-28-e608130-qwen4-11-cases)).
+3. The real link of Hermes to a knowledge base is not approved; it waits for the owner's list of entries ([Decisions](DECISIONS.md#after-the-hermes-trial-owner-decision-2026-12-27)). The order of the steps, the collected requests and the open questions are in [requests](requests.md).
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

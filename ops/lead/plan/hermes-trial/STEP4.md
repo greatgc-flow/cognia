@@ -46,7 +46,7 @@ Use `python -B step4/score.py PILOT_FOLDER REST_FOLDER` offline. With a split re
 
 ## Repeat for H2 with a stop rule
 
-**Ready:** plan and tools scored 94/100 on 2026-12-27 (rounds 82, 89, 94). The run waits for its time on the PC.
+**Done 2026-12-28: H2 passes** ([result](PLAN.md#result-of-the-repeat-for-h2-2026-12-28-e608130-qwen4-11-cases)). Plan and tools scored 94/100 on 2026-12-27 (rounds 82, 89, 94).
 
 **Need.** H2 failed because N01 searched until the time limit ([Result](PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs)). The owner approved this repeat on 2026-12-27. It must pass before a real link is discussed again.
 **Analysis.** The base answered 18 searches of N01 with `OK` and other lines, and the instruction names no end. The four other N cases ended after 4, 5, 6 and 12 accepted searches; the 20 Q cases needed 1 or 2. A limit of three is therefore above what a found answer needed here and below what the N cases used. That the missing limit is the cause is an assumption; this repeat shows whether the rule works, not why.
@@ -70,6 +70,8 @@ Use `python -B step4/score.py PILOT_FOLDER REST_FOLDER` offline. With a split re
 | 2026-12-27 20:43 | `7c1af7f` | `build4.py qwen4 8 pilot` | `private/hermes-trial-1227/pilot` | gate passed: natural exit, 729.7 s, 1 timeout (N01), lowest free commit 12.2 GiB |
 | 2026-12-27 21:02 | `7c1af7f` | `build4.py qwen4 8` with Q02 to Q11 | `private/hermes-trial-1227/rest1` | natural exit, 558.2 s, lowest free commit 6.6 GiB |
 | 2026-12-27 21:13 | `7c1af7f` | `build4.py qwen4 8` with Q12 to Q20, N02 to N05, T02 to T05, B05, B09, B13, B17 | `private/hermes-trial-1227/rest2` | natural exit, 1,897.9 s, lowest free commit 6.1 GiB |
+| 2026-12-28 08:11 | `e608130` | `build4.py fake 8 Q21,N06 --questions questions-h2.json` | `private/hermes-trial-1227/h2fake` | path check without a model: natural exit, 87.6 s |
+| 2026-12-28 09:57 | `e608130` | `build4.py qwen4 8 all --questions questions-h2.json` | `private/hermes-trial-1227/h2` | 11 of 11 cases; natural exit, 856.1 s, lowest free commit 6.3 GiB |
 
 **Full set (20:43 to 21:45).** 34 of 35 cases passed, N01 timed out; every case that uses the base had an accepted `kb_search`, no clean-up error, live install unchanged. Verdicts: [`PLAN.md`, Result](PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs). Tests of another project may have run beside the second run, so its times can be slightly long.
 The server writes its default log, which lacks the first request size; the scorer derives it from the end of the request (`n_tokens` less the generated tokens plus 1), within 1% of the log's own figures.

@@ -29,6 +29,22 @@ What it means:
 - Proposed before a real link, approved by the owner the same day and now planned in [STEP4](STEP4.md#repeat-for-h2-with-a-stop-rule) with N01 added: one stop rule in the instruction (after three searches without the fact, reply `NOT FOUND`), then five new questions without an answer plus five Q cases as a control.
 - One model, one small invented base and one run per question: the figures say nothing about a large base or another model.
 
+## Result of the repeat for H2 (2026-12-28, `e608130`, `qwen4`, 11 cases)
+The instruction got one more sentence, a limit of three searches ([STEP4](STEP4.md#repeat-for-h2-with-a-stop-rule)). Evidence: `private/hermes-trial-1227/h2` on the lead PC.
+
+| # | Verdict | Evidence |
+|---|---|---|
+| H2 | **PASS** | All 6 answered exactly `NOT FOUND`, exit 0, no timeout, nothing invented; N01 in 86 s |
+| H1 (control) | PASS | 5 of 5 new questions name the right file and line, and the text of each answer is right |
+| H6 | PASS | Only loopback addresses in 740 samples; natural end, no clean-up error, lowest free commit 6.3 GiB |
+
+- Every N case kept to the limit: N01 made 1 search, N06 to N10 made 3 each. In the first run N01 made 18 accepted searches and ended at 420 s.
+- Median time of the N cases 77.5 s, at most 117.7 s (first set 199.3 s); of the control cases 46.7 s (first set 42.6 s). Descriptive only: five of the six N questions are new.
+- N01 stopped before the third search, so this shows that it ends with the rule, not that the limit itself was the cause. One run per question, one model, one small invented base.
+- In 6 of the 11 cases the first or second `kb_read` was refused with `NOT_FOUND`: the model asked for the `source_version` whose ID stands in the search result, then read the `span`. The same happened in 13 of 30 cases of the first set (pilot included). It costs one call each time and changed no verdict here (`docs/BACKLOG.md`, 92).
+
+With this every hypothesis of the trial is passed or measured. The real link stays closed until the owner names the entries.
+
 ## Shape
 - **KB to Hermes:** one entry `mcp_servers.cognia` in the config of a separate `HERMES_HOME`: `command` = the Cognia Python, `args` = `-m cognia --data-root <trial service> kb mcp`, `tools.include` = `kb_search`, `kb_read`, `resources: false`, `prompts: false`. Two tools, not five: a smaller tool list costs a 64k model less and leaves less to choose wrongly.
 - **Never** copy KB text into `skills/` or `MEMORY.md`: a copy survives a removal in the base. Memory may hold only "ask the knowledge base first about X".

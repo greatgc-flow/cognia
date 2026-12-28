@@ -200,7 +200,7 @@ Since `f0233fd` every reference is resolved in place, string fields carry their 
 
 Since `e28c1b6` every served field has a type of its own and closed references are joined: 21,024 bytes for all nine tools, 1,994 for `kb_search`, 1,834 for `kb_read`, 2,565 for `kb_evidence`, 6,537 for `kb_propose` (same method). Merged after 4,277 passes in the full non-live suite.
 
-### 3.2 Hermes trial with a real local model (2026-12-27, `7c1af7f`, invented text)
+### 3.3 Hermes trial with a real local model (2026-12-27, `7c1af7f`, invented text)
 Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#result-2026-12-27-7c1af7f-qwen4-35-cases-in-three-runs).
 
 | Point | Reading |
@@ -213,6 +213,8 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | First request | 479 tokens more with the base; served list of two tools 4,685 bytes |
 | Connections | loopback only, 2,788 samples |
 | Lowest free commit | 6.1 GiB |
+
+**Repeat for H2 with a stop rule (2026-12-28, `e608130`, 11 cases).** 6 of 6 questions without an answer got `NOT FOUND` (median 77.5 s, at most 117.7 s, 1 to 3 searches), 5 of 5 control questions the right file and line (median 46.7 s); loopback only in 740 samples, lowest free commit 6.3 GiB. [Result and limits](../ops/lead/plan/hermes-trial/PLAN.md#result-of-the-repeat-for-h2-2026-12-28-e608130-qwen4-11-cases).
 
 ## 4. Test suite
 
@@ -352,6 +354,6 @@ Run from the repository root or a worktree with `PYTHONPATH=<WT>/src`. `<PY>` is
 - **QW1/QW2 raw per-model VRAM peak, load time, and measured tok/s**: not present in the readable files (may be in archived briefs or outside allowed workspaces).
 - **Gemma trial evidence gaps (NOT_RUN)** are listed in [section 3](#3-models-and-gpu).
 - **KURE-v3 and `e5-base`** were not downloaded or measured. The KURE-v3 trial records give no publisher, immutable revision, size or licence. Package and model downloads remain on hold pending owner approval. The KURE-v3 trial was deferred by the [lead decision of 2026-12-26](DECISIONS.md#kure-v3-practice-trial-deferred-e5-small-stays-lead-decision-2026-12-26).
-- **Hermes with a stop rule for questions without an answer**, with a larger base, and with a second model (NOT_RUN); H1 to H6 are answered for one model and a small base ([section 3.2](#32-hermes-trial-with-a-real-local-model-2026-12-27-7c1af7f-invented-text)).
+- **Hermes with a larger base** and with a second model (NOT_RUN); H1 to H6 are answered for one model and a small base ([section 3.3](#33-hermes-trial-with-a-real-local-model-2026-12-27-7c1af7f-invented-text)).
 - **100k-unit SLOs (M-O06 / V2)**: FTS p95 <= 300 ms, hybrid p95 <= 1.5 s (V2 stopped under external-canon decision).
 - **Per-lane dollar / token cost** and **real power cut / truly full disk / Linux portability run (`wave-1231` FU8)**.

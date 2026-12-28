@@ -280,4 +280,4 @@ The owner took every recommendation of the report on the trial:
 - The first release leaves the Hermes link out. Its scope is fixed after the install, upgrade and external-drive checks.
 - Hermes is not linked to a real knowledge base yet. First the repeat for H2 with a stop rule ([requests](requests.md), 5a) must pass; then the link is read-only and covers only entries the owner has approved for this recipient. The owner names those entries then.
 - The PyPI name is chosen when publishing is planned.
-- On the lead PC new lead sessions start on Opus, and a bare `git stash` and stopping programs by name are denied in the user settings. The automatic clear of a resting session is not installed for now.
+- On the lead PC new lead sessions start on Opus, and a bare `git stash` and stopping programs by name are denied in the user settings. The automatic clear of a resting session was left out at first; on 2026-12-28 the owner approved its use, only after a mark that the lead sets at a clean stopping point.
