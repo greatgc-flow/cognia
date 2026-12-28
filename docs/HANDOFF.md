@@ -46,7 +46,7 @@
 
 ## Next steps
 
-1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, record its scope and run the install, upgrade and external-drive checks (all NOT_RUN).
+1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, run the install, upgrade and external-drive checks (all NOT_RUN; plan approved 2026-12-28, runner in work), then record its scope. Order and state: [requests](requests.md).
 2. Hermes trial: finished, the repeat for H2 passed on 2026-12-28 ([result](../ops/lead/plan/hermes-trial/PLAN.md#result-of-the-repeat-for-h2-2026-12-28-e608130-qwen4-11-cases)).
 3. The real link of Hermes to a knowledge base is not approved; it waits for the owner's list of entries ([Decisions](DECISIONS.md#after-the-hermes-trial-owner-decision-2026-12-27)). The order of the steps, the collected requests and the open questions are in [requests](requests.md).
 

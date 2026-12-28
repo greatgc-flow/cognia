@@ -273,6 +273,13 @@ The owner allowed the lead to push, merge to `main` and release in `greatgc-flow
 
 At a clean-up the lead updates dependency packages and tools to their latest versions at once and deals with a fault when it shows. A pin with a written reason stays, and a tool that shares a store or an environment with running sessions waits until they are idle. This replaces the separate yes per version of 2026-12-26 for Claude Code, Codex, Git and PeerHub.
 
+## Hermes link and release checks (OWNER DECISION, 2026-12-28)
+
+- **What Hermes may read later:** entries of the external knowledge base graded general, internal and personal; read-only, by a local model on the lead PC only. Sensitive entries stay out for now, ungraded ones are withheld, stored keys and credentials are never entries. This is the answer to the open point of the decision below.
+- **Only planning is approved.** The first real export and the first real connection each need their own yes, asked after everything has been proven with invented text. The knowledge-base side writes the exporter, Cognia keeps the reader. The link stays out of the first release.
+- **Release checks:** packages may be downloaded from PyPI into throwaway test environments for the install and upgrade checks. The owner attaches a USB drive for the external-drive check when asked.
+- Licence and version of the first release are decided together with its scope, after the checks.
+
 ## After the Hermes trial (OWNER DECISION, 2026-12-27)
 
 The owner took every recommendation of the report on the trial:

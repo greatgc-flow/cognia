@@ -6,15 +6,16 @@ Open requests of the owner and open steps. The owner ended the pause on 2026-12-
 
 | # | Step | How | Done when |
 |---|---|---|---|
+| 7 | Install and upgrade checks, then the external drive | Plan approved (100/100); the runner is being built and then reviewed; the run needs a PC slot of about 35 minutes, the external drive a second one of about 15 and the owner | Results in Measurements, release scope proposed to the owner |
+| 8 | Backlog 92: `kb_read` description | Small lane, merged before the release candidate is frozen | Item closed |
+| 9 | Read-only Hermes link, plan only | Requirements, design and plan at 91 or more | Plan approved; nothing real is read |
 | 6 | PeerHub 0.47.22 or later | Only when `peerhub update --plan` shows no block (shared store). A read-only ag ask then first needs one pass of `peerhub probe --live --only ag.read_only_tools` per config home; for a shared home ask the other sessions first | Version noted in Handoff |
 
 Steps 1 to 5 are done (times agreed, short trial, `schema-inline`, `schema-type`, Hermes trial steps 4 and 5 and the repeat for H2, passed on 2026-12-28). One line goes to the other sessions at start and end of each heavy run.
 
 ## Waiting for the owner
 
-- **Which entries Hermes may read.** The trial has passed ([result](../ops/lead/plan/hermes-trial/PLAN.md#result-of-the-repeat-for-h2-2026-12-28-e608130-qwen4-11-cases)); the link stays closed until the owner names them ([Decisions](DECISIONS.md#after-the-hermes-trial-owner-decision-2026-12-27)). Recommended: a small first set of operating notes without personal, legal, account or access data, read-only, for the local model only.
-
-Before a first release the install, upgrade and external-drive checks (NOT_RUN) come first; then its scope is fixed.
+Nothing now. Asked later, each with a recommendation: a USB drive when the external-drive check is ready; licence, version and scope of the first release after the checks; the first real export and the first real connection for Hermes after the trial with invented text ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
 
 ## Standing requests of the owner
 
