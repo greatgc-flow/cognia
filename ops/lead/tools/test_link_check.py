@@ -1,4 +1,6 @@
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +10,9 @@ import link_check
 
 
 def checkout(tmp_path, monkeypatch, tracked, ignored=(), *, ignore_in=None):
+    for tree in tracked:
+        tree.mkdir(parents=True, exist_ok=True)
+
     def ls_files(args, **kwargs):
         tree = Path(args[2])
         names = tracked.get(tree, [])
@@ -307,3 +312,133 @@ def test_missing_reports_a_reference_once_per_line(tmp_path):
     )
 
     assert list(link_check.missing(document)) == [(1, "./notes.md"), (2, "./notes.md")]
+
+
+@pytest.fixture(autouse=True)
+def folder_policy(tmp_path, monkeypatch):
+    config = tmp_path / "closed_folders.txt"
+    config.write_text("# Invented folder policy\n", encoding="utf-8")
+    module = sys.modules.get("closed_folders")
+    if module is not None:  # Also run the regression cases against the old tool.
+        monkeypatch.setattr(module, "CONFIG", config)
+    return config
+
+
+@pytest.mark.parametrize("invalid", ["--root", "-x", "absent.txt", "tree-option", "missing-tree"])
+def test_invalid_arguments_stop_before_input_reads(tmp_path, monkeypatch, capsys, invalid):
+    guide = tmp_path / "guide.md"
+    guide.touch()
+    absent = tmp_path / "absent.txt"
+    args = {
+        "tree-option": ["--tree", str(tmp_path), "--against", "--root"],
+        "missing-tree": ["--tree", str(tmp_path), "--against", str(absent)],
+    }.get(invalid, [str(guide), str(absent) if invalid == "absent.txt" else invalid])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid arguments reached input processing")
+
+    monkeypatch.setattr(link_check, "files", unexpected)
+    monkeypatch.setattr(link_check, "tracked_files", unexpected)
+    assert link_check.main(args) == 2
+    out, err = capsys.readouterr()
+    assert len((out + err).splitlines()) == 1
+
+
+def test_walk_prunes_closed_paths_before_listing(tmp_path, folder_policy, monkeypatch, capsys):
+    root = tmp_path / "scan"
+    closed, open_folder = root / "Vault", root / "other" / "Vault"
+    for folder in (closed, open_folder):
+        folder.mkdir(parents=True)
+        (folder / "guide.md").touch()
+    folder_policy.write_text(f"{closed.with_name('vAuLt')}\n", encoding="utf-8")
+    scandir = os.scandir
+
+    def guarded(path):
+        assert Path(path) != closed, "listed a closed directory"
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", guarded)
+    assert link_check.main([str(root)]) == 0
+    assert capsys.readouterr().out == "0 missing in 1 files\n"
+
+
+@pytest.mark.parametrize("form", ["folder", "file", "dot-dot", "extended"])
+def test_closed_arguments_are_refused(tmp_path, folder_policy, form):
+    if form == "extended" and os.name != "nt":
+        pytest.skip("Windows extended path")
+    closed = tmp_path / "Vault"
+    closed.mkdir()
+    guide = closed / "guide.md"
+    guide.touch()
+    sibling = tmp_path / "open"
+    sibling.mkdir()
+    folder_policy.write_text(f"{closed}\n", encoding="utf-8")
+    paths = {"folder": closed, "file": guide, "dot-dot": sibling / ".." / "VAULT" / guide.name,
+             "extended": "\\\\?\\" + str(guide)}
+    if os.name != "nt":
+        paths["dot-dot"] = sibling / ".." / closed.name / guide.name
+    assert link_check.main([str(paths[form])]) == 2
+
+
+def test_walk_only_allows_exactly_a_direct_file(tmp_path, folder_policy, capsys):
+    closed = tmp_path / "handoffs"
+    nested = closed / "nested"
+    nested.mkdir(parents=True)
+    allowed, blocked = closed / "handoff.md", nested / "handoff.md"
+    for path in (allowed, blocked, tmp_path / "visible.md"):
+        path.touch()
+    folder_policy.write_text(f"walk-only\t{closed}\n", encoding="utf-8")
+
+    assert link_check.main([str(allowed)]) == 0
+    assert capsys.readouterr().out == "0 missing in 1 files\n"
+    assert link_check.main([str(tmp_path)]) == 0
+    assert capsys.readouterr().out == "0 missing in 2 files\n"  # Policy file and visible.md.
+    for path in (closed, nested, blocked):
+        assert link_check.main([str(path)]) == 2
+
+
+@pytest.mark.parametrize("state", ["missing", "unreadable"])
+def test_unavailable_policy_fails_closed(tmp_path, folder_policy, state, capsys):
+    folder_policy.unlink()
+    if state == "unreadable":
+        folder_policy.mkdir()  # A directory cannot be read as a policy file.
+    guide = tmp_path / "guide.md"
+    guide.touch()
+    assert link_check.main([str(guide)]) == 2
+    out, err = capsys.readouterr()
+    assert len((out + err).splitlines()) == 1
+
+
+def test_junction_is_not_walked_or_a_closed_path_bypass(tmp_path, folder_policy, capsys):
+    if os.name != "nt":
+        pytest.skip("Windows junction")
+    scan, target = tmp_path / "scan", tmp_path / "target"
+    scan.mkdir()
+    target.mkdir()
+    (scan / "visible.md").touch()
+    (target / "guide.md").touch()
+    alias = scan / "alias"
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(target)],
+                   check=True, capture_output=True)
+    try:
+        assert alias.is_junction()
+        assert link_check.main([str(alias)]) == 2
+        assert link_check.main([str(scan)]) == 0
+        assert capsys.readouterr().out.splitlines()[-1] == "0 missing in 1 files"
+        folder_policy.write_text(f"{target}\n", encoding="utf-8")
+        assert link_check.main([str(alias / "guide.md")]) == 2
+    finally:
+        alias.rmdir()
+
+
+def test_tree_skips_tracked_documents_in_closed_folders(tmp_path, folder_policy, monkeypatch, capsys):
+    old, new = tmp_path / "old", tmp_path / "new"
+    hidden = "restricted/guide.md"
+    (new / hidden).parent.mkdir(parents=True)
+    old.mkdir()
+    (new / hidden).write_text("[Link](absent.md)", encoding="utf-8")
+    folder_policy.write_text(f"{new / 'restricted'}\n", encoding="utf-8")
+    checkout(tmp_path, monkeypatch, {old: [], new: [hidden]})
+
+    assert link_check.main(["--tree", str(new), "--against", str(old)]) == 0
+    assert capsys.readouterr().out == "0 newly missing\n"

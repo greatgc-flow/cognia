@@ -130,7 +130,18 @@ Both results carry to `e44bb06` because `git diff --name-only 9d55be8 e44bb06 --
 
 Second run, 2026-12-25 01:55, after `wave-1244` (`dev` `6ed7e60`, same script, one run, 149 s): **79 pass, 1 fail, 3 not run**. The one is M04 (diagnostic, old MCP handshake); install, upgrade and the external drive are still not run.
 
-Install checks, 2026-12-28 16:57 to 17:02, candidate `0384d6a`, from a clean clone into throwaway environments with real package downloads. Python 3.12 and 3.14 (run at the same time): 14 pass each, 0 fail, 70 s. Python 3.13.17 (alone): 46 pass, 0 fail, 150 s, but INCOMPLETE: W00 blocked, so W01, W02 and W06 did not run. The cause is the runner: it refuses the web rows when `nvidia-smi` is in a PATH folder, which is so on every PC with an NVIDIA driver. NOT_RUN: both upgrade checks (they need a passing 3.13 run) and the external drive.
+Install and upgrade checks, 2026-12-28 17:43 to 17:49, candidate `0384d6a`, same setting, repaired runner; 3.13 alone, then the others two at a time. **Four of five pass.**
+
+| Check | Result | Time |
+| --- | --- | --- |
+| Install, Python 3.13 with command line, web, MCP, backup, restore | 50 pass, 0 fail | 135 s |
+| Install, Python 3.12 and 3.14 | 14 pass each, 0 fail | 50 s each |
+| Upgrade from `6ed7e60` (schema 7 to 7) | 14 pass, 0 fail | 170 s |
+| Upgrade from `acc0569` (schema 6 to 7) | 14 pass, 1 fail | 153 s |
+
+The failure (U3-old-write): the old version, started by mistake on data that the new version has upgraded, refuses to write and leaves the data unchanged, but answers `PERMANENT_FAILURE` instead of `SCHEMA_NEWER`, so the user does not learn the reason. Upgrade, reading, rollback to the checkpoint and reopening passed. No version with schema 6 was ever released. NOT_RUN: the external drive.
+
+First run, 2026-12-28 16:57 to 17:02: Python 3.12 and 3.14 passed (14 each, 70 s). Python 3.13 was INCOMPLETE (46 pass, 0 fail, 150 s): the runner refused the web rows because `nvidia-smi` was in a PATH folder, which is so on every PC with an NVIDIA driver. The runner was repaired, not the product.
 
 ### 2.5 Ingest cost by line count (pilot for the 50 MB rebuild item)
 

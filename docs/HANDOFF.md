@@ -7,9 +7,9 @@
   - `49c24c3`: a file that another job creates or deletes no longer fails the path check of the artifact store (reviews 93, 92; 4,283 passed). The same pattern in three other places is backlog 93.
   - `e8727e9`: `uv.lock` at the newest versions (annotated-types 0.9.0, fastapi 0.169.1, regex 2026.12.31, sse-starlette 5.0.0; reviews 95, 98; 4,283 passed, 5 skipped). `regex` enters only through the optional `torch` extra, so the suite does not cover the real tokenizer.
   - Lead tools: quota-based choice of reviewers and writers with a fallback, one common hold and slot count per provider, base rules on top of every peer query, unreadable or double approvals are refused. Last review 90; its one finding is fixed with a test, not scored again. Tests on 2026-12-28: 439 passed, 0 failed.
-  - Install and upgrade checks on `0384d6a`, first real run (2026-12-28, 16:57): Python 3.12 and 3.14 PASS; 3.13 INCOMPLETE (46 rows passed, the web rows were blocked by a condition of the runner). The upgrade checks need a passing 3.13 run and are NOT_RUN. The runner is repaired and rehearsed; the next run waits for a PC slot ([requests](requests.md#to-do-in-this-order)). The external-drive part is a draft on the lead PC, not reviewed.
+  - Install and upgrade checks on `0384d6a` (2026-12-28, 17:43): installs for Python 3.12, 3.13 and 3.14 and the upgrade 7 to 7 PASS. The upgrade 6 to 7 has one failed row of 15: an older program on newer data refuses and keeps the data, but does not name the reason (backlog 94, before the first release). Details: [Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run). The external-drive check is a draft, not reviewed, NOT_RUN.
 - Git and merge receipts record the state of `dev`. The search-speed lane merged as `e44bb06` on 2026-12-26 after two approvals (94/100 and 99/100) and 4,216 passes in the full non-live suite at merge. See the [Gate 1 acceptance record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952). Suite counts: [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints). `pyright` and live tests are NOT_RUN. Nothing released.
-- Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains. Install, upgrade and external-drive checks are NOT_RUN.
+- Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains.
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
 - No product lane is open. `schema-type` ([plan](../ops/lead/plan/schema-type/PLAN.md)) is merged (`e28c1b6`), after `schema-inline` (`f0233fd`). Earlier lanes and scores are in the [tracker archive](../ops/lead/plan/archive/TRACKER-2026-12.md).
@@ -39,7 +39,7 @@
 ## Open issues
 
 - Common-word search on `e44bb06` had a median of 0.406 s CPU and 0.402 s wall on a busy PC with 1,000 invented files. Larger corpora were outside the measurement. The SS-3 gate and memory runs carry from `9d55be8`. NOT_RUN on merged `dev`: the SS-3 gate, the memory run, a profile, the static type check and live tests. See [Measurements, section 2.1](MEASUREMENTS.md#21-scale-by-file-count-kb_scalepy-synthetic-60-linesfile) and the [merged measurement record](../ops/lead/plan/results/gate1/measure-dev-e44bb06.jsonl).
-- Browser walkthrough time pending; reviewer follow-ups: `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
+- Browser walkthrough pending; follow-ups: `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
 - The local Gemma trial is complete with 9/10 in each run ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)). The Hermes trial is done ([Measurements, section 3.3](MEASUREMENTS.md#33-hermes-trial-with-a-real-local-model-2026-12-27-7c1af7f-invented-text)): every question is passed or measured. H2 failed at first (one question without an answer ran into the time limit) and passed in the repeat of 2026-12-28 with a limit of three searches.
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
@@ -50,6 +50,6 @@
 
 ## Next steps
 
-The order is the list in [requests](requests.md#to-do-in-this-order). `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. A first release waits for the install, upgrade and external-drive checks; the first real export and the first real connection of Hermes wait for the owner ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
+The order is the list in [requests](requests.md#to-do-in-this-order). `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. A first release waits for backlog 94 and the external-drive check; the first real export and the first real connection of Hermes wait for the owner ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

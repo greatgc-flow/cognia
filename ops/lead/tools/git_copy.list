@@ -58,6 +58,8 @@ tools/lane_round.sh
 tools/lane_run.sh
 tools/lane.conf
 tools/lane.private.conf.example
+tools/closed_folders.py
+tools/closed_folders.txt
 tools/link_check.py
 tools/llm_accept.cases.json
 tools/llm_accept.py

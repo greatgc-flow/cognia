@@ -1,0 +1,4 @@
+# One absolute folder per line. Prefix a folder with walk-only and a tab
+# to allow an explicitly named file immediately inside that folder.
+{{WORKSPACE}}/Keys
+walk-only	{{PACKAGE}}/private

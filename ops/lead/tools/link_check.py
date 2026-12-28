@@ -18,6 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from closed_folders import is_closed, walk
+
 WORK = Path("{{WORKSPACE}}")
 BASES = (WORK, WORK / "cognia", WORK / "_pkg")
 TEXT = {".md", ".txt", ".sh", ".ps1", ".py", ".conf", ".json"}
@@ -50,8 +52,12 @@ REF = compile_ref()
 
 def files(args):
     for arg in map(Path, args):
-        yield from (p for p in ([arg] if arg.is_file() else sorted(arg.rglob("*")))
-                    if p.is_file() and p.suffix.lower() in TEXT)
+        if arg.is_file():
+            if arg.suffix.lower() in TEXT and not is_closed(arg, explicit_file=True):
+                yield arg
+        else:
+            yield from sorted(Path(here) / name for here, _, names in walk(arg) for name in names
+                              if Path(name).suffix.lower() in TEXT and (Path(here) / name).is_file())
 
 
 def missing(path, exists=None, *, refs=REF):
@@ -166,11 +172,9 @@ def tracked_roots(names):
 
 
 def ignored_roots(live_repo):
-    if not live_repo.is_dir():
-        return set()
-    return {folder.name for folder in live_repo.iterdir()
-            if folder.name not in EXCLUDED_ENV_ROOTS and not folder.name.endswith(".egg-info") and folder.is_dir()
-            and git_path_status(live_repo, folder.name + "/", "check-ignore", "-q") == 0}
+    _, dirs, _ = next(walk(live_repo), (None, [], []))
+    return {name for name in dirs if name not in EXCLUDED_ENV_ROOTS and not name.endswith(".egg-info")
+            and git_path_status(live_repo, name + "/", "check-ignore", "-q") == 0}
 
 
 def broken(tree, names=None, *, refs=None, live_repo=None, environment_roots=None):
@@ -185,7 +189,8 @@ def broken(tree, names=None, *, refs=None, live_repo=None, environment_roots=Non
     if refs is None:
         refs = compile_ref(tracked_roots(names) | environment_roots, workspace=workspace_root(live_repo))
     return {(name, ref) for name in names if Path(name).suffix.lower() in {".md", ".txt"}
-            and (tree / name).resolve().is_relative_to(tree) and (tree / name).is_file()
+            and (tree / name).resolve().is_relative_to(tree) and not is_closed(tree / name)
+            and (tree / name).is_file()
             for _, ref in missing(
                 tree / name, lambda ref, markdown: checkout_exists(
                     tree, (tree / name).parent, ref, markdown, live_repo=live_repo, environment_roots=environment_roots),
@@ -193,8 +198,29 @@ def broken(tree, names=None, *, refs=None, live_repo=None, environment_roots=Non
 
 
 def main(args):
-    if args[:1] == ["--tree"] and len(args) == 4 and args[2] == "--against":
-        lane, old = Path(args[1]).resolve(), Path(args[3]).resolve()
+    tree_mode = len(args) == 4 and args[0] == "--tree" and args[2] == "--against"
+    inputs = args[1::2] if tree_mode else args
+    for arg in inputs:
+        if arg.startswith("-"):
+            kind = "MISPLACED_OPTION" if arg in {"--tree", "--against"} else "UNKNOWN_OPTION"
+            print(f"{kind}: {arg!r}", file=sys.stderr)
+            return 2
+    paths = list(map(Path, inputs))
+    for path in paths:
+        if not path.exists():
+            print(f"NO_PATH: {str(path)!r}", file=sys.stderr)
+            return 2
+    try:
+        for path in paths:
+            if is_closed(path, explicit_file=not tree_mode):
+                print(f"CLOSED_PATH: {str(path)!r}", file=sys.stderr)
+                return 2
+    except (OSError, ValueError) as error:
+        print(f"PATH_POLICY_ERROR: {error}", file=sys.stderr)
+        return 2
+
+    if tree_mode:
+        lane, old = (path.resolve() for path in paths)
         lane_names, old_names = tracked_files(lane), tracked_files(old)
         environment_roots = ignored_roots(old)
         # Keep the same roots on both sides, even when a whole tracked folder is removed or added.
@@ -207,7 +233,7 @@ def main(args):
         print(f"{len(new)} newly missing")
         return int(bool(new))
     bad = 0
-    paths = list(files(args))
+    paths = list(files(paths))
     if not paths:
         print("NO_FILES: name at least one file or folder")
         return 2
