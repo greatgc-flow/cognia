@@ -70,7 +70,7 @@ Answers can be given together, at any time:
 
 | # | Question to the owner | Recommendation |
 |---|---|---|
-| R1 | Apply the package of step 10 to the live settings and lead tools, with one restart of Claude Code? | Yes, if the maintainer's score is 91 or more; the knowledge-base session restarts first |
+| R1 | Apply the package of step 10 to the live settings and lead tools, with one restart of Claude Code? | On hold, no answer needed yet: the maintainer's score is 86, four small points are open. Yes once it is 91 or more and our copy check has passed again; the knowledge-base session restarts first |
 | R2 | A USB drive for the external-drive check | Any empty drive; the check writes only into its own folder |
 | R3 | Licence, version and scope of the first release | After step 12; a proposal follows then |
 | R4 | Is the sealed comparison set outside the folder for credentials? | Only the folder path is needed, to close it for walks |
