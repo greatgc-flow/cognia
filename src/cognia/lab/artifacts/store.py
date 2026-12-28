@@ -41,7 +41,9 @@ class BlobStore:
                 continue
             if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise error("UNSAFE_PATH", "storage", "Links and reparse points are forbidden in artifact paths.")
-        if not path.resolve().is_relative_to(self.root.resolve()):
+        # No component is a link, so the check is lexical. On Windows resolve() misreports a file that another
+        # job creates or deletes at that moment, and a valid path would be refused.
+        if not Path(os.path.abspath(path)).is_relative_to(os.path.abspath(self.root)):
             raise error("UNSAFE_PATH", "storage", "The path resolves outside the artifact data root.")
         return path
 
