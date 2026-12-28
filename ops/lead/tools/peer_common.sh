@@ -23,14 +23,8 @@ ask() {
     shift
     unused "$prefix.out.md" "$prefix.log"
     (set -C; : > "$prefix.log") || die "Log busy"
-    # tmp/mergeq/ask-hold holds an epoch second: no new ask starts before it (a gap for a PeerHub upgrade; remove the file to end it).
-    local h=$root/_pkg/tmp/mergeq/ask-hold
-    while [[ -s $h ]] && (( $(date +%s) < $(tr -dc 0-9 < "$h" 2>/dev/null || echo 0) )); do
-        echo "ASK_HOLD $prefix: waits for the epoch in $h. Update or remove that file to release it sooner."
-        sleep 60
-    done
-    slot_take "$1"
-    peerhub ask "$@" --final-only --response-out "$prefix.out.md" >> "$prefix.log" 2>&1 || rc=$?
+    slot_take "$1" "${prefix##*/}" || { rc=$?; printf 'No slot\n\nEXIT=%s\n' "$rc" >> "$prefix.log"; return "$rc"; }
+    peerhub ask "$@" --final-only --response-out "$prefix.out.md" >> "$prefix.log" 2>&1 || { echo "PEER_EXIT=$?" >> "$prefix.log"; rc=1; }  # 2, 75 and 76 are local stops
     slot_free
     if (( rc == 0 )) && [[ ! -s $prefix.out.md || ! -f $prefix.out.md || -L $prefix.out.md ]]; then
         echo "Missing peer reply" >> "$prefix.log"

@@ -15,6 +15,7 @@ tools/apply_edits.py
 tools/archive_age.py
 tools/archive_plan.py
 tools/ask_doc.sh
+tools/ask_selftest.sh
 tools/bench/kb_scale.py
 tools/bench/test_kb_scale.py
 tools/BRIEF_TEMPLATES.md
@@ -91,6 +92,10 @@ plan/TRACKER.md
 plan/archive/TRACKER-2026-12.md
 plan/user-path/PLAN.md
 plan/user-path/user_path.py
+plan/user-path/release_runner.py
+plan/user-path/release_checks.py
+plan/user-path/test_release_runner.py
+plan/user-path/RELEASE-RUN.md
 briefs/resume.txt
 briefs/queue.txt
 # Open plans and reproducibility records
@@ -111,6 +116,12 @@ plan/schema-inline/*
 plan/schema-inline-score/*.md
 plan/schema-type/*
 plan/schema-type-score/*.md
+plan/release-checks/*.md
+plan/release-checks-score/*.md
+plan/kbread-hit/PLAN.md
+plan/kbread-hit-score/*.md
+plan/hermes-link/*.md
+plan/hermes-link-score/*.md
 plan/rebuild-50mb/*.md
 plan/llm-trial/RESULT.md
 plan/results/*

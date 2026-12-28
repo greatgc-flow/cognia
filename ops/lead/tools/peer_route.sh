@@ -150,7 +150,7 @@ _route_block() {
     return 0
 }
 
-# Sets ROUTE_PICK to the first allowed value among the caller's value ($2, may be empty) and the alternatives of seat $1.
+# Sets ROUTE_PICK to the first allowed value among the caller's value ($2, may be empty) and the alternatives of seat $1; none with a profile of the list $3.
 _route_pick() {
     local seat=$1 key=SEAT_${1^^} cand p first="" whys="" alts=() cands=()
     ROUTE_PICK=
@@ -160,7 +160,14 @@ _route_pick() {
     (( ${#cands[@]} > 0 )) || { echo "ROUTE_CONF_BAD lane.conf has no $key"; return 2; }
     for cand in "${cands[@]}"; do
         ROUTE_WHY=
-        for p in $cand; do _route_block "$p" || return $?; [[ -z $ROUTE_WHY ]] || break; done
+        if [[ -n ${ROUTE_SEATS:-} ]]; then  # quota for the asked seats only; each needs a profile of its own
+            read -ra p <<< "$cand"; p=("${p[@]:0:ROUTE_SEATS}"); cand=${p[*]}
+            [[ $(printf '%s\n' "${p[@]}" | sort -u | wc -l) -eq $ROUTE_SEATS ]] || ROUTE_WHY="${cand// /,} is not $ROUTE_SEATS different profiles"
+        fi
+        [[ -n $ROUTE_WHY ]] || for p in $cand; do
+            if [[ " ${3:-} " == *" $p "* ]]; then ROUTE_WHY="$p is taken"; else _route_block "$p" || return $?; fi
+            [[ -z $ROUTE_WHY ]] || break
+        done
         if [[ -z $ROUTE_WHY ]]; then
             [[ -z $first ]] || echo "QUOTA_REROUTE $seat ${first// /,} -> ${cand// /,} ($whys)"
             ROUTE_PICK=$cand; return 0
@@ -212,7 +219,17 @@ _route_apply() {  # applies the output of _route_resolve in the calling shell
 route_start() { local out rc=0; out=$(_route_resolve quota "$@") || rc=$?; if (( rc == 0 )); then _route_apply "$out"; else sed '/^SET /d' <<< "$out"; fi; return $rc; }
 route_defaults() { local out rc=0; out=$(_route_resolve date implement fix review) || rc=$?; if (( rc == 0 )); then _route_apply "$out"; else sed '/^SET /d' <<< "$out"; fi; return $rc; }
 
-# Value of a document seat or a scalar used by a caller, without querying a provider.
+# route_select SEAT [PREFERRED [NOT...]]: prints the one profile a single ask of this seat uses now, by the live quota; why another one was passed over goes to stderr.
+route_select() {
+    ( seat=$1; want=${2:-}; shift $(( $# > 2 ? 2 : $# )); taken=$*
+      _route_init >&2 || exit 2
+      if [[ -n $want ]]; then _route_profiles "$want" "SEAT_${seat^^}" >&2 || exit 2; fi
+      ROUTE_POOLS_TXT=$(route_pools) || { echo "$ROUTE_POOLS_TXT" >&2; exit 3; }
+      _route_pick "$seat" "$want" "$taken" >&2 || exit $?
+      echo "$ROUTE_PICK" )
+}
+
+# Value of a scalar used by a caller, without querying a provider.
 route_value(){
     ( _route_init || exit 2
       local value

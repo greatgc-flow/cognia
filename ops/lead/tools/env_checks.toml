@@ -25,7 +25,7 @@ severity = "HIGH"
 targets = ["{Q}/hold", "{Q}/ask-hold"]
 optional = true
 warn_hours = 6
-fix = "Tell the holder; remove the file if the hold is over, or write the new epoch second (suites and asks wait on it silently)."
+fix = "Tell the holder; remove the file if the hold is over, or write the new epoch second (suites and asks wait on it)."
 
 [[check]]
 id = "lane-conf-date"
@@ -227,6 +227,31 @@ severity = "MED"
 targets = ["{C}/settings.json", "{W}/.claude/settings.local.json"]
 keys = ["permissions.allow", "permissions.ask", "permissions.deny", "hooks"]
 fix = "Delete the rule or hook, or repoint it to a file that exists (not under a temp folder)."
+
+[[check]]
+id = "guard-data-parse"
+kind = "parse"
+severity = "HIGH"
+targets = ["{C}/hooks/guard.toml", "{W}/.claude/settings.json", "{W}/.claude/continuity/leads.json"]
+optional = true   # a restored clone has none of them
+fix = "Fix the syntax of the hook data or restore it; the hooks that read it fail open."
+
+[[check]]
+id = "continuity-compile"
+kind = "pycompile"
+severity = "HIGH"
+targets = ["{W}/.claude/continuity/*.py"]
+optional = true
+fix = "Repair or restore the continuity script; without it a new session gets no handoff pointer."
+
+[[check]]
+id = "workspace-hook-paths"
+kind = "config_paths"
+severity = "MED"
+targets = ["{W}/.claude/settings.json"]
+optional = true
+keys = ["hooks"]
+fix = "Repoint the workspace hook to a file that exists."
 
 [[check]]
 id = "marketplace-paths"

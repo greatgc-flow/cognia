@@ -34,7 +34,7 @@ Coordinate heavy jobs and seek a window three times the measured runtime. Review
 
 ## Efficient delivery
 
-Use the [repository reply rules](../AGENTS.md). Start long reports with up to ten lines of per-item status. Put owner decisions, integration holds and verification gaps just after the score. The lead reads the verdict, score and short reply first and sends the report to fixers by path. Use the model brief plus differences to prepare review and fix briefs.
+Use the [repository reply rules](../AGENTS.md). Start long reports with up to ten lines of per-item status. Put owner decisions, integration holds and verification gaps just after the score. The lead reads the verdict, score and short reply first and sends the report to fixers by path. Use the model brief plus differences to prepare review and fix briefs. Name the base rules in every brief to a peer: Codex loads none from a folder outside Git (measured 2026-12-28), so `ask_doc.sh` and `lane_review.sh` put their path on top.
 
 Order dependencies and run independent work in disjoint lanes. When opening a branch, record the reviewer and queue owner in the tracker. Pass changed names, open points and measurements to waiting plans before marking them Ready. Check score, base commit and carried predecessors with lane_ready.py. Share a full suite among ready lanes. Choose model effort by task, check quota before each dispatch batch and group related small edits. Prefer general fixes with lower cost. Start performance work after a target miss and estimate resource cost before large changes. Stop dependent work when its inputs change and recheck the plan before resuming.
 
@@ -44,7 +44,7 @@ Carry state updates with the next docs lane that has other content. Keep that la
 
 Before owner questions, check decisions and project docs, then use the knowledge base only within Handoff's limits. Give numbered questions with a reason and recommendation. Use the recommended option for open choices within existing authority.
 
-At weekly or session close, run env_check.py and resolve or list findings. Set an expiry reminder for timed holds. Record results and lessons before cleanup. Preview the seven-day inactive sweep for briefs, plans, tmp and tools with archive_age.py. Preserve downloads, private files, active work, named inputs and evidence. Check unsaved work, references and tasks before removal. Use archive_plan.py to verify archives before removing originals. Remove only directories emptied by the cleanup. Verify removal and record it. Run link_check.py and verify preservation before removing merged worktrees.
+At weekly or session close, run env_check.py and resolve or list findings. Give every temporary rule or value an end that a tool reads (`<key>_UNTIL`, or "until YYYY-MM-DD" in prose). Record results and lessons before cleanup. Preview age and merged-lane retention with retention.py. Preserve downloads, private files, active work, named inputs and evidence. Check unsaved work, references and tasks before removal. Use archive_plan.py to verify archives before removing originals. Remove only directories emptied by the cleanup. Verify removal and record it. Run link_check.py and verify preservation before removing merged worktrees.
 
 Review growth one folder at a time with a time limit. Use the limits in `_pkg/tools/env_checks.toml` for briefs, tmp, plans, archives and logs. Record an owner and review date for exceptions and inactive worktrees and lanes. Size alerts authorize reporting only.
 

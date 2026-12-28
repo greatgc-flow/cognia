@@ -24,6 +24,7 @@ G=$(IFS=,; echo "${selected[*]}")
 query=$prefix.query.md
 unused "$prefix.out.md" "$prefix.log"
 fix_query() {
+    base_rules_line "ops/lead/workspace/AGENTS.md in the lane folder"
     printf 'Follow the current fix brief for the candidate, authorized focused command, runner and expected red. Edit only these paths: %s. No Git writes.\n' "$G"
     printf 'Reply in at most 10 lines with runner, command, cause, changes and counts. Use PASS, FAIL or NOT_RUN with reasons. If Windows cx scratch is unavailable, report affected tmp_path checks as NOT_RUN and hand them back to the lead. The launcher saves the report to %s.\n\n' "$prefix.out.md"
     cat "$prefix.md"

@@ -265,9 +265,14 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `8294fcd` (docs-state lane) | 4,142 | 9 | 206.96 s, 4 shards (28 deselected) | `merge-docs-state.full.log` |
 | `3a67dc8` (docs-step2 lane) | 4,142 | 9 | 295.45 s, 4 shards (28 deselected) | `merge-docs-step2.full.log` |
 | `01ce4da` (docs-step3 lane) | 4,142 | 9 | 276.09 s, 4 shards (28 deselected) | `merge-docs-step3.full.log` |
+| `be70ba5` (kbread-hit) | 4,281 | 5 | 287.24 s, 4 shards (28 deselected) | `merge-kbread-hit.full.log` |
+| `e9d826c` on `be70ba5` (packages of 2026-12-28), not merged | 4,280 | 5 | 302.77 s; 1 failed: path race in the artifact store, fixed in the next row | `merge-deps-1228.full.log` |
+| `49c24c3` (path-race) | 4,283 | 5 | 248.29 s, 4 shards (28 deselected) | `merge-path-race.full.log` |
+| `e8727e9` (packages of 2026-12-28) | 4,283 | 5 | 237.60 s, 4 shards (28 deselected) | `merge-deps-1228.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
+- 2026-12-28, new launcher and routing: `merge_selftest.sh` 337 passed, `peer_route_test.sh` 65, `ask_selftest.sh` 37, 0 failed. Path check of the artifact store against a file that another thread keeps replacing, 12 s each: 7,244 refusals in 9,632 checks before the fix, 0 in 9,368 after it.
 - `ops/lead/tools/merge_selftest.sh`: 276 passed, 0 failed (run by the fixer, 7 min 24 s, and again by one reviewer).
 - `peer_route_test.sh`: 63 passed, 0 failed. `test_env_check.py` + `test_git_copy.py`: 84 passed. `bash -n`: 36 scripts, no error.
 - `git_copy.py --check` passes for the lead copy under `ops/lead/` refreshed at the lane tip.

@@ -2,16 +2,18 @@
 
 ## State
 
-- The lead closed the 50 MB rebuild item with the pilot and inferred projection in [Measurements §2.5](MEASUREMENTS.md#25-ingest-cost-by-line-count-pilot-for-the-50-mb-rebuild-item). The full run was NOT_RUN. The product follow-up is [Backlog item 86](BACKLOG.md#a-search-indexing--storage-publishpy-cataloguepy-lexicalpy-semantic_storepy).
+- **Newest, 2026-12-28, 14:57 KST (session restart asked by the owner).** Merged after two approvals each and a full non-live suite:
+  - `be70ba5`: the `kb_read` description says to pass a hit's target (backlog 92; reviews 97, 97; 4,281 passed).
+  - `49c24c3`: a file that another job creates or deletes no longer fails the path check of the artifact store (reviews 93, 92; 4,283 passed). The same pattern in three other places is backlog 93.
+  - `e8727e9`: `uv.lock` at the newest versions (annotated-types 0.9.0, fastapi 0.169.1, regex 2026.12.31, sse-starlette 5.0.0; reviews 95, 98; 4,283 passed, 5 skipped). `regex` enters only through the optional `torch` extra, so the suite does not cover the real tokenizer.
+  - Lead tools: quota-based choice of reviewers and writers with a fallback, one common hold and slot count per provider, base rules on top of every peer query, an ag reviewer works in an export of its own, unreadable or double approvals are refused. Review scores 56, 71, 82, 90; the last finding is fixed with a test and was not scored again. Tests: `merge_selftest.sh` 337 (its hand-review part again after the last change), `peer_route_test.sh` 65, `ask_selftest.sh` 37, 0 failed. `ASK_CC_SLOTS`, `ASK_CC_NOT_BEFORE` and `ASK_LOCK_POLL` no longer exist.
+  - Runner for the install and upgrade checks: reviews 48, 51, then cut to install and upgrade, 88, 100. Its first real run is NOT_RUN. The external-drive part is a draft on the lead PC, not reviewed.
 - Git and merge receipts record the state of `dev`. The search-speed lane merged as `e44bb06` on 2026-12-26 after two approvals (94/100 and 99/100) and 4,216 passes in the full non-live suite at merge. See the [Gate 1 acceptance record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952). Earlier merges include ANSWERS, STORAGE, ROOTS, TIE-ORDER, BACKUP, FOLDER, README, HONEST and NEXTCMD (`6ed7e60`). Suite counts: [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints). `pyright` and live tests are NOT_RUN. Nothing released.
 - Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains. Install, upgrade and external-drive checks are NOT_RUN.
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
-- The smaller MCP tool schemas merged as `f1aee19` on 2026-12-27 after two approvals (91/100 and 96/100) and 4,233 passes in the full non-live suite: 242,885 bytes became 26,987 ([Measurements, section 3.2](MEASUREMENTS.md#32-size-of-the-mcp-tool-schemas-2026-12-27)).
 - No product lane is open. `schema-type` ([plan](../ops/lead/plan/schema-type/PLAN.md)) is merged (`e28c1b6`), after `schema-inline` (`f0233fd`). Earlier lanes and scores are in the [tracker archive](../ops/lead/plan/archive/TRACKER-2026-12.md).
-- `uv.lock` was updated on 2026-12-27 without a lane, as the owner asked (regex 2026.12.28, sse-starlette 4.0.3, typer 0.30.1). The MCP, web, CLI and contract tests passed (933 passed, 1 skipped). The full non-live suite passed on this lock file with the merge of `schema-inline` (4,249 passed, 9 skipped, 28 deselected).
-- The lead tools (merge gate, review routing, repository copy with privacy gate, clone proof, retention, environment check) passed an independent re-review on 2026-12-25 (97 and 94) and run real lanes. NOT_RUN: the real suite-stop path. Follow-ups: [Backlog, lead tools](BACKLOG.md#f-lead-tools-re-review-of-2026-12-25).
-- `6f957b5` (lock file) and `8d20e33` (docs, lead tools: one entry point per role, public-text check, growth limits) merged on 2026-12-26 after the full non-live suite (4,216 passed, 9 skipped each).
+- Lead tools: earlier re-review 97 and 94 (2026-12-25). NOT_RUN: the real suite-stop path. Follow-ups: [Backlog](BACKLOG.md#f-lead-tools-re-review-of-2026-12-25).
 
 ## How to continue
 
@@ -23,6 +25,7 @@
 
 ## Decisions
 
+- Decisions of 2026-12-28 and why: the tool update comes before the clean-up (owner's order). Fixes to lead tools drop a new feature that costs review rounds instead of repairing it (reuse of old approvals was removed). The runner leaves the external drive out, because that part failed two reviews and needs the owner's drive anyway. The path check became lexical, because every link is refused per component before it and `resolve()` is unreliable while files change.
 - External canon authority and approved recommendations: `docs/DECISIONS.md`, “External canon” and “Approved recommendations”.
 - Meaning search settings and frozen-run policy: `docs/DECISIONS.md`, “Search by meaning”; evidence in `docs/MEASUREMENTS.md` §§1.1, 6 and `ops/lead/plan/wave-1239/`.
 - The KURE-v3 trial is deferred, `e5-small` stays for meaning search, and the item is closed. [Lead decision of 2026-12-26](DECISIONS.md#kure-v3-practice-trial-deferred-e5-small-stays-lead-decision-2026-12-26)
@@ -42,12 +45,11 @@
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - The guard hook on the lead PC no longer counts a mere mention of a file name (fixed 2026-12-27 with the owner's yes; [env check](../ops/lead/tools/ENV-CHECK.md)).
 - Not checked: whether the subagent default (Sonnet, set 2026-12-26 with the owner's yes) takes effect.
-- Tool versions on the lead PC, checked 2026-12-27: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, uv 0.14.0 and Node.js 26.15.1 installed; PeerHub 0.47.20. PeerHub 0.47.22 is not installed yet: `peerhub update --plan` was blocked by running asks of other projects that share the store. Update rule: `docs/DECISIONS.md`, last section.
+- Tool versions on the lead PC, checked 2026-12-28: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, GitHub CLI 2.108.0, uv 0.14.0, PowerShell 7.7.1, ripgrep 16.0.0, Node.js 26.15.1; PeerHub 0.47.20 (0.47.24 is the target, see [requests](requests.md#rest-of-step-10-tool-update)). Update rule: `docs/DECISIONS.md`, last section.
+- Start from a clone: the clone proof on `5fc1586` (2026-12-27) gave 8 pass, 0 fail, and an independent reader rated the clone 93/100 as a start.
 
 ## Next steps
 
-1. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. Before a first release, run the install, upgrade and external-drive checks (all NOT_RUN; plan approved 2026-12-28, runner in work), then record its scope. Order and state: [requests](requests.md).
-2. Hermes trial: finished, the repeat for H2 passed on 2026-12-28 ([result](../ops/lead/plan/hermes-trial/PLAN.md#result-of-the-repeat-for-h2-2026-12-28-e608130-qwen4-11-cases)).
-3. The real link of Hermes to a knowledge base is not approved; it waits for the owner's list of entries ([Decisions](DECISIONS.md#after-the-hermes-trial-owner-decision-2026-12-27)). The order of the steps, the collected requests and the open questions are in [requests](requests.md).
+The order is the list in [requests](requests.md#to-do-in-this-order). `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. A first release waits for the install, upgrade and external-drive checks; the first real export and the first real connection of Hermes wait for the owner ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

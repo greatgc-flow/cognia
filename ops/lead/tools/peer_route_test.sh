@@ -123,6 +123,12 @@ for setting in 'ROUTE_TZ=bad-zone' 'MIN_LEFT_cx=101' 'PACE_SLACK_cc=1.2.3' 'CX_P
     n0=$(calls); rs "$AFTER" "export ROUTE_CONF=$SB/bad.conf" review
     ok "malformed $setting stops before pool reads" 'has "^ROUTE_CONF_BAD " && has "^rc=2" && [[ $(calls) == "$n0" ]]'
 done
+plan ok 95 9
+printf '. "%s/lane.conf"\n%s\n' "$ST" 'SEAT_REVIEW="cc.standard cx.standard|cc.effort|cc.effort cc.effort|cc.standard cc.effort"' > "$SB/seats.conf"
+rs "$AFTER" "export ROUTE_CONF=$SB/seats.conf ROUTE_SEATS=2" review
+ok "two seats: a short and a double alternative are skipped for the next real pair" 'has "^rc=0" && has " r=cc\.standard cc\.effort fb="'
+rs "$AFTER" "export ROUTE_CONF=$SB/seats.conf ROUTE_SEATS=1" review
+ok "one seat: quota is needed for the first profile only" 'has "^rc=0" && has " r=cc\.standard fb="'
 
 echo "== 6 the scripts themselves (sandbox copies, stub tools)"
 plan ok 95 9; : > "$STUB_LOG"; out=$(ROUTE_NOW="$AFTER" bash "$ST/lane_go.sh" WPX sfx cx.effort 2 tests/x.py "msg" 2>&1; echo "rc=$?")

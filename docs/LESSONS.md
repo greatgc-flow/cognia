@@ -15,6 +15,9 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A review was coloured by an earlier verdict | Hide earlier verdicts from each independent first-pass reviewer |
 | The lead wanted to merge over a "changes" verdict by calling it a follow-up | Fix it and have the change checked, or ask the owner |
 | Reviews asked for proof that existed but was missing from the packet (5 lanes) | Snapshot the smallest review scope and attach the comparison inputs, raw red run, control test names and open follow-ups |
+| A start-up check asked each provider for the base rules without opening a file: a Claude subagent and ag had them, cx had none, because Codex reads no `AGENTS.md` from a folder outside Git (one run each, 2026-12-28) | The launchers put the path of the base rules on top of each query; with that line cx answered all four questions correctly |
+| The largest deduction in the third review of the lead tools (56, 71, 82) was for a feature that a fix round had added; the runner for the release checks scored 48 and 51 until its scope was cut to install and upgrade, then 88 and 100 (2026-12-28) | After two rounds below 91 remove scope or the new feature instead of repairing it |
+| A valid approval counted as `changes` because its verdict line ended with two blanks; a text put on line 3 of a review query would have voided every approval, because the merge compares the brief from line 3 on (2026-12-28) | Read verdicts with trailing blanks removed. Launcher text belongs on lines 1 and 2; the self-test covers both |
 
 ## Design and scoring
 
@@ -41,6 +44,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A lane passed its own tests and failed the import rule only in the full suite (wave 1237, REMOVE) | Name the layering test in the lane's test list when a lane adds an import |
 | A review looked at the main checkout, not at the worktree with the change (2026-12-23) | Review and score briefs name the full path of the worktree and the commit |
 | Two product lanes ran with one reviewer; the second reviewer, asked later, found a blocking error while the lane already waited for its merge (2026-12-23) | Two reviewers for product code from the start; ask both before the lane enters the merge train |
+| One test failed once in a full suite with new packages. The cause was an old fault of the product: on Windows `Path.resolve()` misreports a file that another job creates or deletes at that moment (7,244 of 9,632 checks in a stress run) (2026-12-28) | Do not call a single failure flaky and do not blame the change; reproduce the suspected cause alone, then fix it |
+| A long self-test broke because its script was edited while it ran (2026-12-28) | Run long tests on a frozen copy |
 
 ## Tools and work flow
 

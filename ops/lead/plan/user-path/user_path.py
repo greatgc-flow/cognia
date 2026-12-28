@@ -1,5 +1,5 @@
 """Cognia user-path runner. See PLAN.md for invocation, oracles and exit codes."""
-import argparse, ctypes, hashlib, http.client, json, os, re, shutil, socket, stat, subprocess, sys, threading, time
+import argparse, ctypes, hashlib, http.client, importlib.util, json, os, re, shutil, socket, stat, subprocess, sys, threading, time
 import sqlite3, tomllib
 from collections import namedtuple
 from ctypes import wintypes
@@ -7,7 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-WORKSPACE = Path(r"{{WORKSPACE:backslash}}")
+HERE = Path(__file__).resolve().parent
+WORKSPACE = next((folder.parent for folder in HERE.parents if folder.name == "_pkg"), HERE)
 REPO = WORKSPACE / "cognia"
 COMMIT = "6ed7e605b79369b8633878c2d1d06b005f692b34"
 RECORDS = WORKSPACE / "_pkg" / "tmp" / "user-path"
@@ -119,7 +120,7 @@ class Tree:
     live = set()
     lost = []
 
-    def __init__(self, argv, env, cwd, deadline):
+    def __init__(self, argv, env, cwd, deadline, creationflags=0):
         self.job, self.started, proc = k32.CreateJobObjectW(None, None), time.monotonic(), None
         self.out, self.err, self.readers = [], [], []
         limits = (ctypes.c_uint32 * 36)()  # extended limit information, x64
@@ -129,7 +130,7 @@ class Tree:
                     self.job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 raise OSError("no Job Object")
             proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, creationflags=0x4)  # CREATE_SUSPENDED
+                stderr=subprocess.PIPE, creationflags=0x4 | creationflags)  # CREATE_SUSPENDED
             handle = int(proc._handle)
             if not k32.AssignProcessToJobObject(self.job, handle):
                 raise OSError(f"process {proc.pid} could not join its Job Object")
@@ -176,6 +177,11 @@ class Tree:
         limit = min(deadline, time.monotonic() + 10)
         while (left := self.pids()) and time.monotonic() < limit:
             time.sleep(max(0, min(0.05, limit - time.monotonic())))
+        if not left:
+            try:
+                self.proc.wait(max(0, min(2, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                left = [self.proc.pid]
         for reader in self.readers:
             reader.join(max(0, min(2, deadline - time.monotonic())))
         if not left:
@@ -395,16 +401,20 @@ class Run:
         self.number += 1
         name = f"{self.number:03}-{self.step}.txt"
         line = json.dumps(facts, ensure_ascii=False, default=str)
-        with (self.records / "raw" / name).open("x", encoding="utf-8") as stream:
+        with self.change("open", self.records / "raw" / name, "x", encoding="utf-8") as stream:
             stream.write(f"{label}\n{line}\n{text}")
         self.events.append({"what": label, **facts, "record": name})
+
+    def change(self, operation, path, *args, **kwargs):
+        return getattr(path, operation)(*args, **kwargs)
 
     def launch(self, argv, label, env, cwd=None):
         start = time.monotonic()
         facts = {"argv": argv, "selector": env.get("COGNIA_HOME")}
         try:
             self.left()
-            tree = Tree(argv, env, cwd or env["USERPROFILE"], self.outer)
+            tree = Tree(argv, env, cwd or env["USERPROFILE"], self.outer,
+                getattr(self, "creationflags", 0))
         except (OSError, OverTime) as exc:
             self.record(label + " launch", str(exc), **facts, exit=None, seconds=since(start))
             raise
@@ -515,15 +525,15 @@ def isolation(r):
     return r.rel(info) | {"package": info["package"].lower()}
 
 
-def readme(r):
-    text = (REPO / "README.md").read_text(encoding="utf-8")
+def readme(r, repo=None, executable=None):
+    text = ((repo or REPO) / "README.md").read_text(encoding="utf-8")
     blocks = re.findall(r"(?ms)^```(\w*)\n(.*?)^```", text)
     written = [l.strip() for kind, block in blocks if kind != "json" for l in block.splitlines() if l.strip()]
     entries = [json.loads(block) for kind, block in blocks if kind == "json"]
     matched = entries == [{"mcpServers": {"cognia": MCP_ENTRY}}]
     if matched:
         entry = entries[0]["mcpServers"]["cognia"]
-        substitutions = {MCP_ENTRY["command"]: COGNIA, MCP_ENTRY["args"][1]: str(r.docs.parent / "service")}
+        substitutions = {MCP_ENTRY["command"]: executable or COGNIA, MCP_ENTRY["args"][1]: str(r.docs.parent / "service")}
         r.kept["mcp"] = [substitutions.get(arg, arg) for arg in [entry["command"], *entry["args"]]]
     return {"ordered": written == [line for step in STEPS for line in DOC.get(step.id, ())], "help": L_HELP in text,
         "mcp": matched}
@@ -603,8 +613,8 @@ def occupy(r):
 
 def put(r, name, data):
     path = r.docs / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    r.change("mkdir", path.parent, parents=True, exist_ok=True)
+    r.change("write_bytes", path, data)
 
 
 def fixtures(r):
@@ -678,8 +688,8 @@ def cp949(r):
 
 def changed_ingest(r):
     put(r, "to-edit.txt", EDITED)
-    (r.docs / "to-rename.txt").rename(r.docs / RENAMED)
-    (r.docs / "to-delete.txt").unlink()
+    r.change("rename", r.docs / "to-rename.txt", r.docs / RENAMED)
+    r.change("unlink", r.docs / "to-delete.txt")
     return folder_ingest(r)
 
 
@@ -736,6 +746,8 @@ def gpu_free(r):
 
 
 def get(r, path):
+    if transport := getattr(r, "release_http", None):
+        return transport(path)
     start, status, body = time.monotonic(), 0, ""
     link = http.client.HTTPConnection("127.0.0.1", r.port, timeout=min(r.left(), 30))
     try:
@@ -745,6 +757,8 @@ def get(r, path):
         return status, body, response.getheader("Set-Cookie") or ""
     except (OSError, http.client.HTTPException) as exc:
         body = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, TimeoutError) and getattr(r, "strict_wait", False):
+            raise OverTime(f"GET {path}") from exc
         return 0, body, ""
     finally:
         link.close()
@@ -752,13 +766,13 @@ def get(r, path):
         r.left()
 
 
-def serve(port):
-    return [COGNIA, *DOC["W01"][0].split()[1:], "--port", str(port), "--no-browser"]
+def serve(port, executable=None):
+    return [executable or COGNIA, *DOC["W01"][0].split()[1:], "--port", str(port), "--no-browser"]
 
 
 def web_start(r):
     r.port = free_port()
-    r.web = r.launch(serve(r.port), "cognia serve", r.envs["original"], r.webcwd)
+    r.web = r.launch(serve(r.port, getattr(r, "executable", None)), "cognia serve", r.envs["original"], r.webcwd)
     r.flags.add("web_started")
     listening = bool(r.wait(r.web, lambda: True if connects(r.port) else None))
     out = r.web.text()[0]
@@ -844,6 +858,8 @@ def mcp_open(r):
 
 
 def ask(r, method, params):
+    if transport := getattr(r, "release_mcp", None):
+        return transport(method, params)
     r.left()
     r.kept["id"] = number = r.kept.get("id", 0) + 1
     message = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
@@ -862,9 +878,10 @@ def ask(r, method, params):
                     return body
             return None
 
-        reply = r.wait(r.mcp, ready, 30)
+        reply = r.wait(r.mcp, ready, 30, **({"label": f"MCP {method}"} if getattr(r, "strict_wait", False) else {}))
     except OSError:
-        pass
+        if getattr(r, "strict_wait", False) and r.mcp.proc.poll() is None:
+            raise
     r.record(f"MCP {method}", f">> {json.dumps(message, ensure_ascii=False)}\n<< " + "".join(r.mcp.text()),
         protocol="reply" if reply else "no reply", error=(reply or {}).get("error"), exit=r.mcp.proc.poll(),
         seconds=since(start))
@@ -914,8 +931,11 @@ def mcp_stop(r):
     try:
         r.mcp.proc.stdin.close()
         code = r.mcp.proc.wait(min(r.left(), 20))
-    except subprocess.TimeoutExpired:
-        pass
+        if getattr(r, "strict_wait", False) and r.mcp.pids():
+            code = None
+    except subprocess.TimeoutExpired as exc:
+        if getattr(r, "strict_wait", False):
+            raise OverTime("MCP input close") from exc
     finally:
         survivors = r.stop(r.mcp, "MCP input closed", timed_out=code is None)[2]
     r.left()
@@ -945,8 +965,7 @@ def backup(r):
     listed, entry = info.get("files") or [], info.get("entry") or {}
     seen["listed"] = bool(listed) and [f["path"] for f in listed] == sorted(files) and None not in files.values()
     actual = file_records(files)
-    seen["manifest"] = (seen["listed"] and type(info.get("format")) is int and info["format"] == 1
-        and entry.get("root_names") == ["documents"] and listed == list(actual.values()))
+    seen["manifest"] = seen["listed"] and backup_manifest_matches(info, actual)
     seen["totals"] = (seen.get("data.files"), seen.get("data.bytes")) == (
         len(actual), sum(row["size"] for row in actual.values() if row))
     prefix = "roots/documents/"
@@ -956,6 +975,15 @@ def backup(r):
         r.kept["bundle_entry"] = entry
         seen["captured"] = captured(files.get(prefix + "capture.sqlite"), r.kept.get("walrus"))
     return seen
+
+
+def backup_manifest_matches(info, actual):
+    if not isinstance(info, dict):
+        return False
+    entry = info.get("entry")
+    return (type(info.get("format")) is int and info["format"] == 1
+        and isinstance(entry, dict) and entry.get("root_names") == ["documents"]
+        and bool(actual) and None not in actual.values() and info.get("files") == list(actual.values()))
 
 
 def document_diff(records, prefix):
@@ -1001,9 +1029,13 @@ def restore(r):
     sidecar = files.pop("service/kb-entry.json", None)
     actual = file_records(files)
     seen["documents_differ"] = document_diff(actual, "documents/")
-    seen["manifest_copy"] = (list(actual.values()) == r.kept["bundle"]
-        and sidecar is not None and json.loads(sidecar.read_bytes()) == r.kept["bundle_entry"])
+    seen["manifest_copy"] = manifest_copy(actual, sidecar, r.kept["bundle"], r.kept["bundle_entry"])
     return seen
+
+
+def manifest_copy(actual, sidecar, expected, entry):
+    return (list(actual.values()) == expected and sidecar is not None
+        and json.loads(sidecar.read_bytes()) == entry)
 
 
 def rebind(text, env):
@@ -1142,6 +1174,8 @@ REFUSALS = {
 
 def inventory(r, kept):
     paths = [r.work / name.replace("{refused}", str(r.records / "refused-kb")) for name in kept]
+    if inspect := getattr(r, "refusal_inventory", None):
+        return inspect(paths)
     return [sha(p.read_bytes()) if p.is_file() else hashes(p) for p in paths]
 
 
@@ -1356,9 +1390,25 @@ def location_problem(r, work=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--work", help="new folder for the run; default: a new folder in your profile folder")
+    parser.add_argument("--work", help="existing private internal parent for release checks, or a new folder for the default run")
+    parser.add_argument("--release-phase", choices=("install", "upgrade"))
+    for name in ("repo", "candidate", "minor", "python", "baseline", "wheelhouse"):
+        parser.add_argument("--" + name)
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if args.release_phase:
+        spec = importlib.util.spec_from_file_location("release_runner", Path(__file__).with_name("release_runner.py"))
+        release = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = release
+        sys.modules["user_path"] = sys.modules[__name__]
+        spec.loader.exec_module(release)
+        return release.main(args)
+    if any(value is not None for key, value in vars(args).items() if key not in ("work", "release_phase")):
+        print("Release options require --release-phase.")
+        return 3
+    if WORKSPACE == HERE or not (REPO / "README.md").is_file():
+        print("Default user path requires the workspace Cognia checkout.")
+        return 3
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     work = Path(os.path.abspath(args.work or Path.home() / f"cognia-user-path-{stamp}"))
     start = time.monotonic()
@@ -1394,8 +1444,8 @@ def main():
     required = [x for x in rows if not x["optional"]]
     incomplete = [x for x in required if x["status"] in states[2:]]
     failed = [x for x in required if x["status"] == "fail"]
-    code = 3 if problem is not None else 2 if aborted or incomplete or len(rows) < len(STEPS) else int(
-        bool(failed or survivors or errors))
+    code = 1 if survivors or errors else 3 if problem is not None else (
+        2 if aborted or incomplete or len(rows) < len(STEPS) else int(bool(failed)))
     lines = [f"{('PASS', 'FAIL', 'INCOMPLETE', 'NOT STARTED')[code]}: installed product, install not shown",
         f"commit {COMMIT}; {round(since(start))} s; work {work}; records {records}",
         "  ".join(f"{s}={sum(x['status'] == s for x in rows)}" for s in states)]

@@ -48,6 +48,7 @@ if [[ $phase == p1 ]]; then
     lane_lock
     {
         echo "Dispatch base $sha"
+        base_rules_line "ops/lead/workspace/AGENTS.md in the lane folder"
         echo "Phase 1: write the named tests and necessary empty import stubs within Owned paths, then stop. Report the expected red cause. Run checks only if this phase authorizes them. No Git writes."
         echo "A name or module that does not exist yet must not break collection: import its existing parent module at the top, or import it inside each test, so that every red test reports its own cause."
         echo "Reply in at most 20 lines. Give files, exact test command, expected red and checks run or NOT_RUN with reasons. The launcher saves the reply to $prefix.p1.out.md. Follow this phase contract if the block carries older phase or report instructions."

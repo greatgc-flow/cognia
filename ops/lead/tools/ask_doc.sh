@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# ask_doc.sh NAME OUTDIR [PROFILE] [FALLBACK] (2026-12-21, replaces per-task audit_*.sh copies): one writable design/plan/tooling ask.
-# Query: _pkg/briefs/NAME.md. The peer may write only inside OUTDIR; it reads cognia, briefs, tools, plan. Reply: briefs/NAME.<profile>.out.md. Extra read dirs: env ASK_DIRS (space-separated).
-# Prints "NAME BY <profile>" or "NAME FAIL". Falls back once to FALLBACK (from lane.conf by default) when PROFILE fails.
+# ask_doc.sh NAME OUTDIR [PROFILE] [FALLBACK]: one writable design, plan, review or tooling ask.
+# Query: _pkg/briefs/NAME.md. The peer may write only inside OUTDIR; it reads cognia, briefs, tools, plan. Extra read dirs: env ASK_DIRS (space-separated).
+# Reply: briefs/NAME.<profile>.out.md, put there only when the ask ended with exit 0 and a reply; log beside it.
+# The last line is "NAME BY <profile>" or "NAME FAIL". When PROFILE fails, one other profile is asked (ASK_FALLBACK names both): FALLBACK or the first
+# alternative of seat ASK_FALLBACK_SEAT that the live quota allows, never one of ASK_NOT (profiles of the other seats of a review).
 W=${ASK_WORKSPACE:-{{WORKSPACE}}}; B=${ASK_BRIEFS:-$W/_pkg/briefs}; N=$1; O=$2; P=${3:-}; F=${4:-}
-source "$(dirname -- "$0")/peer_route.sh" || exit 2
-if [[ ! $P ]]; then P=$(route_value SEAT_DOCUMENT) || { echo "$P"; exit 2; }; fi
-if [[ ! $F ]]; then F=$(route_value SEAT_REVIEW_FALLBACK) || { echo "$F"; exit 2; }; fi
+source "$(dirname -- "$0")/peer_route.sh" && source "$(dirname -- "$0")/peer_slot.sh" || exit 2
 [[ -s $B/$N.md && -n $O ]] || { echo "USAGE ask_doc.sh NAME OUTDIR [PROFILE] [FALLBACK] (missing $B/$N.md)"; exit 2; }
+[[ -n $P ]] || P=$(route_select document) || exit 2
 norm_dir() {
     local p=${1//\\//}
     if [[ -d $p ]]; then
@@ -48,35 +49,35 @@ for d in ${ASK_DIRS:-}; do
         exit 2
     fi
 done
-mkdir -p "$O"
+if [[ ${ASK_REVIEW_PASS:-} && ( $norm_o/ == */cognia/* || $norm_w/ == "$norm_o"/* ) ]]; then echo "ERROR ask_doc.sh: a reviewer writes outside the repository, not in $O" >&2; exit 2; fi
+mkdir -p "$O" || exit 2
+own=$B/.ask-$N.pid; pid=$(cat "$own" 2> /dev/null) || pid=  # two runs of one name would share query, log and reply
+if [[ -n $pid ]] && kill -0 "$pid" 2> /dev/null; then echo "ASK_BUSY $N: shell $pid still runs this ask" >&2; echo "$N FAIL"; exit 1; fi
+echo $$ > "$own" || exit 2
 # 2026-12-22: a peer took "your writable directory" for its temp folder, so the sent query always names the absolute output folder.
 Q="$B/$N.sent.md"; {
   if [[ ${ASK_REVIEW_PASS:-} ]]; then
     printf 'Start your reply with VERDICT: approve or VERDICT: changes, then SCORE: n/100. Approval requires %s/100. Use this format if the brief below names an older one.\n\n' "$ASK_REVIEW_PASS"
   fi
-  cat "$B/$N.md"; printf '\nOutput folder for every file you write: `%s` (this exact path, not a temp folder).\n' "$(cygpath -m "$O" 2>/dev/null || printf %s "$O")"; } > "$Q"
-# cc asks share ASK_CC_SLOTS slots across all ask_doc runs (default 3, owner 2026-12-22 "cc in parallel"; 1 = the old one-at-a-time rule); ASK_CC_NOT_BEFORE holds only cc asks until that time.
-L=
-. "$(dirname -- "$0")/peer_slot.sh"
-cc_wait() {
-    local s=0 i d; [[ -n ${ASK_CC_NOT_BEFORE:-} ]] && s=$(( $(date -d "$ASK_CC_NOT_BEFORE" +%s) - $(date +%s) )); if (( s > 0 )); then echo "ASK_WAIT $N: cc starts at $ASK_CC_NOT_BEFORE. Update the configured start time to change it." >&2; sleep "$s"; fi
-    while :; do
-        for ((i=1; i<=${ASK_CC_SLOTS:-3}; i++)); do
-            d="$B/.ask_cc.lock"; (( i > 1 )) && d+=".$i"
-            if mkdir "$d" 2>/dev/null; then L=$d; echo $$ > "$L/pid"; trap 'rm -rf "$L"' EXIT; return; fi
-            kill -0 "$(cat "$d/pid" 2>/dev/null || echo $$)" 2>/dev/null || rm -rf "$d"
-        done
-        echo "ASK_WAIT $N: all configured cc slots are busy. An ask starts when one frees up." >&2
-        sleep "${ASK_LOCK_POLL:-20}"
-    done
-}
+  base_rules_line "$W/cognia/ops/lead/workspace/AGENTS.md"; echo
+  cat "$B/$N.md" && printf '\nOutput folder for every file you write: `%s` (this exact path, not a temp folder).\n' "$(cygpath -m "$O" 2>/dev/null || printf %s "$O")"; } > "$Q" || exit 2
+trap 'slot_free; rm -f "$own"' EXIT
 ask() {
-    local rc; [[ $1 == cc.* ]] && cc_wait
-    [[ $1 == cc.* ]] || slot_take "${1%%.*}"
-    send "$1"; rc=$?; slot_free
-    [[ $1 == cc.* ]] && { rm -rf "$L"; trap - EXIT; }
-    return $rc
+    local rc=0 out=$B/$N.$1.out.md log=$B/$N.$1.log dirs=() d
+    slot_take "${1%%.*}" "$N" || return $?
+    for d in ${ASK_DIRS:-}; do dirs+=(--add-dir "$d"); done
+    rm -rf "$out.part"; [[ ! -e $out.part && ! -d $out ]] || return 2
+    peerhub ask "${1%%.*}" -p "$1" --query-file "$Q" --stream "$N-$(date +%H%M%S)" --fresh --class plan --timeout-seconds "${ASK_LIMIT:-3600}" --writable -w "$O" \
+      --add-dir "$W/cognia" --add-dir "$B" --add-dir "$W/_pkg/tools" --add-dir "$W/_pkg/plan" "${dirs[@]}" --final-only --response-out "$out.part" > "$log" 2>&1 || { echo "PEER_EXIT=$?" >> "$log"; rc=1; }  # 2 and 75 are the local stops of slot_take
+    slot_free
+    if (( rc == 0 )) && [[ ! -f $out.part || ! -s $out.part ]]; then echo "Missing peer reply" >> "$log"; rc=1; fi
+    if (( rc == 0 )); then mv -fT "$out.part" "$out" || rc=2; fi
+    printf '\nEXIT=%s\n' "$rc" >> "$log"
+    return "$rc"
 }
-send() { peerhub ask "${1%%.*}" -p "$1" --query-file "$Q" --stream "$N-$(date +%H%M%S)" --fresh --class plan --timeout-seconds "${ASK_LIMIT:-3600}" --writable -w "$O" \
-  --add-dir "$W/cognia" --add-dir "$B" --add-dir "$W/_pkg/tools" --add-dir "$W/_pkg/plan" $(for d in ${ASK_DIRS:-}; do printf -- "--add-dir %s " "$d"; done) --final-only --response-out "$B/$N.$1.out.md" > "$B/$N.$1.log" 2>&1; }
-ask "$P" && { echo "$N BY $P"; exit 0; }; echo "$N ${P}_FAIL -> $F"; ask "$F" && { echo "$N BY $F"; exit 0; }; echo "$N FAIL"; exit 1
+rc=0; ask "$P" || rc=$?
+if (( rc != 0 && rc != 2 && rc != 75 )); then
+    F=$(route_select "${ASK_FALLBACK_SEAT:-review_fallback}" "$F" "$P" ${ASK_NOT:-}) || F=
+    if [[ -n $F ]]; then echo "ASK_FALLBACK $N: $P failed (exit $rc, $B/$N.$P.log) -> $F" >&2; P=$F; rc=0; ask "$P" || rc=$?; fi
+fi
+if (( rc == 0 )); then echo "$N BY $P"; else echo "$N FAIL"; exit 1; fi

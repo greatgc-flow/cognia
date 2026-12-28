@@ -9,7 +9,9 @@ X=$(mktemp -d) || exit 2
 if command -v cygpath > /dev/null; then T=$(cygpath -m "$T"); X=$(cygpath -m "$X"); fi
 [[ ${1:-} == -k ]] && echo "KEEP $X" || trap 'rm -rf "$X"' EXIT
 R=$X/repo; B=$X/briefs; Q=$X/q; O=$X/out
-mkdir -p "$B" "$Q" "$O"
+mkdir -p "$B" "$Q" "$O" "$X/bin"
+printf '#!/usr/bin/env bash\n[[ "$*" == "diag --plan --json --brief" ]] || exit 9\ncat "%s"\n' "$X/plan.json" > "$X/bin/peerhub"; chmod +x "$X/bin/peerhub"; export PATH="$(cygpath -u "$X" 2> /dev/null || echo "$X")/bin:$PATH"
+echo '{"v":"2.0","pool_cols":["ref","state","left_pct","pace_pp","action"],"pools":[["quota:cc:C-7D","ok",90,0,"use"],["quota:cx:X-7D","ok",90,0,"use"],["quota:ag:G-7D","ok",90,0,"use"]]}' > "$X/plan.json"
 unset MERGE_NEED ROUTE_CONF ROUTE_NOW HAND_BRANCH WM_BRIEFS WM_CANDIDATE EARLY REV_PROFILES REV_FALLBACK ASK_DIRS PT_SHARDS_FULL
 export MERGE_REPO=$R MERGE_BRIEFS=$B MERGE_QUEUE=$Q MERGE_SUITE=$X/suite.sh MERGE_SYNC=$X/sync.sh MERGE_POLL=1 MERGE_GATHER=1
 export MERGE_COPY_CHECK=$X/copy.sh
@@ -110,6 +112,7 @@ review(){
   for k in "${seats[@]}"; do
     id="REVIEW rev-$s-astra$k-round$N $h"
     { echo "$id"; echo "Reply with the binding, verdict and score."; cat "$B/rev-$s.md"; } > "$B/rev-$s.astra$k.md"
+    [[ $k == 1 ]] && echo cc.deepthink > "$B/rev-$s.astra$k.by" || echo cc.standard > "$B/rev-$s.astra$k.by"
     case ${1:-approve} in
       -) ;;
       noscore) printf '%s\nVERDICT: approve\nreason\n' "$id" > "$B/rev-$s.astra$k.out.md" ;;
@@ -608,6 +611,7 @@ while IFS='|' read -r want id body; do
 done <<END
 approve||VERDICT: approve\nSCORE: $P/100\ntext
 approve||VERDICT approve\r\nSCORE 100/100\r\n
+approve||VERDICT: approve  \nSCORE: $P/100  \ntext
 approve||REVIEW x 1\nVERDICT approve\nSCORE: $P/100
 approve|REVIEW x 1|REVIEW x 1\nVERDICT: approve\nSCORE: $P/100
 none|REVIEW x 1|REVIEW x 2\nVERDICT: approve\nSCORE: $P/100

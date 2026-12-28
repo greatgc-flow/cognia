@@ -1,32 +1,7 @@
-Cognia lead start page. Paths are relative to `{{PACKAGE}}`; lead copies live under `ops/lead/`.
+Cognia lead start. State checked at the commit after `dev` head `e8727e9` (2026-12-28).
 
-CURRENT STATE
-- State checked at `dev` head `7c1af7f`; later commits are in Git history. Details: `docs/HANDOFF.md`. The owner ended the pause on 2026-12-27 at 14:03. Latest product merge: a type for every served MCP field `e28c1b6`.
-- Clone proof on `5fc1586` (2026-12-27): 8 pass, 0 fail; an independent reader then rated the clone 93/100 as a start.
-- Search-speed package: Gate 1 accepted on merged `dev` `e44bb06` (SS-1 to SS-10 pass; a word in every file 0.41 s CPU at 1,000 files on a busy PC); no separate C2 stage was needed because both items of its section 2 (2A and 2D) went in with C1; `plan/search-speed/PLAN.md` section 5 holds the record.
-- Next, in the order of `docs/requests.md`: the owner's list of entries for the Hermes link, then the install, upgrade and external-drive checks before a first release. The Hermes trial is done and passed (`plan/hermes-trial/PLAN.md`, both results). Closed: KURE-v3 trial (`docs/DECISIONS.md`, 2026-12-26), Gemma model trial (`plan/llm-trial/RESULT.md`), 50 MB rebuild.
-- Start a further lane only after written handover, refreshed plan, score >=91 and Ready line.
-- Meaning-search sealed run is done and privately scored; retain raw results privately; aggregate figures are not published (owner 2026-12-25).
-- Whole user path on `6ed7e60`: 79 pass, M04 diagnostic, 3 not run; install, upgrade, external drive not measured.
-- `pyright` and live tests: NOT_RUN.
+1. Read State and Next steps in `docs/HANDOFF.md`, then the first open step in `docs/requests.md`.
+2. On the lead PC: read the first block of `_pkg/private/handoff.md`, then check existing jobs and restart only a missing one that still needs work. In a clone: restore with `ops/lead/README.md`.
+3. Compare the history of `dev` with State. Before a new lane or a full suite use the checklists in `_pkg/plan/TRACKER.md` (handover, refreshed plan, score of at least 91, Ready line).
 
-START
-1. Read "State" and "Next steps" in `docs/HANDOFF.md`.
-2. On the lead PC only, read `_pkg/private/running.md`. Check existing jobs and restart only a missing job that still needs work. In a clone, skip this step and go to step 3.
-3. Check Git history against "State" in `docs/HANDOFF.md`. Follow "Next steps" there before dependent work.
-4. Before a full suite, follow the pre-suite check in `plan/TRACKER.md`; coordinate shared host and GPU.
-
-READ ONLY WHEN
-| File | When |
-|---|---|
-| `plan/TRACKER.md` | Need open package, next work or handover checklist |
-| `plan/archive/TRACKER-2026-12.md` | Need closed package/history or prior resume details |
-| `docs/WORKING-INSTRUCTIONS.md` | Need procedure or delivery rule |
-| `docs/DECISIONS.md` | Need an owner decision |
-| `docs/MEASUREMENTS.md` | Need results or repeat instructions |
-| `docs/BACKLOG.md` | Need recorded follow-ups |
-| `plan/hermes-trial/PLAN.md` | Continuing the Hermes trial |
-| `tools/lane.conf` | Need current routing/pace settings |
-| `briefs/queue.txt` | Selecting the next queued package |
-
-The tracker archive preserves historical content verbatim. Private running state stays on the lead PC.
+Look up when needed: procedure `docs/WORKING-INSTRUCTIONS.md`, decisions `docs/DECISIONS.md`, results `docs/MEASUREMENTS.md`, follow-ups `docs/BACKLOG.md`, closed packages `_pkg/plan/archive/TRACKER-2026-12.md`, routing `_pkg/tools/lane.conf`.

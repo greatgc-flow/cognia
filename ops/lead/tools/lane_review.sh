@@ -31,38 +31,48 @@ set -C
 for ((k=1; k<=N; k++)); do
     prefix=$B/rev-$S.astra$k
     unused "$prefix.md" "$prefix.out.md" "$prefix.log"
+    rm -f "$prefix.by"
     streams[k]=rev-$S-astra$k-$request
     bindings[k]="REVIEW ${streams[k]} $hash"
     {
         echo "${bindings[k]}"
-        echo "After the binding on line 1, put VERDICT: approve or VERDICT: changes on line 2 and SCORE: n/100 on line 3. Pass requires $REVIEW_PASS/100."
+        echo "After the binding on line 1, put VERDICT: approve or VERDICT: changes on line 2 and SCORE: n/100 on line 3. Pass requires $REVIEW_PASS/100. $(base_rules_line "ops/lead/workspace/AGENTS.md in the review folder")"  # merge_gate.sh hashes the brief from line 3 on
         cat "$brief"
     } > "$prefix.md"
     queries[k]=$(digest "$prefix.md")
 done
-# ag seat: ag read-only mode is blocked (peerhub#1218), so ag reviews run writable on the worktree; any HEAD/status change fails the seat (restored) and falls back to cx.
-ag_seat() { local prefix=$1 p=$2 st=$3 h0 rc=0
-    h0=$(git -C "$W" rev-parse HEAD; git -C "$W" status --porcelain)
-    ask "$prefix" ag -p "$p" --query-file "$prefix.md" --stream "$st" --fresh --class plan --writable -w "$W" || rc=$?
-    if [[ $(git -C "$W" rev-parse HEAD; git -C "$W" status --porcelain) != "$h0" ]]; then
-        echo "AG_SEAT_TOUCHED_WORKTREE" >> "$prefix.log"; rc=1
-        [[ $(printf '%s\n' "$h0" | wc -l) == 1 ]] && git -C "$W" reset -q --hard "$h0" && git -C "$W" clean -fdq
-    fi; return $rc; }
+# seat PROFILE PREFIX STREAM K: ag read-only mode is blocked (peerhub#1218), so an ag seat may write, but only in an export of its own; never on the lane.
+seat() {
+    local v=$V mode=()
+    if [[ $1 == ag.* ]]; then
+        v=$V.ag$4; mode=(--class plan --writable)
+        mkdir "$v" && git -C "$W" archive "$tip" | tar -x -C "$v" || return 76
+    fi
+    ask "$2" "${1%%.*}" -p "$1" --query-file "$2.md" --stream "$3" --fresh "${mode[@]}" -w "$v" || return $?
+    echo "$1" >| "$2.by"
+}
 for ((k=1; k<=N; k++)); do
     prefix=$B/rev-$S.astra$k
-    # Set REV_PROFILES per wave. Non-cx seats fall back once to REV_FALLBACK.
+    # Set REV_PROFILES per wave. A non-cx seat falls back once, to a profile that no seat of this round has.
     p=${pr[k-1]}
-    { if [[ $p == ag.* ]]; then ag_seat "$prefix" "$p" "${streams[k]}"; else ask "$prefix" "${p%%.*}" -p "$p" --query-file "$prefix.md" --stream "${streams[k]}" --fresh -w "$V"; fi || {
-        rc=$?; [[ $p == cx.* ]] && exit $rc
+    { rc=0; seat "$p" "$prefix" "${streams[k]}" "$k" || rc=$?
+      if (( rc != 0 )); then
+        [[ $p != cx.* ]] && (( rc != 2 && rc != 75 && rc != 76 )) || exit "$rc"
+        fb=$(route_select review_fallback "$REV_FALLBACK" "${pr[@]:0:N}" ${REV_NOT:-}) || exit "$rc"
+        echo "REVIEW_FALLBACK $S astra$k: $p failed (exit $rc) -> $fb"
         mv "$prefix.log" "$prefix.$p.fail.log"; rm -f "$prefix.out.md"
-        fb=$REV_FALLBACK; ask "$prefix" "${fb%%.*}" -p "$fb" --query-file "$prefix.md" --stream "${streams[k]}-fb" --fresh -w "$V"; }; } &
+        seat "$fb" "$prefix" "${streams[k]}-fb" "$k.fb" || exit $?
+      fi; } &
     pids[k]=$!
 done
-failed=0
+failed=0; used=" ${REV_NOT:-} "  # REV_NOT: the profile of the seat that lane_reseat.sh keeps
 for ((k=1; k<=N; k++)); do
     rc=0
     wait "${pids[k]}" || rc=$?
-    echo "astra$k exit=$rc"
+    by=$(cat "$B/rev-$S.astra$k.by" 2> /dev/null) || by=
+    echo "astra$k ${by:-no reviewer} exit=$rc"
+    if (( rc == 0 )) && [[ -z $by || $used == *" $by "* ]]; then echo "REVIEW_TWICE $S: ${by:-an unknown profile} cannot fill two seats"; rc=1; fi
+    used+="$by "
     out=$B/rev-$S.astra$k.out.md
     v=$(mg_verdict "$out" "${bindings[k]}")
     if (( rc != 0 )) || [[ $v != approve ]]; then
@@ -70,7 +80,10 @@ for ((k=1; k<=N; k++)); do
         failed=1
     fi
 done
-python -c "import shutil,sys,os,stat; shutil.rmtree(sys.argv[1], onexc=lambda f,p,e: (os.chmod(p, stat.S_IWRITE), f(p)))" "$V" 2>/dev/null || true
+for v in "$V" "$V".ag*; do
+    [[ ! -d $v ]] || python -c "import shutil,sys,os,stat; shutil.rmtree(sys.argv[1], onexc=lambda f,p,e: (os.chmod(p, stat.S_IWRITE), f(p)))" "$v" 2>/dev/null ||
+        echo "REVIEW_CLEANUP_PENDING $S: look at $v and delete it"
+done
 (( !failed )) || die "REVIEW_STOP $S: resolve the seat results above and start a new review round"
 for ((k=1; k<=N; k++)); do
     [[ $(digest "$B/rev-$S.astra$k.md") == "${queries[k]}" ]] || die "Query changed"

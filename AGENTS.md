@@ -13,7 +13,7 @@ Peers read only what the brief names, including named decision sections. Handoff
 
 - Only the owner-supplied scorer reads the sealed comparison set. Keep Keys, sealed material, real knowledge-base content and private files closed. Use invented data. In this public repo the lead may push, merge to `main` and release once the checks have passed; any other transfer outside this PC needs the owner's own approval, not relayed. Keep lead-only material, private identifiers and figures, and host paths out of public output.
 - Never force-push or use bare `git stash`. Inspect deletion targets and delete by absolute path only. Stop only processes you started, by ID. Require explicit authority for other pushes, posts, peer or provider calls, spawning, changes to settings or hooks, and extra write roots.
-- Run a review after read-only preflight passes for its executable. A writable fallback needs a scoped brief grant and HEAD and status checks before and after.
+- Run a review after read-only preflight passes for its executable. A seat that must be able to write gets an export of its own, never the lane.
 
 - Follow the phase in the brief. Before implementation, the assigned runner observes the specified red cause. Stop on unexpected causes or setup errors. Implement minimally, run green, refactor and rerun. Explain test corrections and show red again for new behavior.
 - Preserve requirement/test IDs (R, AT, X, I, G, C, O, MFX, UI, DTO, M-O). Name tests after their oracle, e.g. `test_ui02_rejects_malicious_url`.

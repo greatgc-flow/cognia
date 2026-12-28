@@ -36,6 +36,8 @@ fi
 route_defaults || exit 2
 read -ra prof <<< "$REV_PROFILES"
 (( ${#prof[@]} >= K )) || { echo "REVIEW_SEATS $S needs $K profiles. Configure reviewer seats and retry."; exit 2; }
+kept=; if (( N == 2 )); then kept=$(cat "$other.by" 2> /dev/null); [[ -n $kept ]] || { echo "KEPT_SEAT_UNKNOWN $S: no $other.by names its reviewer. Start a full review round."; exit 1; }; fi
+[[ ${prof[K-1]} != "$kept" ]] || { echo "REVIEW_TWICE $S: $kept already fills seat $o. Name another profile in REV_PROFILES."; exit 1; }
 hold=$B/rev-$S.reseat$G.$(date +%H%M%S)
 for x in "$B/rev-$S.astra$K".* "$B/rev-$S.astra.complete" "$B/rev-$S.md"; do [[ -f $x ]] && mv "$x" "$hold.${x#"$B/rev-$S."}"; done
 # lane_review always writes seat 1 when R=1: park the approved seat as seat 2.
@@ -48,7 +50,7 @@ unpark(){
   for x in "$B/rev-$S.astra2".*; do [[ ! -f $x ]] || mv "$x" "$B/rev-$S.astra1.${x#"$B/rev-$S.astra2."}"; done
   for x in "$hold.new".*; do [[ ! -f $x ]] || mv "$x" "$B/rev-$S.astra2.${x#"$hold.new."}"; done
 }
-REV_PROFILES=${prof[K-1]} REV_RESEAT=1 bash "${RESEAT_REVIEW:-$T/lane_review.sh}" "$S" 1 "$EV" 2>&1 | tail -n 4
+REV_PROFILES=${prof[K-1]} REV_NOT=$kept REV_RESEAT=1 bash "${RESEAT_REVIEW:-$T/lane_review.sh}" "$S" 1 "$EV" 2>&1 | tail -n 4
 rc=${PIPESTATUS[0]}
 (( rc == 0 )) && [[ -f $B/rev-$S.astra.complete ]] ||
   { echo "REVIEW_STOP $S: the reseated review did not finish successfully (exit $rc). Resolve it and rerun."; unpark; done_line; exit 1; }

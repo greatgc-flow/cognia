@@ -341,7 +341,7 @@ mg_round(){
 mg_parse(){
   [[ -r $1 && -f $1 ]] || { echo "none - no_reply_file"; return; }
   awk -v id="${2:-}" '
-    { sub(/\r$/, "") }
+    { sub(/[ \t\r]+$/, "") }  # a peer may end a line with a Markdown break (two blanks)
     NR == 1 && id != "" && $0 != id { unbound=1; exit }
     NR == 1 && (id != "" || /^REVIEW /) { header=1; next }
     { line=NR-header }

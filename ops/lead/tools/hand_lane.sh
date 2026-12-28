@@ -36,7 +36,7 @@ for ((k=1;k<=n;k++)); do
   [[ -s $B/rev-$s-$tag-r$k.md ]] || { echo "NO_BRIEF $s: create rev-$s-$tag-r$k.md and retry"; exit 2; }
 done
 source "$T/peer_route.sh" || exit 2
-route_defaults || exit 2
+ROUTE_SEATS=$n route_start review || exit 2
 read -ra prof <<< "$REV_PROFILES"
 (( ${#prof[@]} >= n )) || { echo "REVIEW_SEATS $s needs $n profiles. Configure reviewer seats and retry."; exit 2; }
 round=$BASHPID-$RANDOM-$RANDOM
@@ -47,8 +47,11 @@ git -C "$W" show --stat --oneline HEAD | tail -n 2
 base=$(git -C "$W" merge-base dev HEAD) && git -C "$W" diff HEAD~1 HEAD > "$B/$s.$tag.diff" && git -C "$W" diff "$base" HEAD > "$B/$s.diff" || { echo "DIFF_FAIL $s: repair the lane history or restore write access to $B"; exit 1; }
 touch "$t0" || { echo "NO_MARKER $t0: restore write access to $B and retry"; exit 1; }
 sleep 1  # file times step in whole seconds on some file systems
-for ((k=1;k<=n;k++)); do ASK_REVIEW_PASS=$REVIEW_PASS ASK_DIRS="$W ${ASK_DIRS:-}" bash "$ASK" "rev-$s-$tag-r$k" "$P/tmp/rev/$s-$tag-r$k" "${prof[k-1]}" "$REV_FALLBACK" > "$B/$s.$tag.ask$k.txt" 2>&1 & pids[k]=$!; done
-ok=0
+for ((k=1;k<=n;k++)); do
+  others=("${prof[@]:0:n}"); unset "others[k-1]"; log=$B/$s.$tag.ask$k.txt; : > "$log"
+  ASK_REVIEW_PASS=$REVIEW_PASS ASK_DIRS="$W ${ASK_DIRS:-}" ASK_NOT="${others[*]}" bash "$ASK" "rev-$s-$tag-r$k" "$P/tmp/rev/$s-$tag-r$k" "${prof[k-1]}" "$REV_FALLBACK" >> "$log" 2> >(tee -a "$log" >&2) & pids[k]=$!
+done
+ok=0; used=" "
 for ((k=1;k<=n;k++)); do
   wait "${pids[k]}"; rc=$?
   said=$(grep -a "^rev-$s-$tag-r$k " "$B/$s.$tag.ask$k.txt" | tail -n 1)  # ask_doc.sh ends with "NAME BY profile" or "NAME FAIL"
@@ -56,7 +59,8 @@ for ((k=1;k<=n;k++)); do
   v=; [[ -n $by && -f $f ]] && v=$(mg_verdict "$f")
   if (( rc != 0 )) || [[ -z $by ]]; then echo "ASK_FAIL r$k exit=$rc: ${said:-no answer line} (see $B/$s.$tag.ask$k.txt)"
   elif [[ ! $f -nt $t0 ]]; then echo "ASK_STALE r$k ${f##*/} predates this run. Retry the ask."
-  elif [[ $v == approve ]]; then echo "r$k $by: VERDICT: approve"; ok=$((ok + 1)); outs+=("$f")
+  elif [[ $used == *" $by "* ]]; then echo "REVIEW_TWICE r$k: $by cannot fill two seats"
+  elif [[ $v == approve ]]; then used+="$by "; echo "r$k $by: VERDICT: approve"; ok=$((ok + 1)); outs+=("$f")
   else echo "r$k $by: ${v:-no verdict}. Rerun with a verdict and score of at least $REVIEW_PASS/100."; fi
 done
 ((ok == n)) || { echo "NOT_APPROVED $s: resolve the seat failures above and rerun the hand review"; exit 1; }
