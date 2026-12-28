@@ -486,3 +486,39 @@ def test_registry_unregister_contract(unregister_target):
 
     if is_real:
         assert Path(artifact.local_dir).joinpath(artifact.files[0].path).is_file()
+
+
+def test_path_check_accepts_a_file_that_another_job_replaces(tmp_path):
+    from threading import Event, Thread
+
+    from cognia.lab.artifacts.store import BlobStore
+
+    store = BlobStore(tmp_path / "root")
+    path = store.root / "blob"
+    stop = Event()
+
+    def replace():
+        while not stop.is_set():
+            try:
+                path.write_bytes(b"x")
+                path.unlink()
+            except OSError:
+                continue
+
+    worker = Thread(target=replace)
+    worker.start()
+    try:
+        for _ in range(300):
+            assert store.checked(path) == path
+    finally:
+        stop.set()
+        worker.join()
+
+
+def test_path_check_refuses_a_path_outside_the_root(tmp_path):
+    from cognia.lab.artifacts.store import BlobStore
+
+    store = BlobStore(tmp_path / "root")
+    for path in (tmp_path / "other", store.root / ".." / "other", Path("root")):
+        with pytest.raises(LabError, match="UNSAFE_PATH"):
+            store.checked(path)
