@@ -37,7 +37,7 @@ from .test_stdio_readonly import NOTE, _read_only
 TODAY = {
     "kb_capabilities": "Discover Cognia capabilities.",
     "kb_search": "Search a scoped knowledge snapshot.",
-    "kb_read": "Read a versioned knowledge or Wiki item.",
+    "kb_read": "Read by ref. For a search hit, pass its target as payload.ref. The anchor's source_version records provenance.",
     "kb_evidence": "Trace evidence and lineage for an item.",
     "kb_context": "Retrieve context within a token budget.",
     "kb_job_status": "Read the status of a job.",
