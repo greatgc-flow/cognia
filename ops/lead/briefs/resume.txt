@@ -1,4 +1,4 @@
-Cognia lead start. Resumed by the owner on 2026-12-29 23:15. State checked on 2026-12-30: `dev` and `main` at head `357d634` (reader lane merged as `596db75`), `lane/hermes-kit` `a23e05f` (withdrawn, unmerged, no worktree). Step 9 slice A (read-only reader) is merged; next: the open steps in the order of `docs/requests.md`, later step 9 slices each with its own small plan.
+Cognia lead start. Resumed by the owner on 2026-12-29 23:15. State checked on 2026-12-30: `dev` at head `98d09db`, remote `main` at `d234b61`, `lane/hermes-kit` `a23e05f` (withdrawn, unmerged, no worktree). Step 9 slices A (read-only reader, `596db75`) and B (start as a program, `98d09db`) are merged, next slice withdrawal (backlog 103); next: the open steps in the order of `docs/requests.md`, later step 9 slices each with its own small plan.
 
 1. Read State and Next steps in `docs/HANDOFF.md`, then the first open step in `docs/requests.md`.
 2. On the lead PC: read the first block of `_pkg/private/handoff.md`, then check existing jobs and restart only a missing one that still needs work. In a clone: restore with `ops/lead/README.md`.

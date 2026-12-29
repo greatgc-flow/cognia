@@ -769,3 +769,67 @@ The strict reviewer gave slice A 76/100 with eight findings ([review](../hermes-
 - **1:** Admission design (one `read(cap + 1)`) and HR1-7. **2:** "Test run and clean-up". **3:** HR1-10, requirement row R5e; R5f.
 - **4:** HR1-4. **5:** HR1-9. **6:** HR1-11 and error table row `INVALID_PARAMS`.
 - All placed; the plan text is condensed, and R5f is marked "exercised reader paths".
+
+## Exporter request after slice A (2026-12-30)
+
+`_pkg/briefs/w9-hermes-exporter.request.md` rewritten against `dev` `d234b61` (7,440 -> 7,356 bytes); not sent. Code: `app` = `application/hermes_link.py`, `snap` = `retrieval/canon_snapshot.py` (both under `src/cognia/`), `contract` = `tests/fixtures/hermes_link/contract.py`, `T` = `tests/application/test_hermes_link.py`, `TI` = `tests/integration/test_hermes_link_contract.py`.
+
+### Changes
+
+1. S9-1: report paths only under neutral invented names; check for machine or account detail before sending; else agree a logical path first. Source: `review-split/REVIEW.md` S9.
+2. S9-2: the cover note states the expected repository and report paths, apart from exporter output. Source: S9; `contract` `_HANDOFF_FIELDS` has no such field.
+3. S9-3: `allowlist_version` is exactly `al-1`, compared by us. Source: S9; `snap:198` accepts any 1 to 64 characters; `tests/retrieval/canon_fixtures.py` writes `al-1`.
+4. The 16,777,216-byte cap covers the allowlist too and is no longer called an estimate. Source: `app:19,66`; `T::test_limits`.
+5. A line over 4,096 bytes can be found, not read. Source: `app:134-137`; `T::test_limits`.
+6. "Never strips" was wrong: control characters other than tab are removed from shown text; a lone CR is no break. Source: `app:74-76`, `snap:276-289`; `T::test_controls_are_stripped`.
+7. Only `id` is shown to the reader, not `path`. Source: `app:90-91,120-125,150`.
+8. `id` and `path` also allow no empty segment and have at least 1 character; hashes are lowercase hex. Source: `snap:134-142,336-347`.
+9. The reader admits only the two pinned invented pairs, so it will not serve the delivery. Source: `app:29-39,66`; `T::test_only_a_pinned_export_is_admitted`.
+10. Removed: local model, lead PC, installed or published, real connection, replacement of the earlier export, host path of the delivery folder, "Hermes" in the title. One line names what is left open. Source: slice A has no start, publication or replacement (`mcp/hermes_link.py:1`; "Cut to slice A" above).
+
+### Checked without change
+
+- UTF-8 without BOM, LF after every line, no duplicate key or extra field at 1.0: `snap:361-385,302-309,325`.
+- Header fields, commit form, `record_count`, `body_sha256`: `snap:310-321,380-387`.
+- Roles, entry hash, withheld ID form and fields, IDs unique over both kinds: `snap:107,334-347,401-417`.
+- Four allowlist fields, `commit` equal to `snapshot`, `recipient` `local`: `snap:195-207,375-376`; `TI::test_exports_fit_the_current_reader`.
+- `synthetic: false` refused: `snap:372-373`; `T::test_only_a_pinned_export_is_admitted`.
+- Six `handoff.json` fields and three digests: `contract` `_HANDOFF_FIELDS`, `build_export`; `TI::test_exports_fit_the_current_reader`.
+
+### Limits of this check
+
+- Grade rules, the four open points, the audit and its faults, `inventory.json` and the file name `audit-report` are exporter duties that the merged contract does not define (it has only `audit_receipt_sha256` and `policy_revision`). Kept: without them there is no exporter to ask for.
+- The export folder is not written in the request; the lead names it when sending.
+- Code and tests were read; no test was run (`NOT_RUN`). No independent review.
+
+## Slice B (2026-12-30)
+
+[Slice B](../hermes-serve/PLAN.md), the reader as a process: one lane (HR2), 9 clauses, 2 owned files. The start comes before record and withdrawal (lead's answer Q-B2), so the order under "Cut to slice A" changes there.
+
+### After the look
+
+68/100 with nine findings ([review](../hermes-serve/review/REVIEW.md)). All are in the plan, whose score stays OPEN until the next look. Lines are those of `hermes-serve/PLAN.md`.
+
+- **1, process cleanup:** a synchronous helper owns the tree with a kill-on-close job, started suspended; the SDK client runs inside that job; clean-up has limits of its own; stuck-tree plant with a handshake. Lines 82-88, 92, 98. Narrowed: process tests run on Windows only (no POSIX process group; the repository has no CI folder), line 15.
+- **2, order of admission:** arguments, one admission, then streams on the identical snapshot; silent open input; a changed byte in each file; `--help`; recorder test. Lines 54, 60, 93, 94.
+- **3, internal failure:** the table is limited to `main` and the named exchanges, with the wait for end of input beside it; second plant in the running session. Lines 56-65, 99.
+- **4, wire and red causes:** bytes, both outputs drained with a cap, framing, metadata, LF without CR, exact Korean bytes. Lines 71-78, 86, 92, 95.
+- **5, exact oracles:** full hit lists, capabilities, schemas, refusal objects, read after the cap and in the second start. Lines 92, 96.
+- **6, observer:** flags, record in `finally`, allowed descriptor wrap, observed SQLite, transient loopback listener, own plant. Lines 98, 102-111, 121.
+- **7, scope:** command from the checkout, `-P` and `-B` stated narrowly, digest gate, draft link and blanket sentence removed. Lines 13, 15, 21-31, 48, 52, 133.
+- **8, guards:** the complete `[project.scripts]` mapping in a new control; tool count on the wire; release checks. Lines 92, 100, 113, 123.
+- **9, dispatch:** scope and the wait for end of input stand inside the lane block; one argument with the seven paths of the test command. Lines 37-39, 48, 65, 119.
+
+**Checked:** probes in memory, without files: a suspended start in a job holds redirector, interpreter and nested child, and ending the job ends all; the SDK client works inside such a job and leaves it empty; the three queries give exactly the hits written in HR2-1. The parsing part of `lane_block.py` gives the two owned files. **Not checked:** product tests, a start on a real export folder, test time, `pyright`, the lane tools as a whole.
+
+### After the second look
+
+89/100 with seven remaining items ([review](../hermes-serve/review2/REVIEW.md)). The plan's score stays OPEN. Lines are those of `hermes-serve/PLAN.md`.
+
+- **1, process cleanup:** lines 84, 87, 98: owned job, guaranteed closure.
+- **2, factory call:** line 93: factory and entry separate.
+- **3, end-of-input wait:** lines 65, 127: possible wait only.
+- **4, envelope and diagnostics:** lines 86, 93, 94: envelope and exact stderr.
+- **5, exact payloads:** lines 80, 92, 96: ordered, full objects.
+- **6, sockets:** line 98: pair limit restored.
+- **7, proof statement:** line 13: EOF proof on A.

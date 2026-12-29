@@ -124,6 +124,7 @@ plan/kbread-hit/PLAN.md
 plan/kbread-hit-score/*.md
 plan/hermes-link/*.md
 plan/hermes-reader/*.md
+plan/hermes-serve/*.md
 plan/hermes-link-score/*.md
 plan/rebuild-50mb/*.md
 plan/llm-trial/RESULT.md

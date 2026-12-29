@@ -297,6 +297,7 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `8d970f2` (schema-newer merge) | 4,355 | 5 | 269.75 s, 4 shards (28 deselected) | `merge-schema-newer.full.log` |
 | `2e14ca6` (Hermes link contract, HL0) | 4,370 | 5 | 220.22 s, 4 shards (28 deselected) | `merge-hermes-contract.full.log` |
 | `596db75` (Hermes link reader, HR1) | 4,384 | 5 | 372.59 s, 4 shards (28 deselected) | `merge-hermes-reader.full.log` |
+| `98d09db` (Hermes link process start, HR2) | 4,400 | 5 | 276.60 s, 4 shards (28 deselected) | `merge-hermes-serve.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
