@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import tomllib
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -22,7 +23,14 @@ from mcp import types
 from mcp.client.stdio import get_default_environment
 
 from tests.fixtures.hermes_link.contract import build_export
-from tests.mcp.test_hermes_link import _ALPHA_TEXT, _HEX32, _KEY_LINE, PROTOCOL_VERSION, _outcome
+from tests.mcp.test_hermes_link import (
+    _ALPHA_TEXT,
+    _HEX32,
+    _KEY_LINE,
+    _WITHDRAWN,
+    PROTOCOL_VERSION,
+    _outcome,
+)
 from tests.retrieval.canon_fixtures import entry, write_allowlist, write_export
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -33,8 +41,16 @@ _MISMATCH = "error EXPORT_MISMATCH: The folder does not hold an admitted invente
 _INTERNAL = "error INTERNAL: Unexpected internal error."
 _OUTPUT_CAP = 1_048_576
 _CLEANUP_SECONDS = 5.0
+_RESULTS = {"server/discover": types.DiscoverResult, "tools/call": types.CallToolResult}
 
 _on_windows = pytest.mark.skipif(sys.platform != "win32", reason="the process helper uses a Windows job")
+
+
+def _unique(pairs: list) -> dict:
+    """An object's members as a dict; a repeated name fails before the last value can hide it."""
+    found = dict(pairs)
+    assert len(found) == len(pairs), f"a member twice: {[key for key, _ in pairs]}"
+    return found
 
 
 # ---- the one process helper -----------------------------------------------
@@ -47,7 +63,19 @@ class _Child:
         import win32job
 
         self._win32job = win32job
-        job = win32job.CreateJobObject(None, "")  # not inherited
+        self.process = None
+        self._assigned = False
+        self._readers: list[threading.Thread] = []  # those that started
+        self._failure: str | None = None
+        self._job = win32job.CreateJobObject(None, "")  # not inherited
+        try:
+            self._start(folder, arguments, limit, paths)
+        except BaseException as error:
+            self.end(error)
+            raise
+
+    def _start(self, folder: Path, arguments: list[str], limit: float, paths: tuple[Path, ...]) -> None:
+        win32job, job = self._win32job, self._job
         information = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
         flags = information["BasicLimitInformation"]["LimitFlags"]
         flags |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -58,47 +86,24 @@ class _Child:
             "PYTHONPATH": os.pathsep.join(map(str, (_ROOT / "src", *paths))),
             "PYTHONIOENCODING": "ascii",
         }
-        try:
-            process = subprocess.Popen(
-                [sys.executable, *arguments], cwd=folder, env=environment, bufsize=0,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                creationflags=subprocess.CREATE_NO_WINDOW | 0x00000004,  # CREATE_SUSPENDED
-            )
-        except BaseException:
-            job.Close()
-            raise
-        try:
-            win32job.AssignProcessToJobObject(job, int(process._handle))
-        except BaseException:
-            try:
-                process.kill()
-                process.wait(_CLEANUP_SECONDS)
-            finally:
-                for pipe in (process.stdin, process.stdout, process.stderr):
-                    pipe.close()
-                job.Close()
-                process._handle.Close()
-            raise
-        self._job = job
-        self.process = process
+        process = self.process = subprocess.Popen(
+            [sys.executable, *arguments], cwd=folder, env=environment, bufsize=0,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW | 0x00000004,  # CREATE_SUSPENDED
+        )
+        win32job.AssignProcessToJobObject(job, int(process._handle))
+        self._assigned = True
         self._deadline = time.monotonic() + limit
         self._changed = threading.Condition()
         self._output = {"stdout": bytearray(), "stderr": bytearray()}
         self._ended: set[str] = set()
-        self._failure: str | None = None
         self._consumed = 0
         self._sent = 0
-        self._readers = [
-            threading.Thread(target=self._drain, args=(name, getattr(process, name)), daemon=True)
-            for name in self._output
-        ]
-        try:
-            for reader in self._readers:
-                reader.start()
-            psutil.Process(process.pid).resume()
-        except BaseException:
-            self.end()
-            raise
+        for name in self._output:
+            reader = threading.Thread(target=self._drain, args=(name, getattr(process, name)), daemon=True)
+            reader.start()
+            self._readers.append(reader)
+        psutil.Process(process.pid).resume()
 
     def _drain(self, name: str, pipe) -> None:
         data = self._output[name]
@@ -147,7 +152,7 @@ class _Child:
                 self._changed.wait(self._remaining())
 
     def request(self, method: str, *, answer: str = "result", **params) -> tuple[bytes, dict]:
-        """One request; the envelope, the ID and the kind of answer are checked."""
+        """One request; the envelope, the ID and the answer are checked."""
         self._sent += 1
         params["_meta"] = {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
@@ -164,9 +169,23 @@ class _Child:
                 f"stdout {bytes(self._output['stdout'][:200])!r}, "
                 f"stderr {bytes(self._output['stderr'][-600:])!r}"
             )
-        message = json.loads(line.decode("utf-8"))
-        assert (message["jsonrpc"], message["id"]) == ("2.0", self._sent), message
+        try:
+            message = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+        except ValueError as error:
+            raise AssertionError(f"not a {method} answer: {line[:200]!r}") from error
+        assert type(message) is dict, message
         assert set(message) == {"jsonrpc", "id", answer}, message
+        assert message["jsonrpc"] == "2.0", message
+        assert type(message["id"]) is int and message["id"] == self._sent, message
+        value = message[answer]
+        if answer == "error":
+            assert type(value) is dict, message
+            assert type(value.get("code")) is int and type(value.get("message")) is str, message
+        else:
+            try:
+                _RESULTS[method].model_validate(value)
+            except ValueError as error:
+                raise AssertionError(f"not a {method} result: {message}") from error
         return line, message
 
     def close_input(self) -> None:
@@ -192,11 +211,23 @@ class _Child:
             time.sleep(0.02)
 
     def _join(self) -> None:
+        """Every reader, within one budget; the first failure is raised after the last one."""
         deadline = time.monotonic() + _CLEANUP_SECONDS
+        errors: list[BaseException] = []
         for reader in self._readers:
-            if reader.ident is not None:
+            try:
                 reader.join(max(0.0, deadline - time.monotonic()))
-            assert not reader.is_alive(), "a reader thread did not end"
+                assert not reader.is_alive(), "a reader thread did not end"
+            except BaseException as error:  # noqa: BLE001 - raised after the last reader
+                errors.append(error)
+        if errors:
+            raise errors[0]
+
+    def _close_job(self) -> None:
+        """Close the job handle, once."""
+        if self._job is not None:
+            self._job.Close()
+            self._job = None
 
     def natural_end(self) -> tuple[int, bytes, bytes]:
         """Exit code, the output after the last line read and the errors; the job is not terminated."""
@@ -206,27 +237,43 @@ class _Child:
         assert self._failure is None, self._failure
         return code, bytes(self._output["stdout"][self._consumed:]), bytes(self._output["stderr"])
 
-    def end(self) -> None:
-        """End the whole tree and release every handle; the first failure is raised."""
+    def end(self, primary: BaseException | None = None) -> None:
+        """End the whole tree and release what was acquired, each step whatever the others do.
+
+        With `primary` on its way out, the first clean-up error becomes a note on it; without,
+        that error is raised.
+        """
         errors: list[BaseException] = []
 
-        def attempt(step) -> None:
+        def attempt(step) -> bool:
             try:
                 step()
-            except BaseException as error:  # noqa: BLE001 - raised after the last step
+            except BaseException as error:  # noqa: BLE001 - reported after the last step
                 errors.append(error)
+                return False
+            return True
 
-        attempt(lambda: self._win32job.TerminateJobObject(self._job, 1))
-        attempt(self._await_empty)
-        attempt(lambda: self.process.wait(_CLEANUP_SECONDS))
-        attempt(self._join)
-        attempt(self._job.Close)  # kill-on-close ends whatever is left
-        for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
-            attempt(pipe.close)
-        attempt(self.process._handle.Close)
+        process = self.process
+        if self._assigned:
+            emptied = attempt(lambda: self._win32job.TerminateJobObject(self._job, 1))
+            if not (emptied and attempt(self._await_empty)):
+                attempt(self._close_job)  # kill-on-close ends the tree before the waits below
+        elif process is not None:
+            attempt(process.kill)  # suspended, and in no job
+        if process is not None:
+            attempt(lambda: process.wait(_CLEANUP_SECONDS))
+            attempt(self._join)
+        attempt(self._close_job)
+        if process is not None:
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                attempt(pipe.close)
+            attempt(process._handle.Close)
         if errors:
-            raise errors[0]
-        assert self._failure is None, self._failure
+            if primary is None:
+                raise errors[0]
+            primary.add_note(f"first cleanup error: {errors[0]!r}")
+        elif primary is None:
+            assert self._failure is None, self._failure
 
 
 @contextmanager
@@ -234,8 +281,10 @@ def _child(folder: Path, *arguments: str, limit: float = 60.0, paths: tuple[Path
     child = _Child(folder, list(arguments), limit, paths)
     try:
         yield child
-    finally:
-        child.end()
+    except BaseException as error:
+        child.end(error)
+        raise
+    child.end()
 
 
 def _served(folder: Path, *arguments: str):
@@ -316,6 +365,23 @@ async def main():
 
 anyio.run(main)
 """
+_REPORTS = ("discovery", "listing", "spare key", "겨울 담요", "winter sail cover", "read")
+
+
+def _reports(output: bytes, expected: tuple[str, ...]) -> dict:
+    """One JSON object with one member per line, the keys in order exactly `expected`."""
+    keys: list[str] = []
+    reports: dict = {}
+    for line in output.splitlines():
+        try:
+            report = json.loads(line, object_pairs_hook=_unique)
+        except ValueError as error:
+            raise AssertionError(f"not a report: {line[:200]!r}") from error
+        assert type(report) is dict and len(report) == 1, line[:200]
+        keys += report
+        reports |= report
+    assert keys == list(expected), keys
+    return reports
 
 
 @_on_windows
@@ -325,11 +391,9 @@ def test_client_lists_and_calls(tmp_path: Path, work: Path) -> None:
         export = build_export(tmp_path / name, name, True)
         with _child(work, "-P", "-B", str(client), str(export), limit=90) as child:
             code, output, errors = child.natural_end()
-        seen: dict = {}
-        for line in output.splitlines():
-            seen.update(json.loads(line))
-        assert "discovery" in seen, f"no discovery result: client exit {code}, {[line for line in errors.splitlines() if b'Error' in line][-1:]}"
+        assert output.startswith(b'{"discovery":'), f"no discovery result: client exit {code}, {[line for line in errors.splitlines() if b'Error' in line][-1:]}"
         assert (code, errors) == (0, b"")
+        seen = _reports(output, _REPORTS)
 
         discovery = seen["discovery"]
         assert discovery["supportedVersions"] == [PROTOCOL_VERSION]
@@ -525,7 +589,10 @@ def test_each_start_has_its_own_session(tmp_path: Path, work: Path) -> None:
 _OBSERVER = """\
 import json, os, runpy, sys
 
-record = {"writes": [], "changes": [], "processes": [], "databases": [], "addresses": [], "cognia": None}
+record = {
+    "writes": [], "copies": [], "changes": [], "processes": [], "databases": [], "addresses": [],
+    "cognia": None,
+}
 CHANGES = {
     "os.mkdir", "os.rmdir", "os.remove", "os.rename", "os.link", "os.symlink", "os.truncate",
     "shutil.rmtree", "shutil.copyfile", "shutil.copytree", "shutil.move", "shutil.make_archive",
@@ -557,6 +624,17 @@ def hook(event, args):
         record["addresses"].append([event, args[1][0]])
 
 
+real_dup = os.dup
+
+
+def dup(fd):
+    copy = real_dup(fd)
+    if watching and fd == 1:
+        record["copies"].append(copy)
+    return copy
+
+
+os.dup = dup
 sys.addaudithook(hook)
 import cognia
 
@@ -584,6 +662,15 @@ def _record(errors: bytes) -> dict:
     return json.loads(lines[0])
 
 
+def _only_stdout_copy(record: dict) -> None:
+    """One copy of standard output was made, and the one writing open is of that very copy.
+
+    A number names a descriptor only while it is open; the SDK never closes its copy.
+    """
+    copies, writes = record["copies"], record["writes"]
+    assert len(copies) == 1 and writes == [[True, str(copies[0])]], (copies, writes)
+
+
 @_on_windows
 def test_process_opens_nothing_for_writing(tmp_path: Path, work: Path) -> None:
     observer = _script(tmp_path, "observer", _OBSERVER)
@@ -598,7 +685,7 @@ def test_process_opens_nothing_for_writing(tmp_path: Path, work: Path) -> None:
     record = _record(errors)
     assert Path(record["cognia"]).is_relative_to(_ROOT / "src")
     # The one writing open: the SDK's wrap of its copy of standard output.
-    assert [from_descriptor for from_descriptor, _ in record["writes"]] == [True], record["writes"]
+    _only_stdout_copy(record)
     assert record["changes"] == []
     assert record["processes"] == []
     assert record["databases"] and set(record["databases"]) == {":memory:"}
@@ -733,3 +820,396 @@ def test_unexpected_error_is_one_line(
 def test_no_other_command_is_shipped() -> None:
     project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["scripts"] == {"cognia": "cognia.cli.main:main"}
+
+
+# ---- HR3-6 ----------------------------------------------------------------
+
+
+_WINTER = "The winter sail cover is stored in the loft."
+_UNKNOWN = (True, {"code": "UNKNOWN_TARGET", "message": "The target is not known in this session."})
+
+
+def _winter(child: _Child) -> str:
+    """Discovery, the exact "winter sail cover" hit and the exact read of its target."""
+    child.request("server/discover")
+    error, found = _call(child, "kb_search", query="winter sail cover")
+    target = found["hits"][0]["target"]
+    assert (error, found) == _hit(target, "demo-delta", 1, _WINTER)
+    assert _call(child, "kb_read", target=target) == (
+        False, {"label": "demo-delta", "first": 1, "last": 1, "text": _WINTER},
+    )
+    return target
+
+
+@_on_windows
+@pytest.mark.parametrize("act", ["renamed", "replaced"])
+def test_running_process_stops_after_withdrawal(tmp_path: Path, work: Path, act: str) -> None:
+    export = build_export(tmp_path / "a", "A", True)
+    other = build_export(tmp_path / "b", "B", True)
+    before = _tree(export)
+    with _served(work, str(export)) as child:
+        target = _winter(child)
+        assert child.process.poll() is None
+        if act == "renamed":
+            renamed = export.with_name("a-renamed")
+            export.rename(renamed)
+            assert not export.exists() and renamed.is_dir()
+            assert _call(child, "kb_read", target=target) == _WITHDRAWN
+            assert _call(child, "kb_search", query="winter sail cover") == _WITHDRAWN
+            renamed.rename(export)
+            assert _tree(export) == before
+            assert _call(child, "kb_read", target=target) == _WITHDRAWN
+        else:
+            for name in ("export.jsonl", "allowlist.json"):
+                (export / name).write_bytes((other / name).read_bytes())
+                assert (export / name).read_bytes() == (other / name).read_bytes()
+            assert _call(child, "kb_read", target=target) == _WITHDRAWN
+            assert _call(child, "kb_search", query="spare key") == _WITHDRAWN
+        assert child.process.poll() is None
+        child.close_input()
+        assert child.natural_end() == (0, b"", b"")
+
+    if act == "replaced":
+        with _served(work, str(export)) as child:
+            child.request("server/discover")
+            assert _call(child, "kb_search", query="winter sail cover") == (False, {"hits": []})
+            assert _call(child, "kb_read", target=target) == _UNKNOWN
+            _spare_key(child)
+            child.close_input()
+            assert child.natural_end() == (0, b"", b"")
+
+
+# ---- HR3-8 ----------------------------------------------------------------
+
+
+class _CloseFails:
+    """Standard input whose close raises once, after the real close."""
+
+    def __init__(self, pipe, error: BaseException, events: list) -> None:
+        self._pipe, self._error, self._events = pipe, error, events
+
+    def __getattr__(self, name):
+        return getattr(self._pipe, name)
+
+    def close(self) -> None:
+        self._pipe.close()
+        if "stdin close" not in self._events:
+            assert self._pipe.closed
+            self._events.append("stdin close")
+            raise self._error
+
+
+def _attempt(step) -> None:
+    """Test recovery: one release, whatever the others do."""
+    try:
+        step()
+    except Exception:  # noqa: BLE001 - recovery only, after the clause's assertions
+        pass
+
+
+@_on_windows
+@pytest.mark.parametrize("plant", ["configuration", "assignment", "termination", "query", "join"])
+def test_cleanup_tries_every_release(
+    tmp_path: Path, work: Path, monkeypatch: pytest.MonkeyPatch, plant: str
+) -> None:
+    import win32job
+
+    stuck = _script(tmp_path, "stuck", _STUCK)
+    planted = RuntimeError(f"planted {plant}")
+    stdin_error = OSError("planted stdin close")
+    exercise = RuntimeError("planted exercise")
+    jobs: list = []
+    processes: list = []
+    pipes: list = []
+    started: list = []
+    joins: list = []  # (thread, the deadline it was given)
+    waits: list = []  # per final wait: was the job closed
+    queries: list = []  # accounting queries after the plant
+    events: list = []
+    found: list = []
+    first_reader: list = []
+    skew = [0.0]
+    caught = None
+    monotonic = time.monotonic
+
+    def job_closed() -> bool:
+        return bool(jobs) and all(int(job) == 0 for job in jobs)
+
+    def fail(*args, **kwargs):
+        raise planted
+
+    try:
+        with monkeypatch.context() as patch:
+            create_job = win32job.CreateJobObject
+            popen = subprocess.Popen
+            start, join = threading.Thread.start, threading.Thread.join
+
+            def recorded_job(*args):
+                jobs.append(create_job(*args))
+                return jobs[-1]
+
+            def recorded_popen(*args, **kwargs):
+                process = popen(*args, **kwargs)
+                processes.append(process)
+                pipes.extend((process.stdin, process.stdout, process.stderr))
+                real_wait = process.wait
+
+                def wait(timeout=None):
+                    waits.append(job_closed())
+                    return real_wait(timeout)
+
+                patch.setattr(process, "wait", wait)
+                patch.setattr(process, "stdin", _CloseFails(process.stdin, stdin_error, events))
+                return process
+
+            def recorded_start(thread):
+                start(thread)
+                started.append(thread)
+
+            def recorded_join(thread, timeout=None):
+                joins.append((thread, time.monotonic() + timeout))
+                events.append("join")
+                if first_reader == [thread]:
+                    skew[0] += 2.0  # so a budget of its own for the next join would show
+                    raise planted
+                join(thread, timeout)
+
+            patch.setattr(win32job, "CreateJobObject", recorded_job)
+            patch.setattr(subprocess, "Popen", recorded_popen)
+            patch.setattr(threading.Thread, "start", recorded_start)
+            patch.setattr(threading.Thread, "join", recorded_join)
+            patch.setitem(
+                globals(), "time",
+                SimpleNamespace(monotonic=lambda: monotonic() + skew[0], sleep=time.sleep),
+            )
+            if plant == "configuration":
+                patch.setattr(win32job, "SetInformationJobObject", fail)
+            elif plant == "assignment":
+                patch.setattr(win32job, "AssignProcessToJobObject", fail)
+            try:
+                with _child(work, "-P", "-B", str(stuck)) as child:
+                    found.extend(psutil.Process(int(pid)) for pid in child.line().split())
+                    assert len({(process.pid, process.create_time()) for process in found}) == 2
+                    query = win32job.QueryInformationJobObject
+                    accounting = win32job.JobObjectBasicAccountingInformation
+
+                    def counted_query(job, kind):
+                        if kind == accounting:
+                            queries.append(kind)
+                            if plant == "query":
+                                raise planted
+                        return query(job, kind)
+
+                    patch.setattr(win32job, "QueryInformationJobObject", counted_query)
+                    if plant == "termination":
+                        patch.setattr(win32job, "TerminateJobObject", fail)
+                    elif plant == "join":
+                        first_reader.append(child._readers[0])
+                        raise exercise
+            except Exception as error:  # noqa: BLE001 - which error left the helper is asserted below
+                caught = error
+
+        names = {id(planted): "plant", id(stdin_error): "stdin close", id(exercise): "exercise"}
+        notes = getattr(caught, "__notes__", [])
+        seen = {
+            "raised": names.get(id(caught), repr(caught)),
+            "first cleanup note": [
+                name for error, name in ((planted, "plant"), (stdin_error, "stdin close"))
+                if notes and repr(error) in notes[0]
+            ],
+            "job closed": job_closed(),
+            "processes": len(processes),
+            "readers started": len(started),
+        }
+        expected = {
+            "raised": {"assignment": "plant", "join": "exercise"}.get(plant, "plant"),
+            "first cleanup note": {"assignment": ["stdin close"], "join": ["plant"]}.get(plant, []),
+            "job closed": True,
+            "processes": 0 if plant == "configuration" else 1,
+            "readers started": 0 if plant in ("configuration", "assignment") else 2,
+        }
+        if processes:
+            (process,) = processes
+            seen |= {
+                "child reaped": process.returncode is not None,
+                "pipes closed": [pipe.closed for pipe in pipes],
+                "process handle closed": process._handle.closed,
+                "stdin close fired": events.count("stdin close"),
+            }
+            expected |= {
+                "child reaped": True,
+                "pipes closed": [True] * 3,
+                "process handle closed": True,
+                "stdin close fired": 1,
+            }
+        if plant in ("configuration", "assignment"):
+            seen["joins"] = len(joins)
+            expected["joins"] = 0
+        else:
+            deadlines = [deadline for _, deadline in joins]
+            _, alive = psutil.wait_procs(found, timeout=_CLEANUP_SECONDS)
+            seen |= {
+                "readers joined": [thread for thread, _ in joins] == started,
+                "one join budget": len(deadlines) == 2 and abs(deadlines[1] - deadlines[0]) < 0.5,
+                "stdin closed after the joins": events[-1:] == ["stdin close"],
+                "still alive": alive,
+            }
+            expected |= {
+                "readers joined": True,
+                "one join budget": True,
+                "stdin closed after the joins": True,
+                "still alive": [],
+            }
+        if plant in ("termination", "query"):
+            seen["job closed before the final wait"] = waits[-1:] == [True]
+            expected["job closed before the final wait"] = True
+        if plant == "termination":
+            seen["emptiness queries"] = len(queries)
+            expected["emptiness queries"] = 0
+        assert seen == expected
+    finally:
+        for job in jobs:
+            if int(job):
+                _attempt(lambda: win32job.TerminateJobObject(job, 1))
+                _attempt(job.Close)
+        for process in processes:
+            _attempt(process.kill)  # nothing to do for a reaped child
+            _attempt(lambda: process.wait(_CLEANUP_SECONDS))
+            for pipe in pipes:
+                _attempt(pipe.close)
+            _attempt(process._handle.Close)
+        for thread in started:
+            _attempt(lambda: thread.join(_CLEANUP_SECONDS))
+        _attempt(lambda: psutil.wait_procs(found, timeout=_CLEANUP_SECONDS))
+
+
+# ---- HR3-9 ----------------------------------------------------------------
+
+
+def _answered(method: str, answer: str, line: bytes) -> tuple[bytes, dict]:
+    """The real `request` on a helper without a process, which reads `line`."""
+    child = object.__new__(_Child)
+    child._sent = 0
+    child.send = lambda frame: None
+    child.line = lambda: line
+    return child.request(method, answer=answer)
+
+
+def _line_of(message) -> bytes:
+    return (json.dumps(message) + "\n").encode("utf-8")
+
+
+def test_wire_helper_rejects_malformed_answers() -> None:
+    def envelope(**members) -> dict:
+        return {"jsonrpc": "2.0", "id": 1} | members
+
+    discovery = {
+        "supportedVersions": [PROTOCOL_VERSION], "capabilities": {"tools": {}},
+        "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+    }
+    called = {"content": [{"type": "text", "text": "{}"}], "structuredContent": {}, "isError": False}
+    refused = {"code": -32602, "message": "Invalid link request."}
+    for method, answer, value in (
+        ("server/discover", "result", discovery),
+        ("tools/call", "result", called),
+        ("tools/call", "error", refused),
+    ):
+        line = _line_of(envelope(**{answer: value}))
+        assert _answered(method, answer, line) == (line, json.loads(line))
+
+    bad = {
+        "discovery null": ("server/discover", "result", envelope(result=None)),
+        "discovery empty": ("server/discover", "result", envelope(result={})),
+        "call null": ("tools/call", "result", envelope(result=None)),
+        "call without content": ("tools/call", "result", envelope(result={"isError": False})),
+        "not an object": ("tools/call", "result", [envelope(result=called)]),
+        "wrong id": ("tools/call", "result", envelope(result=called) | {"id": 2}),
+        "wrong version": ("tools/call", "result", envelope(result=called) | {"jsonrpc": "1.0"}),
+        "extra key": ("tools/call", "result", envelope(result=called, extra=1)),
+        "missing key": ("tools/call", "result", envelope()),
+        "error 5": ("tools/call", "error", envelope(error=5)),
+        "error code true": ("tools/call", "error", envelope(error=refused | {"code": True})),
+        "error without message": ("tools/call", "error", envelope(error={"code": -32602})),
+        "id true": ("tools/call", "result", envelope(result=called) | {"id": True}),
+        "id 1.0": ("tools/call", "result", envelope(result=called) | {"id": 1.0}),
+    }
+    lines = {name: (method, answer, _line_of(message)) for name, (method, answer, message) in bad.items()}
+    # Lines no message serialises to; each repeated member ends in the value that would pass.
+    good = _line_of(envelope(result=called))
+    lines |= {
+        "truncated": ("tools/call", "result", good[:-3] + b"\n"),
+        "not UTF-8": ("tools/call", "error", _line_of(envelope(error=refused)).replace(b"link", b"li\xffnk")),
+        "id twice": ("tools/call", "result", good.replace(b'"id":', b'"id": 2, "id":')),
+        "result twice": ("tools/call", "result", good.replace(b'"result":', b'"result": null, "result":')),
+    }
+    seen = {}
+    for name, (method, answer, line) in lines.items():
+        try:
+            _answered(method, answer, line)
+        except Exception as error:  # noqa: BLE001 - its type is asserted below
+            seen[name] = type(error).__name__
+        else:
+            seen[name] = "accepted"
+    assert seen == dict.fromkeys(lines, "AssertionError")
+
+
+# ---- HR3-10 ---------------------------------------------------------------
+
+
+def test_client_reports_are_exact() -> None:
+    keys = ("discovery", "listing", "spare key", "겨울 담요", "winter sail cover", "read")
+    assert _REPORTS == keys
+    values = {key: {"number": number} for number, key in enumerate(keys)}
+    lines = [json.dumps({key: value}).encode("ascii") for key, value in values.items()]
+
+    def output(chosen: list[bytes]) -> bytes:
+        return b"".join(line + b"\r\n" for line in chosen)
+
+    assert _reports(output(lines), keys) == values
+
+    def second(line: bytes) -> list[bytes]:
+        return [lines[0], line, *lines[2:]]
+
+    bad = {
+        "a second discovery line": [lines[0], *lines],
+        "an unexpected key": second(b'{"other": 1}'),
+        "an extra report": [*lines, b'{"other": 1}'],
+        "without its last line": lines[:-1],
+        "two lines exchanged": [lines[1], lines[0], *lines[2:]],
+        "malformed JSON": second(b'{"listing": '),
+        "not an object": second(b'["listing"]'),
+        "two keys": second(b'{"listing": 1, "extra": 2}'),
+        "the same member twice": second(b'{"listing": 1, "listing": 2}'),
+    }
+    seen = {}
+    for name, chosen in bad.items():
+        try:
+            _reports(output(chosen), keys)
+        except Exception as error:  # noqa: BLE001 - its type is asserted below
+            seen[name] = type(error).__name__
+        else:
+            seen[name] = "accepted"
+    assert seen == dict.fromkeys(bad, "AssertionError")
+
+
+# ---- HR3-11 ---------------------------------------------------------------
+
+
+@_on_windows
+def test_observer_names_the_stdout_copy(tmp_path: Path, work: Path) -> None:
+    observer = _script(tmp_path, "observer", _OBSERVER)
+    _script(tmp_path, "foreign", (
+        "import os\n"
+        "kept = os.dup(1)\n"
+        "handle = os.fdopen(os.dup(2), 'w')\n"
+    ))
+    with _child(work, "-P", "-B", str(observer), "foreign", paths=(tmp_path / "harness",)) as child:
+        code, output, errors = child.natural_end()
+    assert (code, output) == (0, b""), errors[-600:]
+    record = _record(errors)
+    # What the old predicate asked for: one writing open, of some integer descriptor.
+    assert [from_descriptor for from_descriptor, _ in record["writes"]] == [True], record["writes"]
+    assert len(record["copies"]) == 1
+    assert int(record["writes"][0][1]) != record["copies"][0]
+    with pytest.raises(AssertionError):
+        _only_stdout_copy(record)
