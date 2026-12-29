@@ -30,7 +30,7 @@ from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.faults import QualifiedCaptureIOError, storage_fault
 from cognia.storage.generation import Artifact, snapshot, suppressed, suppressed_many
-from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.migrations import MIGRATIONS, SchemaNewer, inspect_migrations, migrate
 from cognia.storage.publication_intent import (
     CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
 )
@@ -590,16 +590,93 @@ def qualified_capture_store(path: Path) -> Iterator[SQLiteCaptureStore]:
         raise NotFound("Source not found.") from exc
 
 
+def _has_content(wal: Path) -> bool:
+    """False for the empty WAL of a connection that only read: SQLite must remove that one."""
+    try:
+        return wal.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+    except OSError:  # unknown, as while another process removes it
+        return True
+
+
+def _format_is_known(conn: sqlite3.Connection) -> bool:
+    try:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")  # its snapshot may be older than the upgrade; closing would end it anyway
+        inspect_migrations(conn, MIGRATIONS)
+    except (SchemaNewer, sqlite3.Error):
+        return False
+    except ValueError:
+        pass  # a gap or drift in a ledger that is not newer
+    return True
+
+
+@contextmanager
+def _open(path: Path, mode: str, *, alone: bool = False) -> Iterator[sqlite3.Connection]:
+    """Open a qualified database. Closing it merges an existing WAL only when no later release wrote the ledger.
+
+    SQLite merges the WAL into the file and removes it when the last connection closes. The format is read at the
+    close, so that an upgrade by another program during this connection counts too. A database without a migration
+    ledger is never newer. `alone` keeps the WAL index in memory if `-shm` is missing: no other connection can work
+    on the database then, so it is only for a short check.
+    """
+    wal, shm = (path.with_name(path.name + suffix) for suffix in ("-wal", "-shm"))
+    found = _managed_exists(wal)
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, isolation_level=None)) as conn:
+        if alone and found and not _managed_exists(shm):
+            conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+        try:
+            yield conn
+        finally:
+            if (found or _has_content(wal)) and not _format_is_known(conn):
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+
+
 @contextmanager
 def _connect(
     path: Path, *, create: bool = True, root: Path | None = None,
 ) -> Iterator[sqlite3.Connection]:
     with _qualified_path(path, create=create, root=root):
-        target = path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
-        with closing(sqlite3.connect(target, uri=True, isolation_level=None)) as conn:
+        with _open(path, "rwc" if create else "rw") as conn:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA synchronous=FULL")
             yield conn
+
+
+@contextmanager
+def _inspect(path: Path) -> Iterator[sqlite3.Connection]:
+    """Read an existing ledger briefly, without leaving a new side file.
+
+    `mode=ro` cannot remove the side files that it creates for a WAL ledger, so this is `mode=rw`.
+    """
+    with _qualified_path(path, create=False), _open(path, "rw", alone=True) as conn:
+        yield conn
+
+
+def refuse_newer(path: Path) -> None:
+    """Raise SchemaNewer when a later release wrote the ledger at `path`, and leave its files as they are.
+
+    A missing ledger, a gap and drift are left to the migration that validates them before a write.
+    """
+    if not _managed_exists(path):
+        return
+    with _inspect(path) as conn:
+        try:
+            inspect_migrations(conn, MIGRATIONS)
+        except SchemaNewer:
+            raise
+        except ValueError:
+            pass
+
+
+@contextmanager
+def _migrated(path: Path) -> Iterator[sqlite3.Connection]:
+    """Open the ledger at `path` in the format of this release. A newer one is refused with its files unchanged."""
+    refuse_newer(path)
+    with _connect(path) as conn:
+        migrate(conn, MIGRATIONS)
+        yield conn
 
 
 def _sync_directory(path: Path) -> None:
@@ -998,8 +1075,7 @@ class Publisher:
 
     @staticmethod
     def _initialize(root: Path) -> None:
-        with _connect(root / _STATE) as conn:
-            migrate(conn, MIGRATIONS)
+        with _migrated(root / _STATE) as conn:
             if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise RuntimeError("Publication requires SQLite WAL mode")
 

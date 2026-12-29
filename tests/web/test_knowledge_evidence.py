@@ -23,6 +23,7 @@ from tests.storage.conftest import (  # noqa: F401
     _publication_run as _publication_run,
     publication_root as publication_root,
 )
+from tests.storage.test_migrations import add_newer_step, committed
 from tests.web.conftest import ORIGIN, PORT, TOKEN
 
 STATIC = Path(cli_main.__file__).parents[1] / "web" / "static"
@@ -237,3 +238,16 @@ def test_web_scope_selection(granted, sent):
     """The page reads the store that `kb ingest` fills by default; each scope set is its own store."""
     identity = SimpleNamespace(namespace="notes", effective_scope_ids=frozenset(granted), snapshot="latest")
     assert _envelope(identity, {})["scope_ids"] == sent
+
+
+def test_newer_ledgers_allow_web_reads(lab, monkeypatch):
+    paths = [folder / "publication.sqlite" for folder in (lab.root, lab.documents)]
+    for path in paths:
+        add_newer_step(path)
+    before = [committed(path) for path in paths]
+    with _client(_mounted(lab, monkeypatch)) as web:
+        web.get("/")
+        found = web.get("/api/knowledge/search?q=lantern")
+    assert (found.status_code, found.json()["status"]) == (200, "OK")
+    assert found.json()["data"]["hits"]
+    assert [committed(path) for path in paths] == before

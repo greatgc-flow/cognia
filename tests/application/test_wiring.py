@@ -1,5 +1,6 @@
 import hashlib
 import io
+import sqlite3
 import zipfile
 from contextlib import closing
 from pathlib import Path
@@ -124,8 +125,8 @@ def test_imp13_second_client_cannot_interrupt_namespace_owner(startup_root, monk
     claims = []
     claim = namespace._claim
 
-    def observe_claim(stack, name, path):
-        claim(stack, name, path)
+    def observe_claim(stack, name, path, *rest):
+        claim(stack, name, path, *rest)
         claims.append(path.parent)
 
     monkeypatch.setattr(namespace, "_claim", observe_claim)
@@ -336,3 +337,43 @@ def test_qw1_cuda_version_parses_old_and_umd_nvidia_smi_headers(header, expected
     from cognia.application.wiring import _parse_cuda_version
 
     assert _parse_cuda_version(header) == expected
+
+
+@pytest.mark.parametrize("command", [("doctor",), ("doctor", "--json"), ("web", "--no-browser")],
+                         ids=["doctor", "doctor-json", "web"])
+def test_newer_lab_ledger_reports_startup_refusal(startup_root, monkeypatch, capsys, command):
+    """Every Lab-backed start names the newer ledger before JSON output or a port bind."""
+    from cognia.application import wiring
+    from cognia.cli import main as cli
+    from tests.application.test_facade import NEWER_LAB
+    from tests.storage.test_migrations import crash_after_newer_step, ledger_files
+
+    monkeypatch.delenv("COGNIA_SERVICE_CONFIG", raising=False)
+    wiring.build_service(startup_root).store.close()
+    path = startup_root / "lab" / "publication.sqlite"
+    crash_after_newer_step(path, shm=False)
+    registry = startup_root.parent / "registry"
+    before = ledger_files(path), {p.name: p.read_bytes() for p in registry.glob("*.binding")}
+    served = []
+    monkeypatch.setattr(cli, "serve", lambda *args, **kwargs: served.append(args), raising=False)
+
+    code = cli.main(["--data-root", str(startup_root), *command])
+
+    output = capsys.readouterr()
+    assert (code, output.out, output.err) == (1, "", f"error STORAGE_UNAVAILABLE: {NEWER_LAB}\n")
+    assert served == []
+    assert (ledger_files(path), {p.name: p.read_bytes() for p in registry.glob("*.binding")}) == before
+
+
+def test_newer_kb_ledger_alone_permits_lab_startup(startup_root):
+    from cognia.application import wiring
+    from cognia.storage.migrations import MIGRATIONS, migrate
+    from tests.storage.test_migrations import add_newer_step, committed
+
+    path = startup_root / "publication.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        migrate(db, MIGRATIONS)
+    add_newer_step(path)
+    before = committed(path)
+    wiring.build_service(startup_root).store.close()
+    assert committed(path) == before

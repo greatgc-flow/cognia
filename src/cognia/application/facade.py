@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import cast
 
-from cognia.application import guard, request_fields
+from cognia.application import guard, request_fields, schema_refusal
 from cognia.application.dispatch import Dispatcher
 from cognia.application.evidence_config import _LocalEvidencePolicy
 from cognia.application.policy_config import SloConfig
@@ -26,6 +26,7 @@ from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, IdempotencyConflict, Lease, NotFound, RefV1
 from cognia.runtime.dispatch import IncompleteReceipt
 from cognia.storage.faults import QualifiedCaptureIOError, storage_fault
+from cognia.storage.migrations import SchemaNewer
 from cognia.storage.namespace import NamespaceBusy, NamespaceMoved
 
 
@@ -250,6 +251,8 @@ class Facade:
             if isinstance(exc, PermissionError):
                 return _failure(request, "DENIED")
             raise
+        except SchemaNewer as exc:  # before ValueError, its base class
+            return _failure(request, "PERMANENT_FAILURE", schema_refusal.message(saved=exc.saved))
         except ValueError as exc:
             code = str(exc)
             if code not in self._codes:

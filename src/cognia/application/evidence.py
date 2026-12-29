@@ -42,6 +42,7 @@ from cognia.runtime.leases import LeaseStore
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.faults import storage_fault
 from cognia.storage.generation import suppressed_many
+from cognia.storage.migrations import SchemaNewer as SchemaNewer  # for the CLI, like NamespaceBusy below
 from cognia.storage.namespace import NamespaceBusy as NamespaceBusy  # for the CLI, which may not import storage
 from cognia.storage.namespace import open_namespace
 from cognia.storage.publish import (
@@ -151,6 +152,15 @@ def _capture_deadline(deadline: datetime) -> Iterator[None]:
         if str(exc) == "DEADLINE":
             raise TimeoutError("TIMEOUT") from None
         raise
+
+
+@contextmanager
+def _after_writes() -> Iterator[None]:
+    """A newer ledger that is refused inside this block may follow changes that the same request committed."""
+    try:
+        yield
+    except SchemaNewer:
+        raise SchemaNewer(saved=True) from None
 
 
 def _result(request_id: str, data: dict, *, status: str = "OK", snapshot: str | None = None,
@@ -479,7 +489,8 @@ class LocalEvidence:
         root = self._root()
         ingest.qualify_import_root(ctx, root_id, root)
         with open_namespace(ctx.namespace, authorities=[(ctx.namespace, self._authority)],
-                            import_roots=config.registered_roots):
+                            import_roots=config.registered_roots,
+                            import_ledger=root / "publication.sqlite"), _after_writes():
             latest, job_id = self._latest_capture(ctx, root_id, relative_path)
             publisher = self._publisher("capture")
             generation = publisher.current(ctx, view="evidence")
@@ -590,7 +601,8 @@ class LocalEvidence:
                 raise PermissionError
 
         with open_namespace(ctx.namespace, authorities=[(ctx.namespace, self._authority)],
-                            import_roots=config.registered_roots) as owner:
+                            import_roots=config.registered_roots,
+                            import_ledger=root / "publication.sqlite") as owner, _after_writes():
             stored = ingest.capture_registered_file(
                 ctx, registered_roots=config.registered_roots, root_id=config.root_id,
                 relative_path=payload["relative_path"], idempotency_key=context["idempotency"]["key"],

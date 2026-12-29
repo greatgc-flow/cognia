@@ -2,6 +2,7 @@
 
 import ctypes
 import errno
+import json
 import os
 import stat
 from contextlib import nullcontext
@@ -15,7 +16,10 @@ from cognia.application import evidence, ingest, kb_folder
 from cognia.cli import evidence as cli_evidence
 from cognia.contracts import cks
 from cognia.storage import publish
+from tests.application.test_facade import NEWER_SAVED, NEWER_UNCHANGED
 from tests.application.test_private_folders import directory_alias
+from tests.cli.test_evidence import durable_state
+from tests.storage.test_migrations import add_newer_step
 
 
 FOLDER = ("ingest", "--root-id", "documents")
@@ -531,3 +535,73 @@ def test_ingest_deadline_on_busy_pc(marked_home, capsys, monkeypatch, route, tim
     if durable is not None:
         assert version == durable
         assert (requests[0][0] != requests[1][0]) == folder
+
+
+def _refused_folder(home, capsys):
+    """Run a folder ingest and return its statuses and per-file errors, and the redirected stderr."""
+    code, out, err = home.run(["kb", *FOLDER], capsys)
+    result = json.loads(out)
+    cks.validate("envelope.result", result)
+    assert (code, result["status"], result["error"]) == (1, "OK", None)
+    return [(row["path"], row["status"], row.get("error")) for row in result["data"]["files"]], err
+
+
+def test_folder_reports_newer_refusal_for_changed_file(marked_home, capsys):
+    home = marked_home
+    _write(home, "alpha.txt", "lantern")
+    beta = _write(home, "beta.txt", "orchid")
+    original = beta.read_bytes()
+    _files(home, capsys, [("alpha.txt", "added"), ("beta.txt", "added")])
+    add_newer_step(home.documents / "publication.sqlite")
+    _files(home, capsys, [("alpha.txt", "unchanged"), ("beta.txt", "unchanged")])
+    _write(home, "beta.txt", "sundial")
+    before = durable_state(home)
+
+    rows, err = _refused_folder(home, capsys)
+
+    assert rows == [
+        ("alpha.txt", "unchanged", None),
+        ("beta.txt", "failed", _error(NEWER_UNCHANGED, code="PERMANENT_FAILURE", retryable=False)),
+    ]
+    assert err == f"beta.txt: {NEWER_UNCHANGED}\n"
+    assert durable_state(home) == before
+    beta.write_bytes(original)
+    _files(home, capsys, [("alpha.txt", "unchanged"), ("beta.txt", "unchanged")])
+
+
+@pytest.mark.parametrize("upgraded", ["before-run", "after-first-item"])
+def test_folder_newer_refusal_counts_earlier_captures(marked_home, capsys, monkeypatch, upgraded):
+    """A later item says that changes may be saved only when an earlier one could have written."""
+    home = marked_home
+    _write(home, "alpha.txt", "lantern")
+    _files(home, capsys, [("alpha.txt", "added")])
+    _write(home, "beta.txt", "orchid")
+    _write(home, "gamma.txt", "sundial")
+    ledger = home.documents / "publication.sqlite"
+    states = []
+    if upgraded == "before-run":
+        add_newer_step(ledger)
+        states.append(durable_state(home))
+    else:
+        dispatch, calls = evidence.LocalEvidence.dispatch, []
+
+        def upgrade_after_first(self, operation, request):
+            result = dispatch(self, operation, request)
+            calls.append(operation)
+            if len(calls) == 1:
+                add_newer_step(ledger)
+                states.append(durable_state(home))
+            return result
+
+        monkeypatch.setattr(evidence.LocalEvidence, "dispatch", upgrade_after_first)
+
+    rows, err = _refused_folder(home, capsys)
+
+    assert [durable_state(home)] == states
+    early, late = (_error(text, code="PERMANENT_FAILURE", retryable=False) for text in (NEWER_UNCHANGED, NEWER_SAVED))
+    if upgraded == "before-run":
+        assert rows[1:] == [("beta.txt", "failed", early), ("gamma.txt", "failed", early)]
+        assert err == f"beta.txt: {NEWER_UNCHANGED}\ngamma.txt: {NEWER_UNCHANGED}\n"
+    else:
+        assert rows[1:] == [("beta.txt", "added", None), ("gamma.txt", "failed", late)]
+        assert err == f"gamma.txt: {NEWER_SAVED}\n"

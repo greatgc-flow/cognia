@@ -27,6 +27,7 @@ from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.registered_roots import RegisteredRoots
 
 from . import test_deny as a5
+from .test_migrations import add_newer_step, committed, crash_after_newer_step, ledger_files
 
 
 CTX = AuthorityContext("owner", "fixture", ("lab",), None, "owner", 7)
@@ -1776,3 +1777,73 @@ def test_lookup_removed_reads_the_generation_that_served_each_source(lexical_lab
         for source, unit_id in removed:
             hit = publisher.lookup_removed(CTX, token, source, unit_id)
             assert hit is not None and (hit.unit_id, hit.anchor["source"]) == (unit_id, source)
+
+
+@pytest.mark.parametrize("ledger", ["merged", "shm", "no-shm"])
+@pytest.mark.parametrize("entry", ["stage", "process"])
+def test_publisher_newer_ledger_propagates(lab: Lab, entry, ledger) -> None:
+    """The refusal keeps the bytes of the ledger, also while its WAL is not merged yet."""
+    state = lab.root / "publication.sqlite"
+    publisher = lab.open()
+    publisher.stage(CTX, *inputs(1))
+    if ledger == "merged":
+        add_newer_step(state)
+    else:
+        crash_after_newer_step(state, shm=ledger == "shm")
+    before = ledger_files(state)
+    event, evidence = inputs(2)
+
+    with pytest.raises(ValueError) as refused:
+        if entry == "stage":
+            publisher.stage(CTX, event, evidence)
+        else:
+            publisher.process(CTX, [(event, evidence, _claim_publish(lab.leases, event))])
+
+    assert (type(refused.value).__name__, refused.value.args) == ("SchemaNewer", ("SCHEMA_NEWER",))
+    assert ledger_files(state) == before
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["known-format", "newer-format"])
+def test_connection_merges_a_wal_only_of_a_known_format(lab: Lab, known) -> None:
+    """The upgrade may come while the connection is open. Its close decides on the format then in the ledger."""
+    from cognia.storage import publish as module
+
+    state = lab.root / "publication.sqlite"
+    lab.open().stage(CTX, *inputs(1))
+    with module._connect(state, create=False) as db:
+        db.execute("SELECT * FROM schema_migration").fetchall()
+        if known:
+            db.execute("CREATE TABLE written (id INTEGER)")
+            before = None
+        else:
+            crash_after_newer_step(state, shm=True)
+            before = ledger_files(state)
+        assert state.with_name(state.name + "-wal").stat().st_size
+        rows = committed(state)
+
+    if known:
+        assert set(ledger_files(state)) == {state.name}
+    else:
+        assert ledger_files(state) == before
+    assert committed(state) == rows
+
+
+def test_late_upgrade_is_refused_without_merging_its_wal(lab: Lab, monkeypatch) -> None:
+    """Another program upgrades the ledger after the early check and before the migration."""
+    from cognia.storage import publish as module
+
+    state = lab.root / "publication.sqlite"
+    publisher = lab.open()
+    publisher.stage(CTX, *inputs(1))
+    migrate, before = module.migrate, []
+
+    def upgraded(conn, steps):
+        crash_after_newer_step(state, shm=True)
+        before.append(ledger_files(state))
+        return migrate(conn, steps)
+
+    monkeypatch.setattr(module, "migrate", upgraded)
+    with pytest.raises(ValueError, match="^SCHEMA_NEWER$"):
+        publisher.stage(CTX, *inputs(2))
+
+    assert [ledger_files(state)] == before

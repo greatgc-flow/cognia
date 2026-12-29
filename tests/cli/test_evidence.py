@@ -1,11 +1,21 @@
 """D6 offline console acceptance tests for MFX19/33 and AT22/16."""
 import json
 import os
+import sqlite3
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests.application.test_facade import NEWER_SAVED, NEWER_UNCHANGED
+from tests.kb_user.conftest import (  # noqa: F401
+    _publication_run as _publication_run,
+    home as home,
+    publication_root as publication_root,
+)
+from tests.storage.test_migrations import add_newer_step, committed, crash_after_newer_step, ledger_files
+from tests.storage.test_publish import legacy_capture
 
 
 WORKTREE = Path(__file__).resolve().parents[2]
@@ -522,3 +532,215 @@ sys.exit(code)
         stdin=json.dumps(_result("doctor", "valid_ok")),
     )
     assert (completed.returncode, completed.stderr) == (0, "")
+
+
+_DATABASES = {"publication.sqlite", "capture.sqlite", "lease.sqlite3"}
+
+
+def durable_state(home):
+    """Committed rows and file bytes of a home, without SQLite sidecars and lock files."""
+    state = {}
+    for path in home.base.rglob("*"):
+        name = path.relative_to(home.base).as_posix()
+        if path.is_dir():
+            state[name] = None
+        elif not name.endswith(("-wal", "-shm", "-journal", ".lock")):
+            state[name] = committed(path) if path.name in _DATABASES else path.read_bytes()
+    return state
+
+
+def newer_home(home, capsys, *names):
+    """A working home with one captured file per name."""
+    (home.documents / ".cognia-root").write_bytes(b"synthetic import root\n")
+    for name in names:
+        add_file(home, capsys, name)
+
+
+def add_file(home, capsys, name):
+    (home.documents / name).write_text(f"Shelf note about {name.partition('.')[0]}.\n", encoding="utf-8")
+    code, result = home.kb(_ingest_command(name), capsys)
+    assert (code, result["status"]) == (0, "ACCEPTED"), result
+    return result["data"]["source_ref"]["id"]
+
+
+def _ingest_command(name):
+    return ["ingest", "--root-id", "documents", "--relative-path", name, "--idempotency-key", f"add-{name}"]
+
+
+def refused(home, capsys, command, message):
+    """Run a command that must refuse a newer ledger once in JSON and once on redirected stderr."""
+    code, out, err = home.run(["kb", *command], capsys)
+    result = json.loads(out)
+    assert (code, result["status"], result["data"], result["error"]) == (
+        1, "FAILED", None, {"code": "PERMANENT_FAILURE", "retryable": False, "safe_message": message},
+    )
+    assert err == message + "\n"
+
+
+@pytest.mark.parametrize("ledger", ["service", "documents"], ids=["authority", "import-root"])
+def test_ingest_newer_ledger_preserves_state(home, capsys, ledger):
+    newer_home(home, capsys, "lantern.txt")
+    (home.documents / "orchid.txt").write_text("Shelf note about orchid.\n", encoding="utf-8")
+    add_newer_step(getattr(home, ledger) / "publication.sqlite")
+    before = durable_state(home)
+
+    refused(home, capsys, _ingest_command("orchid.txt"), NEWER_UNCHANGED)
+
+    assert durable_state(home) == before
+
+
+def test_ingest_newer_import_ledger_claims_no_binding(home, capsys):
+    """A first write of this account to a newer import root leaves no binding behind."""
+    newer_home(home, capsys, "lantern.txt")
+    registry = home.base / "registry"
+    for path in (*registry.glob("*.binding"), home.service / ".namespace.binding"):
+        path.unlink()
+    add_newer_step(home.documents / "publication.sqlite")
+    before = durable_state(home)
+
+    refused(home, capsys, _ingest_command("lantern.txt"), NEWER_UNCHANGED)
+
+    assert durable_state(home) == before
+
+
+def test_ingest_late_newer_refusal_reports_saved_changes(home, capsys, monkeypatch):
+    from cognia.storage.publish import Publisher
+
+    newer_home(home, capsys, "lantern.txt")
+    (home.documents / "orchid.txt").write_text("Shelf note about orchid.\n", encoding="utf-8")
+    capture = home.documents / "capture.sqlite"
+    before = committed(capture)
+    publish = Publisher.publish_capture
+
+    def newer_first(self, *args, **kwargs):
+        add_newer_step(home.documents / "publication.sqlite")
+        return publish(self, *args, **kwargs)
+
+    monkeypatch.setattr(Publisher, "publish_capture", newer_first)
+    refused(home, capsys, _ingest_command("orchid.txt"), NEWER_SAVED)
+    assert committed(capture) != before
+
+
+def test_echo_prints_newer_refusal_once_on_a_terminal(monkeypatch, capsys):
+    import sys
+
+    from cognia.cli import evidence
+
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    evidence.echo(evidence._failure("r", "PERMANENT_FAILURE", NEWER_UNCHANGED))
+    assert capsys.readouterr().err == NEWER_UNCHANGED + "\n"
+
+
+@pytest.mark.parametrize(("moment", "recount"), [
+    ("between-items", None),
+    ("before-publication", None),
+    ("between-items", TimeoutError("UNAVAILABLE")),
+    ("between-items", sqlite3.OperationalError("disk I/O error")),
+], ids=["between-items", "before-publication", "recount-timeout", "recount-storage-error"])
+def test_reindex_keeps_prefix_on_late_newer_refusal(home, capsys, monkeypatch, moment, recount):
+    from cognia.application.evidence import LocalEvidence
+    from cognia.storage.publish import Publisher
+
+    newer_home(home, capsys)
+    with legacy_capture(monkeypatch):
+        control = add_file(home, capsys, "control.txt")
+    code, result = home.kb(["reindex"], capsys)
+    assert (code, result["data"]["reindexed"]) == (0, [control])
+    with legacy_capture(monkeypatch):
+        added = {add_file(home, capsys, name) for name in ("lantern.txt", "orchid.txt")}
+
+    import_ledger = home.documents / "publication.sqlite"
+    states, reads = [], []
+    dispatch, publish = LocalEvidence.dispatch, Publisher.publish_capture
+    legacy_paths = LocalEvidence.legacy_paths
+
+    def first_item_then_upgrade(self, *args, **kwargs):
+        result = dispatch(self, *args, **kwargs)
+        if not states:
+            if moment == "between-items":
+                add_newer_step(import_ledger)
+            states.append(durable_state(home))
+        return result
+
+    def upgrade_then_publish(self, *args, **kwargs):
+        if not states and moment == "before-publication":
+            add_newer_step(import_ledger)
+        return publish(self, *args, **kwargs)
+
+    def read_paths(self, *args, **kwargs):
+        reads.append(args)
+        if len(reads) == 2 and recount is not None:
+            raise recount
+        return legacy_paths(self, *args, **kwargs)
+
+    def receipts():
+        return "".join(committed(home.documents / "capture.sqlite")).count('INSERT INTO "capture_receipt"')
+
+    saved = receipts()
+    monkeypatch.setattr(LocalEvidence, "dispatch", first_item_then_upgrade)
+    monkeypatch.setattr(Publisher, "publish_capture", upgrade_then_publish)
+    monkeypatch.setattr(LocalEvidence, "legacy_paths", read_paths)
+    code, out, err = home.run(["kb", "reindex"], capsys)
+
+    result = json.loads(out)
+    data = result["data"]
+    assert (code, result["status"], result["error"]) == (1, "OK", None)
+    assert len(reads) == 2
+    assert durable_state(home) == states[0]
+    assert receipts() == saved + 1
+    ids = data["reindexed"] + [row["id"] for row in data["failed"]]
+    assert set(ids) == added and len(data["reindexed"]) == int(moment == "between-items")
+    assert data["failed"] == [
+        {"id": source, "code": "PERMANENT_FAILURE", "safe_message": NEWER_SAVED}
+        for source in ids[len(data["reindexed"]):]
+    ]
+    assert data["remaining"] == (len(data["failed"]) if recount is None else None)
+    assert err == "".join(f"{row['id']}: {NEWER_SAVED}\n" for row in data["failed"])
+
+
+_LEDGER_COMMANDS = {
+    "doctor": lambda home, job, ref: ["doctor"],
+    "trace": lambda home, job, ref: ["trace", ref["id"], "--kind", ref["kind"]],
+    "job": lambda home, job, ref: ["job", "status", job],
+    "search": lambda home, job, ref: ["search", "lantern"],
+    "context": lambda home, job, ref: ["context", "lantern"],
+    "ingest": lambda home, job, ref: _ingest_command("orchid.txt"),
+    "ingest-folder": lambda home, job, ref: ["ingest", "--root-id", "documents"],
+    "reindex": lambda home, job, ref: ["reindex"],
+    "remove": lambda home, job, ref: ["remove", "--root-id", "documents", "--relative-path", "lantern.txt"],
+    "backup": lambda home, job, ref: ["backup", str(home.base / "backup")],
+    "rebind": lambda home, job, ref: ["rebind"],
+}
+
+
+@pytest.mark.parametrize("ledger", ["service", "documents"])
+@pytest.mark.parametrize("command", _LEDGER_COMMANDS)
+def test_no_command_merges_the_wal_of_a_newer_ledger(home, capsys, command, ledger):
+    """Whether a command reads or refuses, the ledger and its unmerged WAL keep every byte."""
+    newer_home(home, capsys)
+    (home.documents / "lantern.txt").write_text("Shelf note about lantern.\n", encoding="utf-8")
+    _, added = home.kb(_ingest_command("lantern.txt"), capsys)
+    (home.documents / "orchid.txt").write_text("Shelf note about orchid.\n", encoding="utf-8")
+    path = getattr(home, ledger) / "publication.sqlite"
+    crash_after_newer_step(path, shm=True)
+    side_file = path.with_name(path.name + "-shm")
+    before = ledger_files(path)
+
+    for shm in (True, False):
+        if not shm:
+            side_file.unlink()
+        home.run(["kb", *_LEDGER_COMMANDS[command](home, added["data"]["job_id"], added["data"]["source_ref"])], capsys)
+        assert ledger_files(path) | {side_file.name: None} == before
+
+
+def test_newer_ledgers_allow_cli_reads(home, capsys):
+    newer_home(home, capsys, "lantern.txt")
+    for folder in (home.service, home.documents):
+        add_newer_step(folder / "publication.sqlite")
+    before = durable_state(home)
+
+    code, found = home.kb(["search", "lantern", "--mode", "fts"], capsys)
+    assert (code, found["status"], len(found["data"]["hits"])) == (0, "OK", 1)
+    code, checked = home.kb(["doctor"], capsys)
+    assert (code, checked["status"]) == (0, "OK")
+    assert durable_state(home) == before

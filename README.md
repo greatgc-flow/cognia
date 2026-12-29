@@ -80,6 +80,14 @@ cognia kb search watermark
 
 After rebind, expect `"status": "OK"`, the restored `data.service_root`, and a search hit again. Once switched, a write to the previously bound copy can give `CONFLICT` and rebind advice. Use the restored `documents` folder for subsequent adds.
 
+Make a backup before you upgrade Cognia. An older Cognia can refuse to write to data that a newer version has changed, and then reports `This database uses a newer Cognia format.` Install the newer version of Cognia first: that keeps all your data. To keep using the older version, you need a compatible backup made before the upgrade. A backup made after it can contain the newer data, even when the older version made it.
+
+1. Restore the pre-upgrade backup to a new, absent or empty private folder, as shown above. Leave the original knowledge base in place.
+2. Set `COGNIA_HOME` to the restored `service` folder and run `cognia kb rebind`.
+3. Check reading with a search. Check writing by adding a file to the restored `documents` folder and running `cognia kb ingest --root-id documents`. Sources that you added after the backup are only in the original.
+
+This recovery does not cover the local lab. If the lab reports a newer format, install the newer version of Cognia.
+
 For a direct rename on the same PC, stop Cognia web and MCP processes and close files in the old folder first. The following example renames the entire restored layout. Use an unused name under the same private parent. Run the remaining commands after the rename succeeds.
 
 ```bat

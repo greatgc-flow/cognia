@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Mapping, Protocol
 import sqlite3
 
-from cognia.application import ingest
+from cognia.application import ingest, schema_refusal
 from cognia.application.install_lock import check_offline_lock
 from cognia.contracts import cks
 from cognia.contracts.ports import CaptureContext, NotFound
@@ -104,11 +104,13 @@ def check_startup_admission(
             }
             reasons.append("authority database unavailable")
         except ValueError as error:
-            code = str(error)
-            if code not in {"SCHEMA_DRIFT", "SCHEMA_GAP", "SCHEMA_NEWER"}:
+            reason = str(error)
+            if isinstance(error, migrations.SchemaNewer):
+                reason = schema_refusal.message(kb=False)
+            elif reason not in {"SCHEMA_DRIFT", "SCHEMA_GAP"}:
                 raise
-            checks["migrations"] = {"available": False, "version": None, "pending": (), "reason": code}
-            reasons.append(code)
+            checks["migrations"] = {"available": False, "version": None, "pending": (), "reason": reason}
+            reasons.append(reason)
         else:
             available = allow_pending or not pending
             checks["migrations"] = {
