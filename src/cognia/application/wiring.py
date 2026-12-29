@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from huggingface_hub import constants
 
-from cognia.application import evidence_config
+from cognia.application import evidence_config, schema_refusal
 from cognia.application.facade import classified_storage_text
 from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
 from cognia.application.models import DoctorCheck, DoctorReport, InspectResult, PlanSelection, VariantInfo
@@ -52,6 +52,7 @@ from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.runtime.admission import ResourceAdmission, Verdict
 from cognia.runtime.jobs import SQLiteJobStore
 from cognia.storage.faults import storage_fault
+from cognia.storage.migrations import SchemaNewer
 from cognia.storage.namespace import NamespaceBusy, open_namespace, prepare_data_root
 from cognia.system.host import SystemHostProbe
 
@@ -599,7 +600,12 @@ _STORAGE_STARTUP_ACTIONS = {
 }
 
 
-def storage_error(exc: NotFound | OSError | sqlite3.Error) -> LabError:
+def storage_error(exc: NotFound | OSError | sqlite3.Error | SchemaNewer) -> LabError:
+    if isinstance(exc, SchemaNewer):
+        return LabError(ErrorInfo(
+            code="STORAGE_UNAVAILABLE", stage="startup", retryable=False,
+            message=schema_refusal.message(saved=exc.saved, kb=False),
+        ))
     if isinstance(exc, NamespaceBusy):
         return LabError(ErrorInfo(
             code="BUSY", stage="request", retryable=True,
@@ -715,7 +721,7 @@ def build_service(data_root: Path | str, *, install_llama: bool = False,
             _bind_policy(service, settings.policy)
         except NamespaceBusy:
             raise
-        except NotFound as exc:
+        except (NotFound, SchemaNewer) as exc:
             raise storage_error(exc) from None
         except (OSError, sqlite3.Error) as exc:
             if storage_fault(exc):

@@ -5,13 +5,13 @@ import json
 import sqlite3
 import sys
 from argparse import ArgumentParser, Namespace
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from cognia.application import next_command, refusal
+from cognia.application import next_command, refusal, schema_refusal
 from cognia.application.redact import redact
 from cognia.contracts import cks
 from cognia.contracts.ports import NotFound
@@ -297,6 +297,23 @@ def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
     return facade or _UnconfiguredFacade(root, *evidence_config.lookup(root))
 
 
+def _batch_capture(facade: LocalEvidence) -> Callable[[dict], dict]:
+    """Dispatch the captures of one command, so that a refusal also tells about its earlier items."""
+    saved = False
+
+    def capture(request: dict) -> dict:
+        nonlocal saved
+        result = facade.dispatch("capture", request)
+        error = result.get("error") or {}
+        early = error.get("safe_message") == schema_refusal.message()
+        if early and saved:
+            return {**result, "error": {**error, "safe_message": schema_refusal.message(saved=True)}}
+        saved = saved or not early  # any other outcome may have left committed changes
+        return result
+
+    return capture
+
+
 def _reindex(args: Namespace, request_id: str) -> dict:
     facade = open_evidence(Path(args.data_root))
     scopes = args.scope_ids or ["local"]
@@ -314,6 +331,7 @@ def _reindex(args: Namespace, request_id: str) -> dict:
     reindexed: list[str] = []
     failed: list[dict] = []
     skipped: list[str] = []
+    capture = _batch_capture(facade)
     for n, (sid, root_id, rel) in enumerate(pending, 1):
         if rel is None:
             skipped.append(sid)
@@ -326,7 +344,7 @@ def _reindex(args: Namespace, request_id: str) -> dict:
         except cks.ContractViolation:
             failed.append({"id": sid, "code": "INVALID_REQUEST"})
             continue
-        out = facade.dispatch("capture", req)
+        out = capture(req)
         try:
             cks.validate_result("capture", out)
             valid = True
@@ -335,8 +353,11 @@ def _reindex(args: Namespace, request_id: str) -> dict:
         if valid and out["status"] in ("ACCEPTED", "OK"):
             reindexed.append(sid)
         else:
-            failed.append({"id": sid, "code": (out.get("error") or {}).get("code") or out.get("status")
-                           or "INVALID_RESULT"})
+            error = out.get("error") or {}
+            row = {"id": sid, "code": error.get("code") or out.get("status") or "INVALID_RESULT"}
+            if schema_refusal.recognized(error.get("safe_message")):
+                row["safe_message"] = error["safe_message"]
+            failed.append(row)
     try:
         after = facade.legacy_paths(scopes, args.namespace)
     except TimeoutError:
@@ -378,7 +399,7 @@ def _embed(args: Namespace, request_id: str) -> dict:
 
 
 def _remove(args: Namespace, request_id: str) -> dict:
-    from cognia.application.evidence import NamespaceBusy
+    from cognia.application.evidence import NamespaceBusy, SchemaNewer
 
     def again() -> dict:
         return _failure(request_id, "UNAVAILABLE", "Remove could not finish. Run it again.", retryable=True)
@@ -400,6 +421,8 @@ def _remove(args: Namespace, request_id: str) -> dict:
         if isinstance(exc, PermissionError) and exc.errno is None:
             return _failure(request_id, "DENIED", "Only the owner can remove sources in its granted scopes.")
         return again()
+    except SchemaNewer as exc:  # a ValueError, so it comes first
+        return _failure(request_id, "PERMANENT_FAILURE", schema_refusal.message(saved=exc.saved))
     except ValueError as exc:
         if str(exc) not in {"STALE_FENCE", "COMMITTED", "DEADLINE"}:  # a lost lease
             raise
@@ -456,6 +479,8 @@ def _folder(args: Namespace, request_id: str, root: Path) -> dict:
             raise
         return _failure(request_id, "DENIED", _DENIED_TEXT)
 
+    dispatch = _batch_capture(facade)
+
     def capture(path: str, ordinal: int) -> dict:
         capture_id = uuid4().hex
         request = request_for(path, f"folder:{request_id}-{ordinal}", capture_id)
@@ -463,7 +488,7 @@ def _folder(args: Namespace, request_id: str, root: Path) -> dict:
             cks.validate_request("capture", request)
         except cks.ContractViolation:
             return invalid(capture_id)
-        result = _interactive_result(facade.dispatch("capture", request))
+        result = _interactive_result(dispatch(request))
         cks.validate_result("capture", result)
         return result
 
@@ -606,10 +631,26 @@ def _local_failure(request_id: str, exc: Exception) -> dict | None:
     return None if message is None else _failure(request_id, "UNAVAILABLE", message, retryable=True)
 
 
+def _schema_refusals(result: dict) -> list[str]:
+    """The refusals of newer stored data in one result: its own, or one line for each file or source."""
+    error = result["error"]
+    if error is not None:
+        return [error["safe_message"]] if schema_refusal.recognized(error["safe_message"]) else []
+    data = result["data"] or {}
+    files, failed = (rows if isinstance(rows := data.get(key), list) else [] for key in ("files", "failed"))
+    items = [(row["path"], row.get("error") or {}) for row in files] + [(row["id"], row) for row in failed]
+    return [f"{name}: {item['safe_message']}" for name, item in items
+            if schema_refusal.recognized(item.get("safe_message"))]
+
+
 def echo(result: dict, *, show_next: bool = False) -> None:
-    if not sys.stderr.isatty():
+    # Unlike the advice below, these refusals also reach a redirected stderr.
+    if refusals := _schema_refusals(result):
+        print("\n".join(refusals), file=sys.stderr)
         return
     error = result["error"]
+    if not sys.stderr.isatty():
+        return
     if error is not None:
         message = error["safe_message"]
         if "\n" in message:

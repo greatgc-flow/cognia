@@ -30,7 +30,7 @@ from cognia.storage._ownership import _private
 from cognia.storage.capture import SQLiteCaptureStore, _scope
 from cognia.storage.faults import QualifiedCaptureIOError, storage_fault
 from cognia.storage.generation import Artifact, snapshot, suppressed, suppressed_many
-from cognia.storage.migrations import MIGRATIONS, migrate
+from cognia.storage.migrations import MIGRATIONS, SchemaNewer, inspect_migrations, migrate
 from cognia.storage.publication_intent import (
     CanonicalPublication, HistoricalRevision, OutboxEvent as OutboxEvent,
 )
@@ -600,6 +600,23 @@ def _connect(
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA synchronous=FULL")
             yield conn
+
+
+def refuse_newer(path: Path) -> None:
+    """Raise SchemaNewer, using only reads, when a later release wrote the ledger at `path`.
+
+    A missing ledger, a gap and drift are left to the migration that validates them before a write.
+    The connection is not `mode=ro`, which would leave new WAL files next to the ledger.
+    """
+    if not _managed_exists(path):
+        return
+    with _connect(path, create=False) as conn:
+        try:
+            inspect_migrations(conn, MIGRATIONS)
+        except SchemaNewer:
+            raise
+        except ValueError:
+            pass
 
 
 def _sync_directory(path: Path) -> None:

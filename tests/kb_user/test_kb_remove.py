@@ -5,6 +5,9 @@ from contextlib import closing
 
 from cognia.application.refusal import REASONS
 from cognia.contracts import cks
+from tests.application.test_facade import NEWER_UNCHANGED
+from tests.cli.test_evidence import durable_state, refused
+from tests.storage.test_migrations import add_newer_step
 
 
 PATH = "회의 자료/notes.txt"
@@ -111,3 +114,30 @@ def test_renamed_file_is_found_once_after_remove(home, capsys):
     hit, = found["data"]["hits"]
     assert hit["anchors"][0]["source"] == second
     assert missing_warnings(found) == []
+
+
+def test_remove_newer_import_ledger_preserves_generation_and_pointer(home, capsys):
+    """A still removable source stays published when a later release wrote the import ledger."""
+    write_notes(home)
+    ingest(home, capsys, PATH, "first")
+    pointer = evidence_pointer(home)
+    add_newer_step(home.documents / "publication.sqlite")
+    before = durable_state(home)
+
+    code, out, err = home.run(["kb", *REMOVE, PATH], capsys)
+
+    assert evidence_pointer(home) == pointer
+    assert durable_state(home) == before
+    assert (code, err) == (1, NEWER_UNCHANGED + "\n")
+    refused(home, capsys, [*REMOVE, PATH], NEWER_UNCHANGED)
+
+
+def test_remove_newer_service_ledger_explains_refusal(home, capsys):
+    write_notes(home)
+    ingest(home, capsys, PATH, "first")
+    add_newer_step(home.service / "publication.sqlite")
+    before = durable_state(home)
+
+    refused(home, capsys, [*REMOVE, PATH], NEWER_UNCHANGED)
+
+    assert durable_state(home) == before

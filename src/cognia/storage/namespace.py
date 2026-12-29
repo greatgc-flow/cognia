@@ -192,7 +192,7 @@ def _check_authority_namespace(db: sqlite3.Connection, namespace: str) -> None:
             raise NotFound(_UNAVAILABLE)
 
 
-def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
+def _claim(stack: ExitStack, namespace: str, path: Path, import_ledger: Path | None) -> None:
     key = sha256(namespace.encode()).hexdigest()
     _lock(stack, path.parent)
     _lock(stack, _REGISTRY, key + ".lock")
@@ -210,6 +210,9 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
         if old is not None:
             raise NamespaceMoved(_UNAVAILABLE)
         raise NotFound(_UNAVAILABLE)
+    # Both ledgers are read before the first binding write. The namespace locks stay held for the caller.
+    if import_ledger is not None:
+        publish.refuse_newer(import_ledger)
     if not registered or not bound:
         if publish._managed_exists(path):
             with publish._connect(path, create=False) as existing:
@@ -225,6 +228,7 @@ def _claim(stack: ExitStack, namespace: str, path: Path) -> None:
                 if entry != forward and entry.suffix == ".binding":
                     if _digest(publish._managed(entry)) == target:
                         raise NotFound(_UNAVAILABLE)
+            publish.refuse_newer(path)
             if not registered:
                 _record(forward, location)
     if not bound:
@@ -406,16 +410,19 @@ class _Namespace:
 def open_namespace(
     namespace: str, *, authorities: Iterable[tuple[str, Path]],
     import_roots: Mapping[tuple[str, str], Path], legacy_capture: Path | None = None,
+    import_ledger: Path | None = None,
 ) -> Iterator[_Namespace]:
+    """Own the namespace until exit. A newer authority or `import_ledger` is refused before any write."""
     with ExitStack() as stack:
         try:
             path = _registration(namespace, authorities, import_roots, legacy_capture)
-            _claim(stack, namespace, path)
+            _claim(stack, namespace, path, import_ledger)
             # Record intent before even creating the database. Completion belongs
             # to the copy transaction, so no post-commit cleanup is required.
             intent = path.parent / ".capture-import"
             if legacy_capture is not None and not _binding(intent, str(legacy_capture)):
                 _preflight_legacy(legacy_capture)
+                publish.refuse_newer(path)
                 if publish._managed_exists(path):
                     with publish._connect(path, create=False) as existing:
                         _check_import_target(existing)

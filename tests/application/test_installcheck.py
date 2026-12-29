@@ -418,3 +418,21 @@ def test_g4_profile_blocks_unverified_or_raising_profile(tmp_path, profile_check
         assert sentinel not in reported
     assert result.checks["profile"] == {"available": False, "reason": "Profile check failed."}
     assert result.reasons == ("profile unavailable",)
+
+
+def test_startup_admission_explains_newer_ledger(tmp_path) -> None:
+    from tests.application.test_facade import NEWER_LAB
+    from tests.storage.test_migrations import add_newer_step
+
+    root, db_path, ctx = _startup_fixture(tmp_path / "newer")
+    add_newer_step(db_path)
+    before = db_path.read_bytes()
+
+    result = _admit(root, db_path, ctx)
+
+    assert result.admitted is False
+    assert result.checks["migrations"] == {
+        "available": False, "version": None, "pending": (), "reason": NEWER_LAB,
+    }
+    assert result.reasons == (NEWER_LAB,)
+    assert db_path.read_bytes() == before

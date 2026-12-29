@@ -16,7 +16,7 @@ from pathlib import Path
 from unicodedata import category
 from uuid import uuid4
 
-from cognia.application import evidence, evidence_config, ingest, kb_setup, refusal
+from cognia.application import evidence, evidence_config, ingest, kb_setup, refusal, schema_refusal
 from cognia.application.facade import BUSY_TEXT, MOVED_TEXT, classified_storage_text
 from cognia.application.next_command import set_home
 from cognia.application.policy_config import PolicyConfigError, parse_policy_slo_config, service_config_path
@@ -31,6 +31,7 @@ from cognia.application.redact import redact
 from cognia.contracts.ports import NotFound
 from cognia.storage import catalogue, namespace, publish
 from cognia.storage.backup import copy_sqlite_snapshot
+from cognia.storage.migrations import SchemaNewer
 
 
 _MANIFEST = "cognia-backup.json"
@@ -80,6 +81,8 @@ def failure(exc: Exception) -> tuple[str, str, bool] | None:
         return "CONFLICT", MOVED_TEXT, False
     if isinstance(exc, namespace.InconsistentMove):
         return "INVALID_REQUEST", _MOVE, False
+    if isinstance(exc, SchemaNewer):
+        return "PERMANENT_FAILURE", schema_refusal.message(saved=exc.saved), False
     if isinstance(exc, FolderNotPrivate):
         return None
     if message := classified_storage_text(exc):

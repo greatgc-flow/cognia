@@ -58,6 +58,14 @@ MIGRATIONS: tuple[_Step, ...] = (
 )
 
 
+class SchemaNewer(ValueError):
+    """A later release wrote this ledger. `saved` says that the refused command may already have committed changes."""
+
+    def __init__(self, *, saved: bool = False) -> None:
+        super().__init__("SCHEMA_NEWER")
+        self.saved = saved
+
+
 def _read_ledger(conn: sqlite3.Connection) -> list[tuple[int, str]]:
     return conn.execute("SELECT version, digest FROM main.schema_migration ORDER BY version").fetchall()
 
@@ -68,7 +76,7 @@ def _validated_version(applied: Sequence[tuple[int, str]], steps: Sequence[_Step
     if any(version != index for index, (version, _, _) in enumerate(steps, 1)):
         raise ValueError("SCHEMA_GAP")
     if len(applied) > len(steps):
-        raise ValueError("SCHEMA_NEWER")
+        raise SchemaNewer
 
     for (_, recorded), (_, declared, _) in zip(applied, steps):
         if recorded != declared:

@@ -27,6 +27,7 @@ from cognia.storage.migrations import MIGRATIONS, migrate
 from cognia.storage.registered_roots import RegisteredRoots
 
 from . import test_deny as a5
+from .test_migrations import add_newer_step, committed
 
 
 CTX = AuthorityContext("owner", "fixture", ("lab",), None, "owner", 7)
@@ -1776,3 +1777,22 @@ def test_lookup_removed_reads_the_generation_that_served_each_source(lexical_lab
         for source, unit_id in removed:
             hit = publisher.lookup_removed(CTX, token, source, unit_id)
             assert hit is not None and (hit.unit_id, hit.anchor["source"]) == (unit_id, source)
+
+
+@pytest.mark.parametrize("entry", ["stage", "process"])
+def test_publisher_newer_ledger_propagates(lab: Lab, entry) -> None:
+    state = lab.root / "publication.sqlite"
+    publisher = lab.open()
+    publisher.stage(CTX, *inputs(1))
+    add_newer_step(state)
+    before = committed(state)
+    event, evidence = inputs(2)
+
+    with pytest.raises(ValueError) as refused:
+        if entry == "stage":
+            publisher.stage(CTX, event, evidence)
+        else:
+            publisher.process(CTX, [(event, evidence, _claim_publish(lab.leases, event))])
+
+    assert (type(refused.value).__name__, refused.value.args) == ("SchemaNewer", ("SCHEMA_NEWER",))
+    assert committed(state) == before

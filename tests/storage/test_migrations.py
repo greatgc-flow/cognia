@@ -16,6 +16,19 @@ def _step(version: int, *statements: str) -> tuple[int, str, tuple[str, ...]]:
     return version, sha256(encoded).hexdigest(), statements
 
 
+def add_newer_step(path: Path) -> None:
+    """Commit the next contiguous ledger row, as a later release would."""
+    with closing(sqlite3.connect(path)) as conn, conn:
+        version, = conn.execute("SELECT MAX(version) FROM schema_migration").fetchone()
+        conn.execute("INSERT INTO schema_migration VALUES (?, 'invented later step')", (version + 1,))
+
+
+def committed(path: Path) -> list[str]:
+    """Schema and rows of one database, including rows still in its WAL."""
+    with closing(sqlite3.connect(path)) as conn:
+        return list(conn.iterdump())
+
+
 @pytest.fixture
 def db():
     with closing(sqlite3.connect(":memory:")) as connection:
@@ -284,6 +297,29 @@ def test_migration_newer(db):
     with pytest.raises(ValueError) as exc:
         migrate(db, ())
     assert exc.value.args[0] == "SCHEMA_NEWER"
+
+
+@pytest.mark.parametrize("reader", ["migrate", "inspect_migrations"])
+def test_newer_ledger_has_distinct_exception(db, reader):
+    from cognia.storage import migrations
+
+    first, second = _step(1, "CREATE TABLE one (id INTEGER)"), _step(2, "CREATE TABLE two (id INTEGER)")
+    migrations.migrate(db, (first, second))
+    check = getattr(migrations, reader)
+    with pytest.raises(ValueError) as newer:
+        check(db, (first,))
+    with db:
+        db.execute("UPDATE schema_migration SET digest = 'drift' WHERE version = 1")
+    with pytest.raises(ValueError) as drift:
+        check(db, (first, second))
+    with db:
+        db.execute("DELETE FROM schema_migration WHERE version = 1")
+    with pytest.raises(ValueError) as gap:
+        check(db, ())
+
+    assert (newer.value.args, drift.value.args, gap.value.args) == (
+        ("SCHEMA_NEWER",), ("SCHEMA_DRIFT",), ("SCHEMA_GAP",))
+    assert [type(error.value).__name__ for error in (newer, drift, gap)] == ["SchemaNewer", "ValueError", "ValueError"]
 
 
 @pytest.mark.live

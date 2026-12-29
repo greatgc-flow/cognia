@@ -24,6 +24,7 @@ from cognia.storage.namespace import open_namespace
 from cognia.storage.registered_roots import RegisteredRoots
 
 from .test_capture import _counts, _request, _service
+from .test_migrations import add_newer_step, committed
 
 
 @pytest.mark.parametrize("private", [False, True])
@@ -991,3 +992,66 @@ def test_imp7_windows_qualifies_service_owner_and_rejects_foreign_writer(layout,
         assert not any(foreign.iterdir())
     finally:
         subprocess.run([*acl, "/remove:g", sid], check=True)
+
+
+def _bindings(private):
+    return {path.name: path.read_bytes()
+            for folder in (namespace._REGISTRY, private) for path in folder.glob("*.binding")}
+
+
+@pytest.mark.parametrize("registered", [False, True], ids=["unbound", "forward-only"])
+def test_newer_unbound_authority_preserves_both_bindings(layout, registered):
+    private, _ = layout
+    path = private / "publication.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        migrate(db, MIGRATIONS)
+    if registered:
+        with _open(layout):
+            pass
+        (private / ".namespace.binding").unlink()
+    add_newer_step(path)
+    bindings, rows = _bindings(private), committed(path)
+    assert len(bindings) == int(registered)
+
+    with pytest.raises(ValueError, match="^SCHEMA_NEWER$"), _open(layout):
+        pytest.fail("newer authority opened")
+
+    assert _bindings(private) == bindings
+    assert committed(path) == rows
+
+
+@pytest.mark.parametrize(("change", "code"), [
+    ("UPDATE schema_migration SET digest = 'drift' WHERE version = 1", "SCHEMA_DRIFT"),
+    ("DELETE FROM schema_migration WHERE version = 1", "SCHEMA_GAP"),
+], ids=["drift", "gap"])
+def test_faulty_unbound_authority_keeps_migration_diagnosis(layout, change, code):
+    path = layout[0] / "publication.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        migrate(db, MIGRATIONS)
+        with db:
+            db.execute(change)
+    if code == "SCHEMA_GAP":  # a gap is reported before a newer ledger
+        add_newer_step(path)
+
+    with pytest.raises(ValueError, match=f"^{code}$"), _open(layout):
+        pytest.fail("faulty authority opened")
+
+
+def test_newer_legacy_target_leaves_no_import_intent(layout):
+    private, imports = layout
+    path, legacy = private / "publication.sqlite", imports / "capture.sqlite"
+    (imports / "a.md").write_bytes(b"before")
+    capture, _, ctx = _service(legacy, imports)
+    capture.execute(_request(), ctx)
+    with _open(layout):
+        pass
+    add_newer_step(path)
+    bindings, rows, source = _bindings(private), committed(path), legacy.read_bytes()
+
+    with pytest.raises(ValueError, match="^SCHEMA_NEWER$"), _open(layout, legacy=legacy):
+        pytest.fail("legacy import into a newer authority")
+
+    assert not (private / ".capture-import").exists()
+    assert _bindings(private) == bindings
+    assert committed(path) == rows
+    assert legacy.read_bytes() == source

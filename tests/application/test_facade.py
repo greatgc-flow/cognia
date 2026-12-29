@@ -2,7 +2,9 @@
 
 import base64
 import json
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
@@ -12,12 +14,29 @@ from cognia.application import facade
 from cognia.application.dispatch import Dispatcher
 from cognia.contracts import cks
 from cognia.contracts.ports import AuthorityContext, NotFound, RefV1
+from cognia.storage.migrations import MIGRATIONS, migrate
+from tests.storage.test_migrations import add_newer_step
 
 
 START = datetime(2026, 12, 12, 10, tzinfo=timezone.utc)
 POSITION_ONE = "private-retrieval-position-one"
 POSITION_TWO = "private-retrieval-position-two"
 PROTECTED_ID = "protected-source-id"
+_KB_RECOVERY = (
+    "Install the newer version of Cognia. To recover from a compatible pre-upgrade backup, use cognia kb restore and "
+    "follow the backup and restore guide (https://github.com/greatgc-flow/cognia#backup-and-restore)."
+)
+NEWER_UNCHANGED = (
+    "This database uses a newer Cognia format. Cognia left your data unchanged. " + _KB_RECOVERY
+)
+NEWER_SAVED = (
+    "This database uses a newer Cognia format. Cognia stopped this write to the newer database. "
+    "Changes already saved by this command are still in place. " + _KB_RECOVERY
+)
+NEWER_LAB = (
+    "This database uses a newer Cognia format. Cognia left your data unchanged. "
+    "Install the newer version of Cognia to use this database."
+)
 
 
 def _vector(operation: str, case: str) -> dict:
@@ -477,3 +496,27 @@ def test_dto07_cancel(case):
         assert result["data"]["job_id"] == service.calls[0][1]["job_id"]
         assert result["error"] is None
         cks.validate_result("cancel", result)
+
+
+def test_facade_explains_newer_ledger(tmp_path):
+    """The typed storage refusal keeps the public code and gives the plain diagnosis."""
+    path = tmp_path / "publication.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        migrate(db, MIGRATIONS)
+    service = _Service()
+    service.result = _vector("capture", "result.valid_accepted")
+
+    def write():
+        with closing(sqlite3.connect(path)) as db:
+            migrate(db, MIGRATIONS)
+
+    service.after_retrieval = write
+    gateway = service.new_facade()
+    request = _request("capture")
+    assert service.execute(gateway, "capture", request)[0] == 202
+    add_newer_step(path)
+
+    response = service.execute(gateway, "capture", request)
+
+    result = _reject("capture", response, 500, "PERMANENT_FAILURE")
+    assert result["error"]["safe_message"] == NEWER_UNCHANGED

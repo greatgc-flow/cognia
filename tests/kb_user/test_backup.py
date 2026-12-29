@@ -21,8 +21,10 @@ from cognia.contracts import cks
 from cognia.storage import capture, catalogue, namespace, publish
 from cognia.testing.semantic import LEXICON, FakeEmbedder
 from tests.application.test_evidence import ingest_args, trace_args
+from tests.application.test_facade import NEWER_UNCHANGED
 from tests.application.test_private_folders import directory_alias
 from tests.application.test_semantic_search import NOTES, PARAPHRASE, answer
+from tests.storage.test_migrations import add_newer_step, committed
 
 
 MANIFEST = "cognia-backup.json"
@@ -815,3 +817,50 @@ def test_rebind_writer_refusal_and_old_location_conflict(fresh, kb, monkeypatch)
             assert record.read_bytes() == b"malformed"
         finally:
             record.write_bytes(genuine)
+
+
+def _refused_newer(capsys, service, *command):
+    """The command names the newer ledger once in JSON and once on redirected stderr."""
+    code = cli.main(["--data-root", str(service), "kb", *(str(arg) for arg in command)])
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    cks.validate("envelope.result", result)
+    _failed((code, result), "PERMANENT_FAILURE", NEWER_UNCHANGED)
+    assert output.err == NEWER_UNCHANGED + "\n"
+
+
+def test_backup_newer_authority_refuses_without_destination(fresh, kb, capsys):
+    _, registry, layout, outputs = fresh
+    service, documents = _setup(kb, layout)
+    _add(kb, service, documents, "notes.txt", b"Shelf note about the lantern.\n")
+    path = service / "publication.sqlite"
+    add_newer_step(path)
+    before = committed(path), _bindings(registry)
+
+    _refused_newer(capsys, service, "backup", outputs / "archive")
+
+    assert list(outputs.iterdir()) == []
+    assert (committed(path), _bindings(registry)) == before
+
+
+def test_restore_compatible_backup_after_newer_refusal(fresh, kb, monkeypatch, capsys):
+    """The documented recovery works with this version while the newer original is still present."""
+    _, _, layout, outputs = fresh
+    service, documents = _setup(kb, layout)
+    source = _add(kb, service, documents, "notes.txt", b"Shelf note about the lantern.\n")["source_ref"]
+    backup, recovery = outputs / "archive", outputs / "Recovered"
+    _ok(kb("backup", backup, service=service))
+    path = service / "publication.sqlite"
+    add_newer_step(path)
+    newer = committed(path)
+
+    _refused_newer(capsys, service, "backup", outputs / "second")
+    assert not (outputs / "second").exists()
+
+    restored = _ok(kb("restore", backup, recovery))["data"]
+    monkeypatch.setenv("COGNIA_HOME", restored["service_root"])
+    assert _ok(kb("rebind"))["data"]["rebound"] is True
+    _find(kb, None, "lantern", source)
+    added = _add(kb, None, recovery / "documents", "orchid.txt", b"Shelf note about the orchid.\n")
+    _find(kb, None, "orchid", added["source_ref"])
+    assert committed(path) == newer
