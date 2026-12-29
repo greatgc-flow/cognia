@@ -34,6 +34,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cognia"]
+exclude = ["hermes_link*"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "contracts" = "cognia/contracts"
