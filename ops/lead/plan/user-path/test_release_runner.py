@@ -38,6 +38,21 @@ checks = release.load_checks()
 CANDIDATE = "a" * 40
 BASELINE = "b" * 40
 LEDGER = [[i, f"migration-{i}"] for i in range(1, 8)]
+
+
+def guide(*, scheme="https", host="github.com", owner="example-org", repository="cognia",
+          anchor="backup-and-restore"):
+    """The address of the product's recovery guide, under an invented owner."""
+    return f"{scheme}://{host}/{owner}/{repository}#{anchor}"
+
+
+def refusal(address=guide()):
+    """The product's early refusal for a KB, typed out here so that the runner's own wording is checked."""
+    return ("This database uses a newer Cognia format. Cognia left your data unchanged. "
+            "Install the newer version of Cognia. To recover from a compatible pre-upgrade backup, "
+            f"use cognia kb restore and follow the backup and restore guide ({address}).")
+
+
 FAKE_RESTORE = """
 import json, os, pathlib, sys
 if sys.argv[1] == 'env':
@@ -58,6 +73,13 @@ class FakeKnowledge:
         self.r, self.calls = r, []
         self.version = release.BASELINES[r.args.baseline]
         self.updated = False
+        # How this candidate and the historical writer answer a ledger that is newer than they know.
+        self.newer_error = {"code": "PERMANENT_FAILURE", "retryable": False, "safe_message": refusal()}
+        self.newer_damage = None
+        self.newer_exit, self.newer_status = 1, "FAILED"
+        # The historical answer is the one recorded from the real old writer on 2026-12-28.
+        self.old_error = {"code": "PERMANENT_FAILURE", "retryable": False, "safe_message": "Permanent failure."}
+        self.old_exit, self.old_status, self.old_damage = 1, "FAILED", None
 
     def roots(self, env):
         base = Path(self.r.envs[env]["COGNIA_HOME"]).parent
@@ -80,6 +102,9 @@ class FakeKnowledge:
         with closing(sqlite3.connect(service / "publication.sqlite")) as db, db:
             db.execute("CREATE TABLE schema_migration(version, digest)")
             db.executemany("INSERT INTO schema_migration VALUES(?,?)", LEDGER[:self.version])
+        with closing(sqlite3.connect(service / "lease.sqlite3")) as db, db:
+            db.execute("CREATE TABLE tasks(task_id, state)")
+            db.execute("INSERT INTO tasks VALUES('invented-task','released')")
         with closing(sqlite3.connect(docs / "capture.sqlite")) as db, db:
             db.executescript("""
                 CREATE TABLE source(source_id, namespace, scope_ids, root_id, origin_key, origin_kind, removed);
@@ -130,12 +155,24 @@ class FakeKnowledge:
         with closing(sqlite3.connect(service / "publication.sqlite")) as db, db:
             schema = db.execute("SELECT MAX(version) FROM schema_migration").fetchone()[0]
             if self.historical() and schema == 7:
-                return {"exit": 1, "status": "FAILED", "code": "PERMANENT_FAILURE",
-                        "says": "Evidence dispatch failed"}
+                if verb != "ingest":
+                    return self.refusal(1, "FAILED", self.old_error)
+                if self.old_damage:
+                    self.old_damage(service, docs)
+                return self.refusal(self.old_exit, self.old_status, self.old_error)
+            if verb == "ingest" and schema > 7:
+                if self.newer_damage:
+                    self.newer_damage(service, docs)
+                return self.refusal(self.newer_exit, self.newer_status, self.newer_error)
             if not self.historical() and schema == 6 and verb == "ingest":
                 db.execute("INSERT INTO schema_migration VALUES(?,?)", LEDGER[-1])
         with closing(sqlite3.connect(docs / "capture.sqlite")) as db, db:
             return self.capture_operation(db, docs, verb, words)
+
+    def refusal(self, code, status, error):
+        body = {"version": "1.1", "request_id": "0" * 32, "status": status, "snapshot": None, "data": None,
+                "warnings": [], "usage": {"wall_ms": 0, "tokens_measured": None}, "error": error}
+        return self.r.envelope(code, json.dumps(body), "")
 
     def capture_operation(self, db, docs, verb, words):
         latest = list(db.execute("""
@@ -602,16 +639,57 @@ class RunnerTests(unittest.TestCase):
         r.row("OLD", "old read", lambda: checks.check_old_read(generic))
         self.assertEqual("inconclusive", r.rows[-1]["status"])
         checks.check_old_read(generic | {"code": "SCHEMA_NEWER"})
-        stable = checks.old_trial_state(r, "upgrade", roots, "before")
+        stable = checks.trial_state(r, "upgrade", roots, "before", 7)
+        registry = Path(r.envs["upgrade"]["HOME"]) / ".cognia" / "namespaces"
+        transient = (registry / ".claims.lock", service / ".namespace.lock", service / ".namespace.lock.new",
+                     registry / ("0" * 64 + ".lock"), service / "publication.sqlite-journal",
+                     service / "lease.sqlite3-journal")
+        for path in transient:
+            path.write_bytes(b"transient")
+        self.assertEqual(stable, checks.trial_state(r, "upgrade", roots, "transient", 7))
+        for path in transient:
+            path.unlink()
         config = Path(r.envs["upgrade"]["LOCALAPPDATA"]) / "cognia/service.toml"
         with config.open("a", encoding="utf8") as stream:
             stream.write("\n# changed config\n")
         (Path(r.envs["upgrade"]["HOME"]) / ".cognia/namespaces/unexpected.binding").write_bytes(b"new claim")
         (docs / "empty").mkdir()
-        updated = checks.old_trial_state(r, "upgrade", roots, "after")
+        (r.neutral / "left-behind.txt").write_bytes(b"written by a refused command")
+        updated = checks.trial_state(r, "upgrade", roots, "after", 7)
         self.assertEqual(stable["databases"], updated["databases"])
         self.assertNotEqual(stable["profile"]["files"], updated["profile"]["files"])
         self.assertIn("CogniaKB/documents/empty", updated["profile"]["layout"])
+        self.assertNotEqual(stable["neutral"], updated["neutral"])
+
+    def test_tree_state_ignores_filesystem_internal_attribute_bits(self):
+        entries = release.plain_entries
+
+        def marked(root, **options):
+            # NTFS can report this undocumented bit on a folder a child process has just used.
+            for path, info, folder in entries(root, **options):
+                yield path, SimpleNamespace(st_mode=info.st_mode,
+                                            st_file_attributes=info.st_file_attributes | 0x10000000), folder
+
+        before = release.tree_state(self.root)
+        with patch.object(release, "plain_entries", marked):
+            self.assertEqual(before, release.tree_state(self.root))
+        self.fake.chmod(stat.S_IREAD)
+        try:
+            self.assertNotEqual(before["layout"], release.tree_state(self.root)["layout"])
+        finally:
+            self.fake.chmod(stat.S_IWRITE)
+
+    def test_newer_row_leaves_the_ledger_as_a_closed_program_would(self):
+        r = self.runner("upgrade")
+        database = r.work / "publication.sqlite"
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                db.execute("CREATE TABLE schema_migration (version INTEGER PRIMARY KEY, digest TEXT NOT NULL)")
+                db.executemany("INSERT INTO schema_migration VALUES(?,?)", LEDGER)
+        self.assertEqual([database], list(r.work.glob("publication.sqlite*")))
+        self.assertEqual(8, checks.append_newer_row(r, database, LEDGER))
+        self.assertEqual([database], list(r.work.glob("publication.sqlite*")))
 
     def test_seed_upgrade_restore_through_dispatch(self):
         self.exercise_upgrade_dispatch("6ed7e60")
@@ -619,16 +697,13 @@ class RunnerTests(unittest.TestCase):
     def test_migration_dispatch_preserves_independent_outcomes(self):
         self.exercise_upgrade_dispatch("acc0569")
 
-    def exercise_upgrade_dispatch(self, baseline):
-        r = self.runner("upgrade")
-        r.args.baseline = r.baseline = baseline
-        fake = FakeKnowledge(r)
+    def run_upgrade_phase(self, r, fake, version):
         r.repo, r.git_exe, r.checkout = self.root, "git", {}
         def git(*words):
             return 0, BASELINE, ""
         def archive(commit, dest):
             dest.mkdir(parents=True)
-            (dest / "pyproject.toml").write_text('[project]\nversion = "0.0.1"\n', encoding="utf8")
+            (dest / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf8")
             return dest
         def probe(env, action="identity", target=None):
             return {"problem": "None", "ledger": LEDGER}
@@ -642,22 +717,124 @@ class RunnerTests(unittest.TestCase):
                 patch.object(release, "load_checks", return_value=checks), \
                 patch.object(checks, "make_venv", return_value={"fingerprint": "old", "distribution": "0.0.1"}), \
                 patch.object(checks, "pip_install", side_effect=update):
+            return release.run_phase(r, lambda: {}, time.monotonic(), dict(os.environ))
+
+    def exercise_upgrade_dispatch(self, baseline, *, version="0.0.1", prepare=None, expected=None):
+        r = self.runner("upgrade")
+        r.args.baseline = r.baseline = baseline
+        fake = FakeKnowledge(r)
+        if prepare:
+            prepare(fake)
+        if expected is None:
             expected = 2 if baseline == "acc0569" else 0
-            self.assertEqual(expected, release.run_phase(r, lambda: {}, time.monotonic(), dict(os.environ)),
-                             self.output.getvalue())
+        self.assertEqual(expected, self.run_upgrade_phase(r, fake, version), self.output.getvalue())
         rows = self.read_rows(r.records)
         for id_ in ("U2-seed", "U1", "U2-read", "U2-write", "U3-rollback", "U3-reopen", "PROCESS", "BOUNDARY"):
             self.assertEqual("pass", rows[id_]["status"], rows[id_])
         if baseline == "acc0569":
             self.assertEqual("inconclusive", rows["U3-old-read"]["status"])
-            self.assertEqual("fail", rows["U3-old-write"]["status"])
+            self.assertEqual("pass", rows["U3-old-write"]["status"], rows["U3-old-write"])
         else:
+            self.assertNotIn("U3-old-read", rows)
+            self.assertNotIn("U3-old-write", rows)
             self.assertEqual("pass", rows["U3-backup"]["status"])
         early = [words for verb, words in fake.calls if verb == "trace" and words[-1] == "1"
                  and words[0] == legacy.sha(b"notes.txt")[:32]]
-        self.assertEqual(1, len(early))
+        # One early trace per upgrade case that ran.
+        self.assertEqual(1 if version == "0.0.1" else 2, len(early))
         self.assertEqual(checks.SEED_ONE.hex(), rows["U2-seed"]["observed"]["capture"]["first"]["raw_hex"])
         self.assertTrue((r.records / "summary.txt").is_file())
+        return r, rows, fake
+
+    def fresh_fixture(self):
+        self.tearDown()
+        self.setUp()
+
+    def test_candidate_newer_write_oracle(self):
+        # Same schema, a migrating upgrade, and a same-version run that adds the historical reference.
+        for baseline, version in (("6ed7e60", "0.0.1"), ("acc0569", "0.0.1"), ("6ed7e60", "0.0.2")):
+            with self.subTest(baseline=baseline, version=version):
+                self.fresh_fixture()
+                r, rows, fake = self.exercise_upgrade_dispatch(baseline, version=version)
+                self.assertIn("U3-candidate-newer-write", rows)
+                row = rows["U3-candidate-newer-write"]
+                self.assertEqual("pass", row["status"], row)
+                self.assertEqual("U3", row["requirement"])
+                self.assertEqual(8, row["observed"]["injected_version"])
+                self.assertEqual(version != "0.0.1", "same-version-U3-reopen" in rows)
+                self.assertNotIn("same-version-U3-candidate-newer-write", rows)
+                order = list(rows)
+                self.assertLess(order.index("U2-write"), order.index("U3-candidate-newer-write"))
+                upgraded = r.work / "checkpoints" / "upgraded" / "CogniaKB" / "service" / "publication.sqlite"
+                with closing(sqlite3.connect(upgraded)) as db:
+                    self.assertEqual(7, db.execute("SELECT MAX(version) FROM schema_migration").fetchone()[0])
+        for name, error, answer in (("retryable", {"retryable": True}, {}),
+                                    ("retryable not stated", {"retryable": None}, {}),
+                                    ("other text", {"safe_message": "Permanent failure."}, {}),
+                                    ("other code", {"code": "SCHEMA_NEWER"}, {}),
+                                    ("exit 0", {}, {"newer_exit": 0}),
+                                    ("status OK", {}, {"newer_status": "OK"}),
+                                    ("wrong host", {"safe_message": refusal(guide(host="example.org"))}, {}),
+                                    ("host suffix", {"safe_message": refusal(guide(host="github.com.example.org"))}, {}),
+                                    ("wrong repository", {"safe_message": refusal(guide(repository="cognia-fork"))}, {}),
+                                    ("wrong anchor", {"safe_message": refusal(guide(anchor="backup"))}, {}),
+                                    ("not https", {"safe_message": refusal(guide(scheme="http"))}, {}),
+                                    ("two owner segments", {"safe_message": refusal(guide(owner="example-org/extra"))}, {}),
+                                    ("no owner", {"safe_message": refusal(guide(owner=""))}, {}),
+                                    ("changed wording", {"safe_message": refusal().replace("unchanged", "intact")}, {}),
+                                    ("leading text", {"safe_message": "Error. " + refusal()}, {}),
+                                    ("trailing text", {"safe_message": refusal() + " Retry."}, {}),
+                                    ("missing end", {"safe_message": refusal()[:-1]}, {})):
+            with self.subTest(name):
+                self.fresh_fixture()
+
+                def prepare(fake):
+                    fake.newer_error.update(error)
+                    vars(fake).update(answer)
+
+                _, rows, _ = self.exercise_upgrade_dispatch("6ed7e60", expected=1, prepare=prepare)
+                self.assertIn("U3-candidate-newer-write", rows)
+                self.assertEqual("fail", rows["U3-candidate-newer-write"]["status"])
+
+    def test_candidate_newer_write_rejects_committed_row_loss(self):
+        for name, database, table in (("source version", ("documents", "capture.sqlite"), "source_version"),
+                                      ("lease state", ("service", "lease.sqlite3"), "tasks")):
+            with self.subTest(name):
+                self.fresh_fixture()
+                _, rows, _ = self.exercise_upgrade_dispatch(
+                    "6ed7e60", expected=1,
+                    prepare=lambda fake: setattr(fake, "newer_damage", self.delete_rows(database, table)))
+                self.assertIn("U3-candidate-newer-write", rows)
+                self.assertEqual("fail", rows["U3-candidate-newer-write"]["status"])
+
+    def test_historical_writer_needs_refusal_and_preservation(self):
+        lost = self.delete_rows(("service", "lease.sqlite3"), "tasks")
+        for name, changes in (("accepted", {"old_exit": 0, "old_status": "ACCEPTED"}), ("exit 0", {"old_exit": 0}),
+                              ("status OK", {"old_status": "OK"}), ("row lost", {"old_damage": lost})):
+            with self.subTest(name):
+                self.fresh_fixture()
+                r = self.runner("upgrade")
+                r.args.baseline = r.baseline = "acc0569"
+                fake = FakeKnowledge(r)
+                vars(fake).update(changes)
+                self.run_upgrade_phase(r, fake, "0.0.1")
+                rows = self.read_rows(r.records)
+                row = rows["U3-old-write"]
+                self.assertEqual("fail", row["status"])
+                # The answer is evidence whether or not the row passes.
+                answers = [event for event in row["commands"] if event["what"] == "historical writer answer"]
+                self.assertEqual(
+                    [(fake.old_exit, fake.old_status, "PERMANENT_FAILURE", False, "Permanent failure.")],
+                    [tuple(event[key] for key in ("exit", "status", "code", "retryable", "says"))
+                     for event in answers])
+
+    @staticmethod
+    def delete_rows(database, table):
+        def damage(service, docs):
+            path = {"service": service, "documents": docs}[database[0]] / database[1]
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute(f"DELETE FROM {table}")
+        return damage
 
     def test_only_online_readme_install_writes_gate_receipt(self):
         r = self.runner()

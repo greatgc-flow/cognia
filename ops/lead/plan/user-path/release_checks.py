@@ -18,12 +18,22 @@ import tomllib
 from uuid import uuid4
 
 from release_runner import (
-    BASELINES, MEMBER, Blocked, BoundaryError, Inconclusive, OverTime, ProductFailure,
+    BASELINES, MEMBER, TRANSIENT, Blocked, BoundaryError, Inconclusive, OverTime, ProductFailure,
     inspect_inventory, installed_private, path_run, quiescent, qualify_tree, safe_path,
     basic_env, fingerprint, installed_member, require, tree_state, version_probe,
 )
 
 REFERENCE = "118896869dfc137374771582f8a0fcf585d40f10"
+SCHEMA = 7  # the ledger version a candidate upgrade must reach
+# What the candidate must answer when it refuses a newer KB ledger before writing anything: fixed wording around
+# the address of the recovery guide. Only the address's shape is fixed, so that a moved repository still passes.
+NEWER_KB_REFUSAL = re.compile(
+    re.escape("This database uses a newer Cognia format. Cognia left your data unchanged. "
+              "Install the newer version of Cognia. To recover from a compatible pre-upgrade backup, "
+              "use cognia kb restore and follow the backup and restore guide (")
+    + r"https://github\.com/[A-Za-z0-9-]+/cognia#backup-and-restore"
+    + re.escape(").")
+)
 
 def read_json(path):
     return json.loads(safe_path(path, exists=True, folder=False).read_text(encoding="utf-8"))
@@ -877,13 +887,6 @@ def bindings(r, env, service, docs):
 
 
 
-def logical(db_state):
-    return {root: {name: db for name, db in data["db"].items()
-                   if Path(name).stem not in {"lease", "kb-lease"}}
-            for root, data in db_state.items()}
-
-
-
 def snapshot(r, live, label):
     quiescent()
     target = r.work / "checkpoints" / label
@@ -913,24 +916,19 @@ def trial_tree(r, live, checkpoint, name):
 
 
 
-def old_trial_state(r, env, roots, label):
+def trial_state(r, env, roots, label, version):
+    """Everything a refused command must leave alone: committed rows, user files, layout and bindings."""
     db = db_evidence(r, roots, label)
-    require(7, schema_version(db))
+    require(version, schema_version(db))
     profile = Path(r.envs[env]["HOME"])
-    scratch = []
-    for key, root in roots.items():
-        for name in db[key]["db"]:
-            base = root / name
-            scratch.extend(base.with_name(base.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
-        for name in ("lease.sqlite", "lease.sqlite3", "kb-lease.sqlite", "kb-lease.sqlite3"):
-            scratch.extend(root / (name + suffix) for suffix in ("", "-wal", "-shm", "-journal"))
-    layout = tree_state(profile, skip=scratch)
+    layout = tree_state(profile, ignore=TRANSIENT)
     # A checkpoint may rewrite the physical database while committed rows stay identical.
     for key, root in roots.items():
         for name in db[key]["db"]:
             layout["files"].pop((root / name).relative_to(profile).as_posix(), None)
-    evidence = {"profile": layout, "databases": logical(db), "neutral": tree_state(r.neutral)}
-    r.record(label, "", state=evidence, allowed_scratch=scratch)
+    evidence = {"profile": layout, "databases": {key: data["db"] for key, data in db.items()},
+                "neutral": tree_state(r.neutral, ignore=TRANSIENT)}
+    r.record(label, "", state=evidence, ignored=TRANSIENT.pattern)
     return evidence
 
 
@@ -940,6 +938,28 @@ def check_old_read(reply):
         return path_run.answer(reply)
     raise Inconclusive(f"old reader gave no storage-specific cause: {path_run.answer(reply)}")
 
+
+
+def append_newer_row(r, database, known):
+    """Commit the next contiguous ledger row, as a later Cognia would, and return its verified version."""
+    newer = [known[-1][0] + 1, "invented-newer-migration"]
+    path = r.target(database, folder=False)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO schema_migration (version, digest) VALUES (?, ?)", newer)
+    # An ordinary connection removes the -wal and -shm files on close; a read-only one would leave them.
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute("SELECT version, digest FROM schema_migration ORDER BY version").fetchall()
+    require(known + [newer], [list(row) for row in rows])
+    require([], sorted(member.name for member in path.parent.glob(path.name + "-*")))
+    return newer[0]
+
+
+def require_newer_refusal(reply):
+    """Exit, status, code, retryability and text of the candidate's refusal; a wrong text is shown as observed."""
+    says = reply["says"]
+    require((1, "FAILED", "PERMANENT_FAILURE", True, True),
+            (reply["exit"], reply["status"], reply["code"], reply.get("retryable") is False,
+             NEWER_KB_REFUSAL.fullmatch(says) is not None or says))
 
 
 def resolve_baseline(r):
@@ -1034,11 +1054,12 @@ def upgrade_case(r, prefix="", target_commit=None):
         require(True, seen["fingerprint"] != state["old"]["fingerprint"])
         require(before, inspect_inventory(live))
         state["ledger"] = r.probe(env, "ledger")["ledger"]
-        require(list(range(1, 8)), [version for version, _ in state["ledger"]])
+        require(list(range(1, SCHEMA + 1)), [version for version, _ in state["ledger"]])
         require(state["ledger"][:schema], ledger(state["old_db"]))
         require(state["binding"], bindings(r, env, roots["service"], roots["documents"]))
         before_open = db_evidence(r, roots, prefix + "before-open")
         verify_ledger(before_open, state["ledger"][:schema])
+        state["schema"] = state["ledger"][-1][0]
         return seen | {"before_open_ledger": schema_version(before_open), "baseline_dist": state["old"]["distribution"],
                        "target_commit": target_commit}
 
@@ -1081,9 +1102,9 @@ def upgrade_case(r, prefix="", target_commit=None):
             r.select_venv(state["primary"])
 
     def old_read():
-        before = old_trial_state(r, env, roots, prefix + "old-read-before")
+        before = trial_state(r, env, roots, prefix + "old-read-before", state["schema"])
         reply = r.kb("search", "watermark", env=env)
-        require(before, old_trial_state(r, env, roots, prefix + "old-read-after"))
+        require(before, trial_state(r, env, roots, prefix + "old-read-after", state["schema"]))
         if reply.get("exit") == 0:
             hit = exact_hits(reply, "notes.txt", SEED_TWO, historical=True)
             require(comparable(state["seed"]["current"]), comparable(hit))
@@ -1091,14 +1112,31 @@ def upgrade_case(r, prefix="", target_commit=None):
             return hit
         return check_old_read(reply)
 
+    def trial_write(label, writer, version, name, data, key):
+        """Ingest one staged file, keep the answer as evidence and require unchanged committed state."""
+        write_fixture(r, roots["documents"], name, data)
+        before = trial_state(r, env, roots, prefix + label + "-before", version)
+        reply = r.kb("ingest", "--root-id", "documents", "--relative-path", name,
+                     "--idempotency-key", key, env=env)
+        r.record(writer + " writer answer", "",
+                 **{field: reply.get(field) for field in ("exit", "status", "code", "retryable", "says")})
+        require(before, trial_state(r, env, roots, prefix + label + "-after", version))
+        return reply
+
     def old_write():
-        write_fixture(r, roots["documents"], "old-write.txt", b"An old writer trial.\n")
-        before = old_trial_state(r, env, roots, prefix + "old-write-before")
-        reply = r.kb("ingest", "--root-id", "documents", "--relative-path", "old-write.txt",
-                     "--idempotency-key", "older-writer", env=env)
-        require(before, old_trial_state(r, env, roots, prefix + "old-write-after"))
-        require((1, "FAILED", "SCHEMA_NEWER"), (reply["exit"], reply["status"], reply["code"]))
+        # An older release need not name the cause; it must refuse and preserve.
+        reply = trial_write("old-write", "historical", state["schema"], "old-write.txt",
+                            b"An old writer trial.\n", "older-writer")
+        require((1, "FAILED"), (reply["exit"], reply["status"]))
         return path_run.answer(reply)
+
+    def candidate_newer_write():
+        with trial_tree(r, live, state["upgraded"], prefix + "candidate-newer"):
+            newer = append_newer_row(r, roots["service"] / "publication.sqlite", state["ledger"])
+            reply = trial_write("candidate-newer", "candidate", newer, "newer-write.txt",
+                                b"A write against a newer ledger.\n", "newer-ledger-writer")
+            require_newer_refusal(reply)
+            return {"injected_version": newer, "answer": path_run.answer(reply)}
 
     def old_checkpoint():
         require(schema, schema_version(db_evidence(r, roots, prefix + "rollback-before")))
@@ -1137,9 +1175,13 @@ def upgrade_case(r, prefix="", target_commit=None):
     row("U1", "literal candidate source upgrade in the old activated venv", update, ("U3-checkpoint",))
     row("U2-read", "verify old hits and traces before candidate writes", search_upgraded, ("U1",))
     row("U2-write", "add, edit, repeat ingest and verify migration ledger", write_upgraded, ("U2-read",))
-    if schema != 7:
+    if target_commit == r.args.candidate:  # the same-version reference predates the refusal
+        row("U3-candidate-newer-write", "require the candidate to refuse newer data and preserve it",
+            candidate_newer_write, ("U2-write",))
+    # Rows follow U1; while the target is unverified the expected one still lists them as not run.
+    if state.get("schema", SCHEMA) > schema:
         row("U3-old-read", "probe old reader on migrated disposable copy", lambda: old_trial("old-read", "upgraded", old_read), ("U2-write",))
-        row("U3-old-write", "require SCHEMA_NEWER and preserve committed data", lambda: old_trial("old-write", "upgraded", old_write), ("U2-write",))
+        row("U3-old-write", "require the old writer's refusal and preserve committed data", lambda: old_trial("old-write", "upgraded", old_write), ("U2-write",))
     row("U3-rollback", "restore the old checkpoint in a disposable tree", rollback, ("U3-checkpoint", "U2-write"))
     row("U3-reopen", "reopen the preserved upgraded data with the candidate", reopen, ("U2-write",))
 

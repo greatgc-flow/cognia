@@ -139,9 +139,19 @@ Install and upgrade checks, 2026-12-28 17:43 to 17:49, candidate `0384d6a`, same
 | Upgrade from `6ed7e60` (schema 7 to 7) | 14 pass, 0 fail | 170 s |
 | Upgrade from `acc0569` (schema 6 to 7) | 14 pass, 1 fail | 153 s |
 
-The failure (U3-old-write): the old version, started by mistake on data that the new version has upgraded, refuses to write and leaves the data unchanged, but answers `PERMANENT_FAILURE` instead of `SCHEMA_NEWER`, so the user does not learn the reason. Upgrade, reading, rollback to the checkpoint and reopening passed. No version with schema 6 was ever released. NOT_RUN: the external drive.
+The failure (U3-old-write): the old version, started by mistake on data that the new version has upgraded, refuses to write and leaves the data unchanged, but answers only `PERMANENT_FAILURE` without a reason, so the user does not learn why. Upgrade, reading, rollback to the checkpoint and reopening passed. No version with schema 6 was ever released. NOT_RUN: the external drive.
 
 First run, 2026-12-28 16:57 to 17:02: Python 3.12 and 3.14 passed (14 each, 70 s). Python 3.13 was INCOMPLETE (46 pass, 0 fail, 150 s): the runner refused the web rows because `nvidia-smi` was in a PATH folder, which is so on every PC with an NVIDIA driver. The runner was repaired, not the product.
+
+Rerun 2026-12-30 01:37 to 01:48, candidate `51912f4` on a clean clone, runner with the newer-format rows (two reviews, 95 and 96/100, the second static; unit tests 37 OK, 3 skipped). Every step passed at the first attempt: self-tests 27 s, the five start proofs about 95 s.
+
+| Check | Result | Time |
+| --- | --- | --- |
+| Install, Python 3.13 (one receipt) | 50 pass, 0 fail | 168 s |
+| Upgrade from `6ed7e60` (schema 7 to 7) | 15 pass, 0 fail | 170 s |
+| Upgrade from `acc0569` (schema 6 to 7) | 16 pass, 0 fail | 149 s |
+
+Each check also lists 6 rows as `not_in_scope`. On data of a newer format (injected version 8), in both upgrades, the candidate refuses with exit 1, `FAILED`, `PERMANENT_FAILURE`, `retryable` false and the text "This database uses a newer Cognia format. Cognia left your data unchanged. Install the newer version of Cognia. ..." (it goes on to the backup restore), and the data is identical before and after. The historical program of schema 6 on schema 7 data still answers only "Permanent failure.", which cannot be changed after the fact; its data stays unchanged, and the runner judges that row by refusal and preservation, as the plan specifies. NOT_RUN on this candidate: installs for Python 3.12 and 3.14 (only their start proofs ran; the release guide requires them before a release), the external drive, live tests, `pyright`. Record: `_pkg/plan/user-path/results-1230/` on the lead PC.
 
 ### 2.5 Ingest cost by line count (pilot for the 50 MB rebuild item)
 

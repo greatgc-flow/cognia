@@ -2,9 +2,9 @@
 
 ## State
 
-- **Newest, 2026-12-30, 01:03 KST.** `dev` `8d970f2` (pushed): lane A of backlog 94 is merged. An older program now names why it refuses newer data, and `remove` and every ledger open leave newer data unmerged. Full non-live suite at the merge: 4,355 passed, 5 skipped. Open: lane B (release runner) and the repeat of the upgrade check 6 to 7, so backlog 94 stays open. The pause of 2026-12-28 ended on 2026-12-29.
+- **Newest, 2026-12-30, 01:50 KST.** Backlog 94 is closed: lane A merged (`dev` `8d970f2`; full non-live suite 4,355 passed, 5 skipped), lane B (release runner, outside Git) reviewed, and the release checks rerun on `51912f4` passed. The candidate names why it refuses newer data; the historical program of schema 6 still answers only "Permanent failure.", its data unchanged. The pause of 2026-12-28 ended on 2026-12-29.
 - Merged on 2026-12-28 after two approvals each: `be70ba5` (backlog 92), `49c24c3` (path race; the same pattern elsewhere is backlog 93) and `e8727e9` (newest `uv.lock`). `regex` enters only through the optional `torch` extra, so the suite does not cover the real tokenizer. Lead tools: quota-based choice of reviewers and writers, one hold and slot count per provider, base rules on every peer query; 439 tests passed.
-- Install and upgrade checks on `0384d6a` (2026-12-28): installs for Python 3.12, 3.13 and 3.14 and the upgrade 7 to 7 PASS; the upgrade 6 to 7 had one failed row of 15, the missing reason of backlog 94 ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)). The external-drive check is a draft, not reviewed, NOT_RUN.
+- Release checks on `51912f4` (2026-12-30): install for Python 3.13 and the upgrades 7 to 7 and 6 to 7 PASS. Installs for 3.12 and 3.14 passed on 2026-12-28 on `0384d6a` and are NOT_RUN on this candidate ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)). The external-drive check is a draft, not reviewed, NOT_RUN.
 - Git and merge receipts record the state of `dev`. The search-speed lane merged as `e44bb06` on 2026-12-26 after two approvals (94/100 and 99/100) and 4,216 passes in the full non-live suite at merge. See the [Gate 1 acceptance record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952). Suite counts: [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints). `pyright` and live tests are NOT_RUN. Nothing released.
 - Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains.
 - Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
@@ -48,6 +48,6 @@
 
 ## Next steps
 
-The order is the list in [requests](requests.md#to-do-in-this-order). Next: lane B of backlog 94 (plan step 7, by hand), then the upgrade check 6 to 7 again, then the clean-up. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. A first release waits for backlog 94 and the external-drive check; the first real export and the first real connection of Hermes wait for the owner ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
+The order is the list in [requests](requests.md#to-do-in-this-order). Next: the clean-up run of step 11, then step 9. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. A first release waits for the installs for 3.12 and 3.14 on the release candidate and for the external-drive check; the first real export and the first real connection of Hermes wait for the owner ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

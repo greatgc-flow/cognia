@@ -677,7 +677,8 @@ class ReleaseRun(path_run.Run):
         if (not isinstance(status, str) or status not in {"OK", "FAILED", "ACCEPTED", "CANCELLED", "PARTIAL"}
                 or status == "FAILED" and not isinstance(error.get("code"), str)):
             raise ProductFailure("a recognizable product envelope", body)
-        return {"exit": code, "status": status, "code": error.get("code"), "out": out,
+        return {"exit": code, "status": status, "code": error.get("code"), "retryable": error.get("retryable"),
+                "out": out,
                 "says": error.get("safe_message") or "", "warnings": body.get("warnings") or [],
                 **{f"data.{key}": self.rel(value) for key, value in (body.get("data") or {}).items()}}
 
@@ -790,11 +791,21 @@ def permissions(path):
 
 
 
-def tree_state(root, *, skip=(), ignore_locks=False):
+# SQLite sidecars and lock files come and go without any committed change.
+TRANSIENT = re.compile(r".+\.sqlite3?-(?:wal|shm|journal)|.*\.lock(?:\.new)?")
+
+
+# The attributes these checks care about lie below bit 23; NTFS sets and clears the undocumented 0x10000000 on its own.
+ATTRIBUTES = 0x007FFFFF
+
+
+def tree_state(root, *, skip=(), ignore_locks=False, ignore=None):
     files, layout = {}, {}
     for path, info, folder in plain_entries(root, skip=skip):
+        if ignore and not folder and ignore.fullmatch(path.name):
+            continue
         name = path.relative_to(root).as_posix()
-        layout[name] = (folder, stat.S_IMODE(info.st_mode), info.st_file_attributes, permissions(path))
+        layout[name] = (folder, stat.S_IMODE(info.st_mode), info.st_file_attributes & ATTRIBUTES, permissions(path))
         if not folder and not (ignore_locks and re.fullmatch(
                 r"(?:\.namespace\.lock(?:\.new)?|\.claims\.lock|[a-f0-9]{64}\.lock|"
                 r"(?:capture|publication|lexical(?:-catalogue)?|jobs|lease)\.sqlite3?-shm)", path.name)):

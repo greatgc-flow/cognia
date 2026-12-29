@@ -7,10 +7,9 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 | # | Step | How | Done when |
 |---|---|---|---|
 | 10 | Rest of the tool update: package of the shared standard (17 files: base rules for every peer, hooks and limits moved to the project) | Passed twice on a copy (43 and 65 checks, no new environment finding, undo exact). Then: yes of the owner, apply, disk check, one restart, live gate | [R1](#collected-for-the-next-start) answered and the gate passed |
-| 12 | Backlog 94: an older program must say why it refuses newer data, and `remove` must not write to it | Plan in `_pkg/plan/wave-1245` (97/100). Lane A (23 files) merged 2026-12-30 (`dev` `8d970f2`). Open: lane B (runner in `_pkg/plan/user-path`, 3 files), by hand, then the upgrade check 6 to 7 again | Both merged; upgrade check passes |
 | 13 | Routing rule "pace of cc below the others" | Draft in `_pkg/plan/cc-pace-gate` repaired and approved on copies (reviews 80, then 95 on the delta; three small points closed; tests 105/0, self-tests 44/0 and 342/0 on a copy). Files and install steps in `CHANGES.md` there; install after step 10 | Setting active in the lead's routing |
-| 7 | Install and upgrade checks, then the external drive | Done on 2026-12-28 on `0384d6a` ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)): installs for Python 3.12, 3.13 and 3.14 and the upgrade 7 to 7 pass; the upgrade 6 to 7 passes except for one message: an older program on newer data does not say why it refuses (backlog 94, to be fixed before the first release; the data stays unchanged). Open: the external drive, which needs a USB drive from the owner (NOT_RUN) | Release scope proposed to the owner |
-| 11 | Clean-up and self-improvement | Done: closed folders for walks, self-test in nine parts (337 checks, 228 s), lessons. Old plans: proposal with the lead's decisions in `_pkg/plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`, run after lane B of step 12. Open: that run, clone proof on a quiet PC, the rest of the [scope](#scope-of-step-11-clean-up-and-self-improvement) | Each point done or listed with a reason |
+| 7 | Install and upgrade checks, then the external drive | Rerun on 2026-12-30 on `51912f4`: install for Python 3.13, upgrade 7 to 7 and upgrade 6 to 7 pass ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)). Open: installs for 3.12 and 3.14 on the release candidate (passed on 2026-12-28 on `0384d6a`), and the external drive, which needs a USB drive from the owner (NOT_RUN) | Release scope proposed to the owner |
+| 11 | Clean-up and self-improvement | Done: closed folders for walks, self-test in nine parts (337 checks, 228 s), lessons. Old plans: proposal with the lead's decisions in `_pkg/plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`, to be run next. Open: that run, clone proof on a quiet PC, the rest of the [scope](#scope-of-step-11-clean-up-and-self-improvement) | Each point done or listed with a reason |
 | 9 | Read-only Hermes link with invented text | Plan approved (96/100, [plan](../ops/lead/plan/hermes-link/PLAN.md)); work in the findings of its last score, then the lanes, after the release checks | Trial with invented text passed; real access stays with the owner |
 
 One line goes to the other sessions at start and end of each heavy run.
@@ -70,9 +69,9 @@ Answers can be given together, at any time:
 |---|---|---|
 | R1 | Apply the package of step 10 to the live settings and lead tools, with one restart of Claude Code? | On hold, no answer needed yet: the maintainer's score is 86, four small points are open. Yes once it is 91 or more and our copy check has passed again; the knowledge-base session restarts first |
 | R2 | A USB drive for the external-drive check | Any empty drive; the check writes only into its own folder |
-| R3 | Licence, version and scope of the first release | After step 12; a proposal follows then |
+| R3 | Licence, version and scope of the first release | Backlog 94 is closed; a proposal follows |
 | R4 | Is the sealed comparison set outside the folder for credentials? | Only the folder path is needed, to close it for walks |
-| R5 | Delete the work folder of the release checks on drive C (1.8 GB) | The lead's tool refuses; the command is in the session record |
+| R5 | Delete the old work folders of the release checks on drive C (1.8 GB) | Not needed for the checks, the runner works beside them; deleting only frees the space. The lead's tool refuses; the command is in the session record |
 
 ## Waiting for the owner
 

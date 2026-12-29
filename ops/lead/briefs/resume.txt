@@ -1,4 +1,4 @@
-Cognia lead start. Resumed by the owner on 2026-12-29 23:15. State checked at the commit after `dev` head `8d970f2` (2026-12-30). Next: lane B of backlog 94 by hand, then the upgrade check 6 to 7 again, then clean-up.
+Cognia lead start. Resumed by the owner on 2026-12-29 23:15. State checked at the commit after `dev` head `51912f4` (2026-12-30). Next: the clean-up run of step 11, then step 9.
 
 1. Read State and Next steps in `docs/HANDOFF.md`, then the first open step in `docs/requests.md`.
 2. On the lead PC: read the first block of `_pkg/private/handoff.md`, then check existing jobs and restart only a missing one that still needs work. In a clone: restore with `ops/lead/README.md`.

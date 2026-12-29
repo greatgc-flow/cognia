@@ -4,7 +4,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- NEXT: lane B of backlog 94 (plan step 7 of `plan/wave-1245`, runner in `plan/user-path`, by hand), then the upgrade check 6 to 7 again, then the old-plan clean-up (`plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`). The cc pace gate (`plan/cc-pace-gate`) installs after step 10.
+- NEXT: the old-plan clean-up run of step 11 (`plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`), then step 9 (`plan/hermes-link/PLAN.md`). The cc pace gate (`plan/cc-pace-gate`) installs after step 10.
 - Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link is approved (96/100, `plan/hermes-link/PLAN.md`); its lanes with invented text start after the release checks. Merged lanes are in Git history.
 - Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; the first real run is NOT_RUN.
 - Start a new chain only after written predecessor handover, refreshed plan, independent score >=91 and a Ready line.
@@ -43,5 +43,5 @@ Updated by the lead when a step changes; times are KST. The current session summ
 | Package | State | Next step |
 |---|---|---|
 | wave-1241 | CLAIM and MEASURE merged; ROOTS, FOLDER, BACKUP, README and HONEST completed in the recorded chain | Keep remaining follow-ups in `docs/BACKLOG.md`; see archive for full history |
-| wave-1245 | SCHEMANEWER (lane A) merged and pushed, `dev` `8d970f2`; lane B NOT done | Lane B by hand (handover in `wave-1245/PLAN.md`), then the upgrade check 6 to 7; backlog 94 closes after both |
+| wave-1245 | DONE: lane A `dev` `8d970f2`, lane B in `plan/user-path`; release checks passed on `51912f4` (`plan/user-path/results-1230/RERUN.md`); backlog 94 closed | Before a release: installs for 3.12 and 3.14, external drive |
 | wave-1244 | NEXTCMD merged; no open implementation step | Retain unrun pyright/live checks in handoff state |
