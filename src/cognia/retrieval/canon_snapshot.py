@@ -167,13 +167,23 @@ def _allowlist_invalid(detail: str = "file") -> SnapshotRefused:
     return SnapshotRefused("ALLOWLIST_INVALID", detail)
 
 
-def load_allowlist(path: Path, *, recipient: str = "cloud") -> Allowlist:
+def _check_recipient(recipient: str) -> None:
     if recipient not in ("cloud", "local"):
         raise ValueError("recipient must be 'cloud' or 'local'")
+
+
+def load_allowlist(path: Path, *, recipient: str = "cloud") -> Allowlist:
+    _check_recipient(recipient)
     try:
         data = path.read_bytes()
     except OSError:
         raise _allowlist_invalid() from None
+    return parse_allowlist(data, recipient=recipient)
+
+
+def parse_allowlist(data: bytes, *, recipient: str = "cloud") -> Allowlist:
+    """Internal: `load_allowlist` on bytes already read. The loader is the supported interface."""
+    _check_recipient(recipient)
     if data.startswith(_BOM):
         raise _allowlist_invalid()
     try:
@@ -343,6 +353,11 @@ def load_snapshot(path: Path, allowlist: Allowlist, *, echo: str | None = None) 
         data = path.read_bytes()
     except OSError:
         raise SnapshotRefused("SNAPSHOT_UNAVAILABLE", "file") from None
+    return parse_snapshot(data, allowlist, echo=echo)
+
+
+def parse_snapshot(data: bytes, allowlist: Allowlist, *, echo: str | None = None) -> Snapshot:
+    """Internal: `load_snapshot` on bytes already read. The loader is the supported interface."""
     if data.startswith(_BOM):
         raise SnapshotRefused("ENCODING_INVALID", "line 1")
     cut = data.find(b"\n")
