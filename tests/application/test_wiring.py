@@ -346,14 +346,14 @@ def test_newer_lab_ledger_reports_startup_refusal(startup_root, monkeypatch, cap
     from cognia.application import wiring
     from cognia.cli import main as cli
     from tests.application.test_facade import NEWER_LAB
-    from tests.storage.test_migrations import add_newer_step, committed
+    from tests.storage.test_migrations import crash_after_newer_step, ledger_files
 
     monkeypatch.delenv("COGNIA_SERVICE_CONFIG", raising=False)
     wiring.build_service(startup_root).store.close()
     path = startup_root / "lab" / "publication.sqlite"
-    add_newer_step(path)
+    crash_after_newer_step(path, shm=False)
     registry = startup_root.parent / "registry"
-    before = committed(path), {p.name: p.read_bytes() for p in registry.glob("*.binding")}
+    before = ledger_files(path), {p.name: p.read_bytes() for p in registry.glob("*.binding")}
     served = []
     monkeypatch.setattr(cli, "serve", lambda *args, **kwargs: served.append(args), raising=False)
 
@@ -362,7 +362,7 @@ def test_newer_lab_ledger_reports_startup_refusal(startup_root, monkeypatch, cap
     output = capsys.readouterr()
     assert (code, output.out, output.err) == (1, "", f"error STORAGE_UNAVAILABLE: {NEWER_LAB}\n")
     assert served == []
-    assert (committed(path), {p.name: p.read_bytes() for p in registry.glob("*.binding")}) == before
+    assert (ledger_files(path), {p.name: p.read_bytes() for p in registry.glob("*.binding")}) == before
 
 
 def test_newer_kb_ledger_alone_permits_lab_startup(startup_root):

@@ -578,8 +578,10 @@ def test_folder_newer_refusal_counts_earlier_captures(marked_home, capsys, monke
     _write(home, "beta.txt", "orchid")
     _write(home, "gamma.txt", "sundial")
     ledger = home.documents / "publication.sqlite"
+    states = []
     if upgraded == "before-run":
         add_newer_step(ledger)
+        states.append(durable_state(home))
     else:
         dispatch, calls = evidence.LocalEvidence.dispatch, []
 
@@ -588,12 +590,14 @@ def test_folder_newer_refusal_counts_earlier_captures(marked_home, capsys, monke
             calls.append(operation)
             if len(calls) == 1:
                 add_newer_step(ledger)
+                states.append(durable_state(home))
             return result
 
         monkeypatch.setattr(evidence.LocalEvidence, "dispatch", upgrade_after_first)
 
     rows, err = _refused_folder(home, capsys)
 
+    assert [durable_state(home)] == states
     early, late = (_error(text, code="PERMANENT_FAILURE", retryable=False) for text in (NEWER_UNCHANGED, NEWER_SAVED))
     if upgraded == "before-run":
         assert rows[1:] == [("beta.txt", "failed", early), ("gamma.txt", "failed", early)]

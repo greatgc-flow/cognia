@@ -15,7 +15,6 @@ from cognia.contracts.ports import NotFound
 from cognia.storage import capture, publish
 from cognia.storage.capture import SQLiteCaptureStore, initialize_capture
 from cognia.storage.faults import storage_fault
-from cognia.storage.migrations import MIGRATIONS, migrate
 
 
 _LEGACY = "capture.sqlite"
@@ -231,8 +230,6 @@ def _claim(stack: ExitStack, namespace: str, path: Path, import_ledger: Path | N
             publish.refuse_newer(path)
             if not registered:
                 _record(forward, location)
-    else:
-        publish.refuse_newer(path)  # the migration would refuse too, but merge an existing WAL into the ledger
     if not bound:
         _record(reverse, namespace)
 
@@ -429,8 +426,7 @@ def open_namespace(
                     with publish._connect(path, create=False) as existing:
                         _check_import_target(existing)
                 _record(intent, str(legacy_capture))
-            with publish._connect(path) as db:
-                migrate(db, MIGRATIONS)
+            with publish._migrated(path) as db:
                 initialize_capture(db)
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS namespace_import ("

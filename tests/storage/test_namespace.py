@@ -799,9 +799,8 @@ def _check_db_inventory(sources):
         "application.snapshot.build_sqlite_backup_inventory": set(),
         # Ranked search reads the catalogue projection in mode=ro and creates no file or namespace filename.
         "storage.publish._catalogue_ranked_db": set(),
-        "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},
-        # Newer-format check of an existing ledger: reads only, never merges its WAL and creates no file.
-        "storage.publish._inspect": set(),
+        # The only opener of a ledger for writing: closing it never merges the WAL of a newer format.
+        "storage.publish._open": {"publication.sqlite", "lexical.sqlite"},
         "storage.publish._qualified_path": {"capture.sqlite"},
         "storage.namespace._legacy_reader": {"capture.sqlite"},
         "storage.namespace._preflight_legacy": {":memory:"},

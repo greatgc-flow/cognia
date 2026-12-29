@@ -14,7 +14,7 @@ from tests.kb_user.conftest import (  # noqa: F401
     home as home,
     publication_root as publication_root,
 )
-from tests.storage.test_migrations import add_newer_step, committed
+from tests.storage.test_migrations import add_newer_step, committed, crash_after_newer_step, ledger_files
 from tests.storage.test_publish import legacy_capture
 
 
@@ -696,6 +696,41 @@ def test_reindex_keeps_prefix_on_late_newer_refusal(home, capsys, monkeypatch, m
     ]
     assert data["remaining"] == (len(data["failed"]) if recount is None else None)
     assert err == "".join(f"{row['id']}: {NEWER_SAVED}\n" for row in data["failed"])
+
+
+_LEDGER_COMMANDS = {
+    "doctor": lambda home, job, ref: ["doctor"],
+    "trace": lambda home, job, ref: ["trace", ref["id"], "--kind", ref["kind"]],
+    "job": lambda home, job, ref: ["job", "status", job],
+    "search": lambda home, job, ref: ["search", "lantern"],
+    "context": lambda home, job, ref: ["context", "lantern"],
+    "ingest": lambda home, job, ref: _ingest_command("orchid.txt"),
+    "ingest-folder": lambda home, job, ref: ["ingest", "--root-id", "documents"],
+    "reindex": lambda home, job, ref: ["reindex"],
+    "remove": lambda home, job, ref: ["remove", "--root-id", "documents", "--relative-path", "lantern.txt"],
+    "backup": lambda home, job, ref: ["backup", str(home.base / "backup")],
+    "rebind": lambda home, job, ref: ["rebind"],
+}
+
+
+@pytest.mark.parametrize("ledger", ["service", "documents"])
+@pytest.mark.parametrize("command", _LEDGER_COMMANDS)
+def test_no_command_merges_the_wal_of_a_newer_ledger(home, capsys, command, ledger):
+    """Whether a command reads or refuses, the ledger and its unmerged WAL keep every byte."""
+    newer_home(home, capsys)
+    (home.documents / "lantern.txt").write_text("Shelf note about lantern.\n", encoding="utf-8")
+    _, added = home.kb(_ingest_command("lantern.txt"), capsys)
+    (home.documents / "orchid.txt").write_text("Shelf note about orchid.\n", encoding="utf-8")
+    path = getattr(home, ledger) / "publication.sqlite"
+    crash_after_newer_step(path, shm=True)
+    side_file = path.with_name(path.name + "-shm")
+    before = ledger_files(path)
+
+    for shm in (True, False):
+        if not shm:
+            side_file.unlink()
+        home.run(["kb", *_LEDGER_COMMANDS[command](home, added["data"]["job_id"], added["data"]["source_ref"])], capsys)
+        assert ledger_files(path) | {side_file.name: None} == before
 
 
 def test_newer_ledgers_allow_cli_reads(home, capsys):
