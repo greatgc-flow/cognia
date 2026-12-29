@@ -288,3 +288,7 @@ The owner took every recommendation of the report on the trial:
 - Hermes is not linked to a real knowledge base yet. First the repeat for H2 with a stop rule ([requests](requests.md), 5a) must pass; then the link is read-only and covers only entries the owner has approved for this recipient. The owner names those entries then.
 - The PyPI name is chosen when publishing is planned.
 - On the lead PC new lead sessions start on Opus, and a bare `git stash` and stopping programs by name are denied in the user settings. The automatic clear of a resting session was left out at first; on 2026-12-28 the owner approved its use, only after a mark that the lead sets at a clean stopping point.
+
+## Newer-format ledgers: accepted gap (LEAD DECISION, 2026-12-30)
+
+- If a `-wal` exists and its `-shm` is missing, a read through the normal connection of an older program can create a new `-shm`. It is an index without user data; ledger and `-wal` stay identical, and the early check and the publisher refusal create none. Avoiding it for reads would lock out other readers.

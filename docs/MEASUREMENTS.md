@@ -282,6 +282,9 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `e9d826c` on `be70ba5` (packages of 2026-12-28), not merged | 4,280 | 5 | 302.77 s; 1 failed: path race in the artifact store, fixed in the next row | `merge-deps-1228.full.log` |
 | `49c24c3` (path-race) | 4,283 | 5 | 248.29 s, 4 shards (28 deselected) | `merge-path-race.full.log` |
 | `e8727e9` (packages of 2026-12-28) | 4,283 | 5 | 237.60 s, 4 shards (28 deselected) | `merge-deps-1228.full.log` |
+| `6b13f75` (schema-newer, lane round 1) | 4,316 | 5 | 335.28 s, 3 shards (28 deselected) | `w8-schema-newer.run.log` |
+| `07b7a87` (schema-newer, round 2) | 4,326 | 5 | 333.35 s, 3 shards (28 deselected) | `w8-SCHEMANEWER.go.log` |
+| `8d970f2` (schema-newer merge) | 4,355 | 5 | 269.75 s, 4 shards (28 deselected) | `merge-schema-newer.full.log` |
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 

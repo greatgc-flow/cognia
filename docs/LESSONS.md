@@ -20,6 +20,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A valid approval counted as `changes` because its verdict line ended with two blanks; a text put on line 3 of a review query would have voided every approval, because the merge compares the brief from line 3 on (2026-12-28) | Read verdicts with trailing blanks removed. Launcher text belongs on lines 1 and 2; the self-test covers both |
 | Every Codex ask on Windows left a `Modify` right for its sandbox on the folders named in `ASK_DIRS`, also outside our workspace (2026-12-28) | Copy the inputs into the ask's own folder; never name a folder of another project |
 
+| A lane could not start its usual writer: one family waited at its pace limit, and PeerHub could not read the other's weekly quota because the reset date was printed with a year (peerhub #1453, 2026-12-29) | A session agent wrote phases 1 and 2 and handed them to the lane tools: `lane_go.sh` resumes from green only with uncommitted edits, `lane_complete.sh` runs the fix rounds |
+
 ## Design and scoring
 
 | What happened | Do this |
@@ -50,6 +52,9 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A long self-test broke because its script was edited while it ran (2026-12-28) | Run long tests on a frozen copy |
 | The release runner passed review with a mocked start, then stopped at its first real start on four conditions of the PC, one after another (2026-12-28) | Give such a tool a start-only mode and run it on the real PC before the review |
 | A writer replaced 80 tests by 20 and reported "20 passed" (2026-12-28) | Compare the test names with the base, not only the result |
+
+| A writer reported a departure from the design (`mode=rw` instead of `mode=ro`) as harmless; the static reviews did not judge it until the lead ordered a byte-identity test, which showed a real defect: the check merged the WAL into a newer ledger (2026-12-29) | Test every reported departure from the design by its effect, here file hashes before and after |
+| That defect was wider than the finding: plain reads such as search and doctor merged the WAL too. Closing it at the shared open path took one more round than a fix per caller seemed to need | Look for the whole class at once and fix it at the shared path, with an inventory test for new openers |
 
 ## Tools and work flow
 
