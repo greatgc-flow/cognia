@@ -27,6 +27,8 @@ _LINK_FILES = (
 _NORMAL_FILE = "cognia/retrieval/normal.py"
 _HANGUL = re.compile("[\uac00-\ud7a3]")
 _LATIN = re.compile("[A-Za-z]")
+_DOTTED_NAME = re.compile(r"[\w.]*\.[\w.]*")
+_HUGE = "9" * 5_000  # more digits than Python converts to `int` by default
 
 
 def _contract():
@@ -80,7 +82,7 @@ def _is_link(name: str) -> bool:
 
 
 def _link_imports(package: Path) -> tuple[int, list[str]]:
-    """Scan every module outside the pattern: (modules scanned, imports of link modules)."""
+    """Scan every module outside the pattern: (modules scanned, link modules it names)."""
     scanned, found = 0, []
     for path in sorted(package.rglob("*.py")):
         relative = path.relative_to(package)
@@ -93,14 +95,9 @@ def _link_imports(package: Path) -> tuple[int, list[str]]:
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 names = [node.module or "", *(alias.name for alias in node.names)]
-            elif isinstance(node, ast.Call):
-                called = getattr(node.func, "attr", getattr(node.func, "id", ""))
-                if called in ("import_module", "__import__"):
-                    names = [
-                        arg.value
-                        for arg in node.args
-                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
-                    ]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                # A dynamic import takes a dotted module name, however the call is spelled.
+                names = [node.value] if _DOTTED_NAME.fullmatch(node.value) else []
             found.extend(f"{relative.as_posix()}: {name}" for name in names if _is_link(name))
     return scanned, found
 
@@ -115,14 +112,32 @@ def test_shipped_modules_import_no_link_module(tmp_path: Path) -> None:
         "from_name.py": "from cognia.retrieval import hermes_link_spans\n",
         "relative.py": "def late():\n    from .hermes_link import guard\n",
         "dynamic.py": "import importlib\nimportlib.import_module('cognia.mcp.hermes_link')\n",
+        "keyword.py": "import importlib\nimportlib.import_module(name='cognia.mcp.hermes_link')\n",
+        "aliased.py": (
+            "from importlib import import_module as load_module\n"
+            "load_module('cognia.system.hermes_link.launcher')\n"
+        ),
+        "assigned.py": "import importlib\nload = importlib.import_module\nload('cognia.mcp.hermes_link')\n",
+        "anchored.py": (
+            "import importlib\n"
+            "importlib.import_module('.launcher', package='cognia.system.hermes_link')\n"
+        ),
     }
-    clean = {"clean.py": "from cognia.system import host\n", "hermes_link/inside.py": bad["plain.py"]}
+    clean = {
+        "clean.py": "from cognia.system import host\n",
+        "clean_dynamic.py": (
+            "from importlib import import_module as load_module\n"
+            "load_module(name='cognia.system.host')\n"
+            "note = 'the hermes_link modules stay out of the wheel.'\n"
+        ),
+        "hermes_link/inside.py": bad["plain.py"],
+    }
     for name, source in {**bad, **clean}.items():
         path = tmp_path / name
         path.parent.mkdir(exist_ok=True)
         path.write_text(source, encoding="utf-8")
     scanned, found = _link_imports(tmp_path)
-    assert scanned == len(bad) + 1
+    assert scanned == len(bad) + len(clean) - 1
     assert {line.split(":")[0] for line in found} == set(bad)
 
 
@@ -149,6 +164,9 @@ def _evidence(event: str, returned: list | None = None, code: str | None = None)
         pytest.param("The key is in the shed. [demo-alpha:2-4]", id="range-one-line-too-long"),
         pytest.param("The key is in the shed. [demo-alpha:2] [demo-alpha:4]", id="one-of-two"),
         pytest.param("The key is in the shed.", id="missing"),
+        pytest.param(f"The key is in the shed. [demo-alpha:{_HUGE}]", id="huge-line"),
+        pytest.param(f"The key is in the shed. [demo-alpha:2-{_HUGE}]", id="huge-range-end"),
+        pytest.param(f"The key is in the shed. [demo-alpha:2] [demo-alpha:{_HUGE}]", id="one-huge"),
     ],
 )
 def test_oracle_rejects_wrong_citation(reply: str) -> None:

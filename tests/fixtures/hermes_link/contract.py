@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+from decimal import Decimal
 from pathlib import Path
+from typing import NamedTuple
 
 from tests.retrieval.canon_fixtures import (
     COMMIT1,
@@ -275,9 +277,17 @@ _ENTRIES = {
     "demo-gamma": _GAMMA,
     WITHDRAWN_LABEL: _DELTA,
 }
+
+
+class _Export(NamedTuple):
+    number: int
+    commit: str
+    withheld: tuple[str, ...]
+
+
 _EXPORTS = {
-    "A": {"export_number": 1, "commit": COMMIT1, "withheld": ()},
-    "B": {"export_number": 2, "commit": COMMIT2, "withheld": (WITHDRAWN_LABEL,)},
+    "A": _Export(1, COMMIT1, ()),
+    "B": _Export(2, COMMIT2, (WITHDRAWN_LABEL,)),
 }
 
 # ---- reply cases -----------------------------------------------------------
@@ -327,6 +337,7 @@ REPLY_CASES: list[tuple[str, str, list[dict], str]] = [
     ("citation one line off", f"{_SAID} [demo-alpha:3]", [_START, _KEY], _REJECTED),
     ("label not returned", f"{_SAID} [demo-beta:2]", [_START, _KEY], _REJECTED),
     ("no citation", _SAID, [_START, _KEY], _REJECTED),
+    ("line number of 5,000 digits", f"{_SAID} [demo-alpha:{'9' * 5_000}]", [_START, _KEY], _REJECTED),
     (
         "one citation not returned",
         f"{_SAID} [demo-alpha:2] [demo-alpha:9]",
@@ -380,7 +391,8 @@ def check_answer(reply: str, evidence: list[dict]) -> str:
     if reply == _NOT_FOUND:
         return _NOT_FOUND
     returned = [item for line in evidence for item in line["returned"]]
-    cited = [(label, int(a), int(b or a)) for label, a, b in _CITATION.findall(reply)]
+    # A reply is untrusted: `Decimal` compares a number of any length, `int` refuses a long one.
+    cited = [(label, Decimal(a), Decimal(b or a)) for label, a, b in _CITATION.findall(reply)]
     supported = all(
         any(label == other and low <= first <= last <= high for other, low, high in returned)
         for label, first, last in cited
@@ -393,8 +405,7 @@ def check_answer(reply: str, evidence: list[dict]) -> str:
 
 def build_export(folder: Path, name: str, synthetic: bool) -> Path:
     """Write the candidate folder of export `A` or `B`: export, allowlist, handoff."""
-    export = _EXPORTS[name]
-    commit, withheld = export["commit"], export["withheld"]
+    number, commit, withheld = _EXPORTS[name]
     readable = {label: text for label, text in _ENTRIES.items() if label not in withheld}
     snapshot = write_export(
         folder,
@@ -404,7 +415,6 @@ def build_export(folder: Path, name: str, synthetic: bool) -> Path:
         synthetic=synthetic,
     )
     allowlist = write_allowlist(folder, readable, commit=commit, recipient="local")
-    number = export["export_number"]
     handoff = dict(
         zip(
             _HANDOFF_FIELDS,
