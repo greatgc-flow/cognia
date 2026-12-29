@@ -137,6 +137,16 @@ The real knowledge base is read only through a snapshot export (`docs/DECISIONS.
   4. Who assigns `role`; ids are at most 64 characters of `[A-Za-z0-9._-]`, starting with a letter or digit, so that any entry can be withheld.
   5. If folder ingest is ever wanted: a grade filter, and a place for `capture.sqlite` outside the knowledge base.
 
+### H. Hermes link (step 9, 2026-12-30)
+
+| # | Sev | Status | File & Function | What Goes Wrong & When | Fix | Proving Test |
+|---|---|---|---|---|---|---|
+| 99 | Low | VERIFIED | Scratch leftovers of a kit writer: folder `_pkg/tmp/hlm` in the workspace and one `garbage-baa5edac-...` folder in the pytest temp root (not in Git) | Access lists set by the writer (a measurement and a first test run) took the right to change the list from the owner, so the same user cannot delete them. | Owner, in an administrator session: commands under "Still there" in `_pkg/briefs/w8-hermes-kit.writer.md`. Rule since: [Lessons](LESSONS.md#tests-and-evidence). | Both folders are gone. |
+| 101 | Low | VERIFIED | Withdrawn kit: branch `lane/hermes-kit` (`a23e05f`, not merged) and its worktree `.worktrees/hermes-kit` | Both remain and can be taken for open work. | Lead: close the lane and remove the worktree by the usual checks. The plan asks to keep `a23e05f` reachable by a branch or tag until the boundary for real text is decided. | No worktree and no open lane; the commit is still reachable. |
+| 102 | Med | VERIFIED | Hermes link, later slices (`src/cognia/application/hermes_link.py`, `src/cognia/mcp/hermes_link.py` hold slice A only) | No record or withdrawal, disposable root, start as a program, launcher, live run or check with the maintainer's exports exists. | One small plan and score per slice, in the order under "Cut to slice A" in `_pkg/plan/hermes-link/STEP9-PREP.md`; live runs need R7, the maintainer's exports R6 ([requests](requests.md#collected-for-the-next-start)). | Each slice's own acceptance tests. |
+| 103 | Med | VERIFIED | `src/cognia/mcp/hermes_link.py` session lifetime | A running session serves the export read at its start until disconnect, also after the files change or an entry is withdrawn (accepted for slice A; real text is refused). | In the record-and-withdrawal slice: close or refuse old sessions before a new result. Required before real text. | A session opened before a withdrawal returns nothing withdrawn after it. |
+| 104 | Med | VERIFIED | Release checks; `src/cognia/retrieval/canon_snapshot.py` (two loader functions split in HR1) | The install and upgrade results of `51912f4` predate a change to shipped code. | Run the release checks again on the next release candidate ([requests](requests.md#to-do-in-this-order), step 7). | Checks pass on a commit that contains `596db75`. |
+
 ## Also noted (check before a release)
 
 - The name `cognia` is taken on PyPI by an unrelated project (0.1.0, seen 2026-12-27). Never install this project by name from PyPI. Choose another distribution name before a release there.

@@ -21,6 +21,9 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | Every Codex ask on Windows left a `Modify` right for its sandbox on the folders named in `ASK_DIRS`, also outside our workspace (2026-12-28) | Copy the inputs into the ask's own folder; never name a folder of another project |
 
 | A lane could not start its usual writer: one family waited at its pace limit, and PeerHub could not read the other's weekly quota because the reset date was printed with a year (peerhub #1453, 2026-12-29) | A session agent wrote phases 1 and 2 and handed them to the lane tools: `lane_go.sh` resumes from green only with uncommitted edits, `lane_complete.sh` runs the fix rounds |
+| Over four review rounds of the Hermes link kit one reviewer kept finding new defects of the same classes (76, 79, 81, 85): an undo that reports done while something survives or removes something foreign, a missing, narrowed or unenforced reading that passes, state recomputed instead of recorded; each fix closed one instance (2026-12-30) | When a reviewer keeps finding new instances of the same classes, revise the design after the second round instead of fixing instances |
+| Lenient approvals were hollow: in the same four rounds the other reviewer approved every time (96 to 98) while the stricter one found new defects (2026-12-30) | For plans and lanes the strictest reviewer decides readiness; a reviewer that approves every round is no second opinion |
+| A plan fix by a model that also reviews leniently made the plan worse: readiness of the next lane fell from 90 to 76 (2026-12-30) | Choose plan writers by their results, not by free quota alone |
 
 ## Design and scoring
 
@@ -28,7 +31,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 |---|---|
 | First scores of waves 1229 to 1237 were 79 to 89. Seven causes took most points: old file and line references, missed callers and test doubles, files missing in `Owned`, waiting for lanes that are not needed, one reviewer where safety needs two, cost claims without a measurement, guards without a negative control | Check these seven against the current `dev` before the first score (`ops/lead/tools/design_selfcheck.md`) |
 | A score without reasons did not help the planner | The scorer gives per point: reason, evidence, fix, test that proves it, points regained, and the five most useful changes |
-| The number of points still moved after two scores although only small points were open | Below 91 after the second score, make the plan smaller and score it again before starting |
+| The number of points still moved after two scores although only small points were open. A large plan then failed five checks in a row (60 to 76), each fix adding surface with new high findings; cut to one slice that runs in the test process, it passed at the third look (76, 90, 100) (2026-12-30) | Below 91 after the second score, make the plan smaller and score it again before starting. After two failures with new high findings in what the fix added, cut to a slice that runs in the test process and approve slices one by one |
+| A lane's first full suite failed two inventory tests: the reader opens an in-memory SQLite index, and the SQLite producer inventory was not among its owned files (2026-12-30) | When a lane adds something that a test inventories (SQLite producer, module, wheel content), own that test file and check the inventories while planning; the lane tools read the owned list from the lane's brief, not from the plan |
 | Follow-up numbers were used twice (`FU-1` in two packages) | Put the wave in front of the number |
 | "Byte for byte the same" in a brief made the writer keep a second copy of the old code (2026-12-28) | Ask for the same behaviour and name the comparison |
 | An assembled plan built on a 96/100 plan scored 78 and 84: design safety properties had no lane, file or test, which the earlier score had not caught (2026-12-30) | Before a plan is scored, add a traceability table: requirement, design, lane, test, oracle |
@@ -57,6 +61,8 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 
 | A writer reported a departure from the design (`mode=rw` instead of `mode=ro`) as harmless; the static reviews did not judge it until the lead ordered a byte-identity test, which showed a real defect: the check merged the WAL into a newer ledger (2026-12-29) | Test every reported departure from the design by its effect, here file hashes before and after |
 | That defect was wider than the finding: plain reads such as search and doctor merged the WAL too. Closing it at the shared open path took one more round than a fix per caller seemed to need | Look for the whole class at once and fix it at the shared path, with an inventory test for new openers |
+| Access lists set in a measurement and a first test run of the kit left folders that their own user could not delete (2026-12-30) | No access-list experiment outside a test whose fixture undoes it; count the undeletable temp entries before and after |
+| An administrator kit that changes the owner's PC could not prove its undo: it kept no record of what it made and guessed ownership from the present system (2026-12-30) | Build such a kit only on a design whose undo is trivially exact; prefer a boundary that the system provides and removes as a whole |
 
 ## Tools and work flow
 

@@ -1,6 +1,6 @@
 # Analysis
 
-Source read at Cognia `1188968` on `dev`; line numbers refer to that commit. Since then, up to `ba45bc7`, the reader, lexical index and span code are unchanged, while `storage/publish.py`, `application/evidence.py` and `docs/BACKLOG.md` have moved lines. Trial results below are recorded results on invented text. Link tests are `NOT_RUN` in this planning task.
+Source read at Cognia `1188968` on `dev`; line numbers refer to that commit. Since then, up to `932e4ed`, the reader, lexical index and span code are unchanged, while `storage/publish.py`, `application/evidence.py` and `docs/BACKLOG.md` have moved lines. Trial results below are recorded results on invented text. Link tests are `NOT_RUN` in this planning task.
 
 ## Search path
 
@@ -17,7 +17,7 @@ Source read at Cognia `1188968` on `dev`; line numbers refer to that commit. Sin
 
 The unit of removal is the entire export and everything made from it, including content copied into unrelated-looking logs or conversations. Ordinary recovery paths are in scope.
 
-| Where text or a derivative can land | Removal or prevention |
+| Where text or a derivative can land | Removal or prevention, for real text |
 |---|---|
 | Export, allowlist, locator rules, reports, exporter scratch and staging. | One disposable data root on the PC. Rejects and incomplete files are swept there. Keep only current approved files and minimal control metadata outside the disposable area. Retain content-free audit receipts only. |
 | Capture/object storage, lexical FTS bodies and grams, anchor metadata, catalogue, projections, manifests, publish state and SQLite journal/WAL/SHM or temp files. `ingest.py:158`, `storage/publish.py:832`, `:1003`, `:1183`, `:1241`. | The link uses no product publication store. Close the memory-only FTS connection and process. Delete the entire disposable tree, including any unexpected spills or database side files, before allowing new content. |

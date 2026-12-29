@@ -4,7 +4,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- NEXT: fix round of the step 9 plan (`plan/hermes-link`, scored 78 and 84, both "changes"; reviews `REVIEW-P1.md`, `review-ag/REVIEW.md`), its recheck to 91 or more, then lane HL0. Old-plan clean-up of step 11 ran; clone proof and the rest of its scope stay open. Release proposal `plan/release-1/PROPOSAL.md` waits for the owner. The cc pace gate (`plan/cc-pace-gate`) installs after step 10.
+- NEXT: open steps in the order of `docs/requests.md`. Step 9: slice A is merged (`dev` `596db75`); each later slice gets its own small plan and score (backlog 102), R6 and R7 gate later slices only. Step 11: clone proof and the rest of its scope stay open. Release proposal `plan/release-1/PROPOSAL.md` waits for the owner. The cc pace gate (`plan/cc-pace-gate`) installs after step 10.
 - Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link: see NEXT (the earlier 96/100 no longer applies to the assembled plan). Merged lanes are in Git history.
 - Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; last run on `51912f4` (row wave-1245 below).
 - Start a new chain only after written predecessor handover, refreshed plan, independent score >=91 and a Ready line.
@@ -43,5 +43,6 @@ Updated by the lead when a step changes; times are KST. The current session summ
 | Package | State | Next step |
 |---|---|---|
 | wave-1241 | CLAIM and MEASURE merged; ROOTS, FOLDER, BACKUP, README and HONEST completed in the recorded chain | Keep remaining follow-ups in `docs/BACKLOG.md`; see archive for full history |
-| wave-1245 | DONE: lane A `dev` `8d970f2`, lane B in `plan/user-path`; release checks passed on `51912f4` (`plan/user-path/results-1230/RERUN.md`); backlog 94 closed | Before a release: installs for 3.12 and 3.14, external drive |
+| wave-1245 | DONE: lane A `dev` `8d970f2`, lane B in `plan/user-path`; release checks passed on `51912f4` (`plan/user-path/results-1230/RERUN.md`); backlog 94 closed | Before a release: the checks again (shipped code changed, backlog 104), 3.12 and 3.14, external drive |
 | wave-1244 | NEXTCMD merged; no open implementation step | Retain unrun pyright/live checks in handoff state |
+| hermes-link | Slice A DONE: HL0 `2e14ca6` (93, 97), HR1 `596db75` after one fix round (`b8ec3a3`; 95, 98; suite 4,384 passed, 5 skipped, 28 deselected), plan `plan/hermes-reader/PLAN.md` (76, 90, 100). Kit (`lane/hermes-kit` `a23e05f`) withdrawn, unmerged; `plan/hermes-link` is a draft for later slices, nothing dispatched | Lead: kit branch and worktree (backlog 101); next slice plan when step 9 is taken up again; leftovers need the owner's administrator session (99) |

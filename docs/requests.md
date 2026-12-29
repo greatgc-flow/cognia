@@ -8,9 +8,9 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 |---|---|---|---|
 | 10 | Rest of the tool update: package of the shared standard (17 files: base rules for every peer, hooks and limits moved to the project) | Passed twice on a copy (43 and 65 checks, no new environment finding, undo exact). Then: yes of the owner, apply, disk check, one restart, live gate | [R1](#collected-for-the-next-start) answered and the gate passed |
 | 13 | Routing rule "pace of cc below the others" | Draft in `_pkg/plan/cc-pace-gate` repaired and approved on copies (reviews 80, then 95 on the delta; three small points closed; tests 105/0, self-tests 44/0 and 342/0 on a copy). Files and install steps in `CHANGES.md` there; install after step 10 | Setting active in the lead's routing |
-| 7 | Install and upgrade checks, then the external drive | Rerun on 2026-12-30 on `51912f4`: install for Python 3.13, upgrade 7 to 7 and upgrade 6 to 7 pass ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)). Open: installs for 3.12 and 3.14 on the release candidate (passed on 2026-12-28 on `0384d6a`), and the external drive, which needs a USB drive from the owner (NOT_RUN) | Installs and external-drive check pass on the release commit |
+| 7 | Install and upgrade checks, then the external drive | Last run on 2026-12-30 on `51912f4`: install for Python 3.13 and upgrades 7 to 7 and 6 to 7 pass ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)). Open: all of them again on the release candidate, because shipped code changed since ([Backlog](BACKLOG.md#h-hermes-link-step-9-2026-12-30) 104), installs for 3.12 and 3.14 included; the external drive, which needs a USB drive from the owner (NOT_RUN) | Installs, upgrades and external-drive check pass on the release commit |
 | 11 | Clean-up and self-improvement | Done: closed folders for walks, self-test in nine parts (337 checks, 228 s), lessons, old plans in two runs on 2026-12-30 (two verified archives in `_pkg/archive`, plan folder from 780 to 453 files; records in `_pkg/plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`), retention defect repaired with a test. Open: clone proof on a quiet PC, the rest of the [scope](#scope-of-step-11-clean-up-and-self-improvement); the briefs folder stays 16 files over its limit, nothing due before 2027-01-13 | Each point done or listed with a reason |
-| 9 | Read-only Hermes link with invented text | Preparation done (`_pkg/plan/hermes-link/STEP9-PREP.md`). The assembled [plan](../ops/lead/plan/hermes-link/PLAN.md) scored 78 and 84/100 (both "changes"), so the earlier 96/100 no longer applies; a fix round is running; no lane starts before 91 | Trial with invented text passed; real access stays with the owner |
+| 9 | Read-only Hermes link with invented text | Slice A, the reader, is merged in `dev` `596db75` (contract `2e14ca6`; plan `_pkg/plan/hermes-reader/PLAN.md`). The account kit (`lane/hermes-kit`) is withdrawn: four code review rounds and a failed design revision. A trial in the normal account and the large plan failed their checks; the [rest of that plan](../ops/lead/plan/hermes-link/PLAN.md) is an unapproved draft, no lane of it is dispatched. Next: the later slices one by one, each with its own small plan and score ([Backlog](BACKLOG.md#h-hermes-link-step-9-2026-12-30) 102). The exporter request is with the knowledge-base side | Trial with invented text passed; real access stays with the owner |
 
 One line goes to the other sessions at start and end of each heavy run.
 
@@ -24,9 +24,9 @@ Working time of the agents, parallel where the order allows, without waiting for
 | 7a | Install and upgrade run, then evaluation and records | One slot, alone on the PC | 45 min | The agreed slot |
 | 7b | External drive: review the draft, run, records | Review during 7a | 45 min | A USB drive |
 | 11 | Three read-only audits (growth and leftovers; start from a clone and reading cost per role; lessons and records), one combined fix, one review, one clone proof | Audits may be prepared during 7a | 60 to 90 min | Steps 10 and 7a |
-| 9 | Findings of the last score, lane 0, lanes 1 to 3, lane 4, model run | Lanes 1 to 3 | 4 to 5 h | Step 11; the exporter's maintainer; an administrator step of the owner |
+| 9 | Slice A merged on 2026-12-30; later slices one by one | One at a time | not estimated | A plan and score per slice; R6, R7 |
 
-Together about 7 to 9 hours of net time; step 9 is more than half of it. If an input of a running unit changes, the unit stops and its predecessor is finished and checked first.
+The total of about 7 to 9 hours of net time counted 4 to 5 hours for step 9, which did not hold. If an input of a running unit changes, the unit stops and its predecessor is finished and checked first.
 
 **What cost too much, and the change**
 
@@ -72,7 +72,10 @@ Answers can be given together, at any time:
 | R3 | Licence, version and scope of the first release: decisions R3.1 to R3.6 in `_pkg/plan/release-1/PROPOSAL.md` | MIT; 0.1.0; promise the Windows knowledge-base functions only, the rest experimental; GitHub release only; tag, notes and source archive as a pre-release; finish and run the external-drive check |
 | R4 | Is the sealed comparison set outside the folder for credentials? | Only the folder path is needed, to close it for walks |
 | R5 | Delete the old work folders of the release checks on drive C (1.8 GB) | Not needed for the checks, the runner works beside them; deleting only frees the space. The lead's tool refuses; the command is in the session record |
-| R6 | Step 9 (Q3 of its `STEP9-PREP.md`): who creates the linked standard account, and when? | The owner, in the same administrator session as the block rule; no agent handles the password |
+| R6 | Step 9, exporter (Q9 of its plan): does the knowledge-base side take it on? It has the request and says the scope is your decision. Gates only the slice with the maintainer's exports | Yes, in line with the [decision of 2026-12-28](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28). A no: no real export; the trial goes on |
+| R7 | Step 9, live runs (Q10): may agents start Windows Sandbox on this PC for runs with invented text, and do you agree to the clauses marked `P` in the plan? Gates only the live runs | Yes. A no: offline slices only, no live run |
+
+The earlier step 9 questions (administrator session, closing whole data drives, a password, the link root) are withdrawn with the kit.
 
 ## Waiting for the owner
 
