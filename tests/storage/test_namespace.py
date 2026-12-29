@@ -791,6 +791,8 @@ def _check_db_inventory(sources):
     filenames, sites = _db_inventory(sources)
     # Each direct connection must have a reviewed purpose, even for dynamic paths.
     producers = {
+        # Private in-memory index of one Hermes link session; no file or namespace filename.
+        "application.hermes_link.Session.__init__": {":memory:"},
         # Relocation rehearsal opens caller-validated root DBs through one helper.
         "application.portable._open_sqlite": set(),
         # Private in-memory reference for comparing identities after ledger replay.
