@@ -1,6 +1,9 @@
 """Read-only reader of the two pinned invented exports: admission and one session.
 
 Nothing is written. The index lives in memory and goes with the session.
+A bare `Session` serves the snapshot it was given and never looks at the files again. Withdrawal
+is the matter of the serving boundary, the server module: it asks `is_withdrawn` at its calls and
+keeps the result for its session.
 """
 
 from __future__ import annotations
@@ -69,6 +72,14 @@ def admit(folder: Path) -> Snapshot:
         return parse_snapshot(export, parse_allowlist(allowed, recipient="local"))
     except SnapshotRefused:
         raise Refused("EXPORT_MISMATCH") from None
+
+
+def is_withdrawn(folder: Path, snapshot: Snapshot) -> bool:
+    """Whether `folder` no longer gives the admitted `snapshot`: the check of the start, again."""
+    try:
+        return admit(folder) != snapshot
+    except Refused:
+        return True
 
 
 def _shown(line: bytes) -> str:
