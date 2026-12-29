@@ -1,17 +1,24 @@
-"""The two-tool link server over one admitted folder. It has no entry point of its own."""
+"""The two-tool link server over one admitted folder.
+
+Start it from a checkout, with its `src` on `PYTHONPATH` and the absolute project interpreter:
+`<python> -P -B -m cognia.mcp.hermes_link FOLDER`. It speaks MCP over standard input and output.
+"""
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 from mcp import types
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
-from cognia.application.hermes_link import Refused, Session, admit
+from cognia.application.hermes_link import Refused, Session, Snapshot, admit
 from cognia.mcp.stdio import PROTOCOL_VERSION, _require_protocol
 
 if TYPE_CHECKING:
@@ -53,7 +60,16 @@ async def serve(
     write_stream: WriteStream[SessionMessage],
 ) -> None:
     """Serve one session on the export in `folder`; a refused folder touches no stream."""
-    session = Session(admit(folder))
+    await _serve(admit(folder), read_stream, write_stream)
+
+
+async def _serve(
+    snapshot: Snapshot,
+    read_stream: ReadStream[SessionMessage | Exception],
+    write_stream: WriteStream[SessionMessage],
+) -> None:
+    """One session on an admitted snapshot."""
+    session = Session(snapshot)
     try:
         listing = [
             types.Tool(
@@ -108,3 +124,33 @@ async def serve(
         await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
         session.close()
+
+
+async def _serve_stdio(snapshot: Snapshot) -> None:
+    async with stdio_server() as (read_stream, write_stream):
+        await _serve(snapshot, read_stream, write_stream)
+
+
+def _end(status: int, code: str, message: str) -> int:
+    print(f"error {code}: {message}", file=sys.stderr)
+    return status
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Serve the export folder named by the one argument over standard input and output."""
+    arguments = sys.argv[1:] if argv is None else argv
+    if len(arguments) != 1:
+        return _end(2, "INVALID_REQUEST", "Usage: python -m cognia.mcp.hermes_link FOLDER")
+    try:
+        try:
+            snapshot = admit(Path(arguments[0]))
+        except Refused:
+            return _end(1, "EXPORT_MISMATCH", "The folder does not hold an admitted invented export.")
+        anyio.run(_serve_stdio, snapshot)
+    except Exception:
+        return _end(1, "INTERNAL", "Unexpected internal error.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
