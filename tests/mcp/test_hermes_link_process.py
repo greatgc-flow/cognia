@@ -46,6 +46,13 @@ _RESULTS = {"server/discover": types.DiscoverResult, "tools/call": types.CallToo
 _on_windows = pytest.mark.skipif(sys.platform != "win32", reason="the process helper uses a Windows job")
 
 
+def _unique(pairs: list) -> dict:
+    """An object's members as a dict; a repeated name fails before the last value can hide it."""
+    found = dict(pairs)
+    assert len(found) == len(pairs), f"a member twice: {[key for key, _ in pairs]}"
+    return found
+
+
 # ---- the one process helper -----------------------------------------------
 
 
@@ -162,7 +169,10 @@ class _Child:
                 f"stdout {bytes(self._output['stdout'][:200])!r}, "
                 f"stderr {bytes(self._output['stderr'][-600:])!r}"
             )
-        message = json.loads(line.decode("utf-8"))
+        try:
+            message = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+        except ValueError as error:
+            raise AssertionError(f"not a {method} answer: {line[:200]!r}") from error
         assert type(message) is dict, message
         assert set(message) == {"jsonrpc", "id", answer}, message
         assert message["jsonrpc"] == "2.0", message
@@ -360,17 +370,11 @@ _REPORTS = ("discovery", "listing", "spare key", "겨울 담요", "winter sail c
 
 def _reports(output: bytes, expected: tuple[str, ...]) -> dict:
     """One JSON object with one member per line, the keys in order exactly `expected`."""
-
-    def unique(pairs: list) -> dict:
-        found = dict(pairs)
-        assert len(found) == len(pairs), f"a member twice: {[key for key, _ in pairs]}"
-        return found
-
     keys: list[str] = []
     reports: dict = {}
     for line in output.splitlines():
         try:
-            report = json.loads(line, object_pairs_hook=unique)
+            report = json.loads(line, object_pairs_hook=_unique)
         except ValueError as error:
             raise AssertionError(f"not a report: {line[:200]!r}") from error
         assert type(report) is dict and len(report) == 1, line[:200]
@@ -1129,15 +1133,24 @@ def test_wire_helper_rejects_malformed_answers() -> None:
         "id true": ("tools/call", "result", envelope(result=called) | {"id": True}),
         "id 1.0": ("tools/call", "result", envelope(result=called) | {"id": 1.0}),
     }
+    lines = {name: (method, answer, _line_of(message)) for name, (method, answer, message) in bad.items()}
+    # Lines no message serialises to; each repeated member ends in the value that would pass.
+    good = _line_of(envelope(result=called))
+    lines |= {
+        "truncated": ("tools/call", "result", good[:-3] + b"\n"),
+        "not UTF-8": ("tools/call", "error", _line_of(envelope(error=refused)).replace(b"link", b"li\xffnk")),
+        "id twice": ("tools/call", "result", good.replace(b'"id":', b'"id": 2, "id":')),
+        "result twice": ("tools/call", "result", good.replace(b'"result":', b'"result": null, "result":')),
+    }
     seen = {}
-    for name, (method, answer, message) in bad.items():
+    for name, (method, answer, line) in lines.items():
         try:
-            _answered(method, answer, _line_of(message))
+            _answered(method, answer, line)
         except Exception as error:  # noqa: BLE001 - its type is asserted below
             seen[name] = type(error).__name__
         else:
             seen[name] = "accepted"
-    assert seen == dict.fromkeys(bad, "AssertionError")
+    assert seen == dict.fromkeys(lines, "AssertionError")
 
 
 # ---- HR3-10 ---------------------------------------------------------------

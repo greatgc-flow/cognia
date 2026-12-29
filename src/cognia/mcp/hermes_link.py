@@ -3,9 +3,10 @@
 Start it from a checkout, with its `src` on `PYTHONPATH` and the absolute project interpreter:
 `<python> -P -B -m cognia.mcp.hermes_link FOLDER`. It speaks MCP over standard input and output.
 
-Every valid tool call reads the export files again. Once a call finds them changed or gone, that
-call and every later valid one of the session is refused, also if the files come back; the process
-still ends only when its input closes.
+A valid tool call reads the export files again until a withdrawal is latched. Once a call finds
+them changed or gone, that call and every later valid one of the session is refused, the later
+ones without reading, also if the files come back; the process still ends only when its input
+closes.
 """
 
 from __future__ import annotations
