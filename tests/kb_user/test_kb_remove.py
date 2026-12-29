@@ -3,11 +3,13 @@
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from cognia.application.refusal import REASONS
 from cognia.contracts import cks
 from tests.application.test_facade import NEWER_UNCHANGED
 from tests.cli.test_evidence import durable_state, refused
-from tests.storage.test_migrations import add_newer_step
+from tests.storage.test_migrations import add_newer_step, crash_after_newer_step, ledger_files
 
 
 PATH = "회의 자료/notes.txt"
@@ -124,12 +126,25 @@ def test_remove_newer_import_ledger_preserves_generation_and_pointer(home, capsy
     add_newer_step(home.documents / "publication.sqlite")
     before = durable_state(home)
 
-    code, out, err = home.run(["kb", *REMOVE, PATH], capsys)
+    refused(home, capsys, [*REMOVE, PATH], NEWER_UNCHANGED)
 
     assert evidence_pointer(home) == pointer
     assert durable_state(home) == before
-    assert (code, err) == (1, NEWER_UNCHANGED + "\n")
+
+
+@pytest.mark.parametrize("shm", [True, False], ids=["shm", "no-shm"])
+@pytest.mark.parametrize("ledger", ["documents", "service"])
+def test_remove_keeps_the_unmerged_wal_of_a_newer_ledger(home, capsys, ledger, shm):
+    """The refused command changes no byte of the ledger or its WAL and adds no side file."""
+    write_notes(home)
+    ingest(home, capsys, PATH, "first")
+    path = getattr(home, ledger) / "publication.sqlite"
+    crash_after_newer_step(path, shm=shm)
+    before = ledger_files(path)
+
     refused(home, capsys, [*REMOVE, PATH], NEWER_UNCHANGED)
+
+    assert ledger_files(path) == before
 
 
 def test_remove_newer_service_ledger_explains_refusal(home, capsys):

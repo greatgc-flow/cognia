@@ -1,6 +1,7 @@
 """D6 offline console acceptance tests for MFX19/33 and AT22/16."""
 import json
 import os
+import sqlite3
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -583,13 +584,9 @@ def test_ingest_newer_ledger_preserves_state(home, capsys, ledger):
     add_newer_step(getattr(home, ledger) / "publication.sqlite")
     before = durable_state(home)
 
-    code, out, err = home.run(["kb", *_ingest_command("orchid.txt")], capsys)
-    after = durable_state(home)
-
-    assert after == before
-    result = json.loads(out)
-    assert (code, result["error"]["code"], err) == (1, "PERMANENT_FAILURE", NEWER_UNCHANGED + "\n")
     refused(home, capsys, _ingest_command("orchid.txt"), NEWER_UNCHANGED)
+
+    assert durable_state(home) == before
 
 
 def test_ingest_newer_import_ledger_claims_no_binding(home, capsys):
@@ -634,8 +631,13 @@ def test_echo_prints_newer_refusal_once_on_a_terminal(monkeypatch, capsys):
     assert capsys.readouterr().err == NEWER_UNCHANGED + "\n"
 
 
-@pytest.mark.parametrize("moment", ["between-items", "before-publication"])
-def test_reindex_keeps_prefix_on_late_newer_refusal(home, capsys, monkeypatch, moment):
+@pytest.mark.parametrize(("moment", "recount"), [
+    ("between-items", None),
+    ("before-publication", None),
+    ("between-items", TimeoutError("UNAVAILABLE")),
+    ("between-items", sqlite3.OperationalError("disk I/O error")),
+], ids=["between-items", "before-publication", "recount-timeout", "recount-storage-error"])
+def test_reindex_keeps_prefix_on_late_newer_refusal(home, capsys, monkeypatch, moment, recount):
     from cognia.application.evidence import LocalEvidence
     from cognia.storage.publish import Publisher
 
@@ -648,34 +650,43 @@ def test_reindex_keeps_prefix_on_late_newer_refusal(home, capsys, monkeypatch, m
         added = {add_file(home, capsys, name) for name in ("lantern.txt", "orchid.txt")}
 
     import_ledger = home.documents / "publication.sqlite"
-    dispatched, states = [], []
-    owner, method = ((LocalEvidence, "dispatch") if moment == "between-items" else (Publisher, "publish_capture"))
-    original = getattr(owner, method)
+    states, reads = [], []
+    dispatch, publish = LocalEvidence.dispatch, Publisher.publish_capture
+    legacy_paths = LocalEvidence.legacy_paths
 
-    def upgraded(self, *args, **kwargs):
-        first = not dispatched
-        dispatched.append(args)
-        if first and moment == "before-publication":
+    def first_item_then_upgrade(self, *args, **kwargs):
+        result = dispatch(self, *args, **kwargs)
+        if not states:
+            if moment == "between-items":
+                add_newer_step(import_ledger)
+            states.append(durable_state(home))
+        return result
+
+    def upgrade_then_publish(self, *args, **kwargs):
+        if not states and moment == "before-publication":
             add_newer_step(import_ledger)
-        try:
-            return original(self, *args, **kwargs)
-        finally:
-            if first:
-                if moment == "between-items":
-                    add_newer_step(import_ledger)
-                states.append((committed(home.documents / "capture.sqlite"), committed(import_ledger)))
+        return publish(self, *args, **kwargs)
+
+    def read_paths(self, *args, **kwargs):
+        reads.append(args)
+        if len(reads) == 2 and recount is not None:
+            raise recount
+        return legacy_paths(self, *args, **kwargs)
 
     def receipts():
         return "".join(committed(home.documents / "capture.sqlite")).count('INSERT INTO "capture_receipt"')
 
     saved = receipts()
-    monkeypatch.setattr(owner, method, upgraded)
+    monkeypatch.setattr(LocalEvidence, "dispatch", first_item_then_upgrade)
+    monkeypatch.setattr(Publisher, "publish_capture", upgrade_then_publish)
+    monkeypatch.setattr(LocalEvidence, "legacy_paths", read_paths)
     code, out, err = home.run(["kb", "reindex"], capsys)
 
     result = json.loads(out)
     data = result["data"]
     assert (code, result["status"], result["error"]) == (1, "OK", None)
-    assert (committed(home.documents / "capture.sqlite"), committed(import_ledger)) == states[0]
+    assert len(reads) == 2
+    assert durable_state(home) == states[0]
     assert receipts() == saved + 1
     ids = data["reindexed"] + [row["id"] for row in data["failed"]]
     assert set(ids) == added and len(data["reindexed"]) == int(moment == "between-items")
@@ -683,6 +694,7 @@ def test_reindex_keeps_prefix_on_late_newer_refusal(home, capsys, monkeypatch, m
         {"id": source, "code": "PERMANENT_FAILURE", "safe_message": NEWER_SAVED}
         for source in ids[len(data["reindexed"]):]
     ]
+    assert data["remaining"] == (len(data["failed"]) if recount is None else None)
     assert err == "".join(f"{row['id']}: {NEWER_SAVED}\n" for row in data["failed"])
 
 

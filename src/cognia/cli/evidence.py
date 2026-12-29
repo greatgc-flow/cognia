@@ -297,7 +297,7 @@ def open_evidence(root: Path) -> LocalEvidence | _UnconfiguredFacade:
     return facade or _UnconfiguredFacade(root, *evidence_config.lookup(root))
 
 
-def _batch_capture(facade: LocalEvidence) -> Callable[[dict], dict]:
+def _batch_capture(facade: LocalEvidence | _UnconfiguredFacade) -> Callable[[dict], dict]:
     """Dispatch the captures of one command, so that a refusal also tells about its earlier items."""
     saved = False
 
@@ -358,14 +358,21 @@ def _reindex(args: Namespace, request_id: str) -> dict:
             if schema_refusal.recognized(error.get("safe_message")):
                 row["safe_message"] = error["safe_message"]
             failed.append(row)
+    # Running it again cannot solve a refusal of newer data, so a failed recount must not replace the report on it.
+    refused = any("safe_message" in row for row in failed)
     try:
         after = facade.legacy_paths(scopes, args.namespace)
-    except TimeoutError:
-        return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
-    if after is None:
+    except Exception as exc:
+        if refused:
+            after = None
+        elif isinstance(exc, TimeoutError):
+            return _failure(request_id, "UNAVAILABLE", "Reindex could not finish. Run it again.", retryable=True)
+        else:
+            raise
+    if after is None and not refused:
         return _unconfigured(request_id, Path(args.data_root), getattr(facade, "problem", None),
                              getattr(facade, "folders", ()))
-    remaining = sum(1 for _sid, _root, rel in after if rel is not None)
+    remaining = None if after is None else sum(1 for _sid, _root, rel in after if rel is not None)
     return _result(request_id, "OK", {
         "reindexed": reindexed, "failed": failed, "skipped": skipped, "remaining": remaining,
     }, None)

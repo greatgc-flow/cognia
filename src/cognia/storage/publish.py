@@ -602,15 +602,30 @@ def _connect(
             yield conn
 
 
+@contextmanager
+def _inspect(path: Path) -> Iterator[sqlite3.Connection]:
+    """Read an existing ledger without changing it or its WAL and without leaving a new side file.
+
+    `mode=ro` cannot remove the side files that it creates for a WAL ledger, so this is `mode=rw`. The last
+    `mode=rw` connection merges the WAL when it closes. A WAL that is already there, as after a crash, must stay.
+    """
+    with _qualified_path(path, create=False):
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None)) as conn:
+            if _managed_exists(path.with_name(path.name + "-wal")):
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+                if not _managed_exists(path.with_name(path.name + "-shm")):
+                    conn.execute("PRAGMA locking_mode=EXCLUSIVE")  # keeps the WAL index in memory
+            yield conn
+
+
 def refuse_newer(path: Path) -> None:
-    """Raise SchemaNewer, using only reads, when a later release wrote the ledger at `path`.
+    """Raise SchemaNewer when a later release wrote the ledger at `path`, and leave its files as they are.
 
     A missing ledger, a gap and drift are left to the migration that validates them before a write.
-    The connection is not `mode=ro`, which would leave new WAL files next to the ledger.
     """
     if not _managed_exists(path):
         return
-    with _connect(path, create=False) as conn:
+    with _inspect(path) as conn:
         try:
             inspect_migrations(conn, MIGRATIONS)
         except SchemaNewer:

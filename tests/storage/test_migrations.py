@@ -23,6 +23,24 @@ def add_newer_step(path: Path) -> None:
         conn.execute("INSERT INTO schema_migration VALUES (?, 'invented later step')", (version + 1,))
 
 
+def crash_after_newer_step(path: Path, *, shm: bool) -> None:
+    """Like `add_newer_step`, but the later release stops before SQLite merges its WAL into the ledger."""
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+        conn.execute("CREATE TABLE unmerged (id INTEGER)")
+        add_newer_step(path)
+    if not shm:
+        path.with_name(path.name + "-shm").unlink()
+    assert path.with_name(path.name + "-wal").stat().st_size
+
+
+def ledger_files(path: Path) -> dict[str, str | None]:
+    """The ledger and its side files with their hashes. SQLite may rebuild the index in an existing `-shm`."""
+    return {file.name: None if file.name.endswith("-shm") else sha256(file.read_bytes()).hexdigest()
+            for file in path.parent.glob(path.name + "*")}
+
+
 def committed(path: Path) -> list[str]:
     """Schema and rows of one database, including rows still in its WAL."""
     with closing(sqlite3.connect(path)) as conn:

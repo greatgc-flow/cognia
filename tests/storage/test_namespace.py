@@ -24,7 +24,7 @@ from cognia.storage.namespace import open_namespace
 from cognia.storage.registered_roots import RegisteredRoots
 
 from .test_capture import _counts, _request, _service
-from .test_migrations import add_newer_step, committed
+from .test_migrations import add_newer_step, committed, crash_after_newer_step, ledger_files
 
 
 @pytest.mark.parametrize("private", [False, True])
@@ -405,6 +405,7 @@ def memory_startup(monkeypatch):
             return nullcontext(db)
 
         monkeypatch.setattr(publish, "_connect", authority)
+        monkeypatch.setattr(publish, "_inspect", lambda path: authority(path, create=False))
         monkeypatch.setattr(sqlite3, "connect", legacy_db)
         monkeypatch.setattr(namespace, "initialize_capture",
                             lambda conn: conn.executescript(capture_storage._SCHEMA))
@@ -799,6 +800,8 @@ def _check_db_inventory(sources):
         # Ranked search reads the catalogue projection in mode=ro and creates no file or namespace filename.
         "storage.publish._catalogue_ranked_db": set(),
         "storage.publish._connect": {"publication.sqlite", "lexical.sqlite"},
+        # Newer-format check of an existing ledger: reads only, never merges its WAL and creates no file.
+        "storage.publish._inspect": set(),
         "storage.publish._qualified_path": {"capture.sqlite"},
         "storage.namespace._legacy_reader": {"capture.sqlite"},
         "storage.namespace._preflight_legacy": {":memory:"},
@@ -1018,6 +1021,24 @@ def test_newer_unbound_authority_preserves_both_bindings(layout, registered):
 
     assert _bindings(private) == bindings
     assert committed(path) == rows
+
+
+@pytest.mark.parametrize("shm", [True, False], ids=["shm", "no-shm"])
+@pytest.mark.parametrize("bound", [False, True], ids=["unbound", "bound"])
+def test_newer_authority_keeps_its_unmerged_wal(layout, bound, shm):
+    path = layout[0] / "publication.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        migrate(db, MIGRATIONS)
+    if bound:
+        with _open(layout):
+            pass
+    crash_after_newer_step(path, shm=shm)
+    before = ledger_files(path)
+
+    with pytest.raises(ValueError, match="^SCHEMA_NEWER$"), _open(layout):
+        pytest.fail("newer authority opened")
+
+    assert ledger_files(path) == before
 
 
 @pytest.mark.parametrize(("change", "code"), [

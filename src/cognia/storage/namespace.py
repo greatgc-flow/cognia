@@ -215,7 +215,7 @@ def _claim(stack: ExitStack, namespace: str, path: Path, import_ledger: Path | N
         publish.refuse_newer(import_ledger)
     if not registered or not bound:
         if publish._managed_exists(path):
-            with publish._connect(path, create=False) as existing:
+            with publish._inspect(path) as existing:
                 _check_authority_namespace(existing, namespace)
         # The forward record alone reserves both names. Serialize new claims
         # while scanning for a prior owner, including interrupted startups.
@@ -231,6 +231,8 @@ def _claim(stack: ExitStack, namespace: str, path: Path, import_ledger: Path | N
             publish.refuse_newer(path)
             if not registered:
                 _record(forward, location)
+    else:
+        publish.refuse_newer(path)  # the migration would refuse too, but merge an existing WAL into the ledger
     if not bound:
         _record(reverse, namespace)
 
