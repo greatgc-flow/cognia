@@ -31,6 +31,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | The number of points still moved after two scores although only small points were open | Below 91 after the second score, make the plan smaller and score it again before starting |
 | Follow-up numbers were used twice (`FU-1` in two packages) | Put the wave in front of the number |
 | "Byte for byte the same" in a brief made the writer keep a second copy of the old code (2026-12-28) | Ask for the same behaviour and name the comparison |
+| An assembled plan built on a 96/100 plan scored 78 and 84: design safety properties had no lane, file or test, which the earlier score had not caught (2026-12-30) | Before a plan is scored, add a traceability table: requirement, design, lane, test, oracle |
 
 ## Tests and evidence
 

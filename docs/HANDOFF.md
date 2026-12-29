@@ -2,19 +2,19 @@
 
 ## State
 
-- **Newest, 2026-12-30, 01:50 KST.** Backlog 94 is closed: lane A merged (`dev` `8d970f2`; full non-live suite 4,355 passed, 5 skipped), lane B (release runner, outside Git) reviewed, and the release checks rerun on `51912f4` passed. The candidate names why it refuses newer data; the historical program of schema 6 still answers only "Permanent failure.", its data unchanged. The pause of 2026-12-28 ended on 2026-12-29.
-- Merged on 2026-12-28 after two approvals each: `be70ba5` (backlog 92), `49c24c3` (path race; the same pattern elsewhere is backlog 93) and `e8727e9` (newest `uv.lock`). `regex` enters only through the optional `torch` extra, so the suite does not cover the real tokenizer. Lead tools: quota-based choice of reviewers and writers, one hold and slot count per provider, base rules on every peer query; 439 tests passed.
+- **Newest, 2026-12-30, 02:30 KST.** `dev` = `main` = `ba45bc7`: `main` was fast-forwarded from `0384d6a` because the state is checked; no tag, no release. Backlog 94 is closed (lane A `8d970f2`, 4,355 passed, 5 skipped; release checks rerun on `51912f4` passed). The candidate names why it refuses newer data; the historical schema 6 program answers only "Permanent failure.", data unchanged. Old-plan clean-up ran. The release proposal awaits the owner ([requests](requests.md#collected-for-the-next-start), R3). The step 9 plan scored 78 and 84; its fix round is running.
+- Merged on 2026-12-28 after two approvals each: `be70ba5` (backlog 92), `49c24c3` (path race; the same pattern elsewhere is backlog 93) and `e8727e9` (newest `uv.lock`). `regex` enters only through the optional `torch` extra, so the suite does not cover the real tokenizer.
 - Release checks on `51912f4` (2026-12-30): install for Python 3.13 and the upgrades 7 to 7 and 6 to 7 PASS. Installs for 3.12 and 3.14 passed on 2026-12-28 on `0384d6a` and are NOT_RUN on this candidate ([Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)). The external-drive check is a draft, not reviewed, NOT_RUN.
 - Git and merge receipts record the state of `dev`. The search-speed lane merged as `e44bb06` on 2026-12-26 after two approvals (94/100 and 99/100) and 4,216 passes in the full non-live suite at merge. See the [Gate 1 acceptance record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952). Suite counts: [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints). `pyright` and live tests are NOT_RUN. Nothing released.
-- Waves 1243, 1241 and 1244 are complete. Whole user path ran on merged product (`docs/MEASUREMENTS.md` 2.4); M04 diagnostic remains.
-- Meaning-search practice measurement and one sealed run are complete; sealed results remain private and the aggregate figures are not published (owner decision of 2026-12-25, `docs/DECISIONS.md`).
+- Waves 1241, 1243, 1244 complete; user path: `docs/MEASUREMENTS.md` 2.4 (M04 diagnostic remains).
+- Meaning-search practice measurement and one sealed run are done; sealed results stay private, figures unpublished (owner decision of 2026-12-25, `docs/DECISIONS.md`).
 - External canon remains read/propose only. Real knowledge-base files and private documents are not approved; synthetic data only.
 - No product lane is open. `schema-type` ([plan](../ops/lead/plan/schema-type/PLAN.md)) is merged (`e28c1b6`), after `schema-inline` (`f0233fd`). Earlier lanes and scores are in the [tracker archive](../ops/lead/plan/archive/TRACKER-2026-12.md).
 - Lead tools: earlier re-review 97 and 94 (2026-12-25). NOT_RUN: the real suite-stop path. Follow-ups: [Backlog](BACKLOG.md#f-lead-tools-re-review-of-2026-12-25).
 
 ## How to continue
 
-1. Clone with `git clone -b dev https://github.com/greatgc-flow/cognia` and compare Git history to this state. The lead may push, merge to `main` and release once the checks have passed (owner, 2026-12-26); no release is planned yet.
+1. Clone with `git clone -b dev https://github.com/greatgc-flow/cognia` and compare Git history to this state. The lead may push, merge to `main` and release once the checks have passed (owner, 2026-12-26); no release is made yet.
 2. Follow `ops/lead/README.md` to install/restore lead files. In clone, `_pkg/X` maps to `ops/lead/X`; local private files are not in Git.
 3. Read `ops/lead/briefs/resume.txt`, then open work and handover steps in `ops/lead/plan/TRACKER.md`. Read working rules before a lane; consult decisions, measurements or backlog only as needed.
 4. Continue with the first open step under Next steps; the collected list is [requests](requests.md). Approvals stay valid on the same commit; a merge on a PC without the review receipts needs a new round ([why](../ops/lead/README.md#an-unmerged-lane)). New work requires written handover, refreshed plan, score >=91 and Ready line. Before a full suite, follow the tracker's pre-suite check.
@@ -48,6 +48,6 @@
 
 ## Next steps
 
-The order is the list in [requests](requests.md#to-do-in-this-order). Next: the clean-up run of step 11, then step 9. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. A first release waits for the installs for 3.12 and 3.14 on the release candidate and for the external-drive check; the first real export and the first real connection of Hermes wait for the owner ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
+The order is the list in [requests](requests.md#to-do-in-this-order). Next: the fix round of the step 9 plan, its recheck (91 or more), then lane HL0. `main` follows `dev` by fast-forward since 2026-12-27; no tag and no release. A first release waits for a licence file, the installs for 3.12 and 3.14 on the release commit and the external-drive check; the first real export and the first real connection of Hermes wait for the owner ([Decisions](DECISIONS.md#hermes-link-and-release-checks-owner-decision-2026-12-28)).
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

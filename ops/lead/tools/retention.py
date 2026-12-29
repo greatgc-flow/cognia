@@ -39,8 +39,10 @@ def matches(value, patterns):
 
 
 def blocked(path, root, patterns):
+    """True if a pattern names the path or a folder on the way to it, below root."""
     rel = path.relative_to(root)
-    return any(matches(p.as_posix(), patterns) for p in (rel, *rel.parents))
+    # The last parent is "." (no parts): root itself, not an entry that a pattern can name.
+    return any(matches(p.as_posix(), patterns) for p in (rel, *rel.parents) if p.parts)
 
 
 def safe_path(root, name):

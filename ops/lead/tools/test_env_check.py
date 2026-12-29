@@ -329,6 +329,17 @@ def test_retention_keeps_protected_paths_and_custom_keeps(tmp_path):
     assert not old.exists()
 
 
+def test_retention_dot_keep_holds_dot_entries_not_the_rule_folder(tmp_path):
+    folder = tmp_path / "box"
+    kept = [Path(put(folder / n, age_hours=9 * 24)) for n in (".marker", ".state/inner.txt")]
+    due = [Path(put(folder / n, age_hours=9 * 24)) for n in ("note.txt", "sub/note.txt")]
+    rule = retention_rule(path="box", mode="files", keep=[".*"])
+    assert rt.run(tmp_path, {"retention": [rule]}, apply=True) == 0
+    assert all(p.is_file() for p in kept)
+    assert not any(p.exists() for p in due)
+    assert folder.is_dir()
+
+
 def test_retention_age_boundary_and_newest_descendant(tmp_path):
     folder = tmp_path / "tmp"
     old = Path(put(folder / "past-boundary"))

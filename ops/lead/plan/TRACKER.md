@@ -4,9 +4,9 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- NEXT: the old-plan clean-up run of step 11 (`plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`), then step 9 (`plan/hermes-link/PLAN.md`). The cc pace gate (`plan/cc-pace-gate`) installs after step 10.
-- Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link is approved (96/100, `plan/hermes-link/PLAN.md`); its lanes with invented text start after the release checks. Merged lanes are in Git history.
-- Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; the first real run is NOT_RUN.
+- NEXT: fix round of the step 9 plan (`plan/hermes-link`, scored 78 and 84, both "changes"; reviews `REVIEW-P1.md`, `review-ag/REVIEW.md`), its recheck to 91 or more, then lane HL0. Old-plan clean-up of step 11 ran; clone proof and the rest of its scope stay open. Release proposal `plan/release-1/PROPOSAL.md` waits for the owner. The cc pace gate (`plan/cc-pace-gate`) installs after step 10.
+- Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link: see NEXT (the earlier 96/100 no longer applies to the assembled plan). Merged lanes are in Git history.
+- Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; last run on `51912f4` (row wave-1245 below).
 - Start a new chain only after written predecessor handover, refreshed plan, independent score >=91 and a Ready line.
 - Before a full suite, use `tools/suite_gap.sh HHMM 15`; it checks shared host capacity and the merge hold. Coordinate GPU and suite use.
 - Tool updates: at a clean-up at once (owner, 2026-12-27; `docs/DECISIONS.md`, "Updates at a clean-up"). Documented pins stay, shared stores and environments wait until idle, PeerHub until `peerhub update --plan` shows no block; versions are under Open issues in `docs/HANDOFF.md`. Install lease follow-up is in `docs/BACKLOG.md` (POSIX-only lease outside staging).

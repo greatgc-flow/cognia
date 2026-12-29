@@ -94,6 +94,8 @@ the runner; venv `Scripts` on PATH instead of activation; `--no-browser --port`;
 
 ## Probe
 
+`probe.py` is archived (closed material, 2026-12-30) in `_pkg/archive/user-path-closed-20261230.zip`; restore it from there to run the command below.
+
     {{REPOSITORY:backslash}}\.venv\Scripts\python.exe -B {{PACKAGE:backslash}}\plan\user-path\probe.py --out DIR [--work DIR]
 
 Use two new, separate paths. Work defaults to `%USERPROFILE%\cognia-user-path-probe-<time>` and uses the same
