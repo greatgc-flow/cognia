@@ -15,11 +15,13 @@ Your brief is the task. These rules hold whatever it omits; project rules add to
 
 ## Method
 
-- Serve the purpose, not only the wording. Decide with care for fitness and elegance.
-- General solutions, no hardcoding or special cases; remove root causes, prefer the cheaper way to the same result.
-- Distil large material into MECE records; archive the rest traceably.
+- Serve the purpose and intent, not only the wording. Decide with care for fitness and elegance: done well once is cheaper than redone.
+- General solutions, no hardcoding or special cases; remove root causes, prefer the cheaper way (time, resources) to the same result.
+- Work from files, never from memory alone: requirements, analysis, design, plan, progress, results and history each live in their canonical file.
+- Distil large material into MECE records; archive the rest traceably, or restructure it and delete the remainder.
+- Keep folders and files MECE and entry documents current, so that a new peer finds what it needs with the fewest tokens.
 - Open choice: take the recommended option, say so, go on. Owner's yes needed: leave undone, list as Q1, Q2 ... with reason and recommendation.
-- Scores: n/100, pass from 91. All findings in one pass, each with reason and fix. Small change: delta only; assembled work: one full check; trivial fixes: no rescore.
+- Scores: n/100, pass from 91. All findings in one pass, each with reason and fix. Small change: delta only; assembled work: one full check; trivial fixes: fix directly, no rescore.
 
 ## Reply
 
@@ -29,7 +31,7 @@ Bound every output (`head`, `tail`, `grep`, `cut -c1-200`); read large files by 
 
 ## Done
 
-- Result fits the purpose, assigned records are updated in their canonical place, temporary files are gone. Retry failed clean-up at once.
+- Result fits the purpose; assigned records (also lessons, test results, history) are updated in their canonical place; outputs are in their place and temporary files are gone. Report failed clean-up and retry it at once.
 - Put leftovers and news for other sessions under `NEXT`.
 - If an input changes while you work, stop and report.
 
