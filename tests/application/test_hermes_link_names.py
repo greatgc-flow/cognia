@@ -134,7 +134,7 @@ def test_withheld_names_are_found_after_combined_normalization() -> None:
         (archived.id, "PART_SET_MISMATCH")
     ]
     # The caller may have withheld more IDs since selection.
-    later = _facts("later-withheld", "later-alias", "A B")
+    later = _facts("later-withheld", "later-alias", "A B", "reviewed-\u0390")
     facts = {**selection.sources, later.id: later}
     withheld = frozenset((archived.id, later.id))
     clean = _entry(
@@ -143,8 +143,12 @@ def test_withheld_names_are_found_after_combined_normalization() -> None:
     facts[clean.id] = _facts(clean.id, "quiet-copy")
 
     assert not names.audit_names((clean,), facts, withheld)
-    for label in (archived.id, "reviewed-alias", "archive-draft.txt", "later-alias"):
-        for spelling in _spellings(label):
+    labels = (archived.id, "reviewed-alias", "archive-draft.txt", "later-alias")
+    spellings = [(label, _spellings(label)) for label in labels]
+    # Folding can leave equivalent spellings in different normalization forms.
+    spellings.append(("reviewed-\u0390", ("reviewed-\u03aa\u0301",)))
+    for label, variants in spellings:
+        for spelling in variants:
             probes = (
                 (_entry("text-probe", f"# Field notes\r\nSee {spelling} for details.\n"),
                  (), "text line 2"),
@@ -167,7 +171,8 @@ def test_original_literals_are_scanned_in_both_equal_hash_modes() -> None:
     equal, equal_raw = _fenced("equal", "invented-equal.pdf", _digest(_BODY))
     available_hash = _digest(b"Independent invented original one")
     missing_hash = _digest(b"Independent invented original two")
-    available_name, missing_name = "invented-source-one.pdf", "invented-source-two.pdf"
+    available_name = "invented-source-one-\u0390.pdf"
+    missing_name = "invented-source-two.pdf"
     available, available_raw = _fenced("available", available_name, available_hash)
     missing, _ = _fenced("missing", missing_name, missing_hash)
     forms = {form.name: form for form in (_FENCED, _TITLE)}
@@ -217,8 +222,9 @@ def test_original_literals_are_scanned_in_both_equal_hash_modes() -> None:
             available_hash.upper(),
             missing_name,
             missing_hash,
-            "invented%EF%BC%８Dsource-one.pdf",
+            "invented%EF%BC%８Dsource-one-\u0390.pdf",
             "invented%25EF%25BC%8Dsource-two.pdf",
+            "invented-source-one-\u03aa\u0301.pdf",
         ):
             titled = select_title(f"Field notes about {literal}", rules)
             assert titled.items[-1].text.startswith(f"# Field notes about {literal}\r\n")

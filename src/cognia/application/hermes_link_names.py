@@ -39,7 +39,7 @@ def _comparison(text: str) -> str:
         if decoded == text:
             break
         text = decoded
-    return text.casefold()
+    return unicodedata.normalize("NFKC", text.casefold())
 
 
 @dataclass(repr=False)
