@@ -833,3 +833,40 @@ The strict reviewer gave slice A 76/100 with eight findings ([review](../hermes-
 - **5, exact payloads:** lines 80, 92, 96: ordered, full objects.
 - **6, sockets:** line 98: pair limit restored.
 - **7, proof statement:** line 13: EOF proof on A.
+
+## Slice C (2026-12-30)
+
+[Slice C](../hermes-withdraw/PLAN.md), withdrawal for a running session: one lane (HR3), 11 clauses, 4 owned files. Changed or missing export files withdraw; no control record (lead's answers Q-C1 to Q-C4). It carries the four helper follow-ups of slice B (backlog 105).
+
+### After the look
+
+79/100 with eight findings ([review](../hermes-withdraw/review/REVIEW.md)). All are in the plan, whose score stays OPEN until the next look. Lines are those of `hermes-withdraw/PLAN.md`.
+
+- **1, reach of the claim:** a change that is still in place at the next valid check; final after detection; separate reads, reversed changes, prepared results and unexpected errors named as limits. Lines 11, 13, 15, 30, 53, 64, 148.
+- **2, finality and hidden calls:** one `PermissionError` with the files present; no `Session` call and no file read after detection; invalid calls note nothing; red cause of the check error. Lines 100, 101, 103, 119-122.
+- **3, process clean-up:** guard from job creation, order of the fallback, first-error rule, stuck tree for the plants, test recovery apart from the oracle; the query case is now red for its order, not a control. Lines 89, 105, 108, 110, 125, 130.
+- **4, Windows and fixtures:** separate working folder, unused sibling, verified changes, staged B, two files only, natural end of all three children, exact seeds and queries, product opens only, cost. Lines 70, 112, 118-120, 122, 123.
+- **5, helper oracles:** both methods with malformed results, envelope and ID cases, six ordered reports with duplicates seen before the dict, live descriptor copies. Lines 90-92, 106-108, 126-128.
+- **6, merged text:** complete table of old and new; the two docstrings; R5a and R11a separated. Lines 27, 32, 74-85, 124.
+- **7, test run:** two more named guards, quoted paths, absence check, 23 outer starts, wall time apart from limits. Lines 124, 132, 136-142.
+- **8, dispatch:** what the lead does with the Ready line, the four owned paths and the seven test paths. Lines 36-40.
+
+**Added by the writer:** in the join case of HR3-8 the exercise raises an error of its own, so that the rule for a primary exercise error has a test (line 125). **Checked:** the plan read once as a whole; the parsing part of `lane_block.py`, run in memory, gives the four owned files; the lane line and the test command hold the same seven paths. **Not checked:** product tests, red and green runs, renames and job plants on Windows, test time, the lane tools as a whole.
+
+### After the second look
+
+Approve, 95/100 ([review](../hermes-withdraw/review2/REVIEW.md)). Its three remaining edits are in the plan; lines are those of `hermes-withdraw/PLAN.md`. Product tests stay `NOT_RUN`.
+
+- **1, lines 53 and 68:** detection needs a change still observable when its file is checked and no unexpected exception; a temporary open failure makes the connection refuse later valid export calls, a fresh connection reads again.
+- **2, line 125:** join arm: first reader join fails before the stdin-close plant; both joins attempted; the exercise error is primary, with the join failure as its first cleanup note.
+- **3, line 114:** HR3-1 to HR3-5 and the HR3-7 suffix oracle in the MCP test file, HR3-6 and HR3-8 to HR3-11 in the process file; line 124 (the guards HR3-7 selects) is unchanged.
+
+### After the merge
+
+Merged and pushed: `dev` `4f10776` (lane commits `1c66d94` and fix `a84c5b0`). A running session now refuses with `EXPORT_MISMATCH`, final for the session, once a valid tool call finds the export folder or one of its two files gone or no longer the admitted bytes; the process runs until its input closes. The limits of that claim are in the [plan](../hermes-withdraw/PLAN.md). Nothing live has run.
+
+- **Writer:** red 19 failed, 133 passed; green 152 passed; 36 of 36 wrong variants caught; process file 39.4 s wall in the fix round (`_pkg/briefs/w8-hermes-withdraw.writer.md`).
+- **First run:** full suite 4,418 passed, 5 skipped, 28 deselected; reviews 89 (changes) and 99 (approve); stopped. The blocking finding was in the wire test helper (decoder errors, repeated members), not in product code.
+- **Fix round 1:** focused 65 passed; reviews 95 and 99, both approve; merge suite 4,418 passed, 5 skipped, 28 deselected (`_pkg/briefs/w8-HR3.fix1.log`).
+- **Follow-ups:** backlog 106 (tests). Backlog 103 and 105 are closed. `pyright` is `NOT_RUN`.
+- **Left of step 9:** the launcher needs facts about Hermes; the disposable root; live runs wait for R7 (Windows Sandbox); the exporter waits for R6 (its scope).

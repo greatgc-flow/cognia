@@ -63,6 +63,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | That defect was wider than the finding: plain reads such as search and doctor merged the WAL too. Closing it at the shared open path took one more round than a fix per caller seemed to need | Look for the whole class at once and fix it at the shared path, with an inventory test for new openers |
 | Access lists set in a measurement and a first test run of the kit left folders that their own user could not delete (2026-12-30) | No access-list experiment outside a test whose fixture undoes it; count the undeletable temp entries before and after |
 | An administrator kit that changes the owner's PC could not prove its undo: it kept no record of what it made and guessed ownership from the present system (2026-12-30) | Build such a kit only on a design whose undo is trivially exact; prefer a boundary that the system provides and removes as a whole |
+| A test helper that checks raw answers could be passed or bypassed by its own decoding: a decoder error left as another error type, and a repeated JSON member collapsed into the dict (review 89, 2026-12-30) | Validate the raw answer before it becomes a dict: reject repeated members in the decoder, turn decoder errors into the helper's own failure, and plant raw bad lines in its test |
 
 ## Tools and work flow
 
