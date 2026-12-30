@@ -151,7 +151,7 @@ def _regular(path: Path) -> os.stat_result | None:
     return entry
 
 
-def _validate_roles(request: Request) -> Request:
+def _validate_roles(request: Request) -> tuple[Request, CommandRefused | None]:
     if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
         raise CommandRefused("DECISION_INVALID")
     paths = {role: _lexical_absolute(getattr(request, role)) for role in _INVENTED_ROLES}
@@ -167,8 +167,16 @@ def _validate_roles(request: Request) -> Request:
             or len(set(request.approvals)) != len(request.approvals)
             or (request.evidence is not None and request.evidence.parts != (root / _INVENTED_EVIDENCE).parts)):
         raise CommandRefused("PATH_REFUSED")
+    source_error = None
+    try:
+        _check_path(request.checkout)
+        _check_path(request.source_root, allow_missing_parents=True)
+    except OSError:
+        # A source access failure blocks the build while recovery uses the registered controls.
+        source_error = CommandRefused("EXPORT_IO_REFUSED")
     for role, path in paths.items():
-        _check_path(path, allow_missing_parents=(role == "source_root"))
+        if role not in ("checkout", "source_root"):
+            _check_path(path)
     for path in historical:
         _check_path(path)
     if request.evidence is not None:
@@ -182,7 +190,7 @@ def _validate_roles(request: Request) -> Request:
         controls += (request.evidence,)
     for path in controls:
         _regular(path)
-    return request
+    return request, source_error
 
 
 def _bounded(stream, limit: int) -> bytes:
@@ -662,10 +670,10 @@ class _Journal:
     prepared: _Prepared | None = None
 
     @classmethod
-    def read(cls, path: Path, binding: _Binding) -> _Journal:
-        if _entry(path) is None:
-            return cls(binding, _Floor(0, 0))
+    def read(cls, path: Path, binding: _Binding) -> _Journal | None:
         try:
+            if _entry(path) is None:
+                return None
             row = _fields(strict_json(_read(path, "CHECKPOINT_INVALID", limit=_JOURNAL_LIMIT)),
                           "version binding floor prepared")
             if row["version"] != 1:
@@ -674,7 +682,7 @@ class _Journal:
                 raise CommandRefused("PATH_REFUSED")
             prepared = _Prepared.read(row["prepared"]) if row["prepared"] is not None else None
             return cls(binding, _floor_field(row["floor"]), prepared)
-        except (ValueError, RecursionError):
+        except (OSError, ValueError, RecursionError):
             raise CommandRefused("CHECKPOINT_INVALID") from None
 
     def write(self, path: Path) -> None:
@@ -715,7 +723,6 @@ class _Recovery:
         self.approved = approved
         self.binding = _binding(store)
         self.pair = self.read_pair()
-        self.journal = _Journal.read(publication.journal, self.binding)
 
     def read_images(self) -> _Images:
         return _Images(_read(self.store.store_path, "DECISION_UNREADABLE"),
@@ -733,8 +740,14 @@ class _Recovery:
 
     def resume(self) -> None:
         """S1–S3. Check the durable floor, retire recorded withdrawals, then reconcile."""
+        journal = _Journal.read(self.publication.journal, self.binding)
         self.publication.load_serving()
         serving = self.publication.current
+        if journal is None:
+            if serving is not None:
+                raise CommandRefused("CHECKPOINT_INVALID")
+            journal = _Journal(self.binding, _Floor(0, 0))
+        self.journal = journal
         prepared = self.journal.prepared
         position = prepared.classify(self.pair.images) if prepared is not None else None
         marker_error = self.pair.marker_error
@@ -946,15 +959,15 @@ def run_export(request: Request) -> Outcome:
         return Outcome("INVALID_SYNTAX", 2)
     publication = None
     try:
-        request = _validate_roles(request)
-        source_error = None
+        request, source_error = _validate_roles(request)
         source = None
-        try:
-            source = _source_preflight(request)
-        except (CommandRefused, SelectionRefused, SourceRefused) as error:
-            source_error = error
-        except RecursionError:
-            source_error = CommandRefused("EXPORT_IO_REFUSED")
+        if source_error is None:
+            try:
+                source = _source_preflight(request)
+            except (CommandRefused, SelectionRefused, SourceRefused) as error:
+                source_error = error
+            except (OSError, RecursionError):
+                source_error = CommandRefused("EXPORT_IO_REFUSED")
         publication = _Publication(request.publication)
         store = DecisionStore(request.store, request.marker)
         with ExitStack() as locks:

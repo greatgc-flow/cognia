@@ -748,8 +748,42 @@ def test_command_retires_recorded_withdrawal_before_source_discovery(source_fail
     assert discovered == [True] and _retired(case) == old
 
 
+def test_recorded_withdrawal_retires_serving_when_source_metadata_is_denied(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    serving = _folder(case.public)
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    recorded = case.state()
+    _only_remaining(case)
+    lstat = Path.lstat
+    denied = []
+
+    def deny_source_metadata(path, *args, **kwargs):
+        if path == case.source:
+            denied.append(path)
+            raise PermissionError
+        return lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "lstat", deny_source_metadata)
+        with _observe_files(failure, case) as access:
+            output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=10)
+    assert denied == [case.source]
+    assert not case.public.exists()
+    assert _retired(case) == serving and case.state() == recorded
+    assert not access.discovery and not access.source_reads
+    _withdrawal_message(output)
+
+
+@pytest.mark.parametrize(("journal_present", "code"), [
+    pytest.param(True, "DECISION_ROLLBACK", id="conflicting-journal-floor"),
+    pytest.param(False, "CHECKPOINT_INVALID", id="missing-journal"),
+])
 def test_recorded_withdrawal_preserves_serving_when_journal_floor_rejects_restored_pair(
-    tmp_path, monkeypatch, capsys,
+    journal_present, code, tmp_path, monkeypatch, capsys,
 ):
     import cognia.application.hermes_link_command as command
 
@@ -776,11 +810,17 @@ def test_recorded_withdrawal_preserves_serving_when_journal_floor_rejects_restor
     assert REMOVED in restored.withdrawn_ids
     assert (restored.export_number, restored.policy_revision) == (floor["number"], floor["revision"])
     assert json.loads(withdrawal[1])["history_digest"] != floor["history"][1]
+    if not journal_present:
+        case.journal.unlink()
     with _observe_files(monkeypatch, case) as access:
-        _expect(case, capsys, 1, "DECISION_ROLLBACK", number=11)
+        _expect(case, capsys, 1, code, number=11)
     assert case.public.is_dir()
     assert _folder(case.public) == serving
-    assert case.journal.read_bytes() == journal and case.state() == withdrawal
+    assert case.state() == withdrawal
+    if journal_present:
+        assert case.journal.read_bytes() == journal
+    else:
+        assert not case.journal.exists()
     assert not case.public.with_name(f".hermes-retired-{case.public.name}").exists()
     assert not access.discovery and not access.source_reads
 
