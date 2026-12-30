@@ -489,3 +489,61 @@ def test_refusals_show_no_value() -> None:
         error = _refused(lambda: parse_forms(data))
         assert (error.code, error.detail) == ("FORMS_INVALID", detail), data[:200]
         _silent(error)
+
+
+# ---- HE2B-8 ---------------------------------------------------------------
+
+
+def test_retained_header_preserves_bytes_and_checks_the_body() -> None:
+    from cognia.application.hermes_link_source import assemble
+
+    titled = _form(
+        "titled",
+        header=["## demo-[a-z]+ — [A-Za-z]+(?: [A-Za-z]+)*"],
+        retain_header=True,
+        nowhere=["## demo-[a-z]+ — .*", "SHA-256: .*", "```.*"],
+    )
+    form = _load(_forms(titled))["titled"]
+    title = "## demo-b — Field notes\r\n".encode("utf-8")
+    body = b"First observation\n"
+    source = assemble([title + body], form)
+    assert source.text.encode("utf-8") == title + body
+    assert (source.original, source.name) == (None, None)
+
+    stripped = _load(_forms({**titled, "retain_header": False}))["titled"]
+    assert assemble([title + body], stripped).text.encode("utf-8") == body
+
+    for forbidden in (title, b"SHA-256: invented\n", b"```text\n", b"```\n"):
+        error = _refused(lambda: assemble([title + body + forbidden], form))
+        assert (error.code, error.detail) == ("FORBIDDEN_LINE", "line 3")
+
+    for changes in (
+        {"retain_header": 1},
+        {"retain_header": "true"},
+        {"retain_header": None},
+        {"header": []},
+        {"header": ["## demo-[a-z]+ — (?P<name>.+)"]},
+    ):
+        error = _refused(lambda: _load(_forms({**titled, **changes})))
+        assert error.code == "FORMS_INVALID"
+
+
+# ---- HE2B-10 --------------------------------------------------------------
+
+
+def test_allow_equal_original_is_explicit() -> None:
+    from cognia.application.hermes_link_source import assemble
+
+    body = "Invented observations\r\n"
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    parts = [_headed(digest, body).encode("utf-8")]
+    form = _load()["fenced"]
+
+    source = assemble(parts, form, allow_equal_original=True)
+    assert (source.text, source.original, source.name) == (body, digest, "invented-original.pdf")
+    for call in (
+        lambda: assemble(parts, form),
+        lambda: assemble(parts, form, allow_equal_original=False),
+    ):
+        error = _refused(call)
+        assert (error.code, error.detail) == ("ORIGINAL_SAME", "original")

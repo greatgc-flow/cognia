@@ -39,6 +39,7 @@ class Form:
     original: str  # "header", "none" or "unknown"
     not_first: tuple[re.Pattern[str], ...]
     nowhere: tuple[re.Pattern[str], ...]
+    retain_header: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,8 +104,8 @@ def _patterns(value: object, groups: frozenset[str], detail: str) -> tuple[re.Pa
 
 
 def _form(raw: object, number: int) -> Form:
-    keys = set(Form.__dataclass_fields__)
-    if not isinstance(raw, dict) or set(raw) != keys:
+    required = set(Form.__dataclass_fields__) - {"retain_header"}
+    if not isinstance(raw, dict) or set(raw) - {"retain_header"} != required:
         raise _invalid(f"form {number}")
 
     def at(key: str) -> str:
@@ -121,6 +122,11 @@ def _form(raw: object, number: int) -> Form:
     found = [group for pattern in header for group in pattern.groupindex]
     if len(found) != len(set(found)) or ("original" in found) != (original == "header"):
         raise _invalid(at("header"))
+    retain_header = raw.get("retain_header", False)
+    if not isinstance(retain_header, bool) or (
+        retain_header and (not header or found or original != "none")
+    ):
+        raise _invalid(at("retain_header"))
     no_groups: frozenset[str] = frozenset()
     return Form(
         name=name,
@@ -130,6 +136,7 @@ def _form(raw: object, number: int) -> Form:
         original=original,
         not_first=_patterns(raw["not_first"], no_groups, at("not_first")),
         nowhere=_patterns(raw["nowhere"], no_groups, at("nowhere")),
+        retain_header=retain_header,
     )
 
 
@@ -191,7 +198,9 @@ def _header(first: bytes, form: Form) -> tuple[int, dict[str, str | None]]:
     return (spans[count][0] if count < len(spans) else len(first)), values
 
 
-def assemble(parts: Sequence[bytes], form: Form) -> Source:
+def assemble(
+    parts: Sequence[bytes], form: Form, *, allow_equal_original: bool = False
+) -> Source:
     """The text of a source of `form` from the bytes of its part files, in their order."""
     if not parts or (len(parts) > 1 and not form.split):
         raise SourceRefused("PART_COUNT", "parts")
@@ -213,13 +222,15 @@ def assemble(parts: Sequence[bytes], form: Form) -> Source:
         if form.close.fullmatch(kept[-1][start:end].decode("utf-8")) is None:
             raise SourceRefused("FENCE_OPEN", f"part {len(kept)}")
         kept[-1] = kept[-1][:start]
+    prefix = kept[0][:skip] if form.retain_header else b""
     kept[0] = kept[0][skip:]
     raw = b"".join(kept)
 
+    prefix_lines = len(form.header) if form.retain_header else 0
     for number, line in enumerate(_lines(raw), 1):
         patterns = (*form.nowhere, *form.not_first) if number == 1 else form.nowhere
         if any(pattern.fullmatch(line) for pattern in patterns):
-            raise SourceRefused("FORBIDDEN_LINE", f"line {number}")
+            raise SourceRefused("FORBIDDEN_LINE", f"line {number + prefix_lines}")
 
     original = values.get("original")
     if form.original != "none":
@@ -227,6 +238,6 @@ def assemble(parts: Sequence[bytes], form: Form) -> Source:
         if original is None or not _DIGEST.fullmatch(original):
             raise SourceRefused("ORIGINAL_UNKNOWN", "original")
         original = original.lower()
-        if original == hashlib.sha256(raw).hexdigest():
+        if allow_equal_original is not True and original == hashlib.sha256(raw).hexdigest():
             raise SourceRefused("ORIGINAL_SAME", "original")
-    return Source(raw.decode("utf-8"), original, values.get("name"))
+    return Source((prefix + raw).decode("utf-8"), original, values.get("name"))
