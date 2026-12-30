@@ -2,8 +2,10 @@
 
 import ast
 import re
+import subprocess
 import tomllib
 from email.parser import BytesParser
+from io import BytesIO
 from pathlib import Path
 from tarfile import open as open_tar
 from zipfile import ZipFile
@@ -80,18 +82,39 @@ def release_artifact(request, release_builds):
             yield metadata, archive, f"{root}/LICENSE"
 
 
-def test_rel1_1_root_license_has_approved_attribution():
+def test_source_archive_includes_product_without_ops():
+    if not (ROOT / ".git").exists():
+        pytest.skip("Source archive check requires a Git checkout")
+
+    result = subprocess.run(
+        ["git", "archive", "--format=zip", "-0", "--worktree-attributes", "HEAD"],
+        cwd=ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    with ZipFile(BytesIO(result.stdout)) as archive:
+        assert not any(
+            path == "ops" or path.startswith("ops/") for path in archive.namelist()
+        ), "Source archive must exclude ops/"
+        files = {member.filename for member in archive.infolist() if not member.is_dir()}
+
+    for directory in ("src", "tests", "docs", "contracts"):
+        assert any(path.startswith(f"{directory}/") for path in files), directory
+    assert {"README.md", "LICENSE", "pyproject.toml", "uv.lock"} <= files
+
+
+def test_root_license_has_approved_attribution():
     assert LICENSE.is_file(), "Root LICENSE file is missing"
     assert "Copyright (c) 2026 greatgc-flow" in LICENSE.read_text(
         encoding="utf-8"
     ).splitlines()
 
 
-def test_rel1_2_project_declares_mit_license(project):
+def test_project_declares_mit_license(project):
     assert (project.get("license"), project.get("license-files")) == ("MIT", ["LICENSE"])
 
 
-def test_rel1_2_built_artifact_carries_mit_license(release_artifact):
+def test_built_artifact_carries_mit_license(release_artifact):
     metadata, archive, member = release_artifact
     assert metadata.get_all("License-Expression", []) == ["MIT"]
     assert metadata.get_all("License-File", []) == ["LICENSE"]
@@ -108,7 +131,7 @@ def test_rel1_2_built_artifact_carries_mit_license(release_artifact):
     assert payload == LICENSE.read_bytes()
 
 
-def test_rel1_3_project_declares_windows_and_supported_python(project):
+def test_project_declares_windows_and_supported_python(project):
     assert project.get("requires-python") == PYTHON_RANGE
     classifiers = project.get("classifiers")
     assert isinstance(classifiers, list), "Project classifiers must be a list"
@@ -116,7 +139,7 @@ def test_rel1_3_project_declares_windows_and_supported_python(project):
         assert classifiers.count(classifier) == 1, classifier
 
 
-def test_rel1_3_built_artifact_declares_windows_and_supported_python(release_artifact):
+def test_built_artifact_declares_windows_and_supported_python(release_artifact):
     metadata, _, _ = release_artifact
     requires_python = metadata.get_all("Requires-Python", [])
     assert len(requires_python) == 1
@@ -126,7 +149,7 @@ def test_rel1_3_built_artifact_declares_windows_and_supported_python(release_art
         assert classifiers.count(classifier) == 1, classifier
 
 
-def test_rel1_4_source_files_agree_on_release_version(project):
+def test_source_files_agree_on_release_version(project):
     init = ROOT / "src" / "cognia" / "__init__.py"
     module = ast.parse(init.read_text(encoding="utf-8"), filename=str(init))
     assignments = [
@@ -154,12 +177,12 @@ def test_rel1_4_source_files_agree_on_release_version(project):
     )
 
 
-def test_rel1_4_built_artifact_reports_release_version(release_artifact):
+def test_built_artifact_reports_release_version(release_artifact):
     metadata, _, _ = release_artifact
     assert metadata.get_all("Version", []) == [VERSION]
 
 
-def test_rel1_5_readme_links_to_release_and_root_license():
+def test_readme_links_to_release_and_root_license():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     visible = HIDDEN_MARKDOWN.sub("\n", readme)
     targets = {angle or plain for angle, plain in INLINE_LINK.findall(visible)}

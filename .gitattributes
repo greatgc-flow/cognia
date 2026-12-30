@@ -4,3 +4,4 @@
 *.py -text
 SHA256SUMS -text
 *.cmd text eol=crlf
+/ops export-ignore

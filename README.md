@@ -2,7 +2,7 @@
 
 Local-first AI workbench and knowledge system. Cognia is the product name; CKS (Cognitive Knowledge System) is the historical design and requirement identifier.
 
-Cognia 0.1.0 is a Windows knowledge-base pre-release. The G4 release is separate and its owner review remains open.
+Cognia 0.1.0 is a Windows knowledge-base pre-release.
 
 ## Release scope
 
