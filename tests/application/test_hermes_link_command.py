@@ -748,6 +748,50 @@ def test_command_retires_recorded_withdrawal_before_source_discovery(source_fail
     assert discovered == [True] and _retired(case) == old
 
 
+def test_recorded_withdrawal_retires_serving_before_reading_older_archive(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    first = _folder(case.public)
+    _expect(case, capsys, 0, "OK", number=10)
+    serving = _folder(case.public)
+    archive = case.public.with_name(f".hermes-retired-{case.public.name}")
+    blocked_snapshot = archive / "9" / "export.jsonl"
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    recorded = case.state()
+    expected = _only_remaining(case)
+    open_path = Path.open
+    denied = []
+
+    def deny_older_snapshot(path, *args, **kwargs):
+        if path == blocked_snapshot:
+            denied.append(case.public.exists())
+            raise PermissionError
+        return open_path(path, *args, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "open", deny_older_snapshot)
+        with _observe_files(failure, case) as access:
+            output = _expect(case, capsys, 1, "CHECKPOINT_INVALID", number=11)
+        assert not case.public.exists()
+        assert denied == [False] and not access.discovery and not access.source_reads
+    assert case.state() == recorded
+    length = len(json.loads(recorded[0])["history"])
+    digest = json.loads(recorded[1])["history_digest"]
+    assert json.loads(case.journal.read_bytes())["floor"] == {
+        "number": 10, "revision": 1, "history": [length, digest],
+    }
+    _withdrawal_message(output)
+    retirement = f"10-10-1-{length}-{digest}"
+    assert {folder.name for folder in archive.iterdir()} == {"9", retirement}
+    assert _folder(archive / "9") == first and _folder(archive / retirement) == serving
+
+    _expect(case, capsys, 0, "OK", number=11)
+    _published(case, expected, number=11, revision=1, withheld=1)
+
+
 def test_command_refused_retirement_does_not_commit_withdrawal(tmp_path, monkeypatch, capsys):
     import cognia.application.hermes_link_command as command
 
@@ -1386,7 +1430,7 @@ def test_command_enforces_final_audit(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("fault", ["subtree", "source-list", "forms", "grade-rules", "locator-rules",
                                   "store", "marker", "inventory", "approval", "evidence",
                                   "pin", "gitdir", "chain", "head", "include", "shipped-pin",
-                                  "plain-checkout", "unregistered"])
+                                  "plain-checkout", "unregistered", "role-part", "role-unc"])
 def test_registered_source_boundary(fault, tmp_path, monkeypatch, capsys):
     import cognia.application.hermes_link_command as command
 
@@ -1447,6 +1491,8 @@ def test_registered_source_boundary(fault, tmp_path, monkeypatch, capsys):
             overrides[fault] = listed
         elif fault in {"approval", "evidence"}:
             extras += (f"--{fault}", str(listed))
+    elif fault in {"role-part", "role-unc"}:
+        overrides["forms"] = listed if fault == "role-part" else r"\\invented.invalid\unc-control\forms.json"
     elif fault == "pin":
         case.paths["source-list"].write_bytes(source_data + b" ")
         code = "SOURCE_LIST_UNPINNED"
@@ -1471,6 +1517,18 @@ def test_registered_source_boundary(fault, tmp_path, monkeypatch, capsys):
     with monkeypatch.context() as faulted:
         if fault == "unregistered":
             faulted.setattr(command, "_registered_roots", lambda: (), raising=False)
+        if fault in {"role-part", "role-unc"}:
+            rejected = Path(overrides["forms"]).absolute()
+
+            def guard_metadata(probe):
+                def guarded(path, *args, **kwargs):
+                    if path == rejected or (rejected.anchor.startswith("\\\\") and path in rejected.parents):
+                        pytest.fail("Metadata lookup reached a path before its role was authorized")
+                    return probe(path, *args, **kwargs)
+                return guarded
+
+            faulted.setattr(Path, "lstat", guard_metadata(Path.lstat))
+            faulted.setattr(Path, "resolve", guard_metadata(Path.resolve))
         # Fixture snapshots belong outside the command's read trace.
         with _observe_files(faulted, case) as access:
             _expect(case, capsys, 1, code, number=2, extra=extras, **overrides)
@@ -1616,6 +1674,50 @@ def test_later_withdrawal_beats_pending_and_stale_args(retry, tmp_path, monkeypa
     _expect(case, capsys, 0, "OK", number=6)
     assert case.store.evaluate(case.policy()).withdrawn_ids == {REMOVED, CITING}
     _published(case, expected, number=6, revision=2, withheld=2)
+
+
+def test_eligible_grade_edit_cannot_clear_pending_withdrawal(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=5)
+    old = _folder(case.public)
+    before = case.state()
+    rename = Path.rename
+
+    def deny_retirement(path, target):
+        if path == case.public:
+            raise PermissionError
+        return rename(path, target)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "rename", deny_retirement)
+        _refuse(case, capsys, "EXPORT_IO_REFUSED", number=6, extra=("--withdraw", REMOVED))
+    assert case.state() == before and json.loads(case.journal.read_bytes())["prepared"] is not None
+
+    case.store.set_decision(case.policy(), REMOVED, grade="internal")
+    edited = case.store.evaluate(case.policy())
+    assert edited.effective_grades[REMOVED] == "internal"
+    assert REMOVED in {item.id for item in edited.items}
+    expected = _only_remaining(case)
+    policy = case.policy()
+    check_source_tree = command._check_source_tree
+
+    def check_after_withdrawal(*args):
+        assert not case.public.exists(), "Discovered source while the pending target was still serving"
+        assert REMOVED in case.store.evaluate(policy).withdrawn_ids
+        return check_source_tree(*args)
+
+    monkeypatch.setattr(command, "_check_source_tree", check_after_withdrawal)
+    with _observe_files(monkeypatch, case, source_guard=lambda: not case.public.exists()) as access:
+        output = _expect(case, capsys, 0, "OK", number=6)
+    assert access.discovery and access.source_reads
+    _withdrawal_message(output)
+    assert REMOVED in case.store.evaluate(case.policy()).withdrawn_ids
+    assert json.loads(case.journal.read_bytes())["prepared"] is None
+    assert _retired(case) == old
+    _published(case, expected, number=6, revision=2, withheld=1)
 
 
 @pytest.mark.parametrize("serving", [False, True])

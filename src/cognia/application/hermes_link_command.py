@@ -124,11 +124,15 @@ def _directory(path: Path) -> None:
         raise CommandRefused("PATH_REFUSED")
 
 
-def _absolute(path: Path, *, allow_missing_parents: bool = False) -> Path:
+def _lexical_absolute(path: Path) -> Path:
     components = path.parts[1:] if path.anchor else path.parts
-    if ".." in components or (os.name == "nt" and _reserved_windows_parts(list(components))):
+    if (".." in components or (path.anchor and not path.is_absolute())
+            or (os.name == "nt" and _reserved_windows_parts(list(components)))):
         raise CommandRefused("PATH_REFUSED")
-    path = path.absolute()
+    return path.absolute()
+
+
+def _check_path(path: Path, *, allow_missing_parents: bool = False) -> None:
     for parent in reversed(path.parents):
         entry = _entry(parent)
         if entry is None and allow_missing_parents:
@@ -136,7 +140,8 @@ def _absolute(path: Path, *, allow_missing_parents: bool = False) -> Path:
         if entry is None or not stat.S_ISDIR(entry.st_mode):
             raise CommandRefused("PATH_REFUSED")
     _entry(path)
-    return path.resolve(strict=False)
+    if path.resolve(strict=False).parts != path.parts:
+        raise CommandRefused("PATH_REFUSED")
 
 
 def _regular(path: Path) -> os.stat_result | None:
@@ -149,27 +154,30 @@ def _regular(path: Path) -> os.stat_result | None:
 def _validate_roles(request: Request) -> Request:
     if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
         raise CommandRefused("DECISION_INVALID")
-    paths = {
-        role: _absolute(getattr(request, role), allow_missing_parents=(role == "source_root"))
-        for role in _INVENTED_ROLES
-    }
-    request = replace(request, **paths, approvals=tuple(map(_absolute, request.approvals)),
-                      evidence=_absolute(request.evidence) if request.evidence is not None else None)
+    paths = {role: _lexical_absolute(getattr(request, role)) for role in _INVENTED_ROLES}
+    request = replace(request, **paths, approvals=tuple(map(_lexical_absolute, request.approvals)),
+                      evidence=_lexical_absolute(request.evidence) if request.evidence is not None else None)
     root = request.checkout.parent
-    if not any(root == registered and root.parts == _absolute(registered).parts for registered in _registered_roots()):
+    if not any(root.parts == _lexical_absolute(registered).parts for registered in _registered_roots()):
         raise CommandRefused("PATH_REFUSED")
     historical = tuple(root / path for path in _INVENTED_APPROVALS)
     approval_roles = {item.parts for item in historical}
-    if (any(getattr(request, role).parts != (root / name).parts for role, name in _INVENTED_ROLES.items())
+    if (any(paths[role].parts != (root / name).parts for role, name in _INVENTED_ROLES.items())
             or any(path.parts not in approval_roles for path in request.approvals)
             or len(set(request.approvals)) != len(request.approvals)
             or (request.evidence is not None and request.evidence.parts != (root / _INVENTED_EVIDENCE).parts)):
         raise CommandRefused("PATH_REFUSED")
+    for role, path in paths.items():
+        _check_path(path, allow_missing_parents=(role == "source_root"))
+    for path in historical:
+        _check_path(path)
+    if request.evidence is not None:
+        _check_path(request.evidence)
     _directory(request.publication_root)
     if _entry(request.publication) is not None:
         _directory(request.publication)
     controls = (request.source_list, request.forms, request.grade_rules, request.locator_rules, request.store,
-                request.marker, request.inventory, *map(_absolute, historical))
+                request.marker, request.inventory, *historical)
     if request.evidence is not None:
         controls += (request.evidence,)
     for path in controls:
@@ -387,50 +395,54 @@ class _Publication:
         self.archive = destination.with_name(f".hermes-retired-{destination.name}")
         self.journal = destination.with_name(f".hermes-journal-{destination.name}.json")
         self.current: _Checkpoint | None = None
-        self.floors: list[_Floor] = []
         self.legacy_seals: list[Path] = []
         self.legacy_pending = False
         self.retired = False
         self.installed = False
 
-    def load(self) -> None:
+    def load_serving(self) -> None:
         if _entry(self.destination) is not None:
             self.current = _checkpoint(self.destination)
-            self.floors.append(_Floor(self.current.number, self.current.revision))
+
+    def load_archives(self, serving: _Checkpoint | None, just_retired: Path | None) -> list[_Floor]:
         if _entry(self.archive) is None:
-            return
+            return []
         _directory(self.archive)
         with os.scandir(self.archive) as entries:
             archived = [Path(entry.path) for entry in entries]
+        floors: list[_Floor] = []
         seen: set[int] = set()
         for path in archived:
+            # The recorded retirement moved the verified serving checkpoint under the lock.
+            if just_retired is not None and path.parts == just_retired.parts:
+                continue
             _directory(path)
             if path.name == "pending":
                 self.legacy_pending = True
             elif match := _WITHDRAWAL.fullmatch(path.name):
-                self.floors.append(_Floor(*map(int, match.groups())))
+                floors.append(_Floor(*map(int, match.groups())))
                 self.legacy_seals.append(path)
             elif match := _RETIRED.fullmatch(path.name):
                 published, number, revision, length, digest = match.groups()
                 handoff = _checkpoint(path)
                 if handoff.number in seen or handoff.number != int(published):
                     raise CommandRefused("CHECKPOINT_INVALID")
-                if self.current and (self.current.number <= handoff.number
-                                     or self.current.revision < handoff.revision):
+                if serving and (serving.number <= handoff.number or serving.revision < handoff.revision):
                     raise CommandRefused("CHECKPOINT_INVALID")
                 seen.add(handoff.number)
-                self.floors.append(_Floor(handoff.number, handoff.revision))
+                floors.append(_Floor(handoff.number, handoff.revision))
                 if number is not None:
                     if int(number) < handoff.number or int(revision) < handoff.revision:
                         raise CommandRefused("CHECKPOINT_INVALID")
                     anchor = (int(length), digest) if length is not None else None
-                    self.floors.append(_Floor(int(number), int(revision), anchor))
+                    floors.append(_Floor(int(number), int(revision), anchor))
             else:
                 raise CommandRefused("CHECKPOINT_INVALID")
+        return floors
 
-    def retire(self, recorded: _Floor | None = None) -> None:
+    def retire(self, recorded: _Floor | None = None) -> Path | None:
         if self.current is None:
-            return
+            return None
         name = str(self.current.number)
         if recorded is not None and recorded.history is not None:
             length, digest = recorded.history
@@ -448,6 +460,7 @@ class _Publication:
             raise
         self.retired = True
         self.current = None
+        return retained
 
     def install(self, folder: Path) -> None:
         self.retire()
@@ -725,32 +738,42 @@ class _Recovery:
 
     def resume(self) -> None:
         """S1–S3. Check the durable floor, retire recorded withdrawals, then reconcile."""
+        self.publication.load_serving()
+        serving = self.publication.current
         prepared = self.journal.prepared
         position = prepared.classify(self.pair.images) if prepared is not None else None
-        if self.pair.marker_error is not None and position != "marker-only":
+        marker_error = self.pair.marker_error
+        journal_error = self.journal_error
+        just_retired = None
+        state = self.pair.state
+        if marker_error is None or position == "marker-only":
+            if serving is not None:
+                _Floor(serving.number, serving.revision).check(state)
+            try:
+                self.journal.floor.check(state)
+            except CommandRefused as error:
+                journal_error = error
+
+            if marker_error is None and serving is not None and serving.ids & self.pair.withdrawn:
+                recorded = _Floor.committed(state)
+                just_retired = self.publication.retire(recorded)
+                if journal_error is None:
+                    self.write_journal(replace(self.journal, floor=recorded))
+
+        archive_floors = self.publication.load_archives(serving, just_retired)
+        if marker_error is not None and position != "marker-only":
             if self.journal_error is not None:
                 raise self.journal_error
             if self.publication.legacy_pending:
                 raise CommandRefused("WITHDRAWAL_PENDING")
-            raise self.pair.marker_error
-        for floor in self.publication.floors:
-            floor.check(self.pair.state)
-        journal_error = self.journal_error
-        try:
-            self.journal.floor.check(self.pair.state)
-        except CommandRefused as error:
-            journal_error = error
-
-        current = self.publication.current
-        retired = (self.pair.marker_error is None and current is not None
-                   and bool(current.ids & self.pair.withdrawn))
-        if retired:
-            self.publication.retire(_Floor.committed(self.pair.state))
-
+            raise marker_error
+        for floor in archive_floors:
+            floor.check(state)
         if journal_error is not None:
             raise journal_error
-        if retired or (self.publication.legacy_seals and self.pair.marker_error is None):
-            self.write_journal(replace(self.journal, floor=_Floor.committed(self.pair.state)))
+        if self.publication.legacy_seals and marker_error is None:
+            if just_retired is None:
+                self.write_journal(replace(self.journal, floor=_Floor.committed(state)))
             for seal in self.publication.legacy_seals:
                 seal.rmdir()
         if self.publication.legacy_pending:
@@ -773,11 +796,7 @@ class _Recovery:
         prepared.before.check(state)
         if _Floor.committed(state) == prepared.before:
             raise CommandRefused("DECISION_ROLLBACK")
-        assert prepared.before.history is not None
-        later = state.history[prepared.before.history[0]:]
-        if target is None or any(
-            event["decision"] is not None and event["decision"]["id"] == target.id for event in later
-        ) or target.id in self.pair.withdrawn:
+        if target is None or target.id in self.pair.withdrawn:
             self.seal()
             return
 
@@ -961,7 +980,6 @@ def run_export(request: Request) -> Outcome:
                     raise CommandRefused("EXPORT_BUSY") from None
             approved, approvals, approval_error = _approvals(request)
             recovery = _Recovery(publication, store, approved)
-            publication.load()
             recovery.resume()
             if source_error is not None:
                 raise source_error
