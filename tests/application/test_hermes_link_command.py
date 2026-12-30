@@ -1,4 +1,4 @@
-"""HE7 acceptance through the registered CLI, with invented inputs only."""
+"""HE7 acceptance through the standalone CLI, with invented inputs only."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -154,18 +155,15 @@ class _Case:
         return self.publication_root / ".hermes-journal-serving.json"
 
     def run(self, capsys, *, number=1, extra=(), **overrides):
-        from cognia.cli.main import main
+        from cognia.cli.hermes_link_export import main
 
         roles = {"checkout": self.checkout, "source-root": self.source,
                  "publication-root": self.publication_root, "publication": self.public,
                  "rule-revision": 1, "export-number": number, **self.paths, **overrides}
-        argv = ["hermes-export"]
+        argv = []
         for role, value in roles.items():
             argv.extend((f"--{role}", str(value)))
-        try:
-            exit_code = main([*argv, *extra])
-        except SystemExit as error:
-            exit_code = error.code
+        exit_code = main([*argv, *extra])
         captured = capsys.readouterr()
         return exit_code, captured.out + captured.err
 
@@ -1596,6 +1594,18 @@ def test_command_never_opens_config_or_object_redirects(metadata, tmp_path, monk
         _refuse(case, capsys, "OPEN_FINDING")
     assert not calls and not access.source_reads
     assert [path for path in access.control_reads if path.is_relative_to(dot_git)] == [head]
+
+
+def test_command_module_reports_missing_option_on_stderr():
+    result = subprocess.run(
+        [sys.executable, "-m", "cognia.cli.hermes_link_export", "--checkout", "invented"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 2
+    assert result.stderr == "INVALID_SYNTAX\n"
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize("invalid, code, exit_code", [
