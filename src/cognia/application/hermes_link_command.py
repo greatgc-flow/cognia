@@ -7,19 +7,22 @@ import os
 import re
 import stat
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
-from cognia.application import hermes_link_audit as audit, hermes_link_report as report
+from cognia.application import (
+    hermes_link_audit as audit, hermes_link_decisions as he3, hermes_link_report as report,
+)
 from cognia.application.hermes_link_decisions import DecisionRefused, DecisionResult, DecisionStore, PolicyInput
 from cognia.application.hermes_link_export import Export, write
 from cognia.application.hermes_link_select import (
-    Inventory, Selection, SelectionRefused, parse_grade_rules, parse_inventory, select,
+    Inventory, InventoryItem, Selection, SelectionRefused, _valid_name, parse_grade_rules, parse_inventory, select,
 )
-from cognia.application.hermes_link_source import SourceRefused, parse_forms, strict_json
+from cognia.application.hermes_link_source import Form, SourceRefused, parse_forms, strict_json
 from cognia.application.portable import RootLock
 from cognia.retrieval.canon_snapshot import (
     Passage, SnapshotRefused, load_locator_rules, parse_allowlist, parse_snapshot, resolve_text,
@@ -31,16 +34,44 @@ _BYTE_LIMIT = 16_777_216
 _PART_TOTAL_LIMIT = 4 * _BYTE_LIMIT
 _COMMIT = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 _DECIMAL = re.compile(r"0|[1-9][0-9]*")
-_RETIRED = re.compile(r"([1-9][0-9]*)(?:-(0|[1-9][0-9]*)-(0|[1-9][0-9]*))?")
+_RETIRED = re.compile(r"([1-9][0-9]*)(?:-(0|[1-9][0-9]*)-(0|[1-9][0-9]*)"
+                      r"(?:-(0|[1-9][0-9]*)-([0-9a-f]{64}))?)?")
 _WITHDRAWAL = re.compile(r"withdrawal-(0|[1-9][0-9]*)-(0|[1-9][0-9]*)")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 _REF_FORBIDDEN = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 _REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
+_JOURNAL_LIMIT = 4 * _BYTE_LIMIT + 4096
+
+
+@dataclass(frozen=True)
+class _SourcePin:
+    source: str
+    layout: str
+    commit: str
+
 
 # The empty invented checkout control has no source parts. Further lists require a code review.
+_CONTROL_COMMIT = "1adc208f3a8cab6c21cfb2a147ba32cfe6f38fad"
 _SOURCE_PINS = MappingProxyType({
-    report.sha256(b'{"inventory_version":"si-1","commit":"1adc208f3a8cab6c21cfb2a147ba32cfe6f38fad",'
-                  b'"synthetic":true,"items":[]}\n'): "invented-empty-control",
+    report.sha256((f'{{"inventory_version":"si-1","commit":"{_CONTROL_COMMIT}",'
+                   '"synthetic":true,"items":[]}\n').encode("ascii")):
+        _SourcePin("invented-empty-control", "invented", _CONTROL_COMMIT),
 })
+
+# Locations are relative to a registered instance of the invented layout.
+_INVENTED_ROLES = MappingProxyType({
+    "checkout": "checkout", "source_root": "checkout/notes", "source_list": "controls/source-list.json",
+    "forms": "controls/forms.json", "grade_rules": "controls/grade-rules.json",
+    "locator_rules": "controls/locator-rules.json", "store": "controls/store.json",
+    "marker": "independent/marker.json", "publication_root": "publication", "publication": "publication/serving",
+    "inventory": "controls/inventory.json",
+})
+_INVENTED_APPROVALS = ("controls/approval.json",)
+_INVENTED_EVIDENCE = "controls/evidence.json"
+
+
+def _registered_roots() -> tuple[Path, ...]:
+    return (Path.home() / ".cognia" / "hermes-export",)
 
 
 class CommandRefused(Exception):
@@ -93,13 +124,17 @@ def _directory(path: Path) -> None:
         raise CommandRefused("PATH_REFUSED")
 
 
-def _absolute(path: Path) -> Path:
+def _absolute(path: Path, *, allow_missing_parents: bool = False) -> Path:
     components = path.parts[1:] if path.anchor else path.parts
     if ".." in components or (os.name == "nt" and _reserved_windows_parts(list(components))):
         raise CommandRefused("PATH_REFUSED")
     path = path.absolute()
     for parent in reversed(path.parents):
-        _directory(parent)
+        entry = _entry(parent)
+        if entry is None and allow_missing_parents:
+            break
+        if entry is None or not stat.S_ISDIR(entry.st_mode):
+            raise CommandRefused("PATH_REFUSED")
     _entry(path)
     return path.resolve(strict=False)
 
@@ -111,34 +146,32 @@ def _regular(path: Path) -> os.stat_result | None:
     return entry
 
 
-def _overlap(first: Path, second: Path) -> bool:
-    return first.is_relative_to(second) or second.is_relative_to(first)
-
-
 def _validate_roles(request: Request) -> Request:
-    scalar_roles = ("checkout", "source_root", "source_list", "forms", "grade_rules", "locator_rules", "store",
-                    "marker", "publication_root", "publication", "inventory")
-    request = replace(request, **{role: _absolute(getattr(request, role)) for role in scalar_roles},
-                      approvals=tuple(map(_absolute, request.approvals)),
+    if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
+        raise CommandRefused("DECISION_INVALID")
+    paths = {
+        role: _absolute(getattr(request, role), allow_missing_parents=(role == "source_root"))
+        for role in _INVENTED_ROLES
+    }
+    request = replace(request, **paths, approvals=tuple(map(_absolute, request.approvals)),
                       evidence=_absolute(request.evidence) if request.evidence is not None else None)
-    for directory in (request.checkout, request.source_root, request.publication_root):
-        _directory(directory)
-    if (request.source_root == request.checkout or not request.source_root.is_relative_to(request.checkout)
-            or _overlap(request.source_root, request.checkout / ".git")
-            or _overlap(request.publication_root, request.checkout)
-            or request.publication.parent != request.publication_root
-            or request.publication.name.startswith(".")):
+    root = request.checkout.parent
+    if not any(root == registered and root.parts == _absolute(registered).parts for registered in _registered_roots()):
         raise CommandRefused("PATH_REFUSED")
-
+    historical = tuple(root / path for path in _INVENTED_APPROVALS)
+    approval_roles = {item.parts for item in historical}
+    if (any(getattr(request, role).parts != (root / name).parts for role, name in _INVENTED_ROLES.items())
+            or any(path.parts not in approval_roles for path in request.approvals)
+            or len(set(request.approvals)) != len(request.approvals)
+            or (request.evidence is not None and request.evidence.parts != (root / _INVENTED_EVIDENCE).parts)):
+        raise CommandRefused("PATH_REFUSED")
+    _directory(request.publication_root)
+    if _entry(request.publication) is not None:
+        _directory(request.publication)
     controls = (request.source_list, request.forms, request.grade_rules, request.locator_rules, request.store,
-                request.marker, request.inventory, *request.approvals)
+                request.marker, request.inventory, *map(_absolute, historical))
     if request.evidence is not None:
         controls += (request.evidence,)
-    if (len(set(controls)) != len(controls)
-            or any(_overlap(path, request.source_root) or _overlap(path, request.publication_root)
-                   or path.name == ".portable.lock" for path in controls)
-            or any(_overlap(path, request.checkout) for path in (request.store, request.marker))):
-        raise CommandRefused("PATH_REFUSED")
     for path in controls:
         _regular(path)
     return request
@@ -151,13 +184,13 @@ def _bounded(stream, limit: int) -> bytes:
     return data
 
 
-def _read(path: Path, code: str = "CONTROL_UNREADABLE") -> bytes:
+def _read(path: Path, code: str = "CONTROL_UNREADABLE", *, limit: int = _BYTE_LIMIT) -> bytes:
     try:
         before = _regular(path)
         if before is not None:
             with path.open("rb") as stream:
                 if os.path.samestat(before, os.fstat(stream.fileno())):
-                    return _bounded(stream, _BYTE_LIMIT)
+                    return _bounded(stream, limit)
     except OSError:
         pass
     raise CommandRefused(code)
@@ -210,24 +243,29 @@ def _checkout_head(checkout: Path) -> str:
     raise CommandRefused("CHECKOUT_UNREADABLE")
 
 
-def _listed_paths(request: Request, inventory: Inventory) -> dict[Path, tuple[str, str, os.stat_result | None]]:
-    listed: dict[Path, tuple[str, str, os.stat_result | None]] = {}
+def _listed_paths(
+    request: Request, inventory: Inventory,
+) -> dict[tuple[str, ...], tuple[str, str, os.stat_result | None]]:
+    listed: dict[tuple[str, ...], tuple[str, str, os.stat_result | None]] = {}
     for row in inventory.items:
         for part in row.parts:
             segments = part.key.split("/")
             if os.name == "nt" and _reserved_windows_parts(segments):
                 raise CommandRefused("PATH_REFUSED")
             path = request.checkout.joinpath(*segments)
-            if path == request.source_root or not path.is_relative_to(request.source_root) or path in listed:
+            if (path == request.source_root or path.parts[:len(request.source_root.parts)] != request.source_root.parts
+                    or path.parts in listed):
                 raise CommandRefused("PATH_REFUSED")
             for parent in reversed(path.parents):
                 if parent.is_relative_to(request.source_root):
                     _directory(parent)
-            listed[path] = (row.id, part.key, _regular(path))
+            listed[path.parts] = (row.id, part.key, _regular(path))
     return listed
 
 
-def _check_source_tree(root: Path, listed: dict[Path, tuple[str, str, os.stat_result | None]]) -> None:
+def _check_source_tree(
+    root: Path, listed: dict[tuple[str, ...], tuple[str, str, os.stat_result | None]],
+) -> None:
     pending = [root]
     while pending:
         directory = pending.pop()
@@ -239,8 +277,8 @@ def _check_source_tree(root: Path, listed: dict[Path, tuple[str, str, os.stat_re
                 if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & _REPARSE:
                     pending.append(path)
                 else:
-                    expected = listed.get(path)
-                    # Windows Path equality folds case even in a case-sensitive directory.
+                    # Compare directory entry spelling before consulting file identity.
+                    expected = listed.get(path.parts)
                     if expected is None or expected[2] is None:
                         raise CommandRefused("OPEN_FINDING")
                     actual = path.lstat() if os.name == "nt" else info
@@ -248,15 +286,17 @@ def _check_source_tree(root: Path, listed: dict[Path, tuple[str, str, os.stat_re
                         raise CommandRefused("OPEN_FINDING")
 
 
-def _read_part(root: Path, path: Path, limit: int) -> bytes | None:
+def _read_part(root: Path, path: Path, limit: int, expected: os.stat_result | None) -> bytes | None:
     before = _regular(path)
-    if before is None:
+    if before is None and expected is None:
         return None
+    if before is None or expected is None or not os.path.samestat(before, expected):
+        raise CommandRefused("PATH_REFUSED")
     with ExitStack() as close:
         if os.name == "nt":
             stream = close.enter_context(path.open("rb"))
             opened_path = _windows_handle_path(stream.fileno())
-            if not opened_path.is_relative_to(root) or opened_path != path:
+            if opened_path.parts != path.parts:
                 raise CommandRefused("PATH_REFUSED")
         else:
             flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -282,8 +322,9 @@ def _parts(request: Request, inventory: Inventory) -> dict[str, dict[str, bytes]
     _check_source_tree(request.source_root, listed)
     parts: dict[str, dict[str, bytes]] = {}
     remaining = _PART_TOTAL_LIMIT
-    for path, (ident, key, _) in listed.items():
-        data = _read_part(request.source_root, path, min(remaining, _BYTE_LIMIT))
+    for components, (ident, key, expected) in listed.items():
+        path = Path(*components)
+        data = _read_part(request.source_root, path, min(remaining, _BYTE_LIMIT), expected)
         if data is not None:
             remaining -= len(data)
             parts.setdefault(ident, {})[key] = data
@@ -321,97 +362,92 @@ def _checkpoint(folder: Path) -> _Checkpoint:
     raise CommandRefused("CHECKPOINT_INVALID")
 
 
+@dataclass(frozen=True)
+class _Floor:
+    number: int
+    revision: int
+    history: tuple[int, str] | None = None
+
+    @classmethod
+    def committed(cls, state: he3._State) -> _Floor:
+        return cls(state.export_number, state.revision, (len(state.history), state.history_digest()))
+
+    def check(self, state: he3._State) -> None:
+        if state.export_number < self.number or state.revision < self.revision:
+            raise CommandRefused("DECISION_ROLLBACK")
+        if self.history is not None:
+            length, digest = self.history
+            if len(state.history) < length or he3._digest(he3._json(state.history[:length])) != digest:
+                raise CommandRefused("DECISION_ROLLBACK")
+
+
 class _Publication:
     def __init__(self, destination: Path) -> None:
         self.destination = destination
         self.archive = destination.with_name(f".hermes-retired-{destination.name}")
-        self.pending = self.archive / "pending"
+        self.journal = destination.with_name(f".hermes-journal-{destination.name}.json")
         self.current: _Checkpoint | None = None
-        self.floor: _Checkpoint | None = None
+        self.floors: list[_Floor] = []
+        self.legacy_seals: list[Path] = []
+        self.legacy_pending = False
         self.retired = False
         self.installed = False
 
     def load(self) -> None:
         if _entry(self.destination) is not None:
             self.current = _checkpoint(self.destination)
-        retired = None
-        withdrawal_number = withdrawal_revision = 0
-        if _entry(self.archive) is not None:
-            _directory(self.archive)
-            with os.scandir(self.archive) as entries:
-                archived = [Path(entry.path) for entry in entries]
-            try:
-                if not archived and self.current is None:
-                    raise ValueError
-                folders: dict[int, Path] = {}
-                for path in archived:
-                    _directory(path)
-                    if path == self.pending:
-                        continue
-                    if match := _WITHDRAWAL.fullmatch(path.name):
-                        number, revision = map(int, match.groups())
-                    elif match := _RETIRED.fullmatch(path.name):
-                        published, number_text, revision_text = match.groups()
-                        if int(published) in folders:
-                            raise ValueError
-                        folders[int(published)] = path
-                        if number_text is None or revision_text is None:
-                            continue
-                        number, revision = int(number_text), int(revision_text)
-                        if number < int(published):
-                            raise ValueError
-                    else:
-                        raise ValueError
-                    withdrawal_number = max(withdrawal_number, number)
-                    withdrawal_revision = max(withdrawal_revision, revision)
-                if folders:
-                    latest = max(folders)
-                    retired = _checkpoint(folders[latest])
-                    if retired.number != latest:
-                        raise ValueError
-            except ValueError:
-                raise CommandRefused("CHECKPOINT_INVALID") from None
-        if self.current and retired and (self.current.number <= retired.number or self.current.revision < retired.revision):
-            raise CommandRefused("CHECKPOINT_INVALID")
-        self.floor = self.current or retired
-        if withdrawal_number or withdrawal_revision:
-            previous = self.floor or _Checkpoint(0, 0, frozenset())
-            self.floor = replace(previous, number=max(previous.number, withdrawal_number),
-                                 revision=max(previous.revision, withdrawal_revision))
+            self.floors.append(_Floor(self.current.number, self.current.revision))
+        if _entry(self.archive) is None:
+            return
+        _directory(self.archive)
+        with os.scandir(self.archive) as entries:
+            archived = [Path(entry.path) for entry in entries]
+        seen: set[int] = set()
+        for path in archived:
+            _directory(path)
+            if path.name == "pending":
+                self.legacy_pending = True
+            elif match := _WITHDRAWAL.fullmatch(path.name):
+                self.floors.append(_Floor(*map(int, match.groups())))
+                self.legacy_seals.append(path)
+            elif match := _RETIRED.fullmatch(path.name):
+                published, number, revision, length, digest = match.groups()
+                handoff = _checkpoint(path)
+                if handoff.number in seen or handoff.number != int(published):
+                    raise CommandRefused("CHECKPOINT_INVALID")
+                if self.current and (self.current.number <= handoff.number
+                                     or self.current.revision < handoff.revision):
+                    raise CommandRefused("CHECKPOINT_INVALID")
+                seen.add(handoff.number)
+                self.floors.append(_Floor(handoff.number, handoff.revision))
+                if number is not None:
+                    if int(number) < handoff.number or int(revision) < handoff.revision:
+                        raise CommandRefused("CHECKPOINT_INVALID")
+                    anchor = (int(length), digest) if length is not None else None
+                    self.floors.append(_Floor(int(number), int(revision), anchor))
+            else:
+                raise CommandRefused("CHECKPOINT_INVALID")
 
-    def check_request(self, number: int) -> None:
-        if type(number) is not int or number < 0:
-            raise CommandRefused("DECISION_INVALID")
-        if self.floor and number <= self.floor.number:
-            raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
-
-    def check_decisions(self, number: int, revision: int) -> None:
-        if self.floor and (number < self.floor.number or revision < self.floor.revision):
-            raise CommandRefused("DECISION_ROLLBACK")
-
-    def retire(self, withdrawal: DecisionResult | None = None) -> None:
+    def retire(self, recorded: _Floor | None = None) -> None:
         if self.current is None:
             return
-        self.archive.mkdir(exist_ok=True)
-        _directory(self.archive)
-        suffix = f"-{withdrawal.export_number}-{withdrawal.policy_revision}" if withdrawal else ""
-        # For recorded withdrawals, the rename retains their independent floor as well.
-        retained = self.archive / f"{self.current.number}{suffix}"
-        if _entry(retained) is not None:
-            raise CommandRefused("CHECKPOINT_INVALID")
-        self.destination.rename(retained)
+        name = str(self.current.number)
+        if recorded is not None and recorded.history is not None:
+            length, digest = recorded.history
+            name += f"-{recorded.number}-{recorded.revision}-{length}-{digest}"
+        retained = self.archive / name
+        try:
+            self.archive.mkdir(exist_ok=True)
+            _directory(self.archive)
+            if _entry(retained) is not None:
+                raise CommandRefused("CHECKPOINT_INVALID")
+            self.destination.rename(retained)
+        except OSError:
+            if recorded is not None:
+                raise CommandRefused("WITHDRAWAL_STILL_SERVING") from None
+            raise
         self.retired = True
         self.current = None
-
-    def prepare_withdrawal(self, draft: Path) -> None:
-        if _entry(self.archive) is None:
-            draft.parent.rename(self.archive)
-        else:
-            draft.rename(self.pending)
-
-    def clear_pending(self) -> None:
-        with TemporaryDirectory(prefix=".hermes-decision-", dir=self.archive.parent) as temporary:
-            self.pending.rename(Path(temporary) / "completed")
 
     def install(self, folder: Path) -> None:
         self.retire()
@@ -455,146 +491,423 @@ def _compare_inventory(raw: bytes, staged: Export, rules_path: Path) -> None:
         raise CommandRefused(code)
 
 
-def _export_number(requested: int, current: int) -> None:
-    if requested <= current:
-        raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
-
-
-def _write_synced(path: Path, data: bytes) -> None:
-    with path.open("wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
+def _replace_bytes(path: Path, data: bytes) -> None:
+    with TemporaryDirectory(prefix=".hermes-write-", dir=path.parent) as temporary:
+        staged = Path(temporary) / "state"
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staged, path)
 
 
 def _write_decision(path: Path, data: bytes) -> None:
     try:
-        with TemporaryDirectory(prefix=".hermes-decision-", dir=path.parent) as temporary:
-            staged = Path(temporary) / "state"
-            _write_synced(staged, data)
-            staged.replace(path)
+        _replace_bytes(path, data)
     except OSError:
-        raise CommandRefused("DECISION_UNWRITABLE") from None
+        raise DecisionRefused("DECISION_UNWRITABLE", "decision pair") from None
 
 
-def _complete_withdrawal(publication: _Publication, store: DecisionStore, ident: str | None) -> bool:
-    pending = publication.pending
-    try:
-        intent = strict_json(_read(pending / "intent.json", "CHECKPOINT_INVALID"))
-        if not isinstance(intent, dict) or intent.keys() != {"id", "number", "revision", "before", "after"}:
+@dataclass(frozen=True, repr=False)
+class _Images:
+    store: bytes
+    marker: bytes
+
+    def digests(self) -> tuple[str, str]:
+        return report.sha256(self.store), report.sha256(self.marker)
+
+    @classmethod
+    def from_state(cls, state: he3._State) -> _Images:
+        return cls(he3._json(state.store()), he3._json(state.marker()))
+
+    def inspect(self, approved: set[bytes]) -> _Pair:
+        state = he3._replay(he3._decode(self.store, "store"), approved)
+        try:
+            he3._check_marker(he3._decode(self.marker, "marker"), state)
+        except DecisionRefused as error:
+            return _Pair(self, state, error)
+        return _Pair(self, state)
+
+
+@dataclass(frozen=True, repr=False)
+class _Pair:
+    images: _Images
+    state: he3._State
+    marker_error: DecisionRefused | None = None
+
+    @property
+    def withdrawn(self) -> frozenset[str]:
+        policy = self.state.policy
+        return frozenset(key for key, decision in policy.decisions.items() if decision.withdrawn) if policy else frozenset()
+
+
+_Binding = tuple[tuple[int, int, str], tuple[int, int, str]]
+
+
+def _binding(store: DecisionStore) -> _Binding:
+    store_dir = store.store_path.parent.stat()
+    marker_dir = store.marker_path.parent.stat()
+    return ((store_dir.st_dev, store_dir.st_ino, store.store_path.name),
+            (marker_dir.st_dev, marker_dir.st_ino, store.marker_path.name))
+
+
+def _fields(value: object, names: str) -> dict:
+    if not isinstance(value, dict) or value.keys() != set(names.split()):
+        raise ValueError
+    return value
+
+
+def _counter(value: object) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError
+    return value
+
+
+def _digest_field(value: object) -> str:
+    if not isinstance(value, str) or not _DIGEST.fullmatch(value):
+        raise ValueError
+    return value
+
+
+def _floor_field(value: object) -> _Floor:
+    row = _fields(value, "number revision history")
+    history = row["history"]
+    anchor = None
+    if history is not None:
+        if not isinstance(history, list) or len(history) != 2:
             raise ValueError
-        number, revision = intent["number"], intent["revision"]
-        before = intent["before"]
-        if (not isinstance(intent["id"], str) or type(number) is not int or number < 0
-                or type(revision) is not int or revision < 1 or not isinstance(before, list)
-                or len(before) != 2 or any(not isinstance(value, str) for value in before)):
+        anchor = (_counter(history[0]), _digest_field(history[1]))
+    return _Floor(_counter(row["number"]), _counter(row["revision"]), anchor)
+
+
+@dataclass(frozen=True, repr=False)
+class _Prepared:
+    operation: str
+    before: _Floor
+    digests: tuple[str, str]
+    after: _Images
+
+    @classmethod
+    def read(cls, value: object) -> _Prepared:
+        row = _fields(value, "operation before digests after")
+        pair = row["digests"]
+        images = _fields(row["after"], "store marker")
+        if (row["operation"] not in ("withdrawal", "reservation")
+                or not isinstance(pair, list) or len(pair) != 2
+                or any(not isinstance(value, str) for value in images.values())):
             raise ValueError
-    except ValueError:
-        raise CommandRefused("CHECKPOINT_INVALID") from None
+        before = _floor_field(row["before"])
+        if before.history is None:
+            raise ValueError
+        after = _Images(bytes.fromhex(images["store"]), bytes.fromhex(images["marker"]))
+        if max(len(after.store), len(after.marker)) > _BYTE_LIMIT:
+            raise ValueError
+        return cls(row["operation"], before, (_digest_field(pair[0]), _digest_field(pair[1])), after)
 
-    seal = publication.archive / f"withdrawal-{number}-{revision}"
-    if _entry(seal) is not None:
-        _directory(seal)
-        publication.clear_pending()
-        return False
-    if intent["id"] != ident:
-        raise CommandRefused("WITHDRAWAL_PENDING")
+    def classify(self, images: _Images) -> str:
+        store, marker = images.digests()
+        after_store, after_marker = self.after.digests()
+        if (store, marker) == self.digests:
+            return "before"
+        if (store, marker) == (self.digests[0], after_marker):
+            return "marker-only"
+        if (store, marker) == (after_store, after_marker):
+            return "after"
+        return "advanced"
 
-    proposed_store = _read(pending / "store", "CHECKPOINT_INVALID")
-    proposed_marker = _read(pending / "marker", "CHECKPOINT_INVALID")
-    after_store, after_marker = map(report.sha256, (proposed_store, proposed_marker))
-    if intent["after"] != [after_store, after_marker]:
-        raise CommandRefused("CHECKPOINT_INVALID")
-    store_digest = report.sha256(_read(store.store_path, "DECISION_UNREADABLE"))
-    marker_digest = report.sha256(_read(store.marker_path, "DECISION_UNREADABLE"))
-    before_store, before_marker = before
-    if (store_digest, marker_digest) not in (
-        (before_store, before_marker), (before_store, after_marker), (after_store, after_marker),
-    ):
-        raise CommandRefused("DECISION_ROLLBACK")
+    def validate(self, approved: set[bytes]) -> tuple[_Pair, InventoryItem | None]:
+        if max(len(self.after.store), len(self.after.marker)) > _BYTE_LIMIT:
+            raise CommandRefused("INPUT_TOO_LARGE")
+        pair = self.after.inspect(approved)
+        if pair.marker_error is not None:
+            raise pair.marker_error
+        state = pair.state
+        self.before.check(state)
+        assert self.before.history is not None
+        events = state.history[self.before.history[0]:]
+        if self.operation == "reservation":
+            if (state.export_number <= self.before.number or state.revision != self.before.revision
+                    or len(events) > 1 or (events and not events[0]["reservation"])):
+                raise CommandRefused("CHECKPOINT_INVALID")
+            return pair, None
+        if (state.export_number != self.before.number or state.revision != self.before.revision + 1
+                or len(events) != 1):
+            raise CommandRefused("CHECKPOINT_INVALID")
+        incoming, change, reservation = he3._parse_event(events[0], len(state.history))
+        if (reservation or change is None or not change[1].withdrawn or set(incoming.facts) != {change[0]}
+                or incoming.facts[change[0]].candidate):
+            raise CommandRefused("CHECKPOINT_INVALID")
+        ident = change[0]
+        return pair, InventoryItem(ident, "content", "", incoming.facts[ident].grade, False, (), (), None, None)
 
-    publication.retire()
-    if marker_digest != after_marker:
-        _write_decision(store.marker_path, proposed_marker)
-    if store_digest != after_store:
-        _write_decision(store.store_path, proposed_store)
-    seal.mkdir()
-    publication.clear_pending()
-    return True
+
+@dataclass(frozen=True, repr=False)
+class _Journal:
+    binding: _Binding
+    floor: _Floor
+    prepared: _Prepared | None = None
+
+    @classmethod
+    def read(cls, path: Path, binding: _Binding) -> _Journal:
+        if _entry(path) is None:
+            return cls(binding, _Floor(0, 0))
+        try:
+            row = _fields(strict_json(_read(path, "CHECKPOINT_INVALID", limit=_JOURNAL_LIMIT)),
+                          "version binding floor prepared")
+            if row["version"] != 1:
+                raise ValueError
+            if row["binding"] != [list(location) for location in binding]:
+                raise CommandRefused("PATH_REFUSED")
+            prepared = _Prepared.read(row["prepared"]) if row["prepared"] is not None else None
+            return cls(binding, _floor_field(row["floor"]), prepared)
+        except (ValueError, RecursionError):
+            raise CommandRefused("CHECKPOINT_INVALID") from None
+
+    def write(self, path: Path) -> None:
+        def floor_value(floor: _Floor) -> dict:
+            return {"number": floor.number, "revision": floor.revision, "history": floor.history}
+
+        intent = self.prepared
+        prepared = None if intent is None else {
+            "operation": intent.operation, "before": floor_value(intent.before), "digests": intent.digests,
+            "after": {"store": intent.after.store.hex(), "marker": intent.after.marker.hex()},
+        }
+        data = he3._json({"version": 1, "binding": self.binding, "floor": floor_value(self.floor),
+                         "prepared": prepared})
+        if len(data) > _JOURNAL_LIMIT:
+            raise CommandRefused("INPUT_TOO_LARGE")
+        _replace_bytes(path, data)
 
 
-def _apply_withdrawals(request: Request, publication: _Publication, store: DecisionStore,
-                       policy: PolicyInput, fallback_grade: str, approvals: tuple[bytes, ...]) -> None:
-    # Retire recorded withdrawals before screening the replacement number. For a new one,
-    # install the validated intent, retire, commit marker then store, and seal the independent
-    # floor. Until sealed, retry accepts only the recorded prior pair or its forward write states.
-    ident = request.withdraw
-    resumed = _entry(publication.pending) is not None and _complete_withdrawal(publication, store, ident)
-    if ident is not None:
-        # Assess the explicit target while preserving HE3's stored facts for other rows.
-        target = replace(policy.inventory, items=tuple(row for row in policy.inventory.items if row.id == ident))
-        policy = replace(policy, inventory=target)
-    evaluated = store.evaluate(policy, approvals=approvals)
-    if publication.current is not None and publication.current.ids & evaluated.withdrawn_ids:
-        publication.check_decisions(evaluated.export_number, evaluated.policy_revision)
-        publication.retire(evaluated)
-    publication.check_request(request.export_number)
-    publication.check_decisions(evaluated.export_number, evaluated.policy_revision)
-    _export_number(request.export_number, evaluated.export_number)
-    if ident is None or resumed:
-        return
+class _DraftStore(DecisionStore):
+    """Run HE3 transitions against verified state and capture its exact persistence image."""
 
-    grade = evaluated.effective_grades.get(ident, fallback_grade)
-    # HE3 validates and serializes the proposal before any new withdrawal changes serving state.
-    with TemporaryDirectory(prefix=".hermes-decision-", dir=publication.archive.parent) as temporary:
-        folder = Path(temporary) / "archive" / publication.pending.name
-        folder.mkdir(parents=True)
-        draft = DecisionStore(folder / "store", folder / "marker")
-        prior_store = _read(store.store_path, "DECISION_UNREADABLE")
-        prior_marker = _read(store.marker_path, "DECISION_UNREADABLE")
-        draft.store_path.write_bytes(prior_store)
-        draft.marker_path.write_bytes(prior_marker)
-        draft.set_decision(policy, ident, grade=grade, withdrawn=True, approvals=approvals)
-        proposed = draft.evaluate(policy, approvals=approvals)
-        if proposed.policy_revision == evaluated.policy_revision:
-            if publication.current is not None:
-                publication.retire(proposed)
+    def __init__(self, store: DecisionStore, state: he3._State) -> None:
+        super().__init__(store.store_path, store.marker_path)
+        self.state = state
+        self.proposed = state
+
+    def _load(self, approved: set[bytes]) -> he3._State:
+        return self.state
+
+    def _persist(self, state: he3._State) -> None:
+        self.proposed = state
+
+
+class _Recovery:
+    def __init__(self, publication: _Publication, store: DecisionStore, approved: set[bytes]) -> None:
+        self.publication = publication
+        self.store = store
+        self.approved = approved
+        self.binding = _binding(store)
+        self.pair = self.read_pair()
+        self.journal_error: CommandRefused | None = None
+        try:
+            self.journal = _Journal.read(publication.journal, self.binding)
+        except CommandRefused as error:
+            self.journal_error = error
+            self.journal = _Journal(self.binding, _Floor(0, 0))
+
+    def read_images(self) -> _Images:
+        return _Images(_read(self.store.store_path, "DECISION_UNREADABLE"),
+                       _read(self.store.marker_path, "DECISION_UNREADABLE"))
+
+    def read_pair(self) -> _Pair:
+        return self.read_images().inspect(self.approved)
+
+    def write_journal(self, journal: _Journal) -> None:
+        journal.write(self.publication.journal)
+        self.journal = journal
+
+    def seal(self) -> None:
+        self.write_journal(replace(self.journal, floor=_Floor.committed(self.pair.state), prepared=None))
+
+    def resume(self) -> None:
+        """S1–S3. Check the durable floor, retire recorded withdrawals, then reconcile."""
+        prepared = self.journal.prepared
+        position = prepared.classify(self.pair.images) if prepared is not None else None
+        if self.pair.marker_error is not None and position != "marker-only":
+            if self.journal_error is not None:
+                raise self.journal_error
+            if self.publication.legacy_pending:
+                raise CommandRefused("WITHDRAWAL_PENDING")
+            raise self.pair.marker_error
+        for floor in self.publication.floors:
+            floor.check(self.pair.state)
+        journal_error = self.journal_error
+        try:
+            self.journal.floor.check(self.pair.state)
+        except CommandRefused as error:
+            journal_error = error
+
+        current = self.publication.current
+        retired = (self.pair.marker_error is None and current is not None
+                   and bool(current.ids & self.pair.withdrawn))
+        if retired:
+            self.publication.retire(_Floor.committed(self.pair.state))
+
+        if journal_error is not None:
+            raise journal_error
+        if retired or (self.publication.legacy_seals and self.pair.marker_error is None):
+            self.write_journal(replace(self.journal, floor=_Floor.committed(self.pair.state)))
+            for seal in self.publication.legacy_seals:
+                seal.rmdir()
+        if self.publication.legacy_pending:
+            raise CommandRefused("WITHDRAWAL_PENDING")
+        if prepared is None:
             return
-        intent = json.dumps({
-            "id": ident, "number": proposed.export_number, "revision": proposed.policy_revision,
-            "before": [report.sha256(prior_store), report.sha256(prior_marker)],
-            "after": [report.sha256(_read(path, "CHECKPOINT_INVALID")) for path in (draft.store_path, draft.marker_path)],
-        }).encode("utf-8")
-        _write_synced(folder / "intent.json", intent)
-        publication.prepare_withdrawal(folder)
-    _complete_withdrawal(publication, store, ident)
+
+        after, target = prepared.validate(self.approved)
+        if position in ("before", "marker-only"):
+            if _Floor.committed(self.pair.state) != prepared.before:
+                raise CommandRefused("DECISION_ROLLBACK")
+            self.commit(prepared, after)
+        elif position == "after":
+            self.seal()
+        else:
+            self.advance(prepared, target)
+
+    def advance(self, prepared: _Prepared, target: InventoryItem | None) -> None:
+        state = self.pair.state
+        prepared.before.check(state)
+        if _Floor.committed(state) == prepared.before:
+            raise CommandRefused("DECISION_ROLLBACK")
+        assert prepared.before.history is not None
+        later = state.history[prepared.before.history[0]:]
+        if target is None or any(
+            event["decision"] is not None and event["decision"]["id"] == target.id for event in later
+        ) or target.id in self.pair.withdrawn:
+            self.seal()
+            return
+
+        if state.policy is None:
+            raise CommandRefused("DECISION_ROLLBACK")
+        rules = state.policy.rules
+        inventory = Inventory("", True, (target,))
+        policy = PolicyInput(inventory, _empty_selection(inventory), rules.revision, rules.data)
+        self.withdraw(policy, target.id, tuple(self.approved), next(iter(rules.grades.rank)))
+
+    def prepare(self, operation: str, proposed: he3._State) -> None:
+        """S4 or S8. Persist one exact HE3 proposal before changing the pair."""
+        before = _Floor.committed(self.pair.state)
+        prepared = _Prepared(operation, before, self.pair.images.digests(), _Images.from_state(proposed))
+        after, _ = prepared.validate(self.approved)
+        self.write_journal(replace(self.journal, floor=before, prepared=prepared))
+        self.commit(prepared, after)
+
+    def commit(self, prepared: _Prepared, after: _Pair) -> None:
+        """S5–S7. Retire affected bytes, replay missing writes in HE3 order, and seal."""
+        if _binding(self.store) != self.binding:
+            raise CommandRefused("PATH_REFUSED")
+        images = self.read_images()
+        position = prepared.classify(images)
+        if position == "advanced" or images != self.pair.images:
+            raise CommandRefused("DECISION_MISMATCH")
+        current = self.publication.current
+        if current is not None and current.ids & after.withdrawn:
+            self.publication.retire()
+        if position == "before":
+            _write_decision(self.store.marker_path, prepared.after.marker)
+        if position in ("before", "marker-only"):
+            _write_decision(self.store.store_path, prepared.after.store)
+        self.pair = self.read_pair()
+        if self.pair.marker_error is not None:
+            raise self.pair.marker_error
+        if self.pair.images != prepared.after:
+            raise CommandRefused("DECISION_MISMATCH")
+        self.seal()
+
+    def withdraw(self, policy: PolicyInput, ident: str, approvals: tuple[bytes, ...], fallback_grade: str) -> None:
+        if ident in self.pair.withdrawn:
+            return
+        inventory = replace(policy.inventory, items=tuple(row for row in policy.inventory.items if row.id == ident))
+        policy = replace(policy, inventory=inventory, selection=_empty_selection(inventory))
+        draft = _DraftStore(self.store, self.pair.state)
+        effective = draft.evaluate(policy, approvals=approvals)
+        draft.set_decision(policy, ident, grade=effective.effective_grades.get(ident, fallback_grade),
+                           withdrawn=True, approvals=approvals)
+        self.prepare("withdrawal", draft.proposed)
+
+    def reserve(self, policy: PolicyInput, number: int, approvals: tuple[bytes, ...]) -> DecisionResult:
+        draft = _DraftStore(self.store, self.pair.state)
+        reserved = draft.reserve_export(policy, number, approvals=approvals)
+        self.prepare("reservation", draft.proposed)
+        return reserved
 
 
-def _build(request: Request, publication: _Publication) -> None:
-    source_data = _read(request.source_list, "SOURCE_LIST_UNREADABLE")
-    source_digest = report.sha256(source_data)
-    source = _SOURCE_PINS.get(source_digest)
-    if source is None:
+def _empty_selection(inventory: Inventory) -> Selection:
+    return Selection(inventory.commit, inventory.synthetic, (), {}, ())
+
+
+@dataclass(frozen=True, repr=False)
+class _SourceInput:
+    pin: _SourcePin
+    data: bytes
+    digest: str
+    forms_data: bytes
+    forms: Mapping[str, Form]
+    inventory: Inventory
+
+
+def _source_preflight(request: Request) -> _SourceInput:
+    head = _checkout_head(request.checkout)
+    if not _COMMIT.fullmatch(head):
+        raise CommandRefused("SOURCE_COMMIT_MISMATCH")
+    _directory(request.source_root)
+    data = _read(request.source_list, "SOURCE_LIST_UNREADABLE")
+    digest = report.sha256(data)
+    pin = _SOURCE_PINS.get(digest)
+    if pin is None or pin.layout != "invented":
         raise CommandRefused("SOURCE_LIST_UNPINNED")
-    form_data = _read(request.forms)
-    forms = parse_forms(form_data)
-    inventory = parse_inventory(source_data, forms)
+    if pin.commit != head:
+        raise CommandRefused("SOURCE_COMMIT_MISMATCH")
+    forms_data = _read(request.forms)
+    forms = parse_forms(forms_data)
+    inventory = parse_inventory(data, forms)
+    if inventory.commit != head:
+        raise CommandRefused("SOURCE_COMMIT_MISMATCH")
+    return _SourceInput(pin, data, digest, forms_data, forms, inventory)
+
+
+def _approvals(
+    request: Request,
+) -> tuple[set[bytes], tuple[bytes, ...], CommandRefused | DecisionRefused | None]:
+    approved: set[bytes] = set()
+    supplied: list[bytes] = []
+    refusal = None
+    for name in _INVENTED_APPROVALS:
+        path = request.checkout.parent / name
+        requested = path in request.approvals
+        if _entry(path) is None and not requested:
+            continue
+        try:
+            data = _read(path)
+            approved.update(he3._approval_records((data,)))
+        except (CommandRefused, DecisionRefused) as error:
+            if requested:
+                refusal = error
+        else:
+            if requested:
+                supplied.append(data)
+    return approved, tuple(supplied), refusal
+
+
+def _build(request: Request, recovery: _Recovery, source: _SourceInput, approvals: tuple[bytes, ...]) -> None:
+    """S4 and S8–S9. Screen fresh work, reserve its number and install a verified stage."""
+    if request.export_number <= recovery.pair.state.export_number:
+        raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
     grade_data = _read(request.grade_rules)
     grades = parse_grade_rules(grade_data)
-    approvals = tuple(_read(path) for path in request.approvals)
-    store = DecisionStore(request.store, request.marker)
-    empty_selection = Selection(inventory.commit, inventory.synthetic, (), {}, ())
-    policy = PolicyInput(inventory, empty_selection, request.rule_revision, grade_data)
-    _apply_withdrawals(request, publication, store, policy, next(iter(grades.rank)), approvals)
-
-    head = _checkout_head(request.checkout)
-    if not _COMMIT.fullmatch(head) or head != inventory.commit:
-        raise CommandRefused("SOURCE_COMMIT_MISMATCH")
+    inventory = source.inventory
+    policy = PolicyInput(inventory, _empty_selection(inventory), request.rule_revision, grade_data)
+    if request.withdraw is not None:
+        recovery.withdraw(policy, request.withdraw, approvals, next(iter(grades.rank)))
 
     locator_data = _read(request.locator_rules)
-    selection = select(inventory, forms, grades, _parts(request, inventory))
+    selection = select(inventory, source.forms, grades, _parts(request, inventory))
     policy = replace(policy, selection=selection)
-    reserved = store.reserve_export(policy, request.export_number, approvals=approvals)
+    reserved = recovery.reserve(policy, request.export_number, approvals)
 
     with TemporaryDirectory(prefix=".hermes-stage-", dir=request.publication_root) as temporary:
         workspace = Path(temporary)
@@ -608,32 +921,54 @@ def _build(request: Request, publication: _Publication) -> None:
             raise CommandRefused("EXPORT_IO_REFUSED")
         expected_inventory = _read(request.inventory)
         _compare_inventory(expected_inventory, staged, rules_path)
-        bindings = {"source_list": source_data, "forms": form_data, "grade_rules": grade_data, "locator_rules": locator_data}
-        receipt = report.build_report(audited, source=source, commit=head, inputs=bindings, source_list_sha256=source_digest)
+        bindings = {"source_list": source.data, "forms": source.forms_data, "grade_rules": grade_data,
+                    "locator_rules": locator_data}
+        receipt = report.build_report(audited, source=source.pin.source, commit=inventory.commit, inputs=bindings,
+                                      source_list_sha256=source.digest)
         if len(receipt) > _BYTE_LIMIT:
             raise CommandRefused("INPUT_TOO_LARGE")
         if request.evidence is not None:
             report.verify_report(_read(request.evidence), receipt)
         (stage / "inventory.json").write_bytes(expected_inventory)
         (stage / "audit-report").write_bytes(receipt)
-        report.write_handoff(stage, commit=head, decision=reserved)
-        publication.install(stage)
+        report.write_handoff(stage, commit=inventory.commit, decision=reserved)
+        recovery.publication.install(stage)
 
 
 def run_export(request: Request) -> Outcome:
     """Serialize cooperating writers, then return a payload-free command result."""
+    if request.withdraw is not None and not _valid_name(request.withdraw, _CONTROL_COMMIT):
+        return Outcome("INVALID_SYNTAX", 2)
     publication = None
     try:
         request = _validate_roles(request)
+        source_error = None
+        source = None
+        try:
+            source = _source_preflight(request)
+        except (CommandRefused, SelectionRefused, SourceRefused) as error:
+            source_error = error
+        except RecursionError:
+            source_error = CommandRefused("EXPORT_IO_REFUSED")
         publication = _Publication(request.publication)
+        store = DecisionStore(request.store, request.marker)
         with ExitStack() as locks:
+            # Cooperating writers lock both registered decision directories through install.
             for root in sorted({request.publication_root, request.store.parent, request.marker.parent}):
                 try:
                     locks.enter_context(RootLock(root))
                 except ValueError:
                     raise CommandRefused("EXPORT_BUSY") from None
+            approved, approvals, approval_error = _approvals(request)
+            recovery = _Recovery(publication, store, approved)
             publication.load()
-            _build(request, publication)
+            recovery.resume()
+            if source_error is not None:
+                raise source_error
+            if approval_error is not None:
+                raise approval_error
+            assert source is not None
+            _build(request, recovery, source, approvals)
     except (CommandRefused, DecisionRefused, SelectionRefused, SourceRefused, SnapshotRefused,
             audit.AuditRefused, report.ReportRefused) as error:
         return Outcome(error.code, 1, bool(publication and publication.retired))

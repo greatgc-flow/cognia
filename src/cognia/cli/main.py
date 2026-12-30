@@ -253,7 +253,14 @@ def make_parser() -> argparse.ArgumentParser:
     from cognia.cli import evidence
 
     evidence.register(sub.add_parser("kb", help="work with knowledge-base evidence", include_product=True))
-    hermes = sub.add_parser("hermes-export", help="publish a pinned invented Hermes export", allow_abbrev=False)
+    hermes = sub.add_parser(
+        "hermes-export",
+        help="publish a pinned invented Hermes export",
+        description="Publish from the registered layout under ~/.cognia/hermes-export.",
+        epilog="Use checkout/notes for sources, controls for the list, rules, approvals, store and inventory, "
+               "independent/marker.json for the marker, and publication/serving for the export.",
+        allow_abbrev=False,
+    )
     hermes.set_defaults(hermes_command=True)
     for role in ("checkout", "source-root", "source-list", "forms", "grade-rules", "locator-rules", "store",
                  "marker", "publication-root", "publication", "inventory"):
