@@ -368,7 +368,6 @@ def _compare_inventory(raw: bytes, staged: Export, rules_path: Path) -> None:
 class _SourceInput:
     pin: _SourcePin
     data: bytes
-    digest: str
     forms_data: bytes
     forms: Mapping[str, Form]
     inventory: Inventory
@@ -380,8 +379,7 @@ def _source_preflight(request: Request) -> _SourceInput:
         raise CommandRefused("SOURCE_COMMIT_MISMATCH")
     _directory(request.source_root)
     data = _read(request.source_list, "SOURCE_LIST_UNREADABLE", preserve_io=True)
-    digest = report.sha256(data)
-    pin = _SOURCE_PINS.get(digest)
+    pin = _SOURCE_PINS.get(report.sha256(data))
     if pin is None or pin.layout != "invented":
         raise CommandRefused("SOURCE_LIST_UNPINNED")
     if pin.commit != head:
@@ -391,7 +389,7 @@ def _source_preflight(request: Request) -> _SourceInput:
     inventory = parse_inventory(data, forms)
     if inventory.commit != head:
         raise CommandRefused("SOURCE_COMMIT_MISMATCH")
-    return _SourceInput(pin, data, digest, forms_data, forms, inventory)
+    return _SourceInput(pin, data, forms_data, forms, inventory)
 
 
 def _require_absent(*paths: Path) -> None:
@@ -430,8 +428,7 @@ def _build(request: Request, source: _SourceInput, locks: ExitStack) -> None:
     _compare_inventory(expected_inventory, staged, rules_path)
     bindings = {"source_list": source.data, "forms": source.forms_data, "grade_rules": grade_data,
                 "locator_rules": locator_data}
-    receipt = report.build_report(audited, source=source.pin.source, commit=inventory.commit, inputs=bindings,
-                                  source_list_sha256=source.digest)
+    receipt = report.build_report(audited, source=source.pin.source, commit=inventory.commit, inputs=bindings)
     if len(receipt) > _BYTE_LIMIT:
         raise CommandRefused("INPUT_TOO_LARGE")
     if request.evidence is not None:

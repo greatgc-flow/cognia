@@ -36,19 +36,16 @@ def _encode(value: object) -> bytes:
 
 def build_report(
     audited: AuditedExport, *, source: str, commit: str, inputs: Mapping[str, bytes],
-    source_list_sha256: str | None = None,
 ) -> bytes:
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", source) or not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", commit):
         raise ReportRefused("REPORT_BINDING_MISMATCH")
-    input_digests = {key: sha256(inputs[key]) for key in INPUT_KEYS if key != "source_list"}
-    input_digests["source_list"] = source_list_sha256 if source_list_sha256 is not None else sha256(inputs["source_list"])
     return _encode({
         "binding": {
             "source": source,
             "commit": commit,
             "snapshot_sha256": sha256(audited.export.snapshot),
             "allowlist_sha256": sha256(audited.export.allowlist),
-            "input_sha256": input_digests,
+            "input_sha256": {key: sha256(inputs[key]) for key in INPUT_KEYS},
         },
         "rounds": audited.rounds,
         "withheld_counts": dict(audited.withheld_counts),
