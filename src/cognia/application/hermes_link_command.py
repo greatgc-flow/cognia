@@ -7,8 +7,8 @@ import os
 import re
 import stat
 from collections import Counter
-from collections.abc import Mapping
-from contextlib import ExitStack
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -151,6 +151,14 @@ def _regular(path: Path) -> os.stat_result | None:
     return entry
 
 
+@contextmanager
+def _defer_io(failed_paths: set[Path], *paths: Path) -> Iterator[None]:
+    try:
+        yield
+    except OSError:
+        failed_paths.update(paths)
+
+
 def _validate_roles(request: Request) -> tuple[Request, set[Path]]:
     if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
         raise CommandRefused("DECISION_INVALID")
@@ -171,16 +179,14 @@ def _validate_roles(request: Request) -> tuple[Request, set[Path]]:
     authorized = (*paths.values(), *historical)
     if request.evidence is not None:
         authorized += (request.evidence,)
-    failed = set()
+    failed: set[Path] = set()
     for path in authorized:
-        try:
+        with _defer_io(failed, path):
             _check_path(path, allow_missing_parents=path == request.source_root)
             if path not in directories:
                 _regular(path)
             elif path == request.publication_root or (path == request.publication and _entry(path) is not None):
                 _directory(path)
-        except OSError:
-            failed.add(path)
     return request, failed
 
 
@@ -191,7 +197,9 @@ def _bounded(stream, limit: int) -> bytes:
     return data
 
 
-def _read(path: Path, code: str = "CONTROL_UNREADABLE", *, limit: int = _BYTE_LIMIT) -> bytes:
+def _read(
+    path: Path, code: str = "CONTROL_UNREADABLE", *, limit: int = _BYTE_LIMIT, preserve_io: bool = False,
+) -> bytes:
     try:
         before = _regular(path)
         if before is not None:
@@ -199,7 +207,8 @@ def _read(path: Path, code: str = "CONTROL_UNREADABLE", *, limit: int = _BYTE_LI
                 if os.path.samestat(before, os.fstat(stream.fileno())):
                     return _bounded(stream, limit)
     except OSError:
-        pass
+        if preserve_io:
+            raise
     raise CommandRefused(code)
 
 
@@ -212,7 +221,7 @@ def _checkout_head(checkout: Path) -> str:
             raise CommandRefused("CHECKOUT_UNREADABLE")
         if not stat.S_ISDIR(entry.st_mode) or _entry(dot_git / "commondir") is not None:
             raise CommandRefused("PATH_REFUSED")
-        head = _read(dot_git / "HEAD", "CHECKOUT_UNREADABLE").removesuffix(b"\n").removesuffix(b"\r")
+        head = _read(dot_git / "HEAD", "CHECKOUT_UNREADABLE", preserve_io=True).removesuffix(b"\n").removesuffix(b"\r")
         if not head.startswith(b"ref: "):
             return head.decode("ascii")
 
@@ -235,17 +244,17 @@ def _checkout_head(checkout: Path) -> str:
                 raise CommandRefused("PATH_REFUSED")
         else:
             if _regular(loose) is not None:
-                value = _read(loose, "CHECKOUT_UNREADABLE").removesuffix(b"\n").removesuffix(b"\r")
+                value = _read(loose, "CHECKOUT_UNREADABLE", preserve_io=True).removesuffix(b"\n").removesuffix(b"\r")
                 if value.startswith(b"ref:"):
                     raise CommandRefused("PATH_REFUSED")
                 return value.decode("ascii")
 
-        packed = _read(dot_git / "packed-refs", "CHECKOUT_UNREADABLE")
+        packed = _read(dot_git / "packed-refs", "CHECKOUT_UNREADABLE", preserve_io=True)
         for line in packed.splitlines():
             commit, _, key = line.partition(b" ")
             if not line.startswith((b"#", b"^")) and key == ref:
                 return commit.decode("ascii")
-    except (OSError, UnicodeError):
+    except UnicodeError:
         pass
     raise CommandRefused("CHECKOUT_UNREADABLE")
 
@@ -877,14 +886,14 @@ def _source_preflight(request: Request) -> _SourceInput:
     if not _COMMIT.fullmatch(head):
         raise CommandRefused("SOURCE_COMMIT_MISMATCH")
     _directory(request.source_root)
-    data = _read(request.source_list, "SOURCE_LIST_UNREADABLE")
+    data = _read(request.source_list, "SOURCE_LIST_UNREADABLE", preserve_io=True)
     digest = report.sha256(data)
     pin = _SOURCE_PINS.get(digest)
     if pin is None or pin.layout != "invented":
         raise CommandRefused("SOURCE_LIST_UNPINNED")
     if pin.commit != head:
         raise CommandRefused("SOURCE_COMMIT_MISMATCH")
-    forms_data = _read(request.forms)
+    forms_data = _read(request.forms, preserve_io=True)
     forms = parse_forms(forms_data)
     inventory = parse_inventory(data, forms)
     if inventory.commit != head:
@@ -903,17 +912,18 @@ def _approvals(
         if path in failed_paths:
             continue
         requested = path in request.approvals
-        if _entry(path) is None and not requested:
-            continue
-        try:
-            data = _read(path)
-            approved.update(he3._approval_records((data,)))
-        except (CommandRefused, DecisionRefused) as error:
-            if requested:
-                refusal = error
-        else:
-            if requested:
-                supplied.append(data)
+        with _defer_io(failed_paths, path):
+            if _entry(path) is None and not requested:
+                continue
+            try:
+                data = _read(path, preserve_io=True)
+                approved.update(he3._approval_records((data,)))
+            except (CommandRefused, DecisionRefused) as error:
+                if requested:
+                    refusal = error
+            else:
+                if requested:
+                    supplied.append(data)
     return approved, tuple(supplied), refusal
 
 
@@ -970,10 +980,12 @@ def run_export(request: Request) -> Outcome:
         source = None
         if not failed_paths:
             try:
-                source = _source_preflight(request)
+                # Source inputs are used together. Stop the entire preflight on its first I/O failure.
+                with _defer_io(failed_paths, request.checkout, request.source_root, request.source_list, request.forms):
+                    source = _source_preflight(request)
             except (CommandRefused, SelectionRefused, SourceRefused) as error:
                 source_error = error
-            except (OSError, RecursionError):
+            except RecursionError:
                 source_error = CommandRefused("EXPORT_IO_REFUSED")
         publication = _Publication(request.publication)
         store = DecisionStore(request.store, request.marker)

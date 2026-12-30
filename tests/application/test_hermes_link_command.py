@@ -296,7 +296,8 @@ def _fault_originals(case, monkeypatch, audit):
     part = "sample-first-part.txt"
     case.seed(
         _fenced(TARGET, "Safe fictional text\n", original=original, name=name, filename=part),
-        _row("probe-title", f"# {name} {original}\nPlain text\n", form="titled"),
+        _row("probe-original-name", f"# {name}\nPlain text\n", form="titled"),
+        _row("probe-original-hash", f"# {original}\nPlain text\n", form="titled"),
         _row("probe-basename", f"[{part}:1]\n"),
         _row("probe-metadata", f"SHA-256: {original}\n"),
         inventory=_inventory([TARGET]),
@@ -383,11 +384,14 @@ def test_command_audit_faults(fault, tmp_path, monkeypatch, capsys):
     elif fault == "05":
         calls, name, original, part = _fault_originals(case, monkeypatch, audit)
         _expect(case, capsys, 0, "OK")
-        files, _, report = _published(case, clean, withheld=3)
-        assert report["withheld_counts"] == {"ORIGINAL_LITERAL": 1, "unmatched_name": 1, "FORBIDDEN_LINE": 1}
-        assert ("ORIGINAL_LITERAL", "text line 1") in _places(calls["names"][0][2], "probe-title")
+        files, _, report = _published(case, clean, withheld=4)
+        assert report["withheld_counts"] == {"ORIGINAL_LITERAL": 2, "unmatched_name": 1, "FORBIDDEN_LINE": 1}
+        findings = calls["names"][0][2]
+        assert ("ORIGINAL_LITERAL", "text line 1") in _places(findings, "probe-original-name")
+        assert ("ORIGINAL_LITERAL", "text line 1") in _places(findings, "probe-original-hash")
         assert ("unmatched_name", 1) in _places(calls["citations"][0][2].findings, "probe-basename")
-        assert all(value.encode() not in b"".join(files.values()) for value in (name, original, part))
+        assert all(value.encode() not in data for data in files.values()
+                   for value in (name, original, part, "probe-original-name", "probe-original-hash"))
     elif fault == "06":
         calls, expected = _fault_padding(case, monkeypatch, audit)
         _expect(case, capsys, 0, "OK")
@@ -799,6 +803,86 @@ def test_recorded_withdrawal_retires_serving_when_probe_denial_leaves_recovery_p
     assert not access.discovery and not access.source_reads
     assert case.state() == recorded
     if can_retire:
+        assert not case.public.exists() and _retired(case) == serving
+        _withdrawal_message(output)
+    else:
+        assert _folder(case.public) == serving
+        assert not case.public.with_name(f".hermes-retired-{case.public.name}").exists()
+
+
+@pytest.mark.parametrize(("supplied", "access_point", "history"), [
+    (True, "presence", "withdrawn"), (True, "regular", "withdrawn"), (True, "open", "withdrawn"),
+    (False, "presence", "withdrawn"), (False, "regular", "withdrawn"), (False, "open", "withdrawn"),
+    (False, "open", "unchanged"), (False, "open", "needs-approval"),
+])
+def test_recorded_withdrawal_retires_serving_when_later_approval_io_fails(
+    supplied, access_point, history, tmp_path, monkeypatch, capsys,
+):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    serving = _folder(case.public)
+    policy = case.policy()
+    rule = {"revision": policy.rule_revision, "digest": _sha(policy.rule_data)}
+    approval = _json({
+        "approval_version": "ha-1", "id": TARGET, "policy_revision": 1,
+        "previous": {"grade": "personal", "withdrawn": False, "eligible": True},
+        "proposed": {"grade": "internal", "withdrawn": False, "eligible": True},
+        "previous_rule": rule, "proposed_rule": rule,
+    })
+    approval_path = case.controls / "approval.json"
+    approval_path.write_bytes(approval)
+    if history == "needs-approval":
+        case.store.set_decision(policy, TARGET, grade="personal")
+        case.store.set_decision(policy, TARGET, grade="internal", approvals=(approval,))
+    if history != "unchanged":
+        case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True, approvals=(approval,))
+        _only_remaining(case)
+    recorded = case.state()
+
+    validate_roles, entry, open_file = command._validate_roles, command._entry, Path.open
+    validated = False
+    accesses = []
+    expected = ["presence", "regular", "open"]
+    through_failure = expected[:expected.index(access_point) + 1]
+
+    def validate(request):
+        nonlocal validated
+        result = validate_roles(request)
+        assert not result[1]
+        validated = True
+        return result
+
+    def attempt(label):
+        accesses.append(label)
+        if accesses == through_failure:
+            raise PermissionError
+
+    def probe(path):
+        if validated and path == approval_path:
+            attempt("regular" if accesses else "presence")
+        return entry(path)
+
+    def read(path, *args, **kwargs):
+        if validated and path == approval_path:
+            attempt("open")
+        return open_file(path, *args, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(command, "_validate_roles", validate)
+        failure.setattr(command, "_entry", probe)
+        failure.setattr(Path, "open", read)
+        with _observe_files(failure, case) as access:
+            extra = ("--approval", str(approval_path)) if supplied else ()
+            code = "APPROVAL_REQUIRED" if history == "needs-approval" else "EXPORT_IO_REFUSED"
+            output = _expect(case, capsys, 1, code, number=10, extra=extra)
+    assert accesses == through_failure
+    assert approval_path not in access.control_reads
+    assert not access.discovery and not access.source_reads
+    assert case.state() == recorded
+    if history == "withdrawn":
         assert not case.public.exists() and _retired(case) == serving
         _withdrawal_message(output)
     else:
