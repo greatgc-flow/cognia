@@ -119,9 +119,18 @@ def write(folder: Path, export: Export) -> None:
     created: list[Path] = []
     try:
         for name, data in (("export.jsonl", export.snapshot), ("allowlist.json", export.allowlist)):
-            with (folder / name).open("xb") as handle:
-                created.append(folder / name)
+            handle = (folder / name).open("xb")
+            created.append(folder / name)
+            # Closed by hand: a `with` block would raise a failing close over the write error.
+            try:
                 handle.write(data)
+            except BaseException as error:
+                try:
+                    handle.close()
+                except OSError as failed:
+                    error.add_note(f"close failed: {failed}")
+                raise
+            handle.close()
     except BaseException as error:
         # Only what this call made: another writer's file keeps the folder.
         for remove in (*(path.unlink for path in created), folder.rmdir):

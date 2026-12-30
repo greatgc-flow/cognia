@@ -318,6 +318,9 @@ class _BreakingHandle:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
         self._handle.close()
 
     def write(self, data: bytes) -> None:
@@ -408,3 +411,86 @@ def test_failed_write_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyP
         with pytest.raises(FileExistsError):
             write(target, export)
     assert _tree(target) == {"allowlist.json": b"theirs"}
+
+
+class _UnclosableHandle:
+    """Closes the real file, then raises `error`; `broken`, if given, fails the write first."""
+
+    def __init__(self, handle, error: BaseException, broken: BaseException | None) -> None:
+        self._handle, self._error, self._broken = handle, error, broken
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def write(self, data: bytes) -> None:
+        if self._broken is None:
+            self._handle.write(data)
+            return
+        self._handle.write(data[: len(data) // 2])
+        self._handle.flush()
+        raise self._broken
+
+    def close(self) -> None:
+        if not self._handle.closed:
+            self._handle.close()
+            raise self._error
+
+
+def _break_close(
+    patch: pytest.MonkeyPatch,
+    name: str,
+    error: BaseException,
+    broken: BaseException | None = None,
+) -> None:
+    real = Path.open
+
+    def opening(self: Path, mode: str = "r", *args, **kwargs):
+        handle = real(self, mode, *args, **kwargs)
+        if self.name == name and mode == "xb":
+            return _UnclosableHandle(handle, error, broken)
+        return handle
+
+    patch.setattr(Path, "open", opening)
+
+
+@pytest.mark.parametrize("name", _FILES)
+@pytest.mark.parametrize("kind", [OSError, KeyboardInterrupt])
+def test_write_error_is_reported_when_close_fails_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, kind: type[BaseException]
+) -> None:
+    from cognia.application.hermes_link_export import write
+
+    export = _render()
+    build_export(tmp_path / "neighbour", "A", synthetic=True)
+    before = _tree(tmp_path)
+    first, second = kind("first-mark"), OSError("second-mark")
+
+    with monkeypatch.context() as patch:
+        _break_close(patch, name, second, first)
+        with pytest.raises(BaseException) as caught:
+            write(tmp_path / "target", export)
+    assert caught.value is first
+    assert any("second-mark" in note for note in getattr(first, "__notes__", ()))
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", _FILES)
+def test_close_error_alone_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    from cognia.application.hermes_link_export import write
+
+    export = _render()
+    build_export(tmp_path / "neighbour", "A", synthetic=True)
+    before = _tree(tmp_path)
+    error = OSError("close-mark")
+
+    with monkeypatch.context() as patch:
+        _break_close(patch, name, error)
+        with pytest.raises(OSError) as caught:
+            write(tmp_path / "target", export)
+    assert caught.value is error
+    assert _tree(tmp_path) == before
