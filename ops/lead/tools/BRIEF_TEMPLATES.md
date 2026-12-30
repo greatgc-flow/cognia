@@ -45,7 +45,9 @@ Keep every existing assertion and check unless a ruling removes it by name. List
 
 Set `REV_PROFILES` for the wave. Keep replies and logs outside the reviewed snapshot. Pass runner-labelled focused evidence and NOT_RUN reasons in the existing evidence argument. For closure, put the marked scope section first with current criteria and unchanged constraints. `REV_PRIOR` carries validated prior coverage and reports. Use `REV_EXTRA` only for authorized evidence. Initial extras must be free of other reviewers’ verdicts. Scoped extras should address the cited findings.
 
-Use one independent review seat for a one-file test or document delta after an approved round. Keep two independent review seats for product code, release text and the final assembly.
+The scope section carries the plan's acceptance criteria, each with its oracle (command or named line). The reviewer judges against them by the **Cognia delivery gate** and COMMON 7 of `WORKING-INSTRUCTIONS.md`: a missing in-scope oracle fails its criterion, a high-severity finding outside the criteria blocks, a lower one goes to the backlog and leaves readiness unchanged.
+
+Seats by class: a private one-shot tool or script is proven by its real run and its tests, with no score round; rule text, documents and a one-file test delta take one independent seat; product code, release text and the final assembly keep two independent seats.
 
 ## Mechanical peer ask
 
@@ -54,3 +56,5 @@ Split disjoint writable roots into separate asks. For read-only audits, name for
 ```text
 Target: <absolute worktree and revision>. Run git status and only these authorized commands: <exact command list and named pytest node, if assigned>. No Git writes. Save the report at <assigned writable path>. Reply in at most 10 lines with target, runner, command, counts and PASS, FAIL or NOT_RUN for each check. Give the reason for NOT_RUN, retain actual failures and omit a semantic verdict. If Windows cx scratch is unavailable, report affected tmp_path checks as NOT_RUN and hand them back to the lead.
 ```
+
+A writable ask (`ask_doc.sh`) writes only inside its output folder, which must lie outside the read roots (`cognia`, `briefs`, `tools`, `plan`): stage copies in a folder under `_pkg/tmp`, name it in the brief, compare and move the result afterwards. In a fix round, `REV_SCOPE_NOTE` and `REV_EXTRA` reach both seats; check once that the sent review query carries them. A new file of a lane needs its `Owned:` line before the round.

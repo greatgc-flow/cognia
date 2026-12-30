@@ -28,7 +28,7 @@ if [[ ${FIX_BY:-} == lead ]]; then  # the lead already fixed the worktree: commi
   git -C $W add -A -- src tests README.md && git -C $W commit -q -m "$MSG
 
 $COMMIT_TRAILER" || { echo "COMMIT_FAIL $S"; exit 1; }
-  bash $T/lane_rereview.sh "$S" "$G" "$N" "Re-review: the $G delta and closure of the findings in rev-$S.$G.prior*.md per $brief; classify anything else as new behavior; block only on realistic paths." > "$B/w8-$S.$G.run.log" 2>&1 || rc=$?
+  bash $T/lane_rereview.sh "$S" "$G" "$N" "Re-review: the $G delta and closure of the findings in rev-$S.$G.prior*.md per $brief; classify anything else as new behavior; block only on realistic paths.${REV_SCOPE_NOTE:+ $REV_SCOPE_NOTE}" > "$B/w8-$S.$G.run.log" 2>&1 || rc=$?
 else
 bash $T/fix_chain.sh "$S" "$G" "$N" "$TP" "$MSG" "Re-review: the $G delta and closure of the findings in rev-$S.$G.prior*.md per $brief; classify anything else as new behavior; block only on realistic paths.${REV_SCOPE_NOTE:+ $REV_SCOPE_NOTE}" > "$B/w8-$S.$G.run.log" 2>&1 || rc=$?
 fi

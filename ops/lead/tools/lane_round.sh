@@ -11,7 +11,7 @@ ownership
 log=$B/$wave-$S.$G.green.log
 unused "$log"
 
-unset REV_BASE REV_PRIOR REV_ARCHIVE REV_EXTRA
+unset REV_BASE REV_PRIOR REV_ARCHIVE
 # Keep errexit active inside the probe, including failures in snapshot().
 prior=
 if [[ -f $B/rev-$S.md ]]; then
@@ -50,5 +50,5 @@ done
 export REV_ARCHIVE=$G
 rmdir "$B/.lane-$S.lock"
 trap - EXIT
-bash "$T/lane_review.sh" "$S" "$N" "$scope Lead $TP: $g. Lead ${f#FULL $S }. NOT_RUN: live, pyright.${note:+ $note}"
+bash "$T/lane_review.sh" "$S" "$N" "$scope Lead $TP: $g. Lead ${f#FULL $S }. NOT_RUN: live, pyright.${note:+ $note}${REV_SCOPE_NOTE:+ $REV_SCOPE_NOTE}"
 echo "${S}_${G}_REVIEW_DONE"
