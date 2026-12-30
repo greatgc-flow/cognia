@@ -1596,6 +1596,16 @@ def test_command_never_opens_config_or_object_redirects(metadata, tmp_path, monk
     assert [path for path in access.control_reads if path.is_relative_to(dot_git)] == [head]
 
 
+@pytest.mark.parametrize("argv", [["--help"], ["--help", "--export-number", "invented"]])
+def test_command_help_answers_before_other_arguments(argv, capsys):
+    from cognia.cli.hermes_link_export import main
+
+    with pytest.raises(SystemExit) as stopped:
+        main(argv)
+    captured = capsys.readouterr()
+    assert stopped.value.code == 0 and "--source-list" in captured.out and captured.err == ""
+
+
 def test_command_module_reports_missing_option_on_stderr():
     result = subprocess.run(
         [sys.executable, "-m", "cognia.cli.hermes_link_export", "--checkout", "invented"],
