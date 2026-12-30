@@ -151,7 +151,7 @@ def _regular(path: Path) -> os.stat_result | None:
     return entry
 
 
-def _validate_roles(request: Request) -> tuple[Request, CommandRefused | None]:
+def _validate_roles(request: Request) -> tuple[Request, set[Path]]:
     if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
         raise CommandRefused("DECISION_INVALID")
     paths = {role: _lexical_absolute(getattr(request, role)) for role in _INVENTED_ROLES}
@@ -167,30 +167,21 @@ def _validate_roles(request: Request) -> tuple[Request, CommandRefused | None]:
             or len(set(request.approvals)) != len(request.approvals)
             or (request.evidence is not None and request.evidence.parts != (root / _INVENTED_EVIDENCE).parts)):
         raise CommandRefused("PATH_REFUSED")
-    source_error = None
-    try:
-        _check_path(request.checkout)
-        _check_path(request.source_root, allow_missing_parents=True)
-    except OSError:
-        # A source access failure blocks the build while recovery uses the registered controls.
-        source_error = CommandRefused("EXPORT_IO_REFUSED")
-    for role, path in paths.items():
-        if role not in ("checkout", "source_root"):
-            _check_path(path)
-    for path in historical:
-        _check_path(path)
+    directories = {request.checkout, request.source_root, request.publication_root, request.publication}
+    authorized = (*paths.values(), *historical)
     if request.evidence is not None:
-        _check_path(request.evidence)
-    _directory(request.publication_root)
-    if _entry(request.publication) is not None:
-        _directory(request.publication)
-    controls = (request.source_list, request.forms, request.grade_rules, request.locator_rules, request.store,
-                request.marker, request.inventory, *historical)
-    if request.evidence is not None:
-        controls += (request.evidence,)
-    for path in controls:
-        _regular(path)
-    return request, source_error
+        authorized += (request.evidence,)
+    failed = set()
+    for path in authorized:
+        try:
+            _check_path(path, allow_missing_parents=path == request.source_root)
+            if path not in directories:
+                _regular(path)
+            elif path == request.publication_root or (path == request.publication and _entry(path) is not None):
+                _directory(path)
+        except OSError:
+            failed.add(path)
+    return request, failed
 
 
 def _bounded(stream, limit: int) -> bytes:
@@ -670,19 +661,20 @@ class _Journal:
     prepared: _Prepared | None = None
 
     @classmethod
-    def read(cls, path: Path, binding: _Binding) -> _Journal | None:
+    def read(cls, path: Path, binding: _Binding) -> _Journal:
         try:
-            if _entry(path) is None:
-                return None
-            row = _fields(strict_json(_read(path, "CHECKPOINT_INVALID", limit=_JOURNAL_LIMIT)),
-                          "version binding floor prepared")
+            data = _read(path, "CHECKPOINT_INVALID", limit=_JOURNAL_LIMIT)
+        except CommandRefused:
+            raise CommandRefused("CHECKPOINT_INVALID") from None
+        try:
+            row = _fields(strict_json(data), "version binding floor prepared")
             if row["version"] != 1:
                 raise ValueError
             if row["binding"] != [list(location) for location in binding]:
                 raise CommandRefused("PATH_REFUSED")
             prepared = _Prepared.read(row["prepared"]) if row["prepared"] is not None else None
             return cls(binding, _floor_field(row["floor"]), prepared)
-        except (OSError, ValueError, RecursionError):
+        except (ValueError, RecursionError):
             raise CommandRefused("CHECKPOINT_INVALID") from None
 
     def write(self, path: Path) -> None:
@@ -738,16 +730,28 @@ class _Recovery:
     def seal(self) -> None:
         self.write_journal(replace(self.journal, floor=_Floor.committed(self.pair.state), prepared=None))
 
+    def _fresh_installation(self) -> bool:
+        state = self.pair.state
+        return (state.export_number == 0 and not any(event["reservation"] for event in state.history)
+                and _entry(self.publication.destination) is None and _entry(self.publication.archive) is None)
+
+    def _load_journal(self) -> _Journal:
+        path = self.publication.journal
+        try:
+            present = _entry(path) is not None
+            if not present and self._fresh_installation():
+                return _Journal(self.binding, _Floor.committed(self.pair.state))
+        except (OSError, CommandRefused):
+            raise CommandRefused("CHECKPOINT_INVALID") from None
+        if not present:
+            raise CommandRefused("CHECKPOINT_INVALID")
+        return _Journal.read(path, self.binding)
+
     def resume(self) -> None:
         """S1–S3. Check the durable floor, retire recorded withdrawals, then reconcile."""
-        journal = _Journal.read(self.publication.journal, self.binding)
+        self.journal = self._load_journal()
         self.publication.load_serving()
         serving = self.publication.current
-        if journal is None:
-            if serving is not None:
-                raise CommandRefused("CHECKPOINT_INVALID")
-            journal = _Journal(self.binding, _Floor(0, 0))
-        self.journal = journal
         prepared = self.journal.prepared
         position = prepared.classify(self.pair.images) if prepared is not None else None
         marker_error = self.pair.marker_error
@@ -889,13 +893,15 @@ def _source_preflight(request: Request) -> _SourceInput:
 
 
 def _approvals(
-    request: Request,
+    request: Request, failed_paths: set[Path],
 ) -> tuple[set[bytes], tuple[bytes, ...], CommandRefused | DecisionRefused | None]:
     approved: set[bytes] = set()
     supplied: list[bytes] = []
     refusal = None
     for name in _INVENTED_APPROVALS:
         path = request.checkout.parent / name
+        if path in failed_paths:
+            continue
         requested = path in request.approvals
         if _entry(path) is None and not requested:
             continue
@@ -959,9 +965,10 @@ def run_export(request: Request) -> Outcome:
         return Outcome("INVALID_SYNTAX", 2)
     publication = None
     try:
-        request, source_error = _validate_roles(request)
+        request, failed_paths = _validate_roles(request)
+        source_error = None
         source = None
-        if source_error is None:
+        if not failed_paths:
             try:
                 source = _source_preflight(request)
             except (CommandRefused, SelectionRefused, SourceRefused) as error:
@@ -970,6 +977,10 @@ def run_export(request: Request) -> Outcome:
                 source_error = CommandRefused("EXPORT_IO_REFUSED")
         publication = _Publication(request.publication)
         store = DecisionStore(request.store, request.marker)
+        recovery_paths = {request.publication_root, request.publication, request.store, request.marker}
+        if failed_paths & recovery_paths:
+            # Recovery cannot verify the serving checkpoint and decision pair without these paths.
+            raise CommandRefused("EXPORT_IO_REFUSED")
         with ExitStack() as locks:
             # Cooperating writers lock both registered decision directories through install.
             for root in sorted({request.publication_root, request.store.parent, request.marker.parent}):
@@ -977,9 +988,11 @@ def run_export(request: Request) -> Outcome:
                     locks.enter_context(RootLock(root))
                 except ValueError:
                     raise CommandRefused("EXPORT_BUSY") from None
-            approved, approvals, approval_error = _approvals(request)
+            approved, approvals, approval_error = _approvals(request, failed_paths)
             recovery = _Recovery(publication, store, approved)
             recovery.resume()
+            if failed_paths:
+                raise CommandRefused("EXPORT_IO_REFUSED")
             if source_error is not None:
                 raise source_error
             if approval_error is not None:

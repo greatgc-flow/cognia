@@ -704,7 +704,13 @@ def test_command_retires_publication_before_withdrawal_build(tmp_path, monkeypat
     _refuse(case, capsys, "DECISION_ROLLBACK", number=5)
     assert not case.public.exists()
     assert _retired(case) == prior
-    case.restore(current)
+
+    case.journal.unlink()
+    with _observe_files(monkeypatch, case) as access:
+        _refuse(case, capsys, "CHECKPOINT_INVALID", number=6)
+    assert not case.public.exists() and not case.journal.exists()
+    assert _retired(case) == prior and case.state() == prior_state
+    assert not access.discovery and not access.source_reads
 
 
 @pytest.mark.parametrize("source_failure", ["companion", "read"])
@@ -748,7 +754,15 @@ def test_command_retires_recorded_withdrawal_before_source_discovery(source_fail
     assert discovered == [True] and _retired(case) == old
 
 
-def test_recorded_withdrawal_retires_serving_when_source_metadata_is_denied(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(("role", "can_retire"), [
+    ("checkout", True), ("source-root", True), ("source-list", True), ("forms", True),
+    ("grade-rules", True), ("locator-rules", True), ("inventory", True), ("evidence", True),
+    ("approval", True), ("historical-approval", True),
+    ("store", False), ("marker", False), ("publication-root", False), ("publication", False),
+])
+def test_recorded_withdrawal_retires_serving_when_probe_denial_leaves_recovery_possible(
+    role, can_retire, tmp_path, monkeypatch, capsys,
+):
     import cognia.application.hermes_link_command as command
 
     case = _Case(tmp_path, monkeypatch, command)
@@ -758,24 +772,96 @@ def test_recorded_withdrawal_retires_serving_when_source_metadata_is_denied(tmp_
     case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
     recorded = case.state()
     _only_remaining(case)
+    approval = case.controls / "approval.json"
+    evidence = case.controls / "evidence.json"
+    approval.write_bytes(b"{}")
+    evidence.write_bytes(b"{}")
+    blocked = {**case.paths, "checkout": case.checkout, "source-root": case.source,
+               "publication-root": case.publication_root, "publication": case.public,
+               "evidence": evidence, "approval": approval, "historical-approval": approval}[role]
+    extra = (f"--{role}", str(blocked)) if role in {"approval", "evidence"} else ()
     lstat = Path.lstat
     denied = []
 
-    def deny_source_metadata(path, *args, **kwargs):
-        if path == case.source:
+    def deny_metadata(path, *args, **kwargs):
+        if path == blocked:
             denied.append(path)
             raise PermissionError
         return lstat(path, *args, **kwargs)
 
     with monkeypatch.context() as failure:
-        failure.setattr(Path, "lstat", deny_source_metadata)
+        failure.setattr(Path, "lstat", deny_metadata)
         with _observe_files(failure, case) as access:
-            output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=10)
-    assert denied == [case.source]
-    assert not case.public.exists()
-    assert _retired(case) == serving and case.state() == recorded
+            output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=10, extra=extra)
+    assert denied
+    assert not any(path.is_relative_to(blocked) for path in access.control_reads)
+    assert case.paths["inventory"] not in access.control_reads
     assert not access.discovery and not access.source_reads
-    _withdrawal_message(output)
+    assert case.state() == recorded
+    if can_retire:
+        assert not case.public.exists() and _retired(case) == serving
+        _withdrawal_message(output)
+    else:
+        assert _folder(case.public) == serving
+        assert not case.public.with_name(f".hermes-retired-{case.public.name}").exists()
+
+
+@pytest.mark.parametrize("journal_failure", ["missing", "unreadable"])
+@pytest.mark.parametrize("operation", [
+    "recorded-withdrawal", "recovery-after-retirement", "replacement", "fresh-withdrawal",
+    "plain-export", "empty-archive",
+])
+def test_command_requires_readable_journal_for_an_established_installation(
+    operation, journal_failure, tmp_path, monkeypatch, capsys,
+):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    archive = case.public.with_name(f".hermes-retired-{case.public.name}")
+    if operation in {"recorded-withdrawal", "recovery-after-retirement", "replacement"}:
+        _expect(case, capsys, 0, "OK", number=9)
+        if operation == "recorded-withdrawal":
+            case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+        if operation == "recovery-after-retirement":
+            archive.mkdir()
+            case.public.rename(archive / "9")
+    elif operation in {"fresh-withdrawal", "plain-export"}:
+        case.store.reserve_export(case.policy(), 9)
+        if operation == "plain-export":
+            case.restore(_move_counters(case.state(), 0))
+    else:
+        archive.mkdir()
+
+    extra = ("--withdraw", REMOVED) if operation == "fresh-withdrawal" else ()
+    serving = _folder(case.public) if case.public.exists() else None
+    retained = {path.name: _folder(path) for path in archive.iterdir()} if archive.exists() else None
+    state = case.state()
+    if journal_failure == "missing":
+        case.journal.unlink(missing_ok=True)
+    elif not case.journal.exists():
+        case.journal.write_bytes(b"{}")
+    journal = case.journal.read_bytes() if case.journal.exists() else None
+    open_path = Path.open
+    denied = []
+
+    def deny_journal(path, *args, **kwargs):
+        if path == case.journal:
+            denied.append(path)
+            raise PermissionError
+        return open_path(path, *args, **kwargs)
+
+    with monkeypatch.context() as failure:
+        if journal_failure == "unreadable":
+            failure.setattr(Path, "open", deny_journal)
+        with _observe_files(failure, case) as access:
+            _refuse(case, capsys, "CHECKPOINT_INVALID", number=10, extra=extra)
+    assert denied == ([case.journal] if journal_failure == "unreadable" else [])
+    assert (case.journal.read_bytes() if case.journal.exists() else None) == journal
+    assert case.state() == state
+    assert (_folder(case.public) if case.public.exists() else None) == serving
+    assert ({path.name: _folder(path) for path in archive.iterdir()} if archive.exists() else None) == retained
+    assert not access.discovery and not access.source_reads
 
 
 @pytest.mark.parametrize(("journal_present", "code"), [
@@ -1739,6 +1825,7 @@ def test_replay_only_original_pair(cut, tmp_path, monkeypatch, capsys):
     if cut == "marker":
         unrelated = _Case(tmp_path / "unrelated", monkeypatch, command)
         _seed_pair(unrelated)
+        _expect(unrelated, capsys, 0, "OK")
         unrelated.restore(split)
         _refuse(unrelated, capsys, "DECISION_MISMATCH", number=3)
 
@@ -2001,13 +2088,19 @@ def test_legacy_withdrawal_floor_requires_verified_pair(legacy, tmp_path, monkey
     archive = case.public.with_name(f".hermes-retired-{case.public.name}")
     old = archive / ("withdrawal-0-1" if legacy == "seal" else "pending")
     old.mkdir(parents=True)
+    current = case.state()
+    _refuse(case, capsys, "CHECKPOINT_INVALID")
+    assert old.is_dir() and not case.journal.exists() and case.state() == current
+
+    # Supply a journal from before the withdrawal to exercise legacy reconciliation.
+    command._Journal(command._binding(case.store), command._Floor(0, 0)).write(case.journal)
     if legacy == "unbound":
+        journal = case.journal.read_bytes()
         _refuse(case, capsys, "WITHDRAWAL_PENDING")
-        assert old.is_dir() and not case.journal.exists()
+        assert old.is_dir() and case.journal.read_bytes() == journal and case.state() == current
     else:
         _refuse(case, capsys, "EXPORT_NUMBER_NOT_INCREASING", number=0)
         assert case.journal.is_file() and not old.exists()
-        current = case.state()
         case.restore(prior)
         _refuse(case, capsys, "DECISION_ROLLBACK")
         case.restore(current)
