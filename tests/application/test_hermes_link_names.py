@@ -98,7 +98,14 @@ def _spellings(label: str) -> tuple[str, ...]:
     # UTF-8 escaping and NFKC together expose the inner percent escape.
     mixed = quote(f"{first.upper()}％２Ｄ{last.upper()}", safe="")
     return (
-        label, f"{first}%2D{last}", f"{first}%252D{last}", label.upper(), full_width, mixed
+        label,
+        f"{first}%2D{last}",
+        f"{first}%252D{last}",
+        label.upper(),
+        full_width,
+        mixed,
+        f"{first}%EF%BC%８D{last}",
+        f"{first}%25EF%25BC%8D{last}",
     )
 
 
@@ -130,7 +137,9 @@ def test_withheld_names_are_found_after_combined_normalization() -> None:
     later = _facts("later-withheld", "later-alias", "A B")
     facts = {**selection.sources, later.id: later}
     withheld = frozenset((archived.id, later.id))
-    clean = _entry("quiet-control", "# Quiet notes\r\nLiteral A+B and a malformed escape %GG.\n")
+    clean = _entry(
+        "quiet-control", "# Quiet notes\r\nLiteral A+B, malformed %GG and demo%EF%GGsecret.\n"
+    )
     facts[clean.id] = _facts(clean.id, "quiet-copy")
 
     assert not names.audit_names((clean,), facts, withheld)
@@ -203,7 +212,14 @@ def test_original_literals_are_scanned_in_both_equal_hash_modes() -> None:
             assert equal_record["sha256"] == equal.original == _digest(_BODY)
             assert equal_record["text"].encode() == _BODY
 
-        for literal in (available_name, available_hash.upper(), missing_name, missing_hash):
+        for literal in (
+            available_name,
+            available_hash.upper(),
+            missing_name,
+            missing_hash,
+            "invented%EF%BC%８Dsource-one.pdf",
+            "invented%25EF%25BC%8Dsource-two.pdf",
+        ):
             titled = select_title(f"Field notes about {literal}", rules)
             assert titled.items[-1].text.startswith(f"# Field notes about {literal}\r\n")
             findings = names.audit_names(titled.items, titled.sources, withheld)
@@ -269,7 +285,7 @@ def test_labels_follow_the_safe_grammar_and_are_unique() -> None:
             for finding in findings[owner]
             if finding.code == "LABEL_COLLISION"
         }
-        assert collisions and collisions <= {(left.id, "id"), (right.id, "alias 1")}
+        assert collisions == {(left.id, "id"), (right.id, "alias 1")}
 
     owner = _entry("single-owner")
     findings = names.audit_names(
@@ -277,7 +293,7 @@ def test_labels_follow_the_safe_grammar_and_are_unique() -> None:
     )
     assert set(findings) == {owner.id}
     collisions = {place for code, place in _places(findings[owner.id]) if code == "LABEL_COLLISION"}
-    assert collisions and collisions <= {"alias 1", "alias 2"}
+    assert collisions == {"alias 1", "alias 2"}
 
 
 def test_name_findings_identify_only_the_naming_entry_and_place(

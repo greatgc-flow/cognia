@@ -15,6 +15,8 @@ from cognia.application.hermes_link_select import AuditSource, _PrivateMapping
 from cognia.retrieval.canon_snapshot import line_spans
 
 _SAFE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}")
+_PERCENT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_UNDECODED_BYTE = re.compile(r"[\udc80-\udcff]")
 
 
 @dataclass(frozen=True)
@@ -23,15 +25,21 @@ class NameFinding:
     place: str
 
 
+def _decode_percent_run(match: re.Match[str]) -> str:
+    decoded = unquote(match[0], errors="surrogateescape")
+    # A later layer can supply the rest of an incomplete UTF-8 sequence.
+    return _UNDECODED_BYTE.sub(lambda byte: f"%{ord(byte[0]) - 0xDC00:02X}", decoded)
+
+
 def _comparison(text: str) -> str:
     # Each layer of escaping comes from the input. The bound also covers malformed input.
     for _ in range(len(text) + 1):
-        decoded = unquote(text, errors="surrogateescape")
-        compared = unicodedata.normalize("NFKC", decoded).casefold()
-        if compared == text:
+        normalized = unicodedata.normalize("NFKC", text)
+        decoded = _PERCENT_RUN.sub(_decode_percent_run, normalized)
+        if decoded == text:
             break
-        text = compared
-    return text
+        text = decoded
+    return text.casefold()
 
 
 @dataclass(repr=False)
