@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
-import subprocess
 from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -33,7 +33,7 @@ _COMMIT = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 _DECIMAL = re.compile(r"0|[1-9][0-9]*")
 _RETIRED = re.compile(r"([1-9][0-9]*)(?:-(0|[1-9][0-9]*)-(0|[1-9][0-9]*))?")
 _WITHDRAWAL = re.compile(r"withdrawal-(0|[1-9][0-9]*)-(0|[1-9][0-9]*)")
-_GIT_INCLUDE = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*\[[^\S\n]*include", re.IGNORECASE | re.MULTILINE)
+_REF_FORBIDDEN = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 _REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
 
 # The empty invented checkout control has no source parts. Further lists require a code review.
@@ -163,64 +163,49 @@ def _read(path: Path, code: str = "CONTROL_UNREADABLE") -> bytes:
     raise CommandRefused(code)
 
 
-def _git_target(pointer: Path, *, prefix: str = "") -> Path:
-    try:
-        value = _read(pointer, "CHECKOUT_UNREADABLE").decode("utf-8").rstrip("\r\n")
-        if not value.startswith(prefix) or not value[len(prefix):] or any(char in value for char in "\r\n\0"):
-            raise ValueError
-        return _absolute(Path(os.path.abspath(pointer.parent / value[len(prefix):])))
-    except ValueError:
-        raise CommandRefused("CHECKOUT_UNREADABLE") from None
-
-
-def _check_git_metadata(root: Path) -> None:
-    for name in ("config", "config.worktree"):
-        path = root / name
-        if _regular(path) is not None and _GIT_INCLUDE.search(_read(path, "CHECKOUT_UNREADABLE")):
-            raise CommandRefused("PATH_REFUSED")
-    for name in ("HEAD", "packed-refs", "shallow"):
-        _regular(root / name)
-    pending = [root / name for name in ("refs", "objects", "reftable", "info", "logs")]
-    while pending:
-        path = pending.pop()
-        info = _entry(path)
-        if info is not None and stat.S_ISDIR(info.st_mode):
-            with os.scandir(path) as entries:
-                pending.extend(Path(entry.path) for entry in entries)
-        elif info is not None and (path.parent == root / "objects" / "info"
-                                   and path.name.lower() in {"alternates", "http-alternates"}
-                                   or not stat.S_ISREG(info.st_mode)):
-            raise CommandRefused("PATH_REFUSED")
-
-
 def _checkout_head(checkout: Path) -> str:
+    # Resolve the ref value using only plain in-tree metadata. No Git config or object lookup runs.
     dot_git = checkout / ".git"
-    entry = _entry(dot_git)
-    if entry is None:
-        raise CommandRefused("CHECKOUT_UNREADABLE")
-    git_dir = dot_git if stat.S_ISDIR(entry.st_mode) else _git_target(dot_git, prefix="gitdir: ")
-    if git_dir != dot_git and _overlap(git_dir, checkout):
-        raise CommandRefused("PATH_REFUSED")
-    _directory(git_dir)
-    common = git_dir
-    if _entry(git_dir / "commondir") is not None:
-        common = _git_target(git_dir / "commondir")
-        if (git_dir.parent != common / "worktrees"
-                or (common != dot_git and _overlap(common, checkout))):
-            raise CommandRefused("PATH_REFUSED")
-        _directory(common)
-    for root in {git_dir, common}:
-        _check_git_metadata(root)
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update(GIT_DIR=str(git_dir), GIT_COMMON_DIR=str(common), GIT_WORK_TREE=str(checkout),
-               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_LAZY_FETCH="1")
     try:
-        checked = subprocess.run(
-            ["git", "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"], cwd=checkout,
-            env=env, capture_output=True, timeout=10, check=True,
-        )
-        return checked.stdout.decode("ascii").removesuffix("\n").removesuffix("\r")
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+        entry = _entry(dot_git)
+        if entry is None:
+            raise CommandRefused("CHECKOUT_UNREADABLE")
+        if not stat.S_ISDIR(entry.st_mode) or _entry(dot_git / "commondir") is not None:
+            raise CommandRefused("PATH_REFUSED")
+        head = _read(dot_git / "HEAD", "CHECKOUT_UNREADABLE").removesuffix(b"\n").removesuffix(b"\r")
+        if not head.startswith(b"ref: "):
+            return head.decode("ascii")
+
+        ref = head.removeprefix(b"ref: ")
+        name = ref.decode("utf-8")
+        parts = name.split("/")
+        if (parts[:2] != ["refs", "heads"] or len(parts) < 3 or _REF_FORBIDDEN.search(name)
+                or ".." in name or "@{" in name
+                or any(not part or part.startswith(".") or part.endswith((".", ".lock")) for part in parts)
+                or (os.name == "nt" and _reserved_windows_parts(parts))):
+            raise CommandRefused("PATH_REFUSED")
+        loose = dot_git.joinpath(*parts)
+        parent = dot_git
+        for part in parts[:-1]:
+            parent /= part
+            info = _entry(parent)
+            if info is None:
+                break
+            if not stat.S_ISDIR(info.st_mode):
+                raise CommandRefused("PATH_REFUSED")
+        else:
+            if _regular(loose) is not None:
+                value = _read(loose, "CHECKOUT_UNREADABLE").removesuffix(b"\n").removesuffix(b"\r")
+                if value.startswith(b"ref:"):
+                    raise CommandRefused("PATH_REFUSED")
+                return value.decode("ascii")
+
+        packed = _read(dot_git / "packed-refs", "CHECKOUT_UNREADABLE")
+        for line in packed.splitlines():
+            commit, _, key = line.partition(b" ")
+            if not line.startswith((b"#", b"^")) and key == ref:
+                return commit.decode("ascii")
+    except (OSError, UnicodeError):
         pass
     raise CommandRefused("CHECKOUT_UNREADABLE")
 
@@ -340,6 +325,7 @@ class _Publication:
     def __init__(self, destination: Path) -> None:
         self.destination = destination
         self.archive = destination.with_name(f".hermes-retired-{destination.name}")
+        self.pending = self.archive / "pending"
         self.current: _Checkpoint | None = None
         self.floor: _Checkpoint | None = None
         self.retired = False
@@ -360,6 +346,8 @@ class _Publication:
                 folders: dict[int, Path] = {}
                 for path in archived:
                     _directory(path)
+                    if path == self.pending:
+                        continue
                     if match := _WITHDRAWAL.fullmatch(path.name):
                         number, revision = map(int, match.groups())
                     elif match := _RETIRED.fullmatch(path.name):
@@ -402,21 +390,28 @@ class _Publication:
             raise CommandRefused("DECISION_ROLLBACK")
 
     def retire(self, withdrawal: DecisionResult | None = None) -> None:
-        if self.current is None and withdrawal is None:
+        if self.current is None:
             return
         self.archive.mkdir(exist_ok=True)
         _directory(self.archive)
         suffix = f"-{withdrawal.export_number}-{withdrawal.policy_revision}" if withdrawal else ""
-        if self.current is None:
-            (self.archive / f"withdrawal{suffix}").mkdir(exist_ok=True)
-            return
-        # The rename makes the independent withdrawal floor effective with the retirement.
+        # For recorded withdrawals, the rename retains their independent floor as well.
         retained = self.archive / f"{self.current.number}{suffix}"
         if _entry(retained) is not None:
             raise CommandRefused("CHECKPOINT_INVALID")
         self.destination.rename(retained)
         self.retired = True
         self.current = None
+
+    def prepare_withdrawal(self, draft: Path) -> None:
+        if _entry(self.archive) is None:
+            draft.parent.rename(self.archive)
+        else:
+            draft.rename(self.pending)
+
+    def clear_pending(self) -> None:
+        with TemporaryDirectory(prefix=".hermes-decision-", dir=self.archive.parent) as temporary:
+            self.pending.rename(Path(temporary) / "completed")
 
     def install(self, folder: Path) -> None:
         self.retire()
@@ -465,37 +460,114 @@ def _export_number(requested: int, current: int) -> None:
         raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
 
 
+def _write_synced(path: Path, data: bytes) -> None:
+    with path.open("wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _write_decision(path: Path, data: bytes) -> None:
+    try:
+        with TemporaryDirectory(prefix=".hermes-decision-", dir=path.parent) as temporary:
+            staged = Path(temporary) / "state"
+            _write_synced(staged, data)
+            staged.replace(path)
+    except OSError:
+        raise CommandRefused("DECISION_UNWRITABLE") from None
+
+
+def _complete_withdrawal(publication: _Publication, store: DecisionStore, ident: str | None) -> bool:
+    pending = publication.pending
+    try:
+        intent = strict_json(_read(pending / "intent.json", "CHECKPOINT_INVALID"))
+        if not isinstance(intent, dict) or intent.keys() != {"id", "number", "revision", "before", "after"}:
+            raise ValueError
+        number, revision = intent["number"], intent["revision"]
+        before = intent["before"]
+        if (not isinstance(intent["id"], str) or type(number) is not int or number < 0
+                or type(revision) is not int or revision < 1 or not isinstance(before, list)
+                or len(before) != 2 or any(not isinstance(value, str) for value in before)):
+            raise ValueError
+    except ValueError:
+        raise CommandRefused("CHECKPOINT_INVALID") from None
+
+    seal = publication.archive / f"withdrawal-{number}-{revision}"
+    if _entry(seal) is not None:
+        _directory(seal)
+        publication.clear_pending()
+        return False
+    if intent["id"] != ident:
+        raise CommandRefused("WITHDRAWAL_PENDING")
+
+    proposed_store = _read(pending / "store", "CHECKPOINT_INVALID")
+    proposed_marker = _read(pending / "marker", "CHECKPOINT_INVALID")
+    after_store, after_marker = map(report.sha256, (proposed_store, proposed_marker))
+    if intent["after"] != [after_store, after_marker]:
+        raise CommandRefused("CHECKPOINT_INVALID")
+    store_digest = report.sha256(_read(store.store_path, "DECISION_UNREADABLE"))
+    marker_digest = report.sha256(_read(store.marker_path, "DECISION_UNREADABLE"))
+    before_store, before_marker = before
+    if (store_digest, marker_digest) not in (
+        (before_store, before_marker), (before_store, after_marker), (after_store, after_marker),
+    ):
+        raise CommandRefused("DECISION_ROLLBACK")
+
+    publication.retire()
+    if marker_digest != after_marker:
+        _write_decision(store.marker_path, proposed_marker)
+    if store_digest != after_store:
+        _write_decision(store.store_path, proposed_store)
+    seal.mkdir()
+    publication.clear_pending()
+    return True
+
+
 def _apply_withdrawals(request: Request, publication: _Publication, store: DecisionStore,
                        policy: PolicyInput, fallback_grade: str, approvals: tuple[bytes, ...]) -> None:
+    # Retire recorded withdrawals before screening the replacement number. For a new one,
+    # install the validated intent, retire, commit marker then store, and seal the independent
+    # floor. Until sealed, retry accepts only the recorded prior pair or its forward write states.
     ident = request.withdraw
+    resumed = _entry(publication.pending) is not None and _complete_withdrawal(publication, store, ident)
     if ident is not None:
         # Assess the explicit target while preserving HE3's stored facts for other rows.
         target = replace(policy.inventory, items=tuple(row for row in policy.inventory.items if row.id == ident))
         policy = replace(policy, inventory=target)
     evaluated = store.evaluate(policy, approvals=approvals)
+    if publication.current is not None and publication.current.ids & evaluated.withdrawn_ids:
+        publication.check_decisions(evaluated.export_number, evaluated.policy_revision)
+        publication.retire(evaluated)
+    publication.check_request(request.export_number)
     publication.check_decisions(evaluated.export_number, evaluated.policy_revision)
     _export_number(request.export_number, evaluated.export_number)
+    if ident is None or resumed:
+        return
 
-    proposed = evaluated
-    grade = fallback_grade
-    if ident is not None:
-        grade = evaluated.effective_grades.get(ident, fallback_grade)
-        # HE3's normal update validates and serializes the proposal against disposable copies.
-        with TemporaryDirectory(prefix=".hermes-decision-", dir=store.store_path.parent) as temporary:
-            draft = DecisionStore(Path(temporary) / "store", Path(temporary) / "marker")
-            draft.store_path.write_bytes(_read(store.store_path, "DECISION_UNREADABLE"))
-            draft.marker_path.write_bytes(_read(store.marker_path, "DECISION_UNREADABLE"))
-            draft.set_decision(policy, ident, grade=grade, withdrawn=True, approvals=approvals)
-            proposed = draft.evaluate(policy, approvals=approvals)
-
-    affects_serving = publication.current is not None and bool(publication.current.ids & proposed.withdrawn_ids)
-    explicit_retirement = ident is not None and (
-        publication.current is not None or proposed.policy_revision > evaluated.policy_revision
-    )
-    if affects_serving or explicit_retirement:
-        publication.retire(proposed)
-    if ident is not None:
-        store.set_decision(policy, ident, grade=grade, withdrawn=True, approvals=approvals)
+    grade = evaluated.effective_grades.get(ident, fallback_grade)
+    # HE3 validates and serializes the proposal before any new withdrawal changes serving state.
+    with TemporaryDirectory(prefix=".hermes-decision-", dir=publication.archive.parent) as temporary:
+        folder = Path(temporary) / "archive" / publication.pending.name
+        folder.mkdir(parents=True)
+        draft = DecisionStore(folder / "store", folder / "marker")
+        prior_store = _read(store.store_path, "DECISION_UNREADABLE")
+        prior_marker = _read(store.marker_path, "DECISION_UNREADABLE")
+        draft.store_path.write_bytes(prior_store)
+        draft.marker_path.write_bytes(prior_marker)
+        draft.set_decision(policy, ident, grade=grade, withdrawn=True, approvals=approvals)
+        proposed = draft.evaluate(policy, approvals=approvals)
+        if proposed.policy_revision == evaluated.policy_revision:
+            if publication.current is not None:
+                publication.retire(proposed)
+            return
+        intent = json.dumps({
+            "id": ident, "number": proposed.export_number, "revision": proposed.policy_revision,
+            "before": [report.sha256(prior_store), report.sha256(prior_marker)],
+            "after": [report.sha256(_read(path, "CHECKPOINT_INVALID")) for path in (draft.store_path, draft.marker_path)],
+        }).encode("utf-8")
+        _write_synced(folder / "intent.json", intent)
+        publication.prepare_withdrawal(folder)
+    _complete_withdrawal(publication, store, ident)
 
 
 def _build(request: Request, publication: _Publication) -> None:
@@ -561,7 +633,6 @@ def run_export(request: Request) -> Outcome:
                 except ValueError:
                     raise CommandRefused("EXPORT_BUSY") from None
             publication.load()
-            publication.check_request(request.export_number)
             _build(request, publication)
     except (CommandRefused, DecisionRefused, SelectionRefused, SourceRefused, SnapshotRefused,
             audit.AuditRefused, report.ReportRefused) as error:

@@ -551,7 +551,8 @@ def _exercise_rollback(case, capsys):
     case.restore((old_state[0], current[1]))
     _refuse(case, capsys, "DECISION_MISMATCH", number=4)
     case.restore(current)
-    _refuse(case, capsys, "EXPORT_NUMBER_NOT_INCREASING", number=3)
+    _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING", number=3)
+    assert not case.public.exists() and _retired(case) == old_bytes
     _expect(case, capsys, 0, "OK", number=4)
     files, _, report = _published(case, newer_inventory, number=4, revision=1, withheld=1)
     assert report["withheld_counts"] == {"POLICY_WITHDRAWN": 1}
@@ -758,6 +759,137 @@ def test_command_refused_retirement_does_not_commit_withdrawal(tmp_path, monkeyp
     assert access.discovery and access.source_reads
     _published(case, expected, number=10, revision=1, withheld=1)
     assert _retired(case) == old
+
+
+@pytest.mark.parametrize("stale", ["published", "reserved"])
+def test_command_retires_recorded_withdrawal_even_when_export_number_is_stale(
+    stale, tmp_path, monkeypatch, capsys,
+):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    first = _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    old, _, _ = _published(case, first, number=9)
+    stale_number = 9
+    if stale == "reserved":
+        case.paths["inventory"].write_bytes(_inventory([]))
+        _refuse(case, capsys, "INVENTORY_COMPARISON_MISMATCH", number=10)
+        stale_number = 10
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    expected = _only_remaining(case)
+    recorded = case.state()
+
+    with _observe_files(monkeypatch, case) as access:
+        output = _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING", number=stale_number)
+    assert not case.public.exists() and _retired(case) == old
+    assert not access.discovery and not access.source_reads
+    assert case.state() == recorded
+    _withdrawal_message(output)
+    _refuse(case, capsys, "EXPORT_NUMBER_NOT_INCREASING", number=stale_number)
+    _expect(case, capsys, 0, "OK", number=stale_number + 1)
+    _published(case, expected, number=stale_number + 1, revision=1, withheld=1)
+    assert _retired(case) == old
+
+
+@pytest.mark.parametrize("blocked", ["marker", "store", "seal", "cleanup"])
+def test_command_retries_withdrawal_when_commit_or_seal_fails(blocked, tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    first = _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    old, _, _ = _published(case, first, number=9)
+    prior = case.state()
+    expected = _only_remaining(case)
+    archive = case.public.with_name(f".hermes-retired-{case.public.name}")
+    replace_file, mkdir, rename = os.replace, Path.mkdir, Path.rename
+
+    def deny_decision_write(source, destination, *args, **kwargs):
+        if blocked in {"marker", "store"} and Path(destination) == case.paths[blocked]:
+            assert not case.public.exists()
+            raise PermissionError
+        return replace_file(source, destination, *args, **kwargs)
+
+    def deny_seal(path, *args, **kwargs):
+        if blocked == "seal" and path == archive / "withdrawal-9-1":
+            assert not case.public.exists()
+            raise PermissionError
+        return mkdir(path, *args, **kwargs)
+
+    def deny_cleanup(path, target):
+        if blocked == "cleanup" and path == archive / "pending":
+            assert not case.public.exists()
+            raise PermissionError
+        return rename(path, target)
+
+    extra = ("--withdraw", REMOVED)
+    with monkeypatch.context() as failure:
+        failure.setattr(os, "replace", deny_decision_write)
+        failure.setattr(Path, "mkdir", deny_seal)
+        failure.setattr(Path, "rename", deny_cleanup)
+        with _observe_files(failure, case) as access:
+            code = "DECISION_UNWRITABLE" if blocked in {"marker", "store"} else "EXPORT_IO_REFUSED"
+            output = _expect(case, capsys, 1, code, number=10, extra=extra)
+    assert not access.discovery and not access.source_reads
+    assert not case.public.exists() and _retired(case) == old
+    _withdrawal_message(output)
+    interrupted = case.state()
+    assert (interrupted[0] == prior[0]) == (blocked in {"marker", "store"})
+    assert (interrupted[1] == prior[1]) == (blocked == "marker")
+    assert (archive / "withdrawal-9-1").exists() == (blocked == "cleanup")
+
+    if blocked == "seal":
+        _refuse(case, capsys, "WITHDRAWAL_PENDING", number=10, extra=("--withdraw", TARGET))
+        assert case.state() == interrupted
+        case.restore(_move_counters(prior, 8))
+        _refuse(case, capsys, "DECISION_ROLLBACK", number=10, extra=extra)
+        case.restore(interrupted)
+
+    with _observe_files(monkeypatch, case, source_guard=lambda: not case.public.exists()) as access:
+        _expect(case, capsys, 0, "OK", number=10, extra=extra)
+    assert access.discovery and access.source_reads
+    _published(case, expected, number=10, revision=1, withheld=1)
+    assert not (archive / "pending").exists()
+    assert _retired(case) == old
+    case.restore(prior)
+    _refuse(case, capsys, "DECISION_ROLLBACK", number=11)
+
+
+def test_command_retries_withdrawal_when_first_checkpoint_cannot_be_installed(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    prior = case.state()
+    expected = _only_remaining(case)
+    archive = case.public.with_name(f".hermes-retired-{case.public.name}")
+    mkdir, rename = Path.mkdir, Path.rename
+    attempts = []
+
+    def deny_legacy_checkpoint(path, *args, **kwargs):
+        if path == archive / "withdrawal-0-1":
+            attempts.append(path)
+            raise PermissionError
+        return mkdir(path, *args, **kwargs)
+
+    def deny_first_checkpoint(path, target):
+        if target == archive:
+            attempts.append(target)
+            raise PermissionError
+        return rename(path, target)
+
+    extra = ("--withdraw", REMOVED)
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "mkdir", deny_legacy_checkpoint)
+        failure.setattr(Path, "rename", deny_first_checkpoint)
+        with _observe_files(failure, case) as access:
+            _refuse(case, capsys, "EXPORT_IO_REFUSED", extra=extra)
+    assert len(attempts) == 1
+    assert not access.discovery and not access.source_reads
+    assert case.state() == prior
+    _expect(case, capsys, 0, "OK", extra=extra)
+    _published(case, expected, revision=1, withheld=1)
 
 
 def test_command_withdrawal_replaces_with_complete_folder(tmp_path, monkeypatch, capsys):
@@ -993,45 +1125,49 @@ def test_command_unpinned_source_list_opens_no_source_files(scenario, tmp_path, 
             assert outside not in access.control_reads
 
 
-@pytest.mark.parametrize("head", [COMMIT, COMMIT[:12], "b" * 40, None],
-                         ids=["full-match", "abbreviated", "wrong", "git-error"])
-def test_command_checks_full_checkout_head_without_shell(head, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("layout, head, code", [
+    ("detached", COMMIT, "OK"), ("loose", COMMIT, "OK"), ("packed", COMMIT, "OK"),
+    ("detached", COMMIT[:12], "SOURCE_COMMIT_MISMATCH"),
+    ("detached", "b" * 40, "SOURCE_COMMIT_MISMATCH"),
+    ("detached", None, "CHECKOUT_UNREADABLE"),
+])
+def test_command_checks_full_checkout_head_without_shell(layout, head, code, tmp_path, monkeypatch, capsys):
     import cognia.application.hermes_link_command as command
 
     case = _Case(tmp_path, monkeypatch, command, fake_head=False)
     expected = _inventory([TARGET])
     case.seed(_row(TARGET, TARGET_TEXT), inventory=expected)
+    dot_git = case.checkout / ".git"
+    if head is not None:
+        (dot_git / "HEAD").write_bytes(f"{head if layout == 'detached' else 'ref: refs/heads/topic/main'}\n".encode())
+    if layout == "loose":
+        branch = dot_git / "refs" / "heads" / "topic" / "main"
+        branch.parent.mkdir(parents=True)
+        branch.write_bytes(f"{head}\n".encode())
+        (dot_git / "packed-refs").write_bytes(f"{'b' * 40} refs/heads/topic/main\n".encode())
+    elif layout == "packed":
+        (dot_git / "packed-refs").write_bytes(
+            f"# pack-refs with: peeled fully-peeled sorted\n{'b' * 40} refs/heads/topic/other\n"
+            f"{head} refs/heads/topic/main\n".encode()
+        )
+
     calls = []
-
-    def run(argv, **kwargs):
-        assert isinstance(argv, (list, tuple))
-        assert "rev-parse" in argv and any(arg.startswith("HEAD") for arg in argv)
-        assert not kwargs.get("shell", False)
-        assert Path(kwargs["cwd"]) == case.checkout
-        calls.append(argv)
-        stdout = (head + "\n") if head is not None else ""
-        stderr = f"{case.root} {PRIVATE}" if head is None else ""
-        if not (kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines")):
-            stdout, stderr = stdout.encode(), stderr.encode()
-        if head is None and kwargs.get("check"):
-            raise subprocess.CalledProcessError(128, argv, output=stdout, stderr=stderr)
-        return subprocess.CompletedProcess(argv, 0 if head is not None else 128, stdout, stderr)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: calls.append(args))
     with _observe_files(monkeypatch, case) as access:
-        if head == COMMIT:
+        if code == "OK":
             _expect(case, capsys, 0, "OK")
         else:
-            code = "CHECKOUT_UNREADABLE" if head is None else "SOURCE_COMMIT_MISMATCH"
             _refuse(case, capsys, code)
-    assert len(calls) == 1
-    if head == COMMIT:
+    assert not calls
+    if code == "OK":
         _published(case, expected)
     else:
         assert not access.source_reads and not access.discovery
 
 
-@pytest.mark.parametrize("metadata", ["gitdir", "commondir", "alternates", "include", "linked"])
+@pytest.mark.parametrize("metadata", [
+    "gitdir", "external", "commondir", "linked", "cross-worktree", "symbolic-chain", "traversal",
+])
 def test_command_rejects_git_metadata_redirects_before_git_launch(metadata, tmp_path, monkeypatch, capsys):
     import cognia.application.hermes_link_command as command
 
@@ -1039,43 +1175,78 @@ def test_command_rejects_git_metadata_redirects_before_git_launch(metadata, tmp_
     expected = _inventory([TARGET])
     case.seed(_row(TARGET, TARGET_TEXT), inventory=expected)
     dot_git = case.checkout / ".git"
-    git_dir = dot_git
-    if metadata in {"gitdir", "commondir", "linked"}:
+    if metadata in {"gitdir", "external", "linked"}:
         dot_git.rmdir()
         common = case.root / "main" / ".git"
-        git_dir = case.source / "metadata" if metadata == "gitdir" else common / "worktrees" / "linked"
+        git_dir = {
+            "gitdir": case.source / "metadata",
+            "external": case.root / "outside" / "metadata",
+            "linked": common / "worktrees" / "linked",
+        }[metadata]
         git_dir.mkdir(parents=True)
-        dot_git.write_text(f"gitdir: {git_dir.as_posix()}\n", encoding="utf-8")
-        if metadata != "gitdir":
-            target = case.source.as_posix() if metadata == "commondir" else "../.."
-            (git_dir / "commondir").write_text(f"{target}\n", encoding="utf-8")
-    elif metadata == "alternates":
-        info = git_dir / "objects" / "info"
-        info.mkdir(parents=True)
-        (info / "alternates").write_text(f"{case.source.as_posix()}\n", encoding="utf-8")
-    elif metadata == "include":
-        (git_dir / "config").write_text('[include]\n  path = ../notes/sample-target.txt\n', encoding="utf-8")
+        dot_git.write_bytes(f"gitdir: {git_dir.as_posix()}\n".encode())
+        (git_dir / "config").write_bytes(b"[core]\n bare = false\n")
+        if metadata == "linked":
+            (git_dir / "commondir").write_bytes(b"../..\n")
+    elif metadata == "commondir":
+        (dot_git / "commondir").write_bytes(f"{case.source.as_posix()}\n".encode())
+    else:
+        ref = {
+            "cross-worktree": "worktrees/other/HEAD",
+            "symbolic-chain": "refs/heads/main",
+            "traversal": "refs/heads/../../../notes/sample-target.txt",
+        }[metadata]
+        (dot_git / "HEAD").write_bytes(f"ref: {ref}\n".encode())
+        if metadata == "symbolic-chain":
+            branch = dot_git / "refs" / "heads" / "main"
+            branch.parent.mkdir(parents=True)
+            branch.write_bytes(b"ref: worktrees/other/HEAD\n")
 
     calls = []
 
     def run(argv, **kwargs):
         calls.append(argv)
-        if metadata == "linked":
-            assert Path(kwargs["env"]["GIT_DIR"]) == git_dir
-            assert Path(kwargs["env"]["GIT_COMMON_DIR"]) == git_dir.parent.parent
         return subprocess.CompletedProcess(argv, 0, (COMMIT + "\n").encode(), b"")
 
     monkeypatch.setattr(subprocess, "run", run)
     with _observe_files(monkeypatch, case) as access:
-        if metadata == "linked":
-            _expect(case, capsys, 0, "OK")
-        else:
-            _refuse(case, capsys, "PATH_REFUSED")
-    if metadata == "linked":
-        assert len(calls) == 1
-        _published(case, expected)
+        _refuse(case, capsys, "PATH_REFUSED")
+    assert not calls and not access.discovery and not access.source_reads
+    if metadata in {"gitdir", "external", "commondir", "linked"}:
+        metadata_roots = (dot_git, case.root / "outside", case.root / "main")
+        assert not any(path.is_relative_to(root) for path in access.control_reads for root in metadata_roots)
+
+
+@pytest.mark.parametrize("metadata", ["include", "same-line-include", "alternates"])
+def test_command_never_opens_config_or_object_redirects(metadata, tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command, fake_head=False)
+    case.seed(_row(TARGET, TARGET_TEXT), inventory=_inventory([TARGET]))
+    dot_git = case.checkout / ".git"
+    head = dot_git / "HEAD"
+    head.write_bytes(f"{COMMIT}\n".encode())
+    unlisted = case.source / "invented-unlisted.txt"
+    unlisted.write_bytes(PRIVATE.encode())
+    if metadata == "alternates":
+        info = dot_git / "objects" / "info"
+        info.mkdir(parents=True)
+        (info / "alternates").write_bytes(f"{case.source.as_posix()}\n".encode())
     else:
-        assert not calls and not access.discovery and not access.source_reads
+        prefix = b"[core] " if metadata == "same-line-include" else b""
+        (dot_git / "config").write_bytes(prefix + b"[include]\n  path = ../notes/invented-unlisted.txt\n")
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, (COMMIT + "\n").encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with _observe_files(monkeypatch, case) as access:
+        _refuse(case, capsys, "OPEN_FINDING")
+    assert not calls and not access.source_reads
+    assert [path for path in access.control_reads if path.is_relative_to(dot_git)] == [head]
 
 
 @pytest.mark.parametrize("invalid, code, exit_code", [
