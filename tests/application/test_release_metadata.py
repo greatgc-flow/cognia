@@ -122,11 +122,26 @@ def test_source_archive_includes_product_without_ops():
     with ZipFile(BytesIO(git("archive", "--format=zip", "-0", "HEAD"))) as archive:
         files = {member.filename for member in archive.infolist() if not member.is_dir()}
 
-    assert files == expected, (
-        "Source archive must contain exactly the tracked files outside ops/. "
-        f"First missing paths: {sorted(expected - files)[:5]}. "
-        f"First unexpected paths: {sorted(files - expected)[:5]}."
-    )
+    if files != expected:
+        pytest.fail(
+            "Source archive must contain exactly the tracked files outside ops/. "
+            f"First missing paths: {sorted(expected - files)[:5]}. "
+            f"First unexpected paths: {sorted(files - expected)[:5]}.",
+            pytrace=False,
+        )
+
+    required_prefixes = ("src/", "tests/", "docs/", "contracts/")
+    required_files = ("README.md", "LICENSE", "pyproject.toml", "uv.lock")
+    missing = [
+        prefix for prefix in required_prefixes
+        if not any(path.startswith(prefix) for path in files)
+    ]
+    missing.extend(path for path in required_files if path not in files)
+    if missing:
+        pytest.fail(
+            f"Source archive is missing required release parts: {', '.join(missing)}.",
+            pytrace=False,
+        )
 
 
 def test_root_license_has_approved_attribution():
