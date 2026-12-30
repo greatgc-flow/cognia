@@ -20,6 +20,8 @@ py -3.13 -m venv .venv
 call ".venv\Scripts\activate.bat"
 ```
 
+The release source archive contains Cognia's source, tests, contracts, and documents. It leaves out `ops/`, which holds maintainers' tooling and records and is available in the Git repository at the same tag, where document links into `ops/` resolve.
+
 Setup creates a private `service` folder and a `documents` folder with its import marker. Use a new or empty plain folder under your Windows profile. Keep the knowledge base outside the source folder and use a local folder with private permissions. Setup writes the knowledge base entry to `%LOCALAPPDATA%\cognia\service.toml` unless `COGNIA_SERVICE_CONFIG` selects a different file.
 
 ```bat

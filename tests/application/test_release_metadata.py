@@ -1,6 +1,7 @@
 """Check the release identity in source files and offline build artifacts."""
 
 import ast
+import os
 import re
 import subprocess
 import tomllib
@@ -86,21 +87,46 @@ def test_source_archive_includes_product_without_ops():
     if not (ROOT / ".git").exists():
         pytest.skip("Source archive check requires a Git checkout")
 
-    result = subprocess.run(
-        ["git", "archive", "--format=zip", "-0", "--worktree-attributes", "HEAD"],
-        cwd=ROOT,
-        check=True,
-        stdout=subprocess.PIPE,
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith("GIT_")
+    }
+    env.update(
+        GIT_ATTR_NOSYSTEM="1",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
     )
-    with ZipFile(BytesIO(result.stdout)) as archive:
-        assert not any(
-            path == "ops" or path.startswith("ops/") for path in archive.namelist()
-        ), "Source archive must exclude ops/"
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(
+            ["git", "-c", f"core.attributesFile={os.devnull}", *args],
+            cwd=ROOT,
+            env=env,
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+
+    # Git still reads repository-local attributes, including in linked worktrees.
+    info_path = git("rev-parse", "--git-path", "info/attributes").rstrip(b"\r\n")
+    assert not (ROOT / os.fsdecode(info_path)).exists(), (
+        "Git archive cannot disable repository-local info/attributes. "
+        "Run the source archive check in a checkout without that file."
+    )
+
+    tracked = git("ls-tree", "-r", "-z", "--name-only", "HEAD")
+    expected = {
+        path.decode("utf-8", errors="surrogateescape")
+        for path in tracked.split(b"\0")
+        if path and not path.startswith(b"ops/")
+    }
+    with ZipFile(BytesIO(git("archive", "--format=zip", "-0", "HEAD"))) as archive:
         files = {member.filename for member in archive.infolist() if not member.is_dir()}
 
-    for directory in ("src", "tests", "docs", "contracts"):
-        assert any(path.startswith(f"{directory}/") for path in files), directory
-    assert {"README.md", "LICENSE", "pyproject.toml", "uv.lock"} <= files
+    assert files == expected, (
+        "Source archive must contain exactly the tracked files outside ops/. "
+        f"First missing paths: {sorted(expected - files)[:5]}. "
+        f"First unexpected paths: {sorted(files - expected)[:5]}."
+    )
 
 
 def test_root_license_has_approved_attribution():

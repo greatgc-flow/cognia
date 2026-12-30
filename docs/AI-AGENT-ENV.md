@@ -9,6 +9,8 @@ Source of all files: `ops/ai-agent/` in this repo. Secrets stay outside the repo
 
 Prerequisites: Engram, an NVIDIA driver with CUDA 13.x, about 45 GB free, Node >= 26.1 (Engram has it).
 
+The setup commands require a Git clone of Cognia.
+
 ```bat
 set ENGRAM_ROOT=<Engram>
 pwsh -NoProfile -File <cognia>\ops\ai-agent\setup.ps1 -Autostart hermes
@@ -67,7 +69,7 @@ No absolute paths: the Engram root is `ENGRAM_ROOT`, else two levels above the f
 | `hermes-owner\` | `SOUL.md` and `skills\`, copied into `hermes\` by install; a differing live copy goes to `hermes\backups\owner-files\` |
 | `openclaw\` | `app\` (pinned npm install), `state\` (config, `.env`), `workspace\`, `desktop\` |
 
-Tests: `python -m pytest ops/ai-agent/test_ai.py` (throwaway copy, no network, no real agents).
+From a Git clone of Cognia, run `python -m pytest ops/ai-agent/test_ai.py` (throwaway copy, no network, no real agents).
 
 ## 5. Seams for the Cognia integration
 
