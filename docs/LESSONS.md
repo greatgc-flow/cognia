@@ -24,6 +24,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | Over four review rounds of the Hermes link kit one reviewer kept finding new defects of the same classes (76, 79, 81, 85): an undo that reports done while something survives or removes something foreign, a missing, narrowed or unenforced reading that passes, state recomputed instead of recorded; each fix closed one instance (2026-12-30) | When a reviewer keeps finding new instances of the same classes, revise the design after the second round instead of fixing instances |
 | Lenient approvals were hollow: in the same four rounds the other reviewer approved every time (96 to 98) while the stricter one found new defects (2026-12-30) | For plans and lanes the strictest reviewer decides readiness; a reviewer that approves every round is no second opinion |
 | A plan fix by a model that also reviews leniently made the plan worse: readiness of the next lane fell from 90 to 76 (2026-12-30) | Choose plan writers by their results, not by free quota alone |
+| The review evidence of a lane named the wrong implementer profile, passed as for the lane before; the writer had worked in the lead's session (round 1 of the exporter writer, 2026-12-30) | Set the implementer profile from who wrote this lane, and check it before the review starts |
 
 ## Design and scoring
 

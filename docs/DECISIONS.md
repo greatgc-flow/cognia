@@ -235,7 +235,7 @@ The owner approved the lead's recommendations for the open decisions ("go with a
 - The real knowledge base is read only through a snapshot export. This sets the access path; a real read still needs its own approval before it starts. Open export points: `docs/BACKLOG.md` section G.
 - A torch upgrade is its own lane with a GPU test.
 - Next search step: measure the 1,000-file common-word search on an idle PC first (`docs/BACKLOG.md` 44), then decide on speed work. Superseded the same day; see the next section.
-- Install, upgrade and external-drive checks run once before a release.
+- Install, upgrade and external-drive checks run once before a release. The external-drive check was reduced on 2026-12-30: see "First release".
 - The session guard hook source is part of the public lead copy once two reviewers pass its privacy check.
 
 ## Approved recommendations, second set (OWNER DECISION, 2026-12-25)
@@ -276,9 +276,9 @@ At a clean-up the lead updates dependency packages and tools to their latest ver
 ## Hermes link and release checks (OWNER DECISION, 2026-12-28)
 
 - **What Hermes may read later:** entries of the external knowledge base graded general, internal and personal; read-only, by a local model on the lead PC only. Sensitive entries stay out for now, ungraded ones are withheld, stored keys and credentials are never entries. This is the answer to the open point of the decision below.
-- **Only planning is approved.** The first real export and the first real connection each need their own yes, asked after everything has been proven with invented text. The knowledge-base side writes the exporter, Cognia keeps the reader. The link stays out of the first release.
-- **Release checks:** packages may be downloaded from PyPI into throwaway test environments for the install and upgrade checks. The owner attaches a USB drive for the external-drive check when asked.
-- Licence and version of the first release are decided together with its scope, after the checks.
+- **Only planning is approved.** The first real export and the first real connection each need their own yes, asked after everything has been proven with invented text. The knowledge-base side writes the exporter, Cognia keeps the reader. The link stays out of the first release. Who writes the exporter changed on 2026-12-30: see "Exporter split and decisions store".
+- **Release checks:** packages may be downloaded from PyPI into throwaway test environments for the install and upgrade checks. The owner attaches a USB drive for the external-drive check when asked. The USB drive was replaced on 2026-12-30: see "First release".
+- Licence and version of the first release are decided together with its scope, after the checks. Decided on 2026-12-30: see "First release".
 
 ## After the Hermes trial (OWNER DECISION, 2026-12-27)
 
@@ -292,3 +292,23 @@ The owner took every recommendation of the report on the trial:
 ## Newer-format ledgers: accepted gap (LEAD DECISION, 2026-12-30)
 
 - If a `-wal` exists and its `-shm` is missing, a read through the normal connection of an older program can create a new `-shm`. It is an index without user data; ledger and `-wal` stay identical, and the early check and the publisher refusal create none. Avoiding it for reads would lock out other readers.
+
+## Exporter split and decisions store (OWNER DECISION, 2026-12-30)
+
+- **Exporter (R6, Q9 of its plan):** the owner's answer in substance: build it in-house as far as possible; share the work with the knowledge-base side only where it is needed.
+- **The lead's reading** of that answer: Cognia builds the general tool, the format, the audit and the checks with invented data, in this repository, as the next slices of step 9 (`_pkg/plan/hermes-export/PLAN.md`). Only what needs the real knowledge base (grade rules, the run over real entries, keeping the decisions outside the checkout) is shared with the knowledge-base side. Real knowledge-base content is never ours. The knowledge-base side has asked the owner to confirm this split in its own channel; until then it does paper work only, which does not hold up our slices.
+- **Decisions store (Q-E1, yes):** it gets a backup of its own; after a restore, exports stay blocked until a person confirms the last export number.
+- **Withdrawal (Q-E2, yes):** the knowledge-base side may withdraw an entry at any time without asking; making a withdrawn or sensitive entry eligible again needs the owner.
+- **Live run (Q10, yes):** it is planned in Windows Sandbox with invented text, as its own small slice. Nothing live before that.
+- A run over real entries, serving them and connecting the real base each still need their own yes. No slice refuses real text in code yet; it rests on this rule.
+
+## First release (OWNER DECISION, 2026-12-30)
+
+Answers to R3 and R2 of [requests](requests.md); options in `_pkg/plan/release-1/PROPOSAL.md`, section 2.
+
+- **Licence (R3.1):** MIT, holder `greatgc-flow`.
+- **Version (R3.2):** 0.1.0, tag `v0.1.0`.
+- **Scope (R3.3):** the release promises only the Windows knowledge-base functions. Meaning search, the local lab and model download are experimental; what the proposal lists as not supported stays out, the Hermes link included.
+- **Channel (R3.4):** GitHub release only; no PyPI now.
+- **Meaning of "release" (R3.5):** tag, notes and source archive, marked pre-release.
+- **External-drive check (R3.6 reduced, R2 dropped):** no USB drive. A short scripted check on a cloud-synced virtual drive of the lead PC, with invented data only, removed afterwards. The notes then list unplugging, replugging, a change of the drive letter and NTFS as not checked. If that drive does not fit, the check is left out and named as not done.
