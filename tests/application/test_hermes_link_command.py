@@ -10,6 +10,7 @@ import os
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -414,19 +415,24 @@ def test_command_audit_faults(fault, tmp_path, monkeypatch, capsys):
         policy = case.policy()
         case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
         expected = _only_remaining(case)
-        check = decisions.DecisionResult.check_candidate_set
-        candidate_checks = []
+        removed, = (item for item in policy.selection.items if item.id == REMOVED)
+        injected = []
 
-        def inject_at_final_check(result, candidate_ids):
-            candidate_checks.append(tuple(candidate_ids))
-            if len(candidate_checks) == 2:
-                return check(result, (*candidate_ids, REMOVED))
-            return check(result, candidate_ids)
+        def inject_into_clean_candidates(items, rejected):
+            assert not rejected
+            injected.append(tuple(item.id for item in items))
+            return (*items, removed)
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("A refused candidate reached render, write or installation")
 
         with monkeypatch.context() as fault_injection:
-            fault_injection.setattr(decisions.DecisionResult, "check_candidate_set", inject_at_final_check)
+            fault_injection.setattr(audit, "_remove_rejected", inject_into_clean_candidates, raising=False)
+            fault_injection.setattr(audit, "render", unexpected)
+            fault_injection.setattr(command, "write", unexpected)
+            fault_injection.setattr(command._Publication, "install", unexpected)
             _refuse(case, capsys, "CANDIDATE_REFUSED")
-        assert candidate_checks == [(TARGET, CITING), (TARGET, CITING)]
+        assert injected == [(TARGET, CITING)]
         _expect(case, capsys, 0, "OK", number=2)
         _, _, report = _published(case, expected, number=2, revision=1, withheld=1)
         assert report["withheld_counts"] == {"POLICY_WITHDRAWN": 1}
@@ -643,7 +649,6 @@ def test_command_retires_publication_before_withdrawal_build(tmp_path, monkeypat
     _expect(case, capsys, 0, "OK", number=3)
     prior, _, _ = _published(case, initial, number=3, revision=1)
     prior_state = case.state()
-    case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
     _only_remaining(case)
     calls = []
 
@@ -655,9 +660,10 @@ def test_command_retires_publication_before_withdrawal_build(tmp_path, monkeypat
         error.add_note(PRIVATE)
         raise error
 
-    monkeypatch.setattr(command, "write", fail_write)
-    with _observe_files(monkeypatch, case, source_guard=lambda: not case.public.exists()) as access:
-        output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=4, extra=("--withdraw", REMOVED))
+    with monkeypatch.context() as failure:
+        failure.setattr(command, "write", fail_write)
+        with _observe_files(failure, case, source_guard=lambda: not case.public.exists()) as access:
+            output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=4, extra=("--withdraw", REMOVED))
     assert access.source_reads and calls == ["write"]
     assert not case.public.exists()
     _withdrawal_message(output)
@@ -666,7 +672,7 @@ def test_command_retires_publication_before_withdrawal_build(tmp_path, monkeypat
     assert json.loads(current[0])["export_number"] == 4
     _refuse(case, capsys, "EXPORT_NUMBER_NOT_INCREASING", number=4)
 
-    case.restore(_move_counters(prior_state, 2))
+    case.restore(_move_counters(current, 2))
     _refuse(case, capsys, "DECISION_ROLLBACK", number=5)
     earlier = json.loads(prior_state[0])
     earlier["history"] = []
@@ -674,8 +680,84 @@ def test_command_retires_publication_before_withdrawal_build(tmp_path, monkeypat
     marker = {"marker_version": "hw-1", "export_number": 3, "policy_revision": 0}
     case.restore((_json(earlier), _json(marker)))
     _refuse(case, capsys, "DECISION_ROLLBACK", number=5)
+    case.restore(prior_state)
+    case.paths["inventory"].write_bytes(initial)
+    _refuse(case, capsys, "DECISION_ROLLBACK", number=5)
+    assert not case.public.exists()
     assert _retired(case) == prior
     case.restore(current)
+
+
+@pytest.mark.parametrize("source_failure", ["companion", "read"])
+def test_command_retires_recorded_withdrawal_before_source_discovery(source_failure, tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    first = _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    old, _, _ = _published(case, first, number=9)
+    prior_state = case.state()
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    _only_remaining(case)
+    audit_tree = command._check_source_tree
+    discovered = []
+
+    def observe_discovery(*args):
+        assert not case.public.exists()
+        discovered.append(True)
+        return audit_tree(*args)
+
+    def fail_read(*args):
+        assert not case.public.exists()
+        raise OSError
+
+    monkeypatch.setattr(command, "_check_source_tree", observe_discovery)
+    if source_failure == "companion":
+        (case.source / "invented-unlisted.txt").write_text(PRIVATE, encoding="utf-8")
+    else:
+        monkeypatch.setattr(command, "_read_part", fail_read)
+    code = "OPEN_FINDING" if source_failure == "companion" else "EXPORT_IO_REFUSED"
+    output = _expect(case, capsys, 1, code, number=10)
+    assert not case.public.exists()
+    assert discovered == [True]
+    _withdrawal_message(output)
+    assert _retired(case) == old
+
+    case.restore(prior_state)
+    case.paths["inventory"].write_bytes(first)
+    _refuse(case, capsys, "DECISION_ROLLBACK", number=11)
+    assert discovered == [True] and _retired(case) == old
+
+
+def test_command_refused_retirement_does_not_commit_withdrawal(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    first = _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    old, _, _ = _published(case, first, number=9)
+    prior_state = case.state()
+    expected = _only_remaining(case)
+    rename = Path.rename
+
+    def deny_retirement(path, target):
+        if path == case.public:
+            raise PermissionError
+        return rename(path, target)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "rename", deny_retirement)
+        with _observe_files(failure, case) as access:
+            _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=10, extra=("--withdraw", REMOVED))
+        assert not access.discovery and not access.source_reads
+    assert case.state() == prior_state
+    assert _folder(case.public) == old
+
+    with _observe_files(monkeypatch, case, source_guard=lambda: not case.public.exists()) as access:
+        _expect(case, capsys, 0, "OK", number=10, extra=("--withdraw", REMOVED))
+    assert access.discovery and access.source_reads
+    _published(case, expected, number=10, revision=1, withheld=1)
+    assert _retired(case) == old
 
 
 def test_command_withdrawal_replaces_with_complete_folder(tmp_path, monkeypatch, capsys):
@@ -796,6 +878,40 @@ def test_command_unlisted_companion_stays_open(selected, tmp_path, monkeypatch, 
     assert companion.name not in output
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows Path equality folds case")
+def test_command_case_distinct_unlisted_companion_stays_open(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    case.seed(_row(TARGET, TARGET_TEXT, filename="note.txt"), inventory=_inventory([TARGET]))
+    companion = case.source / "NOTE.txt"
+    try:
+        with companion.open("xb") as stream:
+            stream.write(PRIVATE.encode())
+    except FileExistsError:
+        # Model case-sensitive enumeration on hosts that cannot create that directory type.
+        other = case.controls / "distinct.txt"
+        other.write_bytes(PRIVATE.encode())
+        entry = SimpleNamespace(path=str(companion), stat=lambda **kwargs: other.stat())
+        scandir = os.scandir
+        lstat = Path.lstat
+
+        @contextmanager
+        def distinguish_names(path):
+            with scandir(path) as entries:
+                yield [*entries, entry] if Path(path) == case.source else entries
+
+        def distinguish_stat(path):
+            return lstat(other) if str(path) == str(companion) else lstat(path)
+
+        monkeypatch.setattr(os, "scandir", distinguish_names)
+        monkeypatch.setattr(Path, "lstat", distinguish_stat)
+
+    with _observe_files(monkeypatch, case) as access:
+        _refuse(case, capsys, "OPEN_FINDING")
+    assert access.discovery and not access.source_reads
+
+
 @pytest.mark.parametrize("scenario", [
     "unpinned", "one-byte-pin-mismatch", "missing", "invalid-pinned", "listed-redirect",
     "changed-part", "pinned-clean", "source-list", "forms", "grade-rules", "locator-rules", "store",
@@ -913,6 +1029,53 @@ def test_command_checks_full_checkout_head_without_shell(head, tmp_path, monkeyp
         _published(case, expected)
     else:
         assert not access.source_reads and not access.discovery
+
+
+@pytest.mark.parametrize("metadata", ["gitdir", "commondir", "alternates", "include", "linked"])
+def test_command_rejects_git_metadata_redirects_before_git_launch(metadata, tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command, fake_head=False)
+    expected = _inventory([TARGET])
+    case.seed(_row(TARGET, TARGET_TEXT), inventory=expected)
+    dot_git = case.checkout / ".git"
+    git_dir = dot_git
+    if metadata in {"gitdir", "commondir", "linked"}:
+        dot_git.rmdir()
+        common = case.root / "main" / ".git"
+        git_dir = case.source / "metadata" if metadata == "gitdir" else common / "worktrees" / "linked"
+        git_dir.mkdir(parents=True)
+        dot_git.write_text(f"gitdir: {git_dir.as_posix()}\n", encoding="utf-8")
+        if metadata != "gitdir":
+            target = case.source.as_posix() if metadata == "commondir" else "../.."
+            (git_dir / "commondir").write_text(f"{target}\n", encoding="utf-8")
+    elif metadata == "alternates":
+        info = git_dir / "objects" / "info"
+        info.mkdir(parents=True)
+        (info / "alternates").write_text(f"{case.source.as_posix()}\n", encoding="utf-8")
+    elif metadata == "include":
+        (git_dir / "config").write_text('[include]\n  path = ../notes/sample-target.txt\n', encoding="utf-8")
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if metadata == "linked":
+            assert Path(kwargs["env"]["GIT_DIR"]) == git_dir
+            assert Path(kwargs["env"]["GIT_COMMON_DIR"]) == git_dir.parent.parent
+        return subprocess.CompletedProcess(argv, 0, (COMMIT + "\n").encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with _observe_files(monkeypatch, case) as access:
+        if metadata == "linked":
+            _expect(case, capsys, 0, "OK")
+        else:
+            _refuse(case, capsys, "PATH_REFUSED")
+    if metadata == "linked":
+        assert len(calls) == 1
+        _published(case, expected)
+    else:
+        assert not calls and not access.discovery and not access.source_reads
 
 
 @pytest.mark.parametrize("invalid, code, exit_code", [

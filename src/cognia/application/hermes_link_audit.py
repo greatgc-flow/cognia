@@ -40,6 +40,10 @@ class AuditedExport:
     notes: Mapping[str, tuple[AuditPlace, ...]] = field(repr=False)
 
 
+def _remove_rejected(items: tuple[Item, ...], rejected: set[str]) -> tuple[Item, ...]:
+    return tuple(item for item in items if item.id not in rejected) if rejected else items
+
+
 def audit_export(selection: Selection, decision: DecisionResult, *, rules_path: Path) -> AuditedExport:
     items = decision.items
     ids = tuple(item.id for item in items)
@@ -74,9 +78,9 @@ def audit_export(selection: Selection, decision: DecisionResult, *, rules_path: 
                     raise AuditRefused("OPEN_FINDING")
                 rejected.add(owner)
                 counts_by_id[owner].update(place.code for place in places)
+        items = _remove_rejected(items, rejected)
         if not rejected:
             break
-        items = tuple(item for item in items if item.id not in rejected)
         owners.difference_update(rejected)
         withheld.update(rejected)
     else:
