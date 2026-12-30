@@ -1,0 +1,594 @@
+"""Local synthetic Hermes export policy, reservations and explicit recovery."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from collections.abc import Iterator, Mapping, Sequence, Set
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from types import MappingProxyType
+
+from cognia.application.hermes_link_export import Item
+from cognia.application.hermes_link_select import (
+    GradeRules,
+    Inventory,
+    Selection,
+    SelectionRefused,
+    Withheld,
+    parse_grade_rules,
+)
+from cognia.application.hermes_link_source import strict_json
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class DecisionRefused(Exception):
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+def _invalid(place: str) -> DecisionRefused:
+    return DecisionRefused("DECISION_INVALID", place)
+
+
+def _record(value: object, keys: str, place: str) -> dict:
+    if not isinstance(value, dict) or value.keys() != set(keys.split()):
+        raise _invalid(place)
+    return value
+
+
+def _counter(value: object, place: str) -> int:
+    if type(value) is not int or value < 0:
+        raise _invalid(place)
+    return value
+
+
+def _name(value: object, place: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise _invalid(place)
+    return value
+
+
+def _flag(value: object, place: str) -> bool:
+    if not isinstance(value, bool):
+        raise _invalid(place)
+    return value
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _json(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def _decode(data: bytes, place: str) -> object:
+    try:
+        return strict_json(data)
+    except ValueError:
+        pass
+    raise _invalid(place)
+
+
+def _read(path: Path, place: str, *, optional: bool = False) -> object:
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        if optional:
+            return _MISSING
+    except OSError:
+        pass
+    else:
+        return _decode(data, place)
+    raise DecisionRefused("DECISION_UNREADABLE", place)
+
+
+_MISSING = object()
+
+
+def _write(path: Path, record: dict, place: str) -> None:
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+            staged = Path(temporary.name)
+            temporary.write(_json(record))
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(staged, path)
+        return
+    except OSError:
+        pass
+    if staged is not None:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            place = f"{place} staging cleanup"
+    raise DecisionRefused("DECISION_UNWRITABLE", place)
+
+
+@dataclass(frozen=True, repr=False)
+class PolicyInput:
+    inventory: Inventory
+    selection: Selection
+    rule_revision: int
+    rule_data: bytes
+
+
+@dataclass(frozen=True, repr=False, eq=False)
+class _PrivateGrades(Mapping[str, str]):
+    values_by_id: Mapping[str, str]
+
+    def __getitem__(self, key: str) -> str:
+        return self.values_by_id[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.values_by_id)
+
+    def __len__(self) -> int:
+        return len(self.values_by_id)
+
+
+@dataclass(frozen=True)
+class DecisionResult:
+    export_number: int
+    policy_revision: int
+    items: tuple[Item, ...] = field(repr=False)
+    effective_grades: Mapping[str, str] = field(repr=False)
+    withdrawn_ids: frozenset[str] = field(repr=False)
+    refused_ids: frozenset[str] = field(repr=False)
+    withheld: tuple[Withheld, ...] = field(repr=False)
+
+    def check_candidate_set(self, candidate_ids: Sequence[str]) -> None:
+        if self.refused_ids.intersection(candidate_ids):
+            raise DecisionRefused("CANDIDATE_REFUSED", "candidate set")
+
+
+@dataclass(frozen=True, repr=False)
+class _Rules:
+    revision: int
+    data: bytes
+    grades: GradeRules
+
+    def binding(self) -> dict:
+        return {"revision": self.revision, "digest": _digest(self.data)}
+
+
+def _rules(revision: object, data: bytes) -> _Rules:
+    number = _counter(revision, "rule revision")
+    try:
+        return _Rules(number, data, parse_grade_rules(data))
+    except SelectionRefused:
+        pass
+    raise _invalid("rules")
+
+
+@dataclass(frozen=True, repr=False)
+class _Fact:
+    grade: str | None
+    candidate: bool
+
+    def record(self) -> dict:
+        return {"grade": self.grade, "candidate": self.candidate}
+
+
+@dataclass(frozen=True, repr=False)
+class _Decision:
+    grade: str
+    withdrawn: bool
+
+    def record(self) -> dict:
+        return {"grade": self.grade, "withdrawn": self.withdrawn}
+
+
+@dataclass(frozen=True, repr=False)
+class _Policy:
+    rules: _Rules
+    facts: dict[str, _Fact]
+    decisions: dict[str, _Decision]
+
+    def fact(self, ident: str, *, stored: bool = False) -> dict:
+        inventory = self.facts.get(ident, _Fact(None, False))
+        decision = self.decisions.get(ident)
+        ranks = self.rules.grades.rank
+        if decision is not None and decision.grade not in ranks:
+            raise _invalid("stored grade")
+        inventory_grade = inventory.grade if inventory.grade in ranks else None
+        if decision is None:
+            grade = inventory_grade
+        elif stored or inventory_grade is None:
+            grade = decision.grade
+        else:
+            grade = max((decision.grade, inventory_grade), key=ranks.__getitem__)
+        withdrawn = decision is not None and decision.withdrawn
+        return {
+            "grade": grade,
+            "withdrawn": withdrawn,
+            "eligible": not withdrawn and grade in self.rules.grades.eligible
+            and (stored or inventory.candidate),
+        }
+
+
+def _policy_input(policy: PolicyInput) -> _Policy:
+    rules = _rules(policy.rule_revision, policy.rule_data)
+    inventory, selection = policy.inventory, policy.selection
+    if not inventory.synthetic or not selection.synthetic or inventory.commit != selection.commit:
+        raise _invalid("policy input")
+    candidate_ids = {item.id for item in selection.items}
+    facts = {
+        item.id: _Fact(
+            item.grade,
+            item.id in candidate_ids and item.confirmed and item.grade in rules.grades.eligible,
+        )
+        for item in inventory.items
+    }
+    if not candidate_ids <= facts.keys():
+        raise _invalid("candidate set")
+    return _Policy(rules, facts, {})
+
+
+def _approval_records(records: Sequence[bytes]) -> set[bytes]:
+    approved = set()
+    for number, data in enumerate(records, 1):
+        place = f"approval {number}"
+        row = _record(
+            _decode(data, place),
+            "approval_version id policy_revision previous proposed previous_rule proposed_rule",
+            place,
+        )
+        if row["approval_version"] != "ha-1":
+            raise _invalid(place)
+        _name(row["id"], place)
+        _counter(row["policy_revision"], place)
+        for key in ("previous", "proposed"):
+            decision = _record(row[key], "grade withdrawn eligible", place)
+            if decision["grade"] is not None:
+                _name(decision["grade"], place)
+            _flag(decision["withdrawn"], place)
+            _flag(decision["eligible"], place)
+        for key in ("previous_rule", "proposed_rule"):
+            binding = _record(row[key], "revision digest", place)
+            _counter(binding["revision"], place)
+            if not _DIGEST.fullmatch(_name(binding["digest"], place)):
+                raise _invalid(place)
+        approved.add(_json(row))
+    return approved
+
+
+def _relaxes(before: dict, after: dict, old: _Rules, new: _Rules) -> bool:
+    if after["withdrawn"]:
+        return False
+    previous_rank = old.grades.rank.get(before["grade"])
+    proposed_rank = new.grades.rank.get(after["grade"])
+    return (
+        before["withdrawn"]
+        or (after["eligible"] and not before["eligible"])
+        or (previous_rank is not None and proposed_rank is not None and proposed_rank < previous_rank)
+    )
+
+
+def _transition(
+    previous: _Policy, proposed: _Policy, current_ids: Set[str], revision: int,
+    approved: set[bytes], changed: str | None,
+) -> bool:
+    old, new = previous.rules, proposed.rules
+    if new.revision < old.revision or (new.revision == old.revision and old.data != new.data):
+        raise _invalid("rule binding")
+    old_binding, new_binding = old.binding(), new.binding()
+    rules_changed = old_binding != new_binding
+    original_relaxed = (
+        old.grades.equal_original == "withhold" and new.grades.equal_original == "allow_if_audited"
+    )
+    newly_eligible = new.grades.eligible - old.grades.eligible
+    approved_grades: set[str] = set()
+    original_approved = False
+    relaxed = False
+    known_ids = previous.facts.keys() | proposed.decisions.keys()
+    affected_ids = known_ids | current_ids if newly_eligible or original_relaxed else known_ids
+    for ident in affected_ids:
+        before, after = previous.fact(ident), proposed.fact(ident)
+        transitions = []
+        relaxed_grades = (
+            newly_eligible.intersection((after["grade"], proposed.facts[ident].grade))
+            if newly_eligible and after["eligible"] else frozenset()
+        )
+        original_allowed = after["eligible"] and original_relaxed
+        if relaxed_grades or original_allowed or (ident in known_ids and _relaxes(before, after, old, new)):
+            transitions.append((before, after))
+        if ident == changed or (rules_changed and ident in previous.decisions):
+            before, after = previous.fact(ident, stored=True), proposed.fact(ident, stored=True)
+            if _relaxes(before, after, old, new):
+                transitions.append((before, after))
+        for before, after in transitions:
+            expected = {
+                "approval_version": "ha-1", "id": ident, "policy_revision": revision,
+                "previous": before, "proposed": after,
+                "previous_rule": old_binding, "proposed_rule": new_binding,
+            }
+            if _json(expected) not in approved:
+                raise DecisionRefused("APPROVAL_REQUIRED", "policy transition")
+            relaxed = True
+        if ident in current_ids:
+            approved_grades.update(relaxed_grades)
+            original_approved |= original_allowed
+    # Item-scoped approvals can bind a rule relaxation only through affected current items.
+    if newly_eligible - approved_grades or (original_relaxed and not original_approved):
+        raise DecisionRefused("APPROVAL_REQUIRED", "policy transition")
+    return relaxed
+
+
+@dataclass(frozen=True, repr=False)
+class _State:
+    export_number: int
+    revision: int
+    history: tuple[dict, ...]
+    policy: _Policy | None
+
+    def history_digest(self) -> str:
+        return _digest(_json(self.history))
+
+    def marker(self) -> dict:
+        marker = {
+            "marker_version": "hw-1",
+            "export_number": self.export_number,
+            "policy_revision": self.revision,
+        }
+        if self.history:
+            marker["history_digest"] = self.history_digest()
+        return marker
+
+    def store(self) -> dict:
+        return {
+            "store_version": "hd-1", "export_number": self.export_number,
+            "policy_revision": self.revision, "history": self.history,
+        }
+
+
+def _propose(
+    previous: _Policy | None, incoming: _Policy, change: tuple[str, _Decision] | None
+) -> _Policy:
+    prior_facts = previous.facts if previous else {}
+    prior_decisions = previous.decisions if previous else {}
+    decisions = dict(prior_decisions)
+    if change is not None:
+        ident, decision = change
+        if ident not in incoming.facts or decision.grade not in incoming.rules.grades.rank:
+            raise _invalid("decision item or grade")
+        decisions[ident] = decision
+    return _Policy(incoming.rules, prior_facts | incoming.facts, decisions)
+
+
+def _prior_policy(previous: _Policy | None, incoming: _Policy, changed: str | None) -> _Policy:
+    if previous is None:
+        return incoming
+    if changed is not None and changed in incoming.facts and changed not in previous.facts:
+        return replace(previous, facts=previous.facts | {changed: incoming.facts[changed]})
+    return previous
+
+
+def _event(
+    incoming: _Policy, change: tuple[str, _Decision] | None, *, reservation: bool = False
+) -> dict:
+    return {
+        "event_version": "he-1",
+        "reservation": reservation,
+        "rule_revision": incoming.rules.revision,
+        "rule_data": incoming.rules.data.hex(),
+        "inventory": {ident: fact.record() for ident, fact in incoming.facts.items()},
+        "decision": None if change is None else {"id": change[0], **change[1].record()},
+    }
+
+
+def _parse_event(raw: object, index: int) -> tuple[_Policy, tuple[str, _Decision] | None, bool]:
+    place = f"history event {index}"
+    row = _record(raw, "event_version rule_revision rule_data inventory decision reservation", place)
+    if row["event_version"] != "he-1" or not isinstance(row["inventory"], dict):
+        raise _invalid(place)
+    encoded = _name(row["rule_data"], place)
+    try:
+        data = bytes.fromhex(encoded)
+    except ValueError:
+        data = b""
+    if data.hex() != encoded:
+        raise _invalid(place)
+    rules = _rules(row["rule_revision"], data)
+    facts = {}
+    for ident, value in row["inventory"].items():
+        fact = _record(value, "grade candidate", place)
+        grade = fact["grade"]
+        if grade is not None:
+            _name(grade, place)
+        candidate = _flag(fact["candidate"], place)
+        if candidate and grade not in rules.grades.eligible:
+            raise _invalid(place)
+        facts[_name(ident, place)] = _Fact(grade, candidate)
+    change = None
+    if row["decision"] is not None:
+        decision = _record(row["decision"], "id grade withdrawn", place)
+        change = (
+            _name(decision["id"], place),
+            _Decision(_name(decision["grade"], place), _flag(decision["withdrawn"], place)),
+        )
+    reservation = _flag(row["reservation"], place)
+    if reservation and change is not None:
+        raise _invalid(place)
+    return _Policy(rules, facts, {}), change, reservation
+
+
+def _replay(raw: object, approved: set[bytes]) -> _State:
+    place = "store"
+    row = _record(raw, "store_version export_number policy_revision history", place)
+    if row["store_version"] != "hd-1" or not isinstance(row["history"], list):
+        raise _invalid(place)
+    number = _counter(row["export_number"], place)
+    history = row["history"]
+    previous = None
+    revision = 0
+    for index, event in enumerate(history, 1):
+        incoming, change, reservation = _parse_event(event, index)
+        changed = change[0] if change else None
+        prior = _prior_policy(previous, incoming, changed)
+        proposed = _propose(previous, incoming, change)
+        relaxed = _transition(prior, proposed, incoming.facts.keys(), revision, approved, changed)
+        if reservation and relaxed:
+            raise _invalid(f"history event {index}")
+        revision += not reservation
+        previous = proposed
+    if _counter(row["policy_revision"], place) != revision:
+        raise _invalid("store policy revision")
+    return _State(number, revision, tuple(history), previous)
+
+
+def _check_marker(value: object, state: _State) -> None:
+    fields = "marker_version export_number policy_revision"
+    if state.history:
+        fields += " history_digest"
+    row = _record(value, fields, "marker")
+    _counter(row["export_number"], "marker export number")
+    _counter(row["policy_revision"], "marker policy revision")
+    if row != state.marker():
+        raise DecisionRefused("DECISION_MISMATCH", "store and marker")
+
+
+def _result(state: _State, policy: _Policy, selection: Selection) -> DecisionResult:
+    refused = {row.id for row in selection.withheld}
+    facts = {ident: policy.fact(ident) for ident in policy.facts}
+    items = tuple(item for item in selection.items if item.id not in refused and facts[item.id]["eligible"])
+    refused.update(item.id for item in selection.items if not facts[item.id]["eligible"])
+    withdrawn = frozenset(ident for ident, fact in facts.items() if fact["withdrawn"])
+    grades = {ident: fact["grade"] for ident, fact in facts.items() if fact["grade"] is not None}
+    return DecisionResult(
+        state.export_number, state.revision, items, _PrivateGrades(MappingProxyType(grades)),
+        withdrawn, frozenset(refused) | withdrawn, selection.withheld,
+    )
+
+
+def _policy_changed(previous: _Policy, proposed: _Policy) -> bool:
+    return (
+        previous.rules.binding() != proposed.rules.binding()
+        or previous.facts != proposed.facts
+        or previous.decisions != proposed.decisions
+    )
+
+
+@dataclass(frozen=True)
+class DecisionStore:
+    """A single-writer store and its independently retained high-water marker."""
+
+    store_path: Path = field(repr=False)
+    marker_path: Path = field(repr=False)
+
+    def _read_store(self, approved: set[bytes]) -> _State:
+        try:
+            same = self.store_path.resolve() == self.marker_path.resolve()
+        except (OSError, RuntimeError):
+            same = True
+        if same:
+            raise _invalid("store and marker paths")
+        return _replay(_read(self.store_path, "store"), approved)
+
+    def _load(self, approved: set[bytes]) -> _State:
+        state = self._read_store(approved)
+        _check_marker(_read(self.marker_path, "marker"), state)
+        return state
+
+    def _persist(self, state: _State) -> None:
+        _write(self.marker_path, state.marker(), "marker")
+        _write(self.store_path, state.store(), "store")
+
+    @staticmethod
+    def _evaluate(state: _State, incoming: _Policy, approved: set[bytes]) -> _Policy:
+        proposed = _propose(state.policy, incoming, None)
+        prior = state.policy or incoming
+        if _transition(prior, proposed, incoming.facts.keys(), state.revision, approved, None):
+            raise DecisionRefused("POLICY_UPDATE_REQUIRED", "policy transition")
+        return proposed
+
+    def evaluate(self, policy: PolicyInput, *, approvals: Sequence[bytes] = ()) -> DecisionResult:
+        approved = _approval_records(approvals)
+        state = self._load(approved)
+        effective = self._evaluate(state, _policy_input(policy), approved)
+        return _result(state, effective, policy.selection)
+
+    def reserve_export(
+        self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = ()
+    ) -> DecisionResult:
+        approved = _approval_records(approvals)
+        state = self._load(approved)
+        number = _counter(export_number, "requested export number")
+        if number <= state.export_number:
+            raise DecisionRefused("EXPORT_NUMBER_NOT_INCREASING", "requested export number")
+        incoming = _policy_input(policy)
+        effective = self._evaluate(state, incoming, approved)
+        history = state.history
+        if state.policy is None or _policy_changed(state.policy, effective):
+            history = (*history, _event(incoming, None, reservation=True))
+        reserved = replace(state, export_number=number, history=history, policy=effective)
+        self._persist(reserved)
+        return _result(reserved, effective, policy.selection)
+
+    def _update(
+        self, policy: PolicyInput, change: tuple[str, _Decision] | None, approvals: Sequence[bytes]
+    ) -> None:
+        approved = _approval_records(approvals)
+        state = self._load(approved)
+        incoming = _policy_input(policy)
+        changed = change[0] if change else None
+        prior = _prior_policy(state.policy, incoming, changed)
+        if change is not None:
+            ident, decision = change
+            if (
+                state.policy is not None and ident in incoming.facts
+                and state.policy.decisions.get(ident) == decision
+            ):
+                self._evaluate(state, incoming, approved)
+                return
+        proposed = _propose(state.policy, incoming, change)
+        _transition(prior, proposed, incoming.facts.keys(), state.revision, approved, changed)
+        if state.policy is not None and not _policy_changed(state.policy, proposed):
+            return
+        self._persist(replace(
+            state, revision=state.revision + 1, history=(*state.history, _event(incoming, change)),
+            policy=proposed,
+        ))
+
+    def set_decision(
+        self, policy: PolicyInput, ident: str, *, grade: str, withdrawn: bool = False,
+        approvals: Sequence[bytes] = (),
+    ) -> None:
+        decision = _Decision(_name(grade, "decision grade"), _flag(withdrawn, "decision withdrawal"))
+        self._update(policy, (_name(ident, "decision item"), decision), approvals)
+
+    def record_policy(self, policy: PolicyInput, *, approvals: Sequence[bytes] = ()) -> None:
+        self._update(policy, None, approvals)
+
+    def confirm_restore(
+        self, policy: PolicyInput, *, export_number: int, policy_revision: int | None = None,
+        history_digest: str | None = None, approvals: Sequence[bytes] = (),
+    ) -> None:
+        """Recreate a lost marker using coordinates and a history digest retained independently."""
+        approved = _approval_records(approvals)
+        state = self._read_store(approved)
+        number = _counter(export_number, "confirmed export number")
+        revision = _counter(policy_revision, "confirmed policy revision")
+        marker = _read(self.marker_path, "marker", optional=True)
+        if revision != state.revision or number < state.export_number:
+            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
+        if marker is _MISSING and number != state.export_number:
+            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
+        if (marker is _MISSING or history_digest is not None) and history_digest != state.history_digest():
+            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery history")
+        confirmed = replace(state, export_number=number)
+        if marker is not _MISSING:
+            _check_marker(marker, confirmed)
+        self._evaluate(confirmed, _policy_input(policy), approved)
+        if marker is _MISSING:
+            _write(self.marker_path, confirmed.marker(), "marker")
+        elif number != state.export_number:
+            _write(self.store_path, confirmed.store(), "store")
