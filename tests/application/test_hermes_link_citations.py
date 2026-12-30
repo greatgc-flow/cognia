@@ -51,11 +51,11 @@ def _selection(
 
 def _rules(directory: Path, *aliases: str) -> Path:
     path = directory / "locator-rules.json"
-    names = "|".join(re.escape(alias) for alias in aliases)
+    names = "|".join([*(re.escape(alias) for alias in aliases), "sample-[a-z0-9]+"])
     path.write_text(
         json.dumps({
             "rules_version": "invented-1",
-            "source_id": rf"(?<![\w.-])(?:{names}|sample-[a-z0-9]+)",
+            "source_id": rf"(?<![\w.-])(?:{names})",
             "rules": [{"prefix": "p", "marker": "^Page ([0-9]+)$"}],
         }),
         encoding="utf-8",
@@ -286,6 +286,49 @@ def test_unconsumed_locator_numbers_are_findings(tmp_path) -> None:
     assert not report.notes
 
 
+def test_bounded_locator_reports_each_unresolved_code_once(tmp_path, monkeypatch) -> None:
+    """HE5-2 and HE5-6."""
+    import cognia.application.hermes_link_citations as audit
+    from cognia.retrieval.canon_snapshot import resolve
+
+    primary_ref = "demo-a:90"
+    bounded_ref = "demo-a:90; 14"
+    selection = _selection(f"[{bounded_ref}]", (_source("demo-a", "demo-a"), _LINES))
+
+    def bounded(snapshot, ref, rules):
+        assert ref == bounded_ref
+        return (
+            *resolve(snapshot, ref, rules),
+            Unresolved(ref, "invented_bounded_code"),
+        )
+
+    monkeypatch.setattr(audit, "resolve", bounded)
+    report = audit.audit_citations(selection, withheld_ids=set(), rules_path=_rules(tmp_path, "demo-a"))
+    assert _findings(report) == Counter({
+        (1, "line_out_of_range"): 1,
+        (1, "trailing_text"): 1,
+        (1, "invented_bounded_code"): 1,
+    })
+    for private in (primary_ref, bounded_ref):
+        assert private not in repr(report.findings[_CITING])
+
+
+def test_delimiter_lookbehind_keeps_reader_findings_without_fallback_duplicates(tmp_path, monkeypatch) -> None:
+    """HE5-2 and HE5-7."""
+    import cognia.application.hermes_link_citations as audit
+
+    selection = _selection("[demo-a:12] [demo-a:90]", (_source("demo-a", "demo-a"), _LINES))
+    path = _rules(tmp_path, "demo-a")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["source_id"] = r"(?<=[\s\[(`])(?:demo-a)"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    calls = _observe_reader(monkeypatch, audit)
+
+    report = audit.audit_citations(selection, withheld_ids=set(), rules_path=path)
+    assert _findings(report) == Counter({(1, "line_out_of_range"): 1})
+    assert [result.ref for result in _reader_results(calls) if isinstance(result, Passage)] == ["demo-a:12"]
+
+
 def test_unmatched_whole_name_uses_are_findings_once(tmp_path, monkeypatch) -> None:
     """HE5-7."""
     import cognia.application.hermes_link_citations as audit
@@ -391,3 +434,20 @@ def test_audit_snapshot_uses_parser_and_requires_synthetic_true(tmp_path, monkey
 
     assert citing not in caplog.text
     assert _PASSAGE not in caplog.text
+
+
+def test_locator_rules_with_empty_source_alternative_are_refused(tmp_path, monkeypatch) -> None:
+    """HE5-8."""
+    import cognia.application.hermes_link_citations as audit
+
+    selection = _selection("[demo-a:1]", (_source("demo-a", "demo-a"), _LINES))
+    path = _rules(tmp_path, "demo-a")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["source_id"] = r"(?<![\w.-])(?:|demo-a)"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    calls = _observe_reader(monkeypatch, audit)
+
+    with pytest.raises(SnapshotRefused) as refused:
+        audit.audit_citations(selection, withheld_ids=set(), rules_path=path)
+    assert refused.value.code == "LOCATOR_RULES_INVALID"
+    assert not calls

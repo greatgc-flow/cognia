@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterator, Mapping, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -26,45 +25,6 @@ from cognia.retrieval.canon_snapshot import (
 _SHORT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _NAME_CHAR = re.compile(r"[\w./-]")
 _LIST_SEPARATOR = re.compile(r"[ \t]*[,·][ \t]*")
-_CHAR_CLASS = r"\[(?:\\.|[^\]\\])+\]"
-_SOURCE_BRANCH = rf"(?:\\.|{_CHAR_CLASS}|[^\\\[\]()|])*"
-_SOURCE_CHOICES = re.compile(
-    rf"(?P<boundary>\(\?<!{_CHAR_CLASS}\))?"
-    rf"\(\?:(?P<choices>{_SOURCE_BRANCH}(?:\|{_SOURCE_BRANCH})*)\)"
-)
-_SOURCE_CHOICE = re.compile(rf"({_SOURCE_BRANCH})\|")
-
-
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate field")
-    return fields
-
-
-class _AuditRulesPath(Path):
-    """Supply the reader with nonempty branches from a generated source-name list."""
-
-    def read_bytes(self) -> bytes:
-        data = super().read_bytes()
-        try:
-            fields = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields)
-        except (ValueError, RecursionError):
-            return data
-        if not isinstance(fields, dict) or not isinstance(source := fields.get("source_id"), str):
-            return data
-        choices = _SOURCE_CHOICES.fullmatch(source)
-        if choices is None:
-            return data
-
-        # Consume escapes and character classes before treating a pipe as a separator.
-        branches = _SOURCE_CHOICE.findall(choices["choices"] + "|")
-        nonempty = [branch for branch in branches if branch]
-        if not nonempty or len(nonempty) == len(branches):
-            return data
-        boundary = choices["boundary"] or ""
-        fields["source_id"] = rf"{boundary}(?:{'|'.join(nonempty)})"
-        return json.dumps(fields).encode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -154,28 +114,32 @@ def _audit_entry(
         for index, match in enumerate(starts):
             if match.start() and _NAME_CHAR.fullmatch(line[match.start() - 1]):
                 continue
-            consumed_colons.add(match.end() - 1)
-            # Keep result attribution local even when two citations share a line.
+            # Restrict the search to this occurrence while retaining its left context.
+            occurrence_rules = rules
+            if index:
+                occurrence_start = re.compile(rf"(?<=\A.{{{match.start()}}}){start.pattern}", start.flags)
+                occurrence_rules = replace(rules, start=occurrence_start)
             end = starts[index + 1].start() if index + 1 < len(starts) else len(line)
-            reference = line[match.start():end]
-            results = resolve_text(snapshot, reference, rules)
-            codes = [result.code for result in results if isinstance(result, Unresolved)]
-            findings.extend(AuditPlace(code, place) for code in codes)
+            results = resolve_text(snapshot, line[:end], occurrence_rules)
 
             locator = run.match(line, match.end(), end)
-            if locator is None:
-                continue
-            body = locator.group()
-            name = match.group()[:-1]
-            if locator.group("more") and "trailing_text" not in codes:
-                bounded = resolve(snapshot, f"{name}:{body}", rules)
-                if any(isinstance(result, Unresolved) and result.code == "trailing_text" for result in bounded):
-                    findings.append(AuditPlace("trailing_text", place))
-            for value, spelling in _marker_spellings(body, marker_item):
-                key = (source_ids.get(name, name), *value)
-                if spellings.setdefault(key, spelling) != spelling and key not in noted:
-                    notes.append(AuditPlace("equivalent_spelling", place))
-                    noted.add(key)
+            if locator is not None:
+                body = locator.group()
+                name = match.group()[:-1]
+                if locator.group("more") and not any(
+                    isinstance(result, Unresolved) and result.code == "trailing_text" for result in results
+                ):
+                    results += resolve(snapshot, f"{name}:{body}", rules)
+                for value, spelling in _marker_spellings(body, marker_item):
+                    key = (source_ids.get(name, name), *value)
+                    if spellings.setdefault(key, spelling) != spelling and key not in noted:
+                        notes.append(AuditPlace("equivalent_spelling", place))
+                        noted.add(key)
+
+            if results:
+                consumed_colons.add(match.end() - 1)
+            codes = dict.fromkeys(result.code for result in results if isinstance(result, Unresolved))
+            findings.extend(AuditPlace(code, place) for code in codes)
 
         for attempt in names.finditer(line):
             if attempt.end() - 1 not in consumed_colons:
@@ -188,7 +152,7 @@ def audit_citations(
 ) -> CitationAudit:
     """Record only codes and places without modifying the selection or exporting data."""
     snapshot = _snapshot(selection, withheld_ids)
-    rules = load_locator_rules(_AuditRulesPath(rules_path))
+    rules = load_locator_rules(rules_path)
     start = rules.start
     if start is None:
         raise SnapshotRefused("LOCATOR_RULES_INVALID", "field source_id")
