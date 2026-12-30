@@ -299,6 +299,7 @@ The owner took every recommendation of the report on the trial:
 - **The lead's reading** of that answer: Cognia builds the general tool, the format, the audit and the checks with invented data, in this repository, as the next slices of step 9 (`_pkg/plan/hermes-export/PLAN.md`). Only what needs the real knowledge base (grade rules, the run over real entries, keeping the decisions outside the checkout) is shared with the knowledge-base side. Real knowledge-base content is never ours. The knowledge-base side has asked the owner to confirm this split in its own channel; until then it does paper work only, which does not hold up our slices.
 - **Decisions store (Q-E1, yes):** it gets a backup of its own; after a restore, exports stay blocked until a person confirms the last export number.
 - **Withdrawal (Q-E2, yes):** the knowledge-base side may withdraw an entry at any time without asking; making a withdrawn or sensitive entry eligible again needs the owner.
+- **Grade changes (Q-E3, yes):** moving an entry to a less strict grade always needs the owner's own yes.
 - **Live run (Q10, yes):** it is planned in Windows Sandbox with invented text, as its own small slice. Nothing live before that.
 - A run over real entries, serving them and connecting the real base each still need their own yes. No slice refuses real text in code yet; it rests on this rule.
 
@@ -312,6 +313,13 @@ Answers to R3 and R2 of [requests](requests.md); options in `_pkg/plan/release-1
 - **Channel (R3.4):** GitHub release only; no PyPI now.
 - **Meaning of "release" (R3.5):** tag, notes and source archive, marked pre-release.
 - **External-drive check (R3.6 reduced, R2 dropped):** no USB drive. A short scripted check on a cloud-synced virtual drive of the lead PC, with invented data only, removed afterwards. The notes then list unplugging, replugging, a change of the drive letter and NTFS as not checked. If that drive does not fit, the check is left out and named as not done.
+
+## Work gates and shared-PC slots (OWNER REQUEST, 2026-12-30)
+
+- Write and independently score requirements, analysis, design and plan at 91 or above before test-first work. Stop a unit when a precondition changes materially.
+- Bundle work needing the shared PC lock into booked slots; record at boundaries, not for every small edit.
+- At today's measured rate, including rework: about 208 net minutes to verified release, 467 to the invented-data exporter, 572 to local close; without new rework: 173, 365 and 441.
+- Source: `_pkg/plan/program-1230/REVIEW.md` (Decision column) and `PROGRAMME.md` (gates); independent score 99.
 
 ## Lead tools and checks (LEAD DECISION, 2026-12-28)
 

@@ -83,6 +83,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A plan was scored, then its predecessors were merged; all its old points were closed and it still scored 75 (wave 1243, 2026-12-23) | After every merge refresh the plans that build on it, score again, and start only through the gate `lane_ready.py` (score 91 or more, base, carried lanes) |
 | Lanes and plans were started early, on commits that were still under test, to save time; the rework cost more than the wait | Strict order: merged, handed over in writing, next plan refreshed and scored, then start. Only independent work runs in parallel |
 | A lane had to leave a merge train that was already running | Stop the train, remove the lane's request and the candidate, start the train again for the others |
+| A long run for another project held the shared PC lock and cost the HE2A merge path 16 minutes (2026-12-30) | Ask for a booked slot and keep a ready waiter; record actual wait at the run boundary |
 | After an update with npm 12 the tool did not start: npm skips install scripts now | `npm i -g PACKAGE --allow-scripts=PACKAGE`, then start the tool once before going on |
 | Long command output can consume the review context | Limit every output; search for the marker line |
 | Repeated reads of the same file were blocked by a guard | Wait once in the background for the terminal marker, then read the bounded result once |

@@ -300,6 +300,7 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `98d09db` (Hermes link process start, HR2) | 4,400 | 5 | 276.60 s, 4 shards (28 deselected) | `merge-hermes-serve.full.log` |
 | `4f10776` (Hermes link withdrawal, HR3) | 4,418 | 5 | 250.25 s, 4 shards (28 deselected) | `merge-hermes-withdraw.full.log` |
 | `20835ae` (Hermes link export writer, HE1; 2026-12-30 10:38 KST) | 4,433 | 5 | 250.75 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | `merge-hermes-export.full.log` |
+| `339ee8b` (HE2A source text; 2026-12-30) | 4,444 | 5 | 671.31 s, 4 shards, all exit 0 (28 deselected, 36 warnings); shared-PC long-run contention | `w8-HE2A.fix1.log`; focused: 39 passed in 19.52 s |
 
 Merged on 2026-12-28: `be70ba5` (backlog 92), `49c24c3` (path race; elsewhere: backlog 93), `e8727e9` (`uv.lock`). `regex` comes only with the optional `torch` extra, so the suite does not cover the real tokenizer.
 
