@@ -43,10 +43,16 @@ class _SourcePin:
 
 # The empty invented checkout control has no source parts. Further lists require a code review.
 _CONTROL_COMMIT = "1adc208f3a8cab6c21cfb2a147ba32cfe6f38fad"
+_SAMPLES_COMMIT = "4743b774b80725387f0da86085b330949120fa14"
 _SOURCE_PINS = MappingProxyType({
     report.sha256((f'{{"inventory_version":"si-1","commit":"{_CONTROL_COMMIT}",'
                    '"synthetic":true,"items":[]}\n').encode("ascii")):
         _SourcePin("invented-empty-control", "invented", _CONTROL_COMMIT),
+    # Invented sample notes for the first-publication trial: the list, then its alias-only negative.
+    "aff2b99a11da6cc712184c62b14e46d0b4b827e9103341e91485a645d1827291":
+        _SourcePin("ceramic-samples", "invented", _SAMPLES_COMMIT),
+    "0a0e0512b5e8000af0acaaecb2ba6c0bf4250433d3afb6040edb20562cabf70b":
+        _SourcePin("ceramic-samples", "invented", _SAMPLES_COMMIT),
 })
 
 # Locations are relative to a registered instance of the invented layout.
