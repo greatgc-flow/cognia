@@ -258,6 +258,25 @@ def test_effective_grade_uses_the_stricter_rank(tmp_path: Path) -> None:
     _refusal(decisions, lane.evaluate, baseline)
 
 
+def test_explicit_decision_matching_inventory_grade_persists(tmp_path: Path) -> None:
+    """HE3-3, HE3-4, HE3-5."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    lane = decisions.DecisionStore(*paths)
+    current = _policy(decisions, "sensitive", commit=_NEXT_COMMIT)
+    lane.set_decision(current, "demo-a", grade="sensitive")
+    older = decisions.DecisionStore(*paths).evaluate(_policy(decisions))
+    assert older.policy_revision == 1
+    assert older.effective_grades["demo-a"] == "sensitive"
+    assert older.refused_ids == frozenset({"demo-a"})
+    assert _ids(older.items) == ("demo-b",)
+
+    committed = _files(paths)
+    lane.set_decision(current, "demo-a", grade="sensitive")
+    assert _files(paths) == committed
+
+
 def test_policy_relaxations_require_matching_approval_on_write_and_read(tmp_path: Path) -> None:
     """HE3-4."""
     import cognia.application.hermes_link_decisions as decisions
@@ -373,6 +392,52 @@ def test_policy_relaxations_require_matching_approval_on_write_and_read(tmp_path
         _refusal(decisions, decisions.DecisionStore(*paths).evaluate, new)
 
 
+def test_rule_relaxation_requires_approval_without_affected_items(tmp_path: Path) -> None:
+    """HE3-4."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path / "unused-grade")
+    lane = decisions.DecisionStore(*paths)
+    old = _policy(decisions)
+    relaxed_data = _rules(ineligible=())
+    relaxed = _policy(decisions, rule_revision=2, rule_data=relaxed_data)
+    lane.record_policy(old)
+    before = _files(paths)
+    _refusal(decisions, lane.record_policy, relaxed)
+    _refusal(decisions, lane.reserve_export, relaxed, 5)
+    assert _files(paths) == before
+
+    affected = _policy(decisions, "sensitive", commit=_NEXT_COMMIT)
+    affected_relaxed = _policy(
+        decisions, "sensitive", commit=_NEXT_COMMIT, rule_revision=2, rule_data=relaxed_data
+    )
+    lane.record_policy(affected)
+    before = _files(paths)
+    _refusal(decisions, lane.reserve_export, affected_relaxed, 5)
+    assert _files(paths) == before
+    approval = _approval(
+        lane.evaluate(affected).policy_revision,
+        _decision("sensitive", eligible=False), _decision("sensitive"), affected, affected_relaxed,
+    )
+    lane.record_policy(affected_relaxed, approvals=(approval,))
+    assert _ids(lane.reserve_export(affected_relaxed, 5, approvals=(approval,)).items) == (
+        "demo-a", "demo-b"
+    )
+
+    paths = _pair(tmp_path / "no-eligible-originals")
+    lane = decisions.DecisionStore(*paths)
+    closed_data = _rules(ineligible=_GRADES)
+    closed = _policy(decisions, rule_data=closed_data)
+    relaxed_original = _policy(decisions, rule_revision=2, rule_data=_json({
+        **json.loads(closed_data), "equal_original": "allow_if_audited",
+    }))
+    lane.record_policy(closed)
+    before = _files(paths)
+    _refusal(decisions, lane.record_policy, relaxed_original)
+    _refusal(decisions, lane.reserve_export, relaxed_original, 5)
+    assert _files(paths) == before
+
+
 def test_export_number_and_policy_revision_are_monotone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -434,7 +499,8 @@ def test_restore_requires_independent_high_water_and_confirmation(tmp_path: Path
     old = store.read_bytes()
     lane.set_decision(policy, "demo-a", grade="internal")
     lane.reserve_export(policy, 7)
-    current = store.read_bytes()
+    current, current_marker = _files(paths)
+    digest = json.loads(current_marker)["history_digest"]
 
     store.write_bytes(old)
     _refusal(decisions, lane.reserve_export, policy, 8)
@@ -448,10 +514,13 @@ def test_restore_requires_independent_high_water_and_confirmation(tmp_path: Path
 
     store.write_bytes(current)
     for number, revision in ((6, 1), (8, 1), (7, 0), (7, 2), (7, True)):
-        _refusal(decisions, lane.confirm_restore, policy, export_number=number, policy_revision=revision)
+        _refusal(
+            decisions, lane.confirm_restore, policy, export_number=number, policy_revision=revision,
+            history_digest=digest,
+        )
         _refusal(decisions, lane.reserve_export, policy, 8)
         assert not marker.exists()
-    lane.confirm_restore(policy, export_number=7, policy_revision=1)
+    lane.confirm_restore(policy, export_number=7, policy_revision=1, history_digest=digest)
     assert marker.is_file()
     reopened = decisions.DecisionStore(*paths)
     _refusal(decisions, reopened.reserve_export, policy, 7)
@@ -488,15 +557,19 @@ def test_restore_replays_missing_withdrawal_before_confirmation(tmp_path: Path) 
     )
     assert _files(paths) == (stale_store, current_marker)
 
-    # Restore the missing history from the newer backup, then confirm the independent coordinates.
+    # Restore the missing history from the newer backup, then confirm against independent evidence.
+    digest = json.loads(current_marker)["history_digest"]
     marker.unlink()
     _refusal(
-        decisions, lane.confirm_restore, policy, export_number=7, policy_revision=withdrawn.policy_revision
+        decisions, lane.confirm_restore, policy, export_number=7, policy_revision=withdrawn.policy_revision,
+        history_digest=digest,
     )
     assert not marker.exists()
     store.write_bytes(current_store)
     _refusal(decisions, lane.reserve_export, policy, 8)
-    lane.confirm_restore(policy, export_number=7, policy_revision=withdrawn.policy_revision)
+    lane.confirm_restore(
+        policy, export_number=7, policy_revision=withdrawn.policy_revision, history_digest=digest,
+    )
     resumed = decisions.DecisionStore(*paths)
     _refusal(decisions, resumed.reserve_export, policy, 7)
     result = resumed.reserve_export(policy, 8)
@@ -504,3 +577,36 @@ def test_restore_replays_missing_withdrawal_before_confirmation(tmp_path: Path) 
     assert result.withdrawn_ids == frozenset({"demo-a"})
     _refusal(decisions, result.check_candidate_set, _ids(policy.selection.items))
     assert _ids(result.items) == ("demo-b",)
+
+
+def test_lost_marker_recovery_requires_unedited_withdrawal_history(tmp_path: Path) -> None:
+    """HE3-7."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store, marker = paths
+    lane = decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    lane.reserve_export(policy, 7)
+    lane.set_decision(policy, "demo-a", grade="general", withdrawn=True)
+    current_store, independent_marker = _files(paths)
+    evidence = json.loads(independent_marker)
+    coordinates = {key: evidence[key] for key in ("export_number", "policy_revision")}
+    marker.unlink()
+
+    for altered_decision in (None, {"id": "demo-b", "grade": "general", "withdrawn": True}):
+        edited = json.loads(current_store)
+        edited["history"][-1]["decision"] = altered_decision
+        store.write_bytes(_json(edited))
+        _refusal(decisions, lane.confirm_restore, policy, **coordinates)
+        error = _refusal(
+            decisions, lane.confirm_restore, policy, **coordinates, history_digest=evidence["history_digest"],
+        )
+        assert error.code == "CONFIRMATION_MISMATCH"
+        assert not marker.exists()
+        _refusal(decisions, lane.reserve_export, policy, 8)
+
+    store.write_bytes(current_store)
+    lane.confirm_restore(policy, **coordinates, history_digest=evidence["history_digest"])
+    assert marker.read_bytes() == independent_marker
+    assert _ids(lane.reserve_export(policy, 8).items) == ("demo-b",)

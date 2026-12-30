@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -274,7 +274,8 @@ def _relaxes(before: dict, after: dict, old: _Rules, new: _Rules) -> bool:
 
 
 def _transition(
-    previous: _Policy, proposed: _Policy, revision: int, approved: set[bytes], changed: str | None
+    previous: _Policy, proposed: _Policy, current_ids: Set[str], revision: int,
+    approved: set[bytes], changed: str | None,
 ) -> bool:
     old, new = previous.rules, proposed.rules
     if new.revision < old.revision or (new.revision == old.revision and old.data != new.data):
@@ -284,11 +285,21 @@ def _transition(
     original_relaxed = (
         old.grades.equal_original == "withhold" and new.grades.equal_original == "allow_if_audited"
     )
+    newly_eligible = new.grades.eligible - old.grades.eligible
+    approved_grades: set[str] = set()
+    original_approved = False
     relaxed = False
-    for ident in previous.facts.keys() | proposed.decisions.keys():
+    known_ids = previous.facts.keys() | proposed.decisions.keys()
+    affected_ids = known_ids | current_ids if newly_eligible or original_relaxed else known_ids
+    for ident in affected_ids:
         before, after = previous.fact(ident), proposed.fact(ident)
         transitions = []
-        if _relaxes(before, after, old, new) or (original_relaxed and after["eligible"]):
+        relaxed_grades = (
+            newly_eligible.intersection((after["grade"], proposed.facts[ident].grade))
+            if newly_eligible and after["eligible"] else frozenset()
+        )
+        original_allowed = after["eligible"] and original_relaxed
+        if relaxed_grades or original_allowed or (ident in known_ids and _relaxes(before, after, old, new)):
             transitions.append((before, after))
         if ident == changed or (rules_changed and ident in previous.decisions):
             before, after = previous.fact(ident, stored=True), proposed.fact(ident, stored=True)
@@ -303,6 +314,12 @@ def _transition(
             if _json(expected) not in approved:
                 raise DecisionRefused("APPROVAL_REQUIRED", "policy transition")
             relaxed = True
+        if ident in current_ids:
+            approved_grades.update(relaxed_grades)
+            original_approved |= original_allowed
+    # Item-scoped approvals can bind a rule relaxation only through affected current items.
+    if newly_eligible - approved_grades or (original_relaxed and not original_approved):
+        raise DecisionRefused("APPROVAL_REQUIRED", "policy transition")
     return relaxed
 
 
@@ -313,6 +330,9 @@ class _State:
     history: tuple[dict, ...]
     policy: _Policy | None
 
+    def history_digest(self) -> str:
+        return _digest(_json(self.history))
+
     def marker(self) -> dict:
         marker = {
             "marker_version": "hw-1",
@@ -320,7 +340,7 @@ class _State:
             "policy_revision": self.revision,
         }
         if self.history:
-            marker["history_digest"] = _digest(_json(self.history))
+            marker["history_digest"] = self.history_digest()
         return marker
 
     def store(self) -> dict:
@@ -415,7 +435,7 @@ def _replay(raw: object, approved: set[bytes]) -> _State:
         changed = change[0] if change else None
         prior = _prior_policy(previous, incoming, changed)
         proposed = _propose(previous, incoming, change)
-        relaxed = _transition(prior, proposed, revision, approved, changed)
+        relaxed = _transition(prior, proposed, incoming.facts.keys(), revision, approved, changed)
         if reservation and relaxed:
             raise _invalid(f"history event {index}")
         revision += not reservation
@@ -486,7 +506,7 @@ class DecisionStore:
     def _evaluate(state: _State, incoming: _Policy, approved: set[bytes]) -> _Policy:
         proposed = _propose(state.policy, incoming, None)
         prior = state.policy or incoming
-        if _transition(prior, proposed, state.revision, approved, None):
+        if _transition(prior, proposed, incoming.facts.keys(), state.revision, approved, None):
             raise DecisionRefused("POLICY_UPDATE_REQUIRED", "policy transition")
         return proposed
 
@@ -523,15 +543,14 @@ class DecisionStore:
         prior = _prior_policy(state.policy, incoming, changed)
         if change is not None:
             ident, decision = change
-            old_grade = prior.fact(ident, stored=True)["grade"]
             if (
-                ident in incoming.facts and decision.grade == old_grade
-                and decision.withdrawn == prior.fact(ident, stored=True)["withdrawn"]
+                state.policy is not None and ident in incoming.facts
+                and state.policy.decisions.get(ident) == decision
             ):
                 self._evaluate(state, incoming, approved)
                 return
         proposed = _propose(state.policy, incoming, change)
-        _transition(prior, proposed, state.revision, approved, changed)
+        _transition(prior, proposed, incoming.facts.keys(), state.revision, approved, changed)
         if state.policy is not None and not _policy_changed(state.policy, proposed):
             return
         self._persist(replace(
@@ -551,8 +570,9 @@ class DecisionStore:
 
     def confirm_restore(
         self, policy: PolicyInput, *, export_number: int, policy_revision: int | None = None,
-        approvals: Sequence[bytes] = (),
+        history_digest: str | None = None, approvals: Sequence[bytes] = (),
     ) -> None:
+        """Recreate a lost marker using coordinates and a history digest retained independently."""
         approved = _approval_records(approvals)
         state = self._read_store(approved)
         number = _counter(export_number, "confirmed export number")
@@ -562,6 +582,8 @@ class DecisionStore:
             raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
         if marker is _MISSING and number != state.export_number:
             raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
+        if (marker is _MISSING or history_digest is not None) and history_digest != state.history_digest():
+            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery history")
         confirmed = replace(state, export_number=number)
         if marker is not _MISSING:
             _check_marker(marker, confirmed)
