@@ -2,7 +2,7 @@
 
 Local-first AI workbench and knowledge system. Cognia is the product name; CKS (Cognitive Knowledge System) is the historical design and requirement identifier.
 
-Cognia 0.1.0 is a Windows knowledge-base pre-release. The G4 release is separate and its owner review remains open.
+Cognia 0.1.0 is a Windows knowledge-base pre-release.
 
 ## Release scope
 
@@ -19,6 +19,8 @@ py -3.13 -m venv .venv
 ".venv\Scripts\python.exe" -m pip install .
 call ".venv\Scripts\activate.bat"
 ```
+
+The release source archive contains Cognia's source, tests, contracts, and documents. It leaves out `ops/`, which holds maintainers' tooling and records and is available in the Git repository at the same tag, where document links into `ops/` resolve.
 
 Setup creates a private `service` folder and a `documents` folder with its import marker. Use a new or empty plain folder under your Windows profile. Keep the knowledge base outside the source folder and use a local folder with private permissions. Setup writes the knowledge base entry to `%LOCALAPPDATA%\cognia\service.toml` unless `COGNIA_SERVICE_CONFIG` selects a different file.
 
