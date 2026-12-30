@@ -13,12 +13,17 @@ powershell_tools = ["PowerShell"]
 read_tools = ["Read"]
 leading_directory_tools = ["Bash"]
 directory_commands = ["cd"]
+# PowerShell only: relative reads after one of these are not resolved; no leading-directory refusal.
+powershell_directory_commands = ["set-location", "cd", "sl", "chdir", "push-location", "pushd",
+                                 "pop-location", "popd"]
 look_commands = ["tail", "cat", "head", "less", "get-content", "gc", "type", "grep", "rg", "sed", "waitfor.py"]
 pattern_commands = ["grep", "rg", "sed"]
 pattern_options = ["-e", "-f", "--regexp", "--file", "--expression"]
 path_options = ["-Path", "-LiteralPath"]
 log_extensions = ["log", "output", "out", "txt"]
 single_path_commands = ["waitfor.py"]
+# Commands whose listed option edits the file operands, so the call is not a look.
+in_place_options = { sed = ["-i", "--in-place"] }
 bash_wrappers = ["bash", "sh"]
 powershell_wrappers = ["pwsh", "powershell"]
 duration_wrappers = ["timeout"]

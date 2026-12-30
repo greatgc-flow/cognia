@@ -784,3 +784,110 @@ def test_handoff_registration_is_read_without_state_lock(hook, test_directory, m
     assert "D:/example/note.md" in notice["additionalContext"]
     assert acquired == [True]
 
+
+
+@pytest.mark.parametrize("command", [
+    "Set-Location D:/example/other; Get-Content -Tail 5 build.log",
+    "sl D:/example/other; Get-Content build.log",
+    "chdir D:/example/other; gc build.log",
+    "Push-Location -Path D:/example/other; Get-Content build.log",
+    "pushd D:/example/other\ntype build.log",
+    "Pop-Location; Get-Content build.log",
+    "popd; Get-Content build.log",
+    'pwsh -Command "Set-Location D:/example/other; Get-Content build.log"',
+    "cd D:/example/other; Get-Content build.log",
+    "$null = cd D:/example/other; Get-Content build.log",
+    'pwsh -Command "$null = cd D:/example/other; gc build.log"',
+])
+def test_relative_read_after_powershell_move_is_not_charged_to_hook_directory(hook, command):
+    for _ in range(3):
+        allowed(hook(tool="Read", path="build.log"))
+    allowed(hook(command, tool="PowerShell"))
+
+
+@pytest.mark.parametrize("command", [
+    "Set-Location D:/example/other; Get-Content D:/example/build.log",
+    "Get-Content build.log; Set-Location D:/example/other",
+    'pwsh -Command "sl D:/example/other; gc D:/example/build.log"',
+    "cd D:/example/other; Get-Content D:/example/build.log",
+])
+def test_known_file_beside_powershell_move_is_still_refused(hook, command):
+    for _ in range(3):
+        allowed(hook(tool="Read", path="build.log"))
+    denied(hook(command, tool="PowerShell"), "d:/example/build.log")
+
+
+def test_powershell_scoped_leading_directory_is_still_resolved(hook):
+    for _ in range(3):
+        allowed(hook(tool="Read", path="other/build.log"))
+    denied(hook("cd D:/example/other && Get-Content build.log", tool="PowerShell"),
+           "d:/example/other/build.log")
+
+
+def test_powershell_move_names_do_not_widen_the_bash_leading_directory_rule(hook):
+    for name in ("set-location", "sl", "chdir", "push-location", "pushd", "popd"):
+        allowed(hook(f"{name} somewhere"))
+    denied(hook("cd somewhere"), "no leading `cd`")
+
+
+@pytest.mark.parametrize("command", [
+    "sed -i 's/old/new/' notes.txt",
+    "sed -i.bak 's/old/new/' notes.txt",
+    "sed -Ei 's/old/new/' notes.txt",
+    "sed --in-place 's/old/new/' notes.txt",
+    "sed --in-place=.bak -e 's/old/new/' notes.txt",
+    "sed -e 's/old/new/' notes.txt -i",
+])
+def test_in_place_sed_is_an_edit_not_a_look(hook, command):
+    for _ in range(4):
+        allowed(hook(command))
+
+
+def test_looks_are_still_refused_around_in_place_sed(hook):
+    for _ in range(3):
+        allowed(hook("sed -n '1p' notes.txt"))
+    allowed(hook("sed -i 's/old/new/' notes.txt"))
+    denied(hook("sed -i 's/old/new/' other.txt && tail notes.txt"), "notes.txt")
+
+
+@pytest.mark.parametrize("command", [
+    "sed -ei notes.txt",
+    "sed -e -i notes.txt",
+    "sed -f -i notes.txt",
+    "sed -n p -- -i notes.txt",
+    "sed --expression -i notes.txt",
+])
+def test_sed_option_values_that_look_like_in_place_are_still_counted(hook, command):
+    for _ in range(3):
+        allowed(hook(tool="Read", path="notes.txt"))
+    denied(hook(command), "notes.txt")
+
+
+class _CopyCounter(str):
+    copied = 0
+
+    def __getitem__(self, key):
+        part = super().__getitem__(key)
+        if isinstance(key, slice):
+            self.copied += len(part)
+        return part
+
+
+@pytest.mark.parametrize("unit,powershell", [
+    ("a `\n", True), ("a \\\n", False), ("a `;", True), ("a \\;", False),
+    ("@'\nx\n'@\n", True),
+])
+def test_lexer_copies_text_in_proportion_to_command_length(unit, powershell):
+    source = _CopyCounter(unit * 500)
+    guard._tokens(source, powershell)
+    assert source.copied <= 2 * len(source)
+
+
+@pytest.mark.parametrize("command,tool", [
+    ("tail \\\n-n 5 \\\r\nworker.log", "Bash"),
+    ("Get-Content `\n-Tail 5 `\r\nworker.log", "PowerShell"),
+])
+def test_continued_command_is_still_refused(hook, command, tool):
+    for _ in range(3):
+        allowed(hook(tool="Read", path="worker.log"))
+    denied(hook(command, tool=tool), "worker.log")

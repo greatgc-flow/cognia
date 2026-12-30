@@ -23,6 +23,8 @@ DEFAULTS = {
     "read_tools": ["Read"],
     "leading_directory_tools": ["Bash"],
     "directory_commands": ["cd"],
+    "powershell_directory_commands": ["set-location", "cd", "sl", "chdir", "push-location", "pushd",
+                                      "pop-location", "popd"],
     "look_commands": ["tail", "cat", "head", "less", "get-content", "gc", "type", "grep", "rg", "sed", "waitfor.py"],
     "pattern_commands": ["grep", "rg", "sed"],
     "pattern_options": ["-e", "-f", "--regexp", "--file", "--expression"],
@@ -39,6 +41,7 @@ DEFAULTS = {
     },
     "look_aliases": {"gc": "get-content", "type": "get-content"},
     "single_path_commands": ["waitfor.py"],
+    "in_place_options": {"sed": ["-i", "--in-place"]},
     "bash_wrappers": ["bash", "sh"],
     "powershell_wrappers": ["pwsh", "powershell"],
     "command_wrappers": {
@@ -207,6 +210,9 @@ PS_WORD = re.compile(r"""(?:'(?:''|[^'])*'|"(?:\x60[\s\S]|[^"\x60])*"|\x60[\s\S]
 OPERATOR = re.compile(r"[0-9]*(?:<<<|<<-|<<|>>|<>|>&|<&|>\||>|<)|&>>|&>|&&|\|\||\|&|[;&|()]")
 REDIRECT = re.compile(r"[0-9]*[<>]|&>")
 CONNECTORS = {"&&", "||", "|", "|&"}
+# Compiled so the lexer can match at an offset without copying the rest of the command.
+CONTINUATION = re.compile(r".\r?\n")
+HERE_STRING_OPENER = re.compile(r"@['\"]\r?\n")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*=")
 BASH_COMPOUND = {
     "if", "then", "elif", "else", "fi", "for", "select", "case", "esac",
@@ -268,9 +274,9 @@ def _tokens(source, powershell):
             position += 1
             continue
         if char == (chr(96) if powershell else "\\"):
-            continuation = re.match(r".\r?\n", source[position:])
+            continuation = CONTINUATION.match(source, position)
             if continuation:
-                position += continuation.end()
+                position = continuation.end()
                 continue
         if char == "#":
             end = source.find("\n", position)
@@ -298,10 +304,10 @@ def _tokens(source, powershell):
             continue
         if powershell and source[position:position + 2] in ("@'", '@"'):
             quote = source[position + 1]
-            start = re.match(r"@['\"]\r?\n", source[position:])
+            start = HERE_STRING_OPENER.match(source, position)
             if not start:
                 raise ValueError("invalid PowerShell here-string opener")
-            position += start.end()
+            position = start.end()
             end = re.compile(r"^" + quote + "@", re.MULTILINE).search(source, position)
             if not end:
                 raise ValueError("unterminated PowerShell here-string")
@@ -522,6 +528,35 @@ def _look_paths(command, arguments, config, powershell):
     return paths + positional
 
 
+def _edits_in_place(command, arguments, config):
+    """Whether an option (not an option's value) makes this command rewrite its operands."""
+    flags = config["in_place_options"].get(command)
+    if not flags:
+        return False
+    takes_value = config["value_options"].get(command, []) + (
+        config["pattern_options"] if command in config["pattern_commands"] else [])
+    pending = False
+    for argument in arguments:
+        if pending:
+            pending = False
+        elif argument == "--":
+            break
+        elif argument.startswith("--"):
+            name, equals, _ = argument.partition("=")
+            if name in flags:
+                return True
+            pending = not equals and name in takes_value
+        elif argument.startswith("-"):
+            # A short cluster ends at the first letter that takes the rest as its value.
+            for index, letter in enumerate(argument[1:], 1):
+                if "-" + letter in flags:
+                    return True
+                if "-" + letter in takes_value:
+                    pending = index == len(argument) - 1
+                    break
+    return False
+
+
 def _command_paths(commands, config, powershell, depth=0, cwd=None):
     for part in commands:
         words = _unwrap(part.words, config, powershell)
@@ -529,10 +564,13 @@ def _command_paths(commands, config, powershell, depth=0, cwd=None):
             continue
         command, *arguments = words
         command = _basename(command)
+        if powershell and command in config["powershell_directory_commands"]:
+            cwd = None  # Later relative operands belong to a directory that is not tracked.
         for path in part.input_paths:
             yield path, cwd
         if command in config["look_commands"]:
-            if command not in config["single_path_commands"]:
+            if (command not in config["single_path_commands"]
+                    and not _edits_in_place(command, arguments, config)):
                 for path in _look_paths(command, arguments, config, powershell):
                     yield path, cwd
             continue
@@ -596,8 +634,9 @@ def _shell_rules(command, tool, config, cwd=None):
         if scoped and shell_directory is None: return leading_directory, set()
         if directory_parts and not scoped:
             shell_directory = None
-        keys = {key for part in commands
-                for path, directory in _command_paths([part], config, powershell, cwd=shell_directory)
+        # A scoped `cd DIR &&` is resolved above; it is not a later move to an unknown directory.
+        remaining = commands[1:] if scoped else commands
+        keys = {key for path, directory in _command_paths(remaining, config, powershell, cwd=shell_directory)
                 if (key := _file_key(path, config, directory))}
     except ValueError:
         return False, set()
