@@ -314,6 +314,22 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `bd1c4ad` (HE2B source selection by grade and part integrity, feature `f6fd09d`) | 4,468 | 5 | 412.36 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt |
 | `859dbf3` (release archive cleanup, commits `91c9466`, `c08617b`, `125966b`) | 4,469 | 5 | 316.87 s, 4 shards, all exit 0 (28 deselected, 34 warnings) | Merge suite receipt. Review scores 98/81, 100/89, 100/100. `/ops export-ignore` keeps `ops/` in Git and excludes it from the source archive. The README opening drops internal review status and the README explains the archive scope. Eight metadata tests use plain names. The archive test uses committed attributes and checks the exact tracked file set outside `ops/` and the minimum inventory. |
 | `aa47d49` (HE6A, HE6B and HE7 first publication, 2026-12-31) | 4,648 | 5 | 534.26 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-hermes-command.full.log`) |
+| `f533b07` (two invented sample lists pinned, 2026-12-31) | 4,649 | 5 | 366.52 s, 4 shards, all exit 0 (28 deselected, 35 warnings); fourth run, after 1, 3 and 1 timeout failures in 870.03, 1,788.75 and 483.56 s | Merge suite receipt (`merge-he8-pins.full.log`) and the three kept failure logs |
+
+### Invented first-publication trial (2026-12-31)
+
+The knowledge-base side ran the exporter of `f533b07` on an invented repository of 78 files and 74 listed entries. It reported counts and codes. The expectation came from a separate author who did not run the exporter. The lead checked only that published and withheld add up to 74.
+
+| Runs | Result |
+|---|---|
+| Base list | `OK`, 29 published, 45 withheld, 14 citations |
+| One entry withdrawn in the decision store | `OK`, 20 published, 54 withheld, 9 citations |
+| Unpinned list | `SOURCE_LIST_UNPINNED`, nothing published |
+| Existing folder, archive or journal (3 runs) | `PUBLICATION_EXISTS`, nothing published |
+| Unlisted source file | `OPEN_FINDING`, nothing published |
+| Changed citation in the inventory; alias-only citation (2 runs) | `INVENTORY_COMPARISON_MISMATCH`, nothing published; an export number stays reserved |
+
+All 9 runs matched. NOT_RUN: a Windows reader session, withdrawal by command, replacement, retirement and restore.
 
 Merged on 2026-12-28: `be70ba5` (backlog 92), `49c24c3` (path race; elsewhere: backlog 93), `e8727e9` (`uv.lock`). `regex` comes only with the optional `torch` extra, so the suite does not cover the real tokenizer.
 
