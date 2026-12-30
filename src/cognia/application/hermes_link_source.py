@@ -13,6 +13,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import NoReturn
 
 from cognia.retrieval.canon_snapshot import line_spans
 
@@ -54,12 +55,19 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return out
 
 
+def _no_constant(_: str) -> NoReturn:
+    # `NaN`, `Infinity` and `-Infinity`, which the decoder would take, are not JSON.
+    raise ValueError("not a JSON number")
+
+
 def strict_json(data: bytes) -> object:
     """JSON from UTF-8 without BOM and without a repeated key, else `ValueError`."""
     if data.startswith(_BOM):
         raise ValueError("byte order mark")
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+        return json.loads(
+            data.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_no_constant
+        )
     except RecursionError:
         raise ValueError("nested too deeply") from None
 
@@ -199,11 +207,10 @@ def assemble(parts: Sequence[bytes], form: Form) -> Source:
         spans = line_spans(kept[-1])
         # A line of the header, which only the first part has, cannot also close.
         header_lines = len(form.header) if len(kept) == 1 else 0
-        closing = None
-        if len(spans) > header_lines:
-            start, end = spans[-1]
-            closing = form.close.fullmatch(kept[-1][start:end].decode("utf-8"))
-        if closing is None:
+        if len(spans) <= header_lines:
+            raise SourceRefused("FENCE_OPEN", f"part {len(kept)}")
+        start, end = spans[-1]
+        if form.close.fullmatch(kept[-1][start:end].decode("utf-8")) is None:
             raise SourceRefused("FENCE_OPEN", f"part {len(kept)}")
         kept[-1] = kept[-1][:start]
     kept[0] = kept[0][skip:]

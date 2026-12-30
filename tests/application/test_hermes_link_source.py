@@ -23,7 +23,14 @@ from tests.retrieval.canon_fixtures import COMMIT1
 
 _HEADING = "## demo-[a-z]+ — .+"
 _HASH = "0123456789abcdef" * 4
-_HEADER = f"## demo-a — Invented notes\n\nSHA-256: {_HASH}\n\n```text\n"
+
+
+def _head(mark: str = "") -> str:
+    """A good header of the form `fenced`; `mark` goes into its label and title, not its hash."""
+    return f"## demo-a{mark} — Invented notes{mark}\n\nSHA-256: {_HASH}\n\n```text\n"
+
+
+_HEADER = _head()
 
 
 def _form(kind: str, /, **changes: Any) -> dict[str, Any]:
@@ -192,24 +199,26 @@ def test_forms_come_from_the_file() -> None:
 # ---- HE2A-4 ---------------------------------------------------------------
 
 
-def _header_faults() -> list[tuple[list[str | bytes], int]]:
-    good = _HEADER.splitlines()
+def _header_faults(mark: str = "") -> list[tuple[list[str | bytes], int]]:
+    """Faults and their line; `mark` is in the line that is refused, where there is one."""
+    head = _head(mark)
+    good = head.splitlines()
     broken = [
-        "## note-a — Invented notes",
-        "not blank",
-        f"SHA-256: {_HASH[1:]}",
-        " ",
-        "```python",
+        f"## note-a{mark} — Invented notes{mark}",
+        f"not blank{mark}",
+        f"SHA-256: {_HASH[1:]}{mark}",
+        f" {mark}",
+        f"```python{mark}",
     ]
     faults: list[tuple[list[str | bytes], int]] = []
     for at, line in enumerate(broken):
-        lines = [*good[:at], line, *good[at + 1 :], "body", "```"]
+        lines = [*good[:at], line, *good[at + 1 :], f"body{mark}", "```"]
         faults.append((["\n".join(lines) + "\n"], at + 1))
     faults += [
         (["".join(f"{line}\n" for line in good[:3])], 4),
-        (["extra\n" + _HEADER + "body\n```\n"], 1),
-        ([_HEADER.replace("```text", "```text more") + "body\n```\n"], 5),
-        (["body\n", _HEADER + "body\n```\n"], 1),
+        ([f"extra{mark}\n" + head + "body\n```\n"], 1),
+        ([head.replace("```text", f"```text more{mark}") + "body\n```\n"], 5),
+        ([f"body{mark}\n", head + "body\n```\n"], 1),
     ]
     return faults
 
@@ -223,18 +232,21 @@ def test_header_must_match_line_by_line() -> None:
 
 # ---- HE2A-5 ---------------------------------------------------------------
 
-_EQUAL = _forms(_form("equal", close="~~~", header=["title", "~~~"]))
+# The header's last line and the closing line are the same line, and both take a tail.
+_EQUAL = _forms(_form("equal", close="~~~.*", header=["title", "~~~.*"]))
 
 
-def _fence_faults() -> list[tuple[list[str | bytes], str, Any, int]]:
+def _fence_faults(mark: str = "") -> list[tuple[list[str | bytes], str, Any, int]]:
+    """Faults and their part; `mark` is in the last line, or before it where that is blank."""
+    head = _head(mark)
     return [
-        ([_HEADER + "body\n"], "fenced", _GOOD, 1),
-        ([_HEADER + "body\n```\nafter\n"], "fenced", _GOOD, 1),
-        ([_HEADER + "body\n``` after\n"], "fenced", _GOOD, 1),
-        ([_HEADER + "body\n```\n\n"], "fenced", _GOOD, 1),
-        ([_HEADER + "body\n```\n", "more\n"], "fenced", _GOOD, 2),
-        ([_HEADER + "body\n```\n", ""], "fenced", _GOOD, 2),
-        (["title\n~~~\n"], "equal", _EQUAL, 1),
+        ([head + f"body{mark}\n"], "fenced", _GOOD, 1),
+        ([head + f"body\n```\nafter{mark}\n"], "fenced", _GOOD, 1),
+        ([head + f"body\n``` after{mark}\n"], "fenced", _GOOD, 1),
+        ([head + f"body{mark}\n```\n\n"], "fenced", _GOOD, 1),
+        ([head + "body\n```\n", f"more{mark}\n"], "fenced", _GOOD, 2),
+        ([head + f"body{mark}\n```\n", ""], "fenced", _GOOD, 2),
+        ([f"title\n~~~{mark}\n"], "equal", _EQUAL, 1),
     ]
 
 
@@ -249,18 +261,21 @@ def test_closing_fence_is_the_last_line() -> None:
 _BOM = b"\xef\xbb\xbf"
 
 
-def _part_faults() -> list[tuple[list[str | bytes], str, str, str]]:
-    head = _HEADER.encode("utf-8")
-    cut = "가\n```\n".encode()
+def _part_faults(mark: str = "") -> list[tuple[list[str | bytes], str, str, str]]:
+    """Faults, code and detail; `mark` is in the content of the refused parts."""
+    text = _head(mark)
+    head = text.encode("utf-8")
+    tail = f"b{mark}\n```\n"
+    cut = f"가{mark}\n```\n".encode()
     return [
         ([], "fenced", "PART_COUNT", "parts"),
-        (["a\n", "b\n"], "companion", "PART_COUNT", "parts"),
-        ([_HEADER + "a", "b\n```\n"], "fenced", "PART_UNFINISHED", "part 1"),
-        ([_HEADER, "a", "b\n```\n"], "fenced", "PART_UNFINISHED", "part 2"),
-        ([_HEADER, "", "b\n```\n"], "fenced", "PART_UNFINISHED", "part 2"),
-        ([_BOM + head, "b\n```\n"], "fenced", "PART_ENCODING", "part 1"),
-        ([head, _BOM + b"b\n```\n"], "fenced", "PART_ENCODING", "part 2"),
-        ([head, b"\xff\n```\n"], "fenced", "PART_ENCODING", "part 2"),
+        ([f"a{mark}\n", f"b{mark}\n"], "companion", "PART_COUNT", "parts"),
+        ([text + f"a{mark}", tail], "fenced", "PART_UNFINISHED", "part 1"),
+        ([text, f"a{mark}", tail], "fenced", "PART_UNFINISHED", "part 2"),
+        ([text, "", tail], "fenced", "PART_UNFINISHED", "part 2"),
+        ([_BOM + head, tail], "fenced", "PART_ENCODING", "part 1"),
+        ([head, _BOM + tail.encode()], "fenced", "PART_ENCODING", "part 2"),
+        ([head, b"\xff" + tail.encode()], "fenced", "PART_ENCODING", "part 2"),
         ([head + cut[:1], cut[1:]], "fenced", "PART_ENCODING", "part 1"),
     ]
 
@@ -273,14 +288,17 @@ def test_parts_are_whole() -> None:
 # ---- HE2A-7 ---------------------------------------------------------------
 
 
-def _line_faults() -> list[tuple[list[str | bytes], str, Any, int]]:
+def _line_faults(mark: str = "") -> list[tuple[list[str | bytes], str, Any, int]]:
+    """Faults and their line of the text; `mark` is in the refused line."""
     none = _forms(_bare(original="none"))
+    head = _head(mark)
+    repeated = head.replace(_HASH, _HASH + mark)
     return [
-        ([_HEADER + "a\n```\n"], "companion", _GOOD, 1),
-        (["a\nb\n```sh\n"], "companion", _GOOD, 3),
-        (["a\nSHA-256: invented\n"], "companion", _GOOD, 2),
-        ([_HEADER + "one\ntwo\n", _HEADER + "three\n```\n"], "fenced", _GOOD, 5),
-        (["## demo-a — invented\nb\n"], "bare", none, 1),
+        ([head + "a\n```\n"], "companion", _GOOD, 1),
+        ([f"a\nb\n```sh{mark}\n"], "companion", _GOOD, 3),
+        ([f"a\nSHA-256: invented{mark}\n"], "companion", _GOOD, 2),
+        ([head + f"one{mark}\ntwo\n", repeated + "three\n```\n"], "fenced", _GOOD, 5),
+        ([f"## demo-a{mark} — invented{mark}\nb\n"], "bare", none, 1),
     ]
 
 
@@ -324,57 +342,62 @@ def test_original_hash_is_read_and_compared() -> None:
 # ---- HE2A-9 ---------------------------------------------------------------
 
 
-def _forms_faults() -> list[tuple[bytes, str]]:
-    good = _data(_GOOD)
-    one = _fenced()
+def _forms_faults(mark: str = "") -> list[tuple[bytes, str]]:
+    """Faults and their detail; `mark` is in the form names and in the faulty value."""
+    one = _fenced(name=f"fenced{mark}")
+    bare = _bare(name=f"bare{mark}")
+    whole = _forms(one, bare, {**_companion(), "name": f"companion{mark}"})
+    good = _data(whole)
     without = {key: value for key, value in one.items() if key != "nowhere"}
     faults: list[tuple[bytes, str]] = [
         (_BOM + good, "file"),
         (good.replace(b"sf-1", b"sf-\xff"), "file"),
         (good.replace(b'"forms_version"', b'"forms_version": "x", "forms_version"'), "file"),
         (good.replace(b'"split"', b'"split": true, "split"', 1), "file"),
-        (b"{", "file"),
-        (b"[" * 100_000, "file"),
-        (_data([_GOOD]), "fields"),
+        (b"{" + mark.encode(), "file"),
+        (b"[" * 100_000 + mark.encode(), "file"),
+        (_data([whole]), "fields"),
         (_data({"forms": [one]}), "fields"),
-        (_data({**_forms(one), "extra": 1}), "fields"),
+        (_data({**_forms(one), f"extra{mark}": mark}), "fields"),
         (_data({"forms_version": "", "forms": [one]}), "field forms_version"),
-        (_data({"forms_version": "v" * 65, "forms": [one]}), "field forms_version"),
+        (_data({"forms_version": "v" * 65 + mark, "forms": [one]}), "field forms_version"),
         (_data({"forms_version": 1, "forms": [one]}), "field forms_version"),
         (_data(_forms()), "field forms"),
         (_data({"forms_version": "v", "forms": {"a": one}}), "field forms"),
-        (_data(_forms(_bare(), without)), "form 2"),
-        (_data(_forms({**one, "extra": 1})), "form 1"),
-        (_data({"forms_version": "v", "forms": [_bare(), 7]}), "form 2"),
-        (_data(_forms(one, _fenced())), "form 2 field name"),
+        (_data(_forms(bare, without)), "form 2"),
+        (_data(_forms({**one, f"extra{mark}": mark})), "form 1"),
+        (_data({"forms_version": "v", "forms": [bare, mark or 7]}), "form 2"),
+        (_data(_forms(one, one)), "form 2 field name"),
     ]
     header = one["header"]
     fields: list[tuple[str, Any]] = [
         ("name", ""),
-        ("name", 1),
-        ("split", 1),
+        ("name", [mark] if mark else 1),
+        ("split", mark or 1),
         ("split", None),
-        ("original", "maybe"),
+        ("original", f"maybe{mark}"),
         ("original", None),
-        ("close", 1),
-        ("close", "("),
-        ("close", "(?P<name>x)"),
-        ("header", "x"),
-        ("header", [*header, 1]),
-        ("header", [*header, "("]),
-        ("header", [*header, "a{4294967296}"]),
-        ("header", [*header, "(x)"]),
-        ("header", [*header, "(?P<title>x)"]),
-        ("header", [*header, "(?P<original>x)"]),
-        ("header", [*header, "(?P<name>x)"]),
-        ("header", [""]),
-        ("not_first", ["(x)"]),
+        ("close", [mark] if mark else 1),
+        ("close", f"({mark}"),
+        ("close", f"(?P<name>x{mark})"),
+        ("header", f"x{mark}"),
+        ("header", [*header, [mark] if mark else 1]),
+        ("header", [*header, f"({mark}"]),
+        ("header", [*header, f"a{{4294967296}}{mark}"]),
+        ("header", [*header, f"(x{mark})"]),
+        ("header", [*header, f"(?P<title>x{mark})"]),
+        ("header", [*header, f"(?P<original>x{mark})"]),
+        ("header", [*header, f"(?P<name>x{mark})"]),
+        ("header", [mark]),
+        ("not_first", [f"(x{mark})"]),
         ("not_first", None),
-        ("nowhere", ["(?P<original>x)"]),
-        ("nowhere", [None]),
+        ("nowhere", [f"(?P<original>x{mark})"]),
+        ("nowhere", [None, mark]),
     ]
-    faults += [(_data(_forms(_fenced(**{f: v}))), f"form 1 field {f}") for f, v in fields]
-    faults.append((_data(_forms(_fenced(original="none"))), "form 1 field header"))
+    faults += [
+        (_data(_forms({**one, field: value})), f"form 1 field {field}") for field, value in fields
+    ]
+    faults.append((_data(_forms({**one, "original": "none"})), "form 1 field header"))
     return faults
 
 
@@ -396,42 +419,16 @@ def test_strict_json_raises_value_error() -> None:
     for data in (_BOM + b"{}", b'"\xff"', b'{"a": {"b": 1, "b": 1}}', b"{", b"[" * 100_000):
         with pytest.raises(ValueError):
             strict_json(data)
+    for literal in (b"NaN", b"Infinity", b"-Infinity"):
+        for data in (literal, b'{"a": ' + literal + b"}"):
+            with pytest.raises(ValueError) as caught:
+                strict_json(data)
+            assert str(caught.value) == "not a JSON number", data
 
 
 # ---- HE2A-10 --------------------------------------------------------------
 
 _MARK = "zzmarkzz"
-
-
-def _marked(value: Any) -> Any:
-    """The same fault with the mark in label, title, hash line, text and form name."""
-    changes = (
-        ("demo-a", f"demo-{_MARK}"),
-        ("Invented notes", f"Invented {_MARK}"),
-        (_HASH[1:], _HASH[1:] + _MARK),
-        ("body", f"body {_MARK}"),
-        ("invented", f"invented {_MARK}"),
-        ("after", f"after {_MARK}"),
-        ("```sh", f"```sh {_MARK}"),
-        ("one", f"one {_MARK}"),
-    )
-    if isinstance(value, list):
-        return [_marked(part) for part in value]
-    if isinstance(value, bytes):
-        for old, new in changes:
-            value = value.replace(old.encode(), new.encode())
-        return value
-    for old, new in changes:
-        value = value.replace(old, new)
-    return value
-
-
-def _marked_parts(parts: list[str | bytes]) -> list[str | bytes]:
-    out = _marked(parts)
-    # A last line that carries the mark: it is in the text, or takes the place of the fence.
-    if out:
-        out[-1] += _MARK.encode() if isinstance(out[-1], bytes) else _MARK
-    return out
 
 
 def _renamed(forms: dict[str, Any], form: str) -> tuple[dict[str, Any], str]:
@@ -448,44 +445,47 @@ def _silent(error) -> None:
 def test_refusals_show_no_value() -> None:
     from cognia.application.hermes_link_source import parse_forms
 
-    cases: list[tuple[list[str | bytes], str, Any]] = []
-    cases += [(_marked(parts), "fenced", _GOOD) for parts, _ in _header_faults()]
-    cases += [(_marked(parts), form, forms) for parts, form, forms, _ in _fence_faults()]
-    cases += [(_marked_parts(parts), form, _GOOD) for parts, form, _, _ in _part_faults()]
-    cases += [(_marked(parts), form, forms) for parts, form, forms, _ in _line_faults()]
+    cases: list[tuple[list[str | bytes], str, Any, str, str]] = []
+    cases += [
+        (parts, "fenced", _GOOD, "HEADER_MISMATCH", f"part 1 line {line}")
+        for parts, line in _header_faults(_MARK)
+    ]
+    cases += [
+        (parts, form, forms, "FENCE_OPEN", f"part {part}")
+        for parts, form, forms, part in _fence_faults(_MARK)
+    ]
+    cases += [
+        (parts, form, _GOOD, code, detail)
+        for parts, form, code, detail in _part_faults(_MARK)
+    ]
+    cases += [
+        (parts, form, forms, "FORBIDDEN_LINE", f"line {line}")
+        for parts, form, forms, line in _line_faults(_MARK)
+    ]
     body = f"{_MARK}\n"
     digest = hashlib.sha256(body.encode()).hexdigest()
+    same = _headed(digest, body).replace("invented-original", _MARK)
     cases += [
-        ([_headed(digest, body).replace("invented-original", _MARK)], "fenced", _GOOD),
-        ([body], "bare", _GOOD),
+        ([same], "fenced", _GOOD, "ORIGINAL_SAME", "original"),
+        ([body], "bare", _GOOD, "ORIGINAL_UNKNOWN", "original"),
     ]
-    codes = set()
-    for parts, form, forms in cases:
+    for parts, form, forms, code, detail in cases:
         renamed, name = _renamed(forms, form)
         error = _refused(lambda: _assemble(parts, name, renamed))
-        codes.add(error.code)
+        assert (error.code, error.detail) == (code, detail), parts
         _silent(error)
-    assert codes == {
-        "PART_COUNT",
-        "PART_ENCODING",
-        "PART_UNFINISHED",
-        "HEADER_MISMATCH",
-        "FENCE_OPEN",
-        "FORBIDDEN_LINE",
-        "ORIGINAL_UNKNOWN",
-        "ORIGINAL_SAME",
-    }
 
-    files = [_marked(data) for data, _ in _forms_faults()]
-    files += [data.replace(b"fenced", _MARK.encode()) for data, _ in _forms_faults()]
+    files = _forms_faults(_MARK)
     files += [
-        _data(_forms(_fenced(name=_MARK), _fenced(name=_MARK))),
-        _data(_forms(_fenced(close=f"({_MARK}"))),
-        _data(_forms(_fenced(header=[f"(?P<{_MARK}>x)"]))),
-        _data({**_GOOD, _MARK: _MARK}),
-        f'{{"{_MARK}": 1, "{_MARK}": 2}}'.encode(),
-        f"{_MARK} not json".encode(),
-        _MARK.encode() + b"\xff",
+        (_data(_forms(_fenced(name=_MARK), _fenced(name=_MARK))), "form 2 field name"),
+        (_data(_forms(_fenced(close=f"({_MARK}"))), "form 1 field close"),
+        (_data(_forms(_fenced(header=[f"(?P<{_MARK}>x)"]))), "form 1 field header"),
+        (_data({**_GOOD, _MARK: _MARK}), "fields"),
+        (f'{{"{_MARK}": 1, "{_MARK}": 2}}'.encode(), "file"),
+        (f"{_MARK} not json".encode(), "file"),
+        (_MARK.encode() + b"\xff", "file"),
     ]
-    for data in files:
-        _silent(_refused(lambda: parse_forms(data)))
+    for data, detail in files:
+        error = _refused(lambda: parse_forms(data))
+        assert (error.code, error.detail) == ("FORMS_INVALID", detail), data[:200]
+        _silent(error)
