@@ -299,9 +299,14 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `596db75` (Hermes link reader, HR1) | 4,384 | 5 | 372.59 s, 4 shards (28 deselected) | `merge-hermes-reader.full.log` |
 | `98d09db` (Hermes link process start, HR2) | 4,400 | 5 | 276.60 s, 4 shards (28 deselected) | `merge-hermes-serve.full.log` |
 | `4f10776` (Hermes link withdrawal, HR3) | 4,418 | 5 | 250.25 s, 4 shards (28 deselected) | `merge-hermes-withdraw.full.log` |
+| `20835ae` (Hermes link export writer, HE1; 2026-12-30 10:38 KST) | 4,433 | 5 | 250.75 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | `merge-hermes-export.full.log` |
+
+Merged on 2026-12-28: `be70ba5` (backlog 92), `49c24c3` (path race; elsewhere: backlog 93), `e8727e9` (`uv.lock`). `regex` comes only with the optional `torch` extra, so the suite does not cover the real tokenizer.
 
 ### 4.3 Lead tool checks (2026-12-25, after fix round 1d; Windows, Git Bash)
 
+- Tool versions on the lead PC, checked 2026-12-28: Claude Code 2.1.358, Codex 0.180.0, Git for Windows 2.56.1.windows.2, GitHub CLI 2.108.0, uv 0.14.0, PowerShell 7.7.1, ripgrep 16.0.0, Node.js 26.15.1; PeerHub 0.47.24 with annotated-types 0.9.0 (package check clean, `diag health` OK; the ag probe is open, see [requests](requests.md#rest-of-step-10-tool-update)). Update rule: `docs/DECISIONS.md`, "Updates at a clean-up".
+- Start from a clone: the clone proof on `0384d6a` (2026-12-28) gave 7 pass, 1 fail: `merge_selftest.sh` did not end within its 1,200 s on a busy PC. The cause is not proven; a repeat is open (step 11). The proof on `5fc1586` (2026-12-27) gave 8 pass, 0 fail.
 - 2026-12-28, new launcher and routing: `merge_selftest.sh` 337 passed, `peer_route_test.sh` 65, `ask_selftest.sh` 37, 0 failed. Path check of the artifact store against a file that another thread keeps replacing, 12 s each: 7,244 refusals in 9,632 checks before the fix, 0 in 9,368 after it.
 - `ops/lead/tools/merge_selftest.sh`: 276 passed, 0 failed (run by the fixer, 7 min 24 s, and again by one reviewer).
 - `peer_route_test.sh`: 63 passed, 0 failed. `test_env_check.py` + `test_git_copy.py`: 84 passed. `bash -n`: 36 scripts, no error.

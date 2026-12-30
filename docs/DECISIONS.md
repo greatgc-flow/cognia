@@ -312,3 +312,7 @@ Answers to R3 and R2 of [requests](requests.md); options in `_pkg/plan/release-1
 - **Channel (R3.4):** GitHub release only; no PyPI now.
 - **Meaning of "release" (R3.5):** tag, notes and source archive, marked pre-release.
 - **External-drive check (R3.6 reduced, R2 dropped):** no USB drive. A short scripted check on a cloud-synced virtual drive of the lead PC, with invented data only, removed afterwards. The notes then list unplugging, replugging, a change of the drive letter and NTFS as not checked. If that drive does not fit, the check is left out and named as not done.
+
+## Lead tools and checks (LEAD DECISION, 2026-12-28)
+
+- The tool update comes before the clean-up (owner's order). Fixes to lead tools drop a new feature that costs review rounds instead of repairing it (reuse of old approvals was removed). The runner leaves the external drive out, because that part failed two reviews and needs the owner's drive anyway (the drive check was reduced on 2026-12-30: see "First release"). The path check became lexical, because every link is refused per component before it and `resolve()` is unreliable while files change.
