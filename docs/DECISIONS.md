@@ -301,7 +301,7 @@ The owner took every recommendation of the report on the trial:
 - **Withdrawal (Q-E2, yes):** the knowledge-base side may withdraw an entry at any time without asking; making a withdrawn or sensitive entry eligible again needs the owner.
 - **Grade changes (Q-E3, yes):** moving an entry to a less strict grade always needs the owner's own yes.
 - **Live run (Q10, yes):** it is planned in Windows Sandbox with invented text, as its own small slice. Nothing live before that.
-- A run over real entries, serving them and connecting the real base each still need their own yes. No slice refuses real text in code yet; it rests on this rule.
+- A run over real entries, serving them and connecting the real base each still need their own yes. Any future real export also requires HE7R and a separate design. See [Checkout-only first publication](#checkout-only-first-publication).
 
 ## First release (OWNER DECISION, 2026-12-30)
 
@@ -337,13 +337,29 @@ Owner decision, 2026-12-30.
 
 ## Release method fixes
 
-Owner decision, 2026-12-30 afternoon. Complete these six units before exporter slices 3–5.
+Owner decision, 2026-12-30 afternoon. See [Review and evidence by change class](#review-and-evidence-by-change-class) for the later review rules.
 
 1. Add an executable public-text check to the test suite with an explicit scope list. Use one final privacy reader.
-2. Put acceptance criteria in the plan before work. Judge against them. Outside those criteria, only high-severity findings block. Record the rest as follow-ups.
+2. Put acceptance criteria in the plan before work. Judge against them. Outside those criteria, apply the realistic single-fault rule below and record other findings as follow-ups.
 3. Run first and review after. Put publication commands in scripts with a dry mode. Run a tool for a real environment there once on its first day.
 4. Reuse install and upgrade receipts on a later candidate when all files on the install path are unchanged. Always run the full suite on the candidate.
 5. Run startup rehearsals inside the shared lock or with limits that are independent of load.
 6. Keep every existing assertion unless a ruling names one to remove. Use one review seat for a one-file test or document delta after approval. Verify claims about tool behavior by running the command before a fix round. Gate privacy and archive scope before freezing a candidate. Give a low-return release-day gate a prepared omission path and at most one fix round.
 
 Repeated reading stood in for execution against written criteria. Evidence tied to one commit made each late finding restart the chain. On release day that cost three review rounds for three files, four asks for publication commands and three fix rounds for a tool that failed on its first real run.
+
+## Checkout-only first publication
+
+Owner-approved split, 2026-12-31. From a source checkout run `python -m cognia.cli.hermes_link_export`. The shipped `cognia` CLI leaves the command out because the wheel excludes all `hermes_link*` modules.
+- HE7 publishes invented data to a new folder. An existing published folder, archive or journal triggers `PUBLICATION_EXISTS`.
+- HE7R takes replacement, withdrawal, retirement and recovery. The earlier attempt took 14 fix rounds with requirements but no state design. Start HE7R with a scored state design.
+- A run over real entries requires HE7R, its own design and direct owner approval.
+
+## Review and evidence by change class
+
+Method decisions, 2026-12-30.
+- Private one-shot tools require a real run and tests. Documents and product slices take one seat, with two at product assembly. Safety, data loss and release output take two seats.
+- A reviewer is a different model or a separate agent that did not author the material. The same provider may supply the reviewers.
+- After two rounds with new findings of one class, stop patching and write a state design. A finding outside acceptance blocks only for a realistic single fault.
+- Before coding a slice with durable state, write its state table. When a lane touches a shipped module, include the full suite's repository guards in its first focused run.
+- Record per-stage updates in HANDOFF and DECISIONS only. Record measurements at a release or milestone.

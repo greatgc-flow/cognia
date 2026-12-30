@@ -313,6 +313,7 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `339ee8b` (HE2A source text; 2026-12-30) | 4,444 | 5 | 671.31 s, 4 shards, all exit 0 (28 deselected, 36 warnings); shared-PC long-run contention | `w8-HE2A.fix1.log`; focused: 39 passed in 19.52 s |
 | `bd1c4ad` (HE2B source selection by grade and part integrity, feature `f6fd09d`) | 4,468 | 5 | 412.36 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt |
 | `859dbf3` (release archive cleanup, commits `91c9466`, `c08617b`, `125966b`) | 4,469 | 5 | 316.87 s, 4 shards, all exit 0 (28 deselected, 34 warnings) | Merge suite receipt. Review scores 98/81, 100/89, 100/100. `/ops export-ignore` keeps `ops/` in Git and excludes it from the source archive. The README opening drops internal review status and the README explains the archive scope. Eight metadata tests use plain names. The archive test uses committed attributes and checks the exact tracked file set outside `ops/` and the minimum inventory. |
+| `aa47d49` (HE6A, HE6B and HE7 first publication, 2026-12-31) | 4,648 | 5 | 534.26 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-hermes-command.full.log`) |
 
 Merged on 2026-12-28: `be70ba5` (backlog 92), `49c24c3` (path race; elsewhere: backlog 93), `e8727e9` (`uv.lock`). `regex` comes only with the optional `torch` extra, so the suite does not cover the real tokenizer.
 

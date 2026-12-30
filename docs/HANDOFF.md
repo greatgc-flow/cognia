@@ -2,8 +2,10 @@
 
 ## State
 
-- **2026-12-30, head `859dbf3` on `dev` and `main`.** [Cognia v0.1.0](https://github.com/greatgc-flow/cognia/releases/tag/v0.1.0) is published as a GitHub pre-release. Candidate startup rehearsals, installs and upgrades passed, as did the published source archive check (526 files and quickstart smoke). The reduced cloud-synced virtual-drive check was omitted after its tool failed to verify cleanup. [Release checks](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run) · [Closing decisions](DECISIONS.md#first-release-closing-decisions).
-- Step 9 slices A–C and HE1 through HE2B are merged. HE2A turned source parts into cited text (`339ee8b`, feature `15822a9`, fix `ad05a95`, reviews 90/97 then 93/94, focus 39 passed). HE2B (`bd1c4ad`, feature `f6fd09d`) selects invented sources by grade and part integrity. The release archive includes its source. The wheel excludes the Hermes link. No live run. The account kit is withdrawn. [Full suite results](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints).
+- **Release, 2026-12-30.** [Cognia v0.1.0](https://github.com/greatgc-flow/cognia/releases/tag/v0.1.0) is a GitHub pre-release from `859dbf3`. Candidate startup, install and upgrade checks and the published source archive check passed. The reduced cloud-synced drive check was omitted after its tool failed to verify cleanup. [Release checks](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run) · [Closing decisions](DECISIONS.md#first-release-closing-decisions).
+- **Exporter, 2026-12-31, `dev` at `aa47d49`.** Reader slices A–C and HE1–HE2B were already merged (HE2B `bd1c4ad`). HE4 name audit (`10875a3`), HE5 citation audit (`ca07a62`) and HE3 decisions store (`1adc208`) merged on 2026-12-30. HE6A repeats the audits and withholding until stable; HE6B binds the audit report and handoff; HE7 runs all 11 fault controls for a first publication. The three landed together on 2026-12-31. Both reviewers approved the assembled tip in the lane, completing X1. [Suite receipt](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints).
+- From a source checkout use `python -m cognia.cli.hermes_link_export`. The installed wheel excludes the Hermes link modules, and the shipped `cognia` CLI has no exporter entry. An existing published folder, archive or journal triggers `PUBLICATION_EXISTS` (an indeterminate check gives a safe I/O refusal). Replacement, withdrawal, retirement and recovery are pending in HE7R. [Decision](DECISIONS.md#checkout-only-first-publication).
+- The exporter has used invented entries only. A real export requires HE7R, its own design and direct owner approval. **NOT_RUN:** live tests, `pyright`, a real Git checkout and Windows reader-session exercise (HE8, awaiting knowledge-base inputs), and pre-fix red checks for the closing fix rounds.
 - Search-speed package: merged as `e44bb06` on 2026-12-26 ([Gate 1 record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952); suite counts: [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints)). `pyright` (not installed) and live tests are NOT_RUN.
 - Waves 1241, 1243, 1244 complete (M04 diagnostic remains; user path: `docs/MEASUREMENTS.md` 2.4).
 - Meaning-search practice measurement and one sealed run are done; sealed results stay private, figures unpublished (owner decision of 2026-12-25, `docs/DECISIONS.md`).
@@ -37,15 +39,14 @@
 - Browser walkthrough pending; follow-ups: `docs/BACKLOG.md`; unmeasured items are in `docs/MEASUREMENTS.md` §8.
 - The local Gemma and Hermes trials are done ([Measurements, section 3](MEASUREMENTS.md#3-models-and-gpu)).
 - Owner decisions still needed before real data access or external transfer. Do not open sealed comparison answers.
-- No exporter or link slice refuses real text in code; that rests on the rule that a run over real entries needs its own design and the owner's yes.
+- HE8 uses an invented repository in the knowledge-base layout. Its withdrawal exercise depends on HE7R.
 - The full suite waits for the suite hold and the shared test lock on the lead PC (`_pkg/tools/suite_gap.sh` can open a gap).
 - Guard hook on the lead PC: what it counts and its last score are in [requests](requests.md#waiting-for-the-owner) Q4; [env check](../ops/lead/tools/ENV-CHECK.md).
-- PeerHub could not read the cc weekly quota after the reset of 2026-12-29 (peerhub issue #1453); until that is fixed the lead lists cc seats last in its local routing setting.
 - Not checked: whether the subagent default (Sonnet, set 2026-12-26 with the owner's yes) takes effect.
 - Lead PC tool versions and clone proofs: [Measurements, section 4.3](MEASUREMENTS.md#43-lead-tool-checks-2026-12-25-after-fix-round-1d-windows-git-bash). Open: the ag probe ([requests](requests.md#rest-of-step-10-tool-update)) and a clone-proof repeat (step 11).
 
 ## Next steps
 
-Complete the [six approved method fixes](DECISIONS.md#release-method-fixes) first, then run exporter slices 3, 4 and 5 side by side on `dev`. The launcher still needs Hermes facts, the live run needs R7, and real entries and connections each need the owner's yes. [Ordered requests](requests.md#to-do-in-this-order) · [Release follow-ups](BACKLOG.md#i-first-release-follow-ups-2026-12-30). Keep this file under 9,000 bytes.
+Refresh and verify the tools mirror and complete Group II tool fixes. Then score the HE7R state design before implementation. Run HE8 when the knowledge-base inputs arrive and schedule its withdrawal exercise after HE7R. The launcher still needs Hermes facts, and R7 gates the separate live run. [Ordered requests](requests.md#to-do-in-this-order).
 
-After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.
+Record each stage in HANDOFF and DECISIONS, and add measurements at a release or milestone. Refresh the delivery tracker and resume at handoff.
