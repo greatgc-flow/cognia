@@ -8,6 +8,12 @@ from pathlib import Path
 from typing import NoReturn
 
 
+_PUBLICATION_GUIDANCE = (
+    "This command neither replaces nor withdraws a published folder. "
+    "Until HE7R, taking a folder out of service is the operator's step."
+)
+
+
 class _InvalidSyntax(Exception):
     pass
 
@@ -22,7 +28,8 @@ def make_parser() -> argparse.ArgumentParser:
         prog="python -m cognia.cli.hermes_link_export",
         description="Publish from the registered layout under ~/.cognia/hermes-export.",
         epilog="Use checkout/notes for sources, controls for the list, rules, approvals, store and inventory, "
-               "independent/marker.json for the marker, and publication/serving for the export.",
+               "independent/marker.json for the marker, and publication/serving for the export. "
+               + _PUBLICATION_GUIDANCE,
         allow_abbrev=False,
     )
     for role in ("checkout", "source-root", "source-list", "forms", "grade-rules", "locator-rules", "store",
@@ -32,7 +39,6 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export-number", type=int, required=True)
     parser.add_argument("--approval", dest="approvals", action="append", type=Path, default=[])
     parser.add_argument("--evidence", type=Path)
-    parser.add_argument("--withdraw", metavar="ID")
     return parser
 
 
@@ -50,9 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     outcome = run_export(Request(**fields))
     stream = sys.stderr if outcome.exit_code else sys.stdout
     print(outcome.code, file=stream)
-    if outcome.retired:
-        print("A session that observed withdrawal stays closed and must restart. "
-              "Text already delivered cannot be recalled.", file=stream)
+    if outcome.code == "PUBLICATION_EXISTS":
+        print(_PUBLICATION_GUIDANCE, file=stream)
     if outcome.cleanup_failed:
         print("EXPORT_CLEANUP_FAILED", file=stream)
     return outcome.exit_code
