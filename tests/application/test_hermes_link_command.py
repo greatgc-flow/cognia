@@ -748,6 +748,90 @@ def test_command_retires_recorded_withdrawal_before_source_discovery(source_fail
     assert discovered == [True] and _retired(case) == old
 
 
+def test_recorded_withdrawal_preserves_serving_when_journal_floor_rejects_restored_pair(
+    tmp_path, monkeypatch, capsys,
+):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    serving = _folder(case.public)
+    base = case.state()
+    policy = case.policy()
+    case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+    case.store.reserve_export(policy, 10)
+    withdrawal = case.state()
+
+    case.restore(base)
+    case.store.set_decision(policy, TARGET, grade="general")
+    _only_remaining(case)
+    _refuse(case, capsys, "INVENTORY_COMPARISON_MISMATCH", number=10)
+    journal = case.journal.read_bytes()
+    floor = json.loads(journal)["floor"]
+    assert floor["history"][1] == json.loads(case.state()[1])["history_digest"]
+
+    case.restore(withdrawal)
+    restored = case.store.evaluate(policy)
+    assert REMOVED in restored.withdrawn_ids
+    assert (restored.export_number, restored.policy_revision) == (floor["number"], floor["revision"])
+    assert json.loads(withdrawal[1])["history_digest"] != floor["history"][1]
+    with _observe_files(monkeypatch, case) as access:
+        _expect(case, capsys, 1, "DECISION_ROLLBACK", number=11)
+    assert case.public.is_dir()
+    assert _folder(case.public) == serving
+    assert case.journal.read_bytes() == journal and case.state() == withdrawal
+    assert not case.public.with_name(f".hermes-retired-{case.public.name}").exists()
+    assert not access.discovery and not access.source_reads
+
+
+def test_recorded_withdrawal_preserves_serving_when_journal_read_is_denied(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    _expect(case, capsys, 0, "OK", number=10)
+    serving = _folder(case.public)
+    journal = case.journal.read_bytes()
+    archive = case.public.with_name(f".hermes-retired-{case.public.name}")
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    recorded = case.state()
+    expected = _only_remaining(case)
+    open_path = Path.open
+    denied = []
+
+    def deny_journal(path, *args, **kwargs):
+        if path == case.journal:
+            denied.append(path)
+            raise PermissionError
+        return open_path(path, *args, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "open", deny_journal)
+        with _observe_files(failure, case) as access:
+            _expect(case, capsys, 1, "CHECKPOINT_INVALID", number=11)
+    assert denied == [case.journal]
+    assert case.public.is_dir()
+    assert _folder(case.public) == serving
+    assert case.journal.read_bytes() == journal and case.state() == recorded
+    assert {folder.name for folder in archive.iterdir()} == {"9"}
+    assert not access.discovery and not access.source_reads
+
+    archive_reads = []
+
+    def observe_older_snapshot(path, *args, **kwargs):
+        if path == archive / "9" / "export.jsonl":
+            archive_reads.append(case.public.exists())
+        return open_path(path, *args, **kwargs)
+
+    with monkeypatch.context() as retry:
+        retry.setattr(Path, "open", observe_older_snapshot)
+        _expect(case, capsys, 0, "OK", number=11)
+    assert archive_reads == [False]
+    _published(case, expected, number=11, revision=1, withheld=1)
+
+
 def test_recorded_withdrawal_retires_serving_before_reading_older_archive(tmp_path, monkeypatch, capsys):
     import cognia.application.hermes_link_command as command
 

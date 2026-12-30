@@ -715,12 +715,7 @@ class _Recovery:
         self.approved = approved
         self.binding = _binding(store)
         self.pair = self.read_pair()
-        self.journal_error: CommandRefused | None = None
-        try:
-            self.journal = _Journal.read(publication.journal, self.binding)
-        except CommandRefused as error:
-            self.journal_error = error
-            self.journal = _Journal(self.binding, _Floor(0, 0))
+        self.journal = _Journal.read(publication.journal, self.binding)
 
     def read_images(self) -> _Images:
         return _Images(_read(self.store.store_path, "DECISION_UNREADABLE"),
@@ -743,34 +738,25 @@ class _Recovery:
         prepared = self.journal.prepared
         position = prepared.classify(self.pair.images) if prepared is not None else None
         marker_error = self.pair.marker_error
-        journal_error = self.journal_error
         just_retired = None
         state = self.pair.state
         if marker_error is None or position == "marker-only":
             if serving is not None:
                 _Floor(serving.number, serving.revision).check(state)
-            try:
-                self.journal.floor.check(state)
-            except CommandRefused as error:
-                journal_error = error
+            self.journal.floor.check(state)
 
             if marker_error is None and serving is not None and serving.ids & self.pair.withdrawn:
                 recorded = _Floor.committed(state)
                 just_retired = self.publication.retire(recorded)
-                if journal_error is None:
-                    self.write_journal(replace(self.journal, floor=recorded))
+                self.write_journal(replace(self.journal, floor=recorded))
 
         archive_floors = self.publication.load_archives(serving, just_retired)
         if marker_error is not None and position != "marker-only":
-            if self.journal_error is not None:
-                raise self.journal_error
             if self.publication.legacy_pending:
                 raise CommandRefused("WITHDRAWAL_PENDING")
             raise marker_error
         for floor in archive_floors:
             floor.check(state)
-        if journal_error is not None:
-            raise journal_error
         if self.publication.legacy_seals and marker_error is None:
             if just_retired is None:
                 self.write_journal(replace(self.journal, floor=_Floor.committed(state)))
