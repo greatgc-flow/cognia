@@ -30,7 +30,9 @@ UNTIL="2027-01-02 09:00"; D=2026-12
 cat > "$ST/lane.local.conf" <<EOF
 CC_ONLY_UNTIL="$UNTIL"
 PACE_LINE_cc="$D-25 12:00 91; $D-26 00:00 60; $D-29 22:00 10"
+PEER_BASE_FILE="$SB/ws/PEER_BASE.md"
 EOF
+printf "Invented base rules.\n" > "$SB/ws/PEER_BASE.md"
 if grep -lF -e "$REAL_R" -e "$REAL_W" -e "{{HOST_HOME}}" "$ST"/* >/dev/null; then echo "ABORT a sandbox copy still names the real workspace"; exit 2; fi
 echo "block" > "$SBR/w8-WPX.block.txt"
 RT=$ST/peer_route.sh

@@ -36,7 +36,7 @@ for ((k=1; k<=N; k++)); do
     bindings[k]="REVIEW ${streams[k]} $hash"
     {
         echo "${bindings[k]}"
-        echo "After the binding on line 1, put VERDICT: approve or VERDICT: changes on line 2 and SCORE: n/100 on line 3. Pass requires $REVIEW_PASS/100. $(base_rules_line "ops/lead/workspace/AGENTS.md in the review folder")"  # merge_gate.sh hashes the brief from line 3 on
+        echo "Copy the REVIEW line immediately above this instruction to line 1 of your reply. Put VERDICT: approve or VERDICT: changes on line 2 and SCORE: n/100 on line 3. Pass requires $REVIEW_PASS/100. $(base_rules_line "ops/lead/workspace/AGENTS.md in the review folder")"  # merge_gate.sh hashes the brief from line 3 on
         cat "$brief"
     } > "$prefix.md"
     queries[k]=$(digest "$prefix.md")

@@ -340,20 +340,9 @@ relation = "below_product"
 factor = 0.85
 values = [
   { file = "{C}/hooks/guard.toml", pattern = '^context_notice_tokens\s*=\s*([\d_]+)' },
-  { file = "{C}/settings.json", pattern = '"autoCompactWindow"\s*:\s*(\d+)' },
+  { file = "{W}/.claude/settings.json", pattern = '"autoCompactWindow"\s*:\s*(\d+)' },
 ]
 fix = "Owner: lower the guard thresholds or raise the compact window; the context warning can never fire."
-
-[[check]]
-id = "output-limit-pair"
-kind = "compare"
-severity = "LOW"
-relation = "equal"
-values = [
-  { file = "{C}/settings.json", pattern = '"BASH_MAX_OUTPUT_LENGTH"\s*:\s*"(\d+)"' },
-  { file = "{C}/settings.json", pattern = '"bashOutputMaxChars"\s*:\s*(\d+)' },
-]
-fix = "Set the two output limits to one value, or remove one."
 
 [[check]]
 id = "score-gate-pair"

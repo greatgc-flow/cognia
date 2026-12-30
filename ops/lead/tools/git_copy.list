@@ -11,6 +11,7 @@ repo-only README.md | repository entry point maintained in the clone
 workspace AGENTS.md
 workspace CLAUDE.md
 workspace GEMINI.md
+workspace PEER_BASE.md
 tools/apply_edits.py
 tools/archive_age.py
 tools/archive_plan.py

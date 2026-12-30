@@ -8,9 +8,13 @@ R=$root/cognia
 dispatch_lock=
 . "$root/_pkg/tools/peer_slot.sh"
 # Seats by date from lane.conf (cc-only window): the profile env of wave.sh, lane_fix.sh and lane_review.sh is set here when the caller left it unset.
+unset PEER_BASE_FILE
 . "$root/_pkg/tools/peer_route.sh"
 route_defaults || exit 2
 die() { echo "$*" >&2; exit 2; }
+PEER_BASE_FILE=$(route_value PEER_BASE_FILE) || { echo "$PEER_BASE_FILE" >&2; exit 2; }
+[[ -n ${PEER_BASE_FILE:-} && -f $PEER_BASE_FILE && -r $PEER_BASE_FILE && -s $PEER_BASE_FILE ]] ||
+    die "PEER_BASE_FILE must name a readable, non-empty file"
 valid() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 != *..* && $1 != *. ]] || die "Invalid name: $1"; }
 unused() {
     local path
@@ -19,12 +23,27 @@ unused() {
     done
 }
 ask() {
-    local prefix=$1 rc=0
-    shift
+    local prefix=$1 peer=$2 rc=0 writable= arg agents
+    shift 2
+    local query=()
+    [[ -n ${PEER_BASE_FILE:-} && -f $PEER_BASE_FILE && -r $PEER_BASE_FILE && -s $PEER_BASE_FILE ]] ||
+        die "PEER_BASE_FILE must name a readable, non-empty file"
+    query=(--query-file "$PEER_BASE_FILE")
+    for arg in "$@"; do
+        case $arg in
+            --) break ;;
+            --writable|--exclusive-writable-root|--exclusive-writable-root=*) writable=1 ;;
+        esac
+    done
+    if [[ $peer == cc || ( $peer == ag && -z $writable ) ]]; then
+        agents=$root/cognia/AGENTS.md
+        [[ -f $agents && -r $agents && -s $agents ]] || die "Cognia AGENTS.md is missing or empty"
+        query+=(--query-file "$agents")
+    fi
     unused "$prefix.out.md" "$prefix.log"
     (set -C; : > "$prefix.log") || die "Log busy"
-    slot_take "$1" "${prefix##*/}" || { rc=$?; printf 'No slot\n\nEXIT=%s\n' "$rc" >> "$prefix.log"; return "$rc"; }
-    peerhub ask "$@" --final-only --response-out "$prefix.out.md" >> "$prefix.log" 2>&1 || { echo "PEER_EXIT=$?" >> "$prefix.log"; rc=1; }  # 2, 75 and 76 are local stops
+    slot_take "$peer" "${prefix##*/}" || { rc=$?; printf 'No slot\n\nEXIT=%s\n' "$rc" >> "$prefix.log"; return "$rc"; }
+    peerhub ask "$peer" "${query[@]}" "$@" --final-only --response-out "$prefix.out.md" >> "$prefix.log" 2>&1 || { echo "PEER_EXIT=$?" >> "$prefix.log"; rc=1; }  # 2, 75 and 76 are local stops
     slot_free
     if (( rc == 0 )) && [[ ! -s $prefix.out.md || ! -f $prefix.out.md || -L $prefix.out.md ]]; then
         echo "Missing peer reply" >> "$prefix.log"

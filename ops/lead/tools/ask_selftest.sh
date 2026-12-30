@@ -9,16 +9,29 @@ has() { if grep -qE -- "$2" <<< "$1"; then pass=$((pass+1)); else fail=$((fail+1
 mkdir -p "$X/bin" "$X/ws/_pkg/briefs" "$X/ws/_pkg/tools" "$X/ws/_pkg/plan" "$X/ws/cognia" "$X/slots" "$X/t"
 cp "$T"/{ask_doc,peer_slot,peer_route,merge_gate,lane_review}.sh "$X/t/"
 grep -v "^_lane_conf\|^for _lane_conf\|^unset _lane_conf" "$T/lane.conf" > "$X/t/lane.conf"; cat >> "$X/t/lane.conf" <<END
+PEER_BASE_FILE="$X/ws/PEER_BASE.md"
 SEAT_IMPLEMENT=cx.a; SEAT_FIX=cx.a; SEAT_REVIEW="cc.a cx.a"; SEAT_GATE_AUTHOR=cc.a; SEAT_GATE_SCORER=cx.a; SEAT_GATE_SCORER_FALLBACK=ag.a
 SEAT_DOCUMENT="cc.a|cx.a"; SEAT_REVIEW_FALLBACK="cx.a|cx.b|cc.b"
 . "$X/slots.conf"
 END
+printf 'Invented base rules.\n' > "$X/ws/PEER_BASE.md"
+printf 'Invented repository rules.\n' > "$X/ws/cognia/AGENTS.md"
 : > "$X/slots.conf"
 cat > "$X/bin/peerhub" <<END
 #!/usr/bin/env bash
+echo "\$1" >> "$X/peerhub.calls"
 if [[ \$1 == diag ]]; then cat "$X/plan.json"; exit; fi
-prof=; out=; w=; q=; while (( \$# )); do case \$1 in -p) prof=\$2 ;; --response-out) out=\$2 ;; -w) w=\$2 ;; --query-file) q=\$2 ;; esac; shift; done
-echo "\$prof \$w" >> "$X/calls"; cp "\$q" "$X/last.query"
+prof=; out=; w=; q=; : > "$X/last.query"
+while (( \$# )); do
+  case \$1 in
+    -p) prof=\$2; shift ;;
+    --response-out) out=\$2; shift ;;
+    -w) w=\$2; shift ;;
+    --query-file) q=\$2; cat "\$q" >> "$X/last.query"; shift ;;
+  esac
+  shift
+done
+echo "\$prof \$w" >> "$X/calls"
 [[ ! -e "$X/fail.\$prof" ]] || exit 75
 [[ ! -e "$X/empty.\$prof" ]] || exit 0
 { [[ \$(head -n1 "\$q") != REVIEW* ]] || head -n1 "\$q"; printf 'VERDICT: approve  \nSCORE: 95/100\n'; } > "\$out"
@@ -33,6 +46,17 @@ o=$(doc cx.a); is "$o" "j BY cx.a" "a plain ask prints one line"
 has "$(cat "$X/last.query")" "base rules apply.*ops/lead/workspace/AGENTS.md" "the query names the base rules"
 is "$(find "$X/slots" "$B" -name '*-slot.*' -o -name '*.part' | wc -l | tr -d ' ')" 0 "slot and part file are gone"
 o=$(doc); is "$o" "j BY cc.a" "default seat"
+is "$(head -n1 "$X/last.query")" "Invented base rules." "the base starts the query"
+is "$(grep -cFx 'Invented base rules.' "$X/last.query")" 1 "the base appears once"
+is "$(sed -n '2p' "$X/last.query")" "Invented repository rules." "cc gets its repository rules next"
+cp "$X/t/lane.conf" "$X/lane.saved"
+sed -i '/^PEER_BASE_FILE=/d' "$X/t/lane.conf"
+n=$(wc -l < "$X/peerhub.calls")
+rc=0; o=$(doc) || rc=$?
+is "$rc" 2 "an absent base setting exits 2"
+has "$o" "PEER_BASE_FILE must name a readable, non-empty file" "an absent base setting explains the stop"
+is "$(wc -l < "$X/peerhub.calls")" "$n" "a missing setting stops before any peerhub call"
+mv -- "$X/lane.saved" "$X/t/lane.conf"
 plan 5 90; o=$(doc); has "$o" "^j BY cx.a$" "default seat follows the quota"; has "$o" "QUOTA_REROUTE document" "and says so"; plan 90 90
 echo OLD > "$B/j.cx.a.out.md"; touch "$X/empty.cx.a"; o=$(doc cx.a); rm "$X/empty.cx.a"
 has "$o" "^ASK_FALLBACK j: cx.a failed .* -> cx.b$" "an empty reply is a failure and the replacement is named"; is "$(tail -n1 <<< "$o")" "j BY cx.b" "the replacement signs"; is "$(cat "$B/j.cx.a.out.md")" OLD "an empty reply does not replace the old file"

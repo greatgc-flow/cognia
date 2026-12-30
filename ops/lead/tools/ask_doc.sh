@@ -5,8 +5,15 @@
 # The last line is "NAME BY <profile>" or "NAME FAIL". When PROFILE fails, one other profile is asked (ASK_FALLBACK names both): FALLBACK or the first
 # alternative of seat ASK_FALLBACK_SEAT that the live quota allows, never one of ASK_NOT (profiles of the other seats of a review).
 W=${ASK_WORKSPACE:-{{WORKSPACE}}}; B=${ASK_BRIEFS:-$W/_pkg/briefs}; N=$1; O=$2; P=${3:-}; F=${4:-}
+unset PEER_BASE_FILE
 source "$(dirname -- "$0")/peer_route.sh" && source "$(dirname -- "$0")/peer_slot.sh" || exit 2
 [[ -s $B/$N.md && -n $O ]] || { echo "USAGE ask_doc.sh NAME OUTDIR [PROFILE] [FALLBACK] (missing $B/$N.md)"; exit 2; }
+base_query() {
+  [[ -n ${PEER_BASE_FILE:-} && -f $PEER_BASE_FILE && -r $PEER_BASE_FILE && -s $PEER_BASE_FILE ]] ||
+    { echo "PEER_BASE_FILE must name a readable, non-empty file" >&2; return 2; }
+}
+PEER_BASE_FILE=$(route_value PEER_BASE_FILE) || { echo "$PEER_BASE_FILE" >&2; exit 2; }
+base_query || exit 2
 [[ -n $P ]] || P=$(route_select document) || exit 2
 norm_dir() {
     local p=${1//\\//}
@@ -63,11 +70,20 @@ Q="$B/$N.sent.md"; {
   cat "$B/$N.md" && printf '\nOutput folder for every file you write: `%s` (this exact path, not a temp folder).\n' "$(cygpath -m "$O" 2>/dev/null || printf %s "$O")"; } > "$Q" || exit 2
 trap 'slot_free; rm -f "$own"' EXIT
 ask() {
-    local rc=0 out=$B/$N.$1.out.md log=$B/$N.$1.log dirs=() d
-    slot_take "${1%%.*}" "$N" || return $?
+    local rc=0 out=$B/$N.$1.out.md log=$B/$N.$1.log dirs=() d peer=${1%%.*} agents
+    local query=()
+    base_query || return $?
+    query=(--query-file "$PEER_BASE_FILE")
+    if [[ $peer == cc ]]; then
+      agents=$W/cognia/AGENTS.md
+      [[ -f $agents && -r $agents && -s $agents ]] ||
+        { echo "Cognia AGENTS.md is missing or empty" >&2; return 2; }
+      query+=(--query-file "$agents")
+    fi
+    slot_take "$peer" "$N" || return $?
     for d in ${ASK_DIRS:-}; do dirs+=(--add-dir "$d"); done
     rm -rf "$out.part"; [[ ! -e $out.part && ! -d $out ]] || return 2
-    peerhub ask "${1%%.*}" -p "$1" --query-file "$Q" --stream "$N-$(date +%H%M%S)" --fresh --class plan --timeout-seconds "${ASK_LIMIT:-3600}" --writable -w "$O" \
+    peerhub ask "$peer" -p "$1" "${query[@]}" --query-file "$Q" --stream "$N-$(date +%H%M%S)" --fresh --class plan --timeout-seconds "${ASK_LIMIT:-3600}" --writable -w "$O" \
       --add-dir "$W/cognia" --add-dir "$B" --add-dir "$W/_pkg/tools" --add-dir "$W/_pkg/plan" "${dirs[@]}" --final-only --response-out "$out.part" > "$log" 2>&1 || { echo "PEER_EXIT=$?" >> "$log"; rc=1; }  # 2 and 75 are the local stops of slot_take
     slot_free
     if (( rc == 0 )) && [[ ! -f $out.part || ! -s $out.part ]]; then echo "Missing peer reply" >> "$log"; rc=1; fi
