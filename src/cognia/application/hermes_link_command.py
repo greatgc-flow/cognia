@@ -25,7 +25,7 @@ from cognia.application.hermes_link_select import (
 from cognia.application.hermes_link_source import Form, SourceRefused, parse_forms, strict_json
 from cognia.application.portable import RootLock
 from cognia.retrieval.canon_snapshot import (
-    Passage, SnapshotRefused, load_locator_rules, parse_allowlist, parse_snapshot, resolve_text,
+    Passage, Snapshot, SnapshotRefused, load_locator_rules, parse_allowlist, parse_snapshot, resolve_text,
 )
 from cognia.storage.registered_roots import _reserved_windows_parts, _windows_handle_path
 
@@ -354,28 +354,62 @@ class _Checkpoint:
     ids: frozenset[str] = field(repr=False)
 
 
-def _checkpoint(folder: Path) -> _Checkpoint:
+def _served(folder: Path) -> tuple[Snapshot, dict[str, str]]:
     _directory(folder)
+    export = _read(folder / "export.jsonl", "CHECKPOINT_INVALID")
+    allowlist = _read(folder / "allowlist.json", "CHECKPOINT_INVALID")
+    try:
+        snapshot = parse_snapshot(export, parse_allowlist(allowlist, recipient="local"))
+    except SnapshotRefused:
+        raise CommandRefused("CHECKPOINT_INVALID") from None
+    return snapshot, {"snapshot_sha256": report.sha256(export), "allowlist_sha256": report.sha256(allowlist)}
+
+
+@dataclass(frozen=True)
+class _Handoff:
+    number: int
+    record: dict = field(repr=False)
+
+
+def _handoff(folder: Path) -> _Handoff:
+    """Read the archive number from the handoff before verifying the checkpoint."""
     try:
         record = strict_json(_read(folder / "handoff.json", "CHECKPOINT_INVALID"))
-        if (not isinstance(record, dict)
-                or record.keys() != {"export_number", "policy_revision", "commit", *report.HANDOFF_FILES}):
-            raise ValueError
-        number, revision, commit = record["export_number"], record["policy_revision"], record["commit"]
-        if (type(number) is not int or number < 1 or not isinstance(revision, str) or not _DECIMAL.fullmatch(revision)
-                or not isinstance(commit, str) or not _COMMIT.fullmatch(commit)):
-            raise ValueError
-        staged = {key: _read(folder / name, "CHECKPOINT_INVALID") for key, name in report.HANDOFF_FILES.items()}
-        if any(record[key] != report.sha256(data) for key, data in staged.items()):
-            raise ValueError
-        allowed = parse_allowlist(staged["allowlist_sha256"], recipient="local")
-        snapshot = parse_snapshot(staged["snapshot_sha256"], allowed, echo=commit)
-        if snapshot.commit != commit or allowed.ids != snapshot.entries.keys():
-            raise ValueError
-        return _Checkpoint(number, int(revision), allowed.ids)
-    except (ValueError, SnapshotRefused):
+        if isinstance(record, dict):
+            number = record.get("export_number")
+            if type(number) is int and number >= 1:
+                return _Handoff(number, record)
+    except ValueError:
         pass
     raise CommandRefused("CHECKPOINT_INVALID")
+
+
+def _checkpoint(folder: Path, handoff: _Handoff, snapshot: Snapshot, digests: dict[str, str]) -> _Checkpoint:
+    code = "CHECKPOINT_INVALID"
+    record = handoff.record
+    if record.keys() != {"export_number", "policy_revision", "commit", *report.HANDOFF_FILES}:
+        raise CommandRefused(code)
+    revision, commit = record["policy_revision"], record["commit"]
+    if (not isinstance(revision, str) or not _DECIMAL.fullmatch(revision)
+            or not isinstance(commit, str) or not _COMMIT.fullmatch(commit)):
+        raise CommandRefused(code)
+    try:
+        revision_number = int(revision)
+    except ValueError:
+        raise CommandRefused(code) from None
+    actual = {
+        key: digests[key] if key in digests else report.sha256(_read(folder / name, code))
+        for key, name in report.HANDOFF_FILES.items()
+    }
+    allowed = snapshot.allowlist.ids
+    if any(record[key] != digest for key, digest in actual.items()) or snapshot.commit != commit:
+        raise CommandRefused(code)
+    if allowed != snapshot.entries.keys():
+        raise CommandRefused(code)
+    ids, _ = _expected_inventory(_read(folder / "inventory.json", code), code)
+    if len(ids) != len(allowed) or set(ids) != allowed:
+        raise CommandRefused(code)
+    return _Checkpoint(handoff.number, revision_number, allowed)
 
 
 @dataclass(frozen=True)
@@ -408,10 +442,6 @@ class _Publication:
         self.retired = False
         self.installed = False
 
-    def load_serving(self) -> None:
-        if _entry(self.destination) is not None:
-            self.current = _checkpoint(self.destination)
-
     def load_archives(self, serving: _Checkpoint | None, just_retired: Path | None) -> list[_Floor]:
         if _entry(self.archive) is None:
             return []
@@ -421,7 +451,7 @@ class _Publication:
         floors: list[_Floor] = []
         seen: set[int] = set()
         for path in archived:
-            # The recorded retirement moved the verified serving checkpoint under the lock.
+            # Recovery has already verified this checkpoint and checked its floor.
             if just_retired is not None and path.parts == just_retired.parts:
                 continue
             _directory(path)
@@ -432,7 +462,7 @@ class _Publication:
                 self.legacy_seals.append(path)
             elif match := _RETIRED.fullmatch(path.name):
                 published, number, revision, length, digest = match.groups()
-                handoff = _checkpoint(path)
+                handoff = _checkpoint(path, _handoff(path), *_served(path))
                 if handoff.number in seen or handoff.number != int(published):
                     raise CommandRefused("CHECKPOINT_INVALID")
                 if serving and (serving.number <= handoff.number or serving.revision < handoff.revision):
@@ -448,10 +478,12 @@ class _Publication:
                 raise CommandRefused("CHECKPOINT_INVALID")
         return floors
 
-    def retire(self, recorded: _Floor | None = None) -> Path | None:
-        if self.current is None:
-            return None
-        name = str(self.current.number)
+    def retire(self, number: int | None = None, *, recorded: _Floor | None = None) -> Path | None:
+        if number is None:
+            if self.current is None:
+                return None
+            number = self.current.number
+        name = str(number)
         if recorded is not None and recorded.history is not None:
             length, digest = recorded.history
             name += f"-{recorded.number}-{recorded.revision}-{length}-{digest}"
@@ -478,8 +510,7 @@ class _Publication:
         self.installed = True
 
 
-def _compare_inventory(raw: bytes, staged: Export, rules_path: Path) -> None:
-    code = "INVENTORY_COMPARISON_MISMATCH"
+def _expected_inventory(raw: bytes, code: str) -> tuple[list[str], Counter[tuple[str, str, int, int, str]]]:
     try:
         expected = strict_json(raw)
     except ValueError:
@@ -496,7 +527,12 @@ def _compare_inventory(raw: bytes, staged: Export, rules_path: Path) -> None:
                 or any(type(row[key]) is not int for key in ("first", "last"))):
             raise CommandRefused(code)
         expected_citations[row["id"], row["target"], row["first"], row["last"], row["text"]] += 1
+    return ids, expected_citations
 
+
+def _compare_inventory(raw: bytes, staged: Export, rules_path: Path) -> None:
+    code = "INVENTORY_COMPARISON_MISMATCH"
+    ids, expected_citations = _expected_inventory(raw, code)
     allowed = parse_allowlist(staged.allowlist, recipient="local")
     snapshot = parse_snapshot(staged.snapshot, allowed)
     if len(ids) != len(allowed.ids) or set(ids) != allowed.ids or snapshot.entries.keys() != allowed.ids:
@@ -757,24 +793,16 @@ class _Recovery:
         return _Journal.read(path, self.binding)
 
     def resume(self) -> None:
-        """S1–S3. Check the durable floor, retire recorded withdrawals, then reconcile."""
+        """S1–S3. Check the durable floor, retire withdrawals, then reconcile."""
         self.journal = self._load_journal()
-        self.publication.load_serving()
-        serving = self.publication.current
         prepared = self.journal.prepared
         position = prepared.classify(self.pair.images) if prepared is not None else None
         marker_error = self.pair.marker_error
-        just_retired = None
         state = self.pair.state
-        if marker_error is None or position == "marker-only":
-            if serving is not None:
-                _Floor(serving.number, serving.revision).check(state)
+        recoverable = marker_error is None or position == "marker-only"
+        if recoverable:
             self.journal.floor.check(state)
-
-            if marker_error is None and serving is not None and serving.ids & self.pair.withdrawn:
-                recorded = _Floor.committed(state)
-                just_retired = self.publication.retire(recorded)
-                self.write_journal(replace(self.journal, floor=recorded))
+        serving, just_retired = self._resume_serving(prepared, position, recoverable)
 
         archive_floors = self.publication.load_archives(serving, just_retired)
         if marker_error is not None and position != "marker-only":
@@ -784,8 +812,9 @@ class _Recovery:
         for floor in archive_floors:
             floor.check(state)
         if self.publication.legacy_seals and marker_error is None:
-            if just_retired is None:
-                self.write_journal(replace(self.journal, floor=_Floor.committed(state)))
+            committed = _Floor.committed(state)
+            if just_retired is None or self.journal.floor != committed:
+                self.write_journal(replace(self.journal, floor=committed))
             for seal in self.publication.legacy_seals:
                 seal.rmdir()
         if self.publication.legacy_pending:
@@ -794,20 +823,66 @@ class _Recovery:
             return
 
         after, target = prepared.validate(self.approved)
+        self._check_prepared_base(prepared, position)
         if position in ("before", "marker-only"):
-            if _Floor.committed(self.pair.state) != prepared.before:
-                raise CommandRefused("DECISION_ROLLBACK")
             self.commit(prepared, after)
         elif position == "after":
             self.seal()
         else:
-            self.advance(prepared, target)
+            self.advance(target)
 
-    def advance(self, prepared: _Prepared, target: InventoryItem | None) -> None:
+    def _resume_serving(
+        self, prepared: _Prepared | None, position: str | None, recoverable: bool,
+    ) -> tuple[_Checkpoint | None, Path | None]:
+        folder = self.publication.destination
+        if _entry(folder) is None:
+            return None, None
+        snapshot, digests = _served(folder)
         state = self.pair.state
-        prepared.before.check(state)
-        if _Floor.committed(state) == prepared.before:
+        recorded = None
+        if self.pair.marker_error is None and snapshot.entries.keys() & self.pair.withdrawn:
+            recorded = _Floor.committed(state)
+        retire = recorded is not None or (
+            recoverable and self._prepared_serves(prepared, position, snapshot)
+        )
+        try:
+            handoff = _handoff(folder)
+        except CommandRefused:
+            if retire:
+                self.publication.retire(self.journal.floor.number, recorded=recorded)
+            raise
+        just_retired = self.publication.retire(handoff.number, recorded=recorded) if retire else None
+        serving = _checkpoint(just_retired or folder, handoff, snapshot, digests)
+        if recoverable:
+            _Floor(serving.number, serving.revision).check(state)
+        if just_retired is None:
+            self.publication.current = serving
+        if recorded is not None:
+            self.write_journal(replace(self.journal, floor=recorded))
+        return serving, just_retired
+
+    def _prepared_serves(self, prepared: _Prepared | None, position: str | None, snapshot: Snapshot) -> bool:
+        if prepared is None or prepared.operation != "withdrawal":
+            return False
+        try:
+            _, target = prepared.validate(self.approved)
+            self._check_prepared_base(prepared, position)
+        except (CommandRefused, DecisionRefused):
+            # Reconciliation reports intent errors after verifying the checkpoints.
+            return False
+        return target is not None and target.id in snapshot.entries
+
+    def _check_prepared_base(self, prepared: _Prepared, position: str | None) -> None:
+        state = self.pair.state
+        if position in ("before", "marker-only") and _Floor.committed(state) != prepared.before:
             raise CommandRefused("DECISION_ROLLBACK")
+        if position == "advanced":
+            prepared.before.check(state)
+            if _Floor.committed(state) == prepared.before:
+                raise CommandRefused("DECISION_ROLLBACK")
+
+    def advance(self, target: InventoryItem | None) -> None:
+        state = self.pair.state
         if target is None or target.id in self.pair.withdrawn:
             self.seal()
             return

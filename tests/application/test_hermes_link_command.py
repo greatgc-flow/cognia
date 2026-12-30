@@ -41,7 +41,8 @@ TARGET_TEXT = "첫 관찰\r\n\r\nEnglish observation\n"
 CITING_TEXT = "  [sample-target:1–3]\r\n\r\n  [sample-target:1–3]\r\n"
 CITATION = {"id": CITING, "target": TARGET, "first": 1, "last": 3,
             "text": "첫 관찰\r\n\r\nEnglish observation"}
-FILES = {"export.jsonl", "allowlist.json", "inventory.json", "audit-report", "handoff.json"}
+READER_FILES = {"export.jsonl", "allowlist.json"}
+FILES = READER_FILES | {"inventory.json", "audit-report", "handoff.json"}
 DIGEST_FILES = {"snapshot_sha256": "export.jsonl", "allowlist_sha256": "allowlist.json",
                 "audit_receipt_sha256": "audit-report"}
 PLAIN = {"name": "plain", "header": [], "close": None, "split": False, "original": "none",
@@ -754,6 +755,97 @@ def test_command_retires_recorded_withdrawal_before_source_discovery(source_fail
     case.paths["inventory"].write_bytes(first)
     _refuse(case, capsys, "DECISION_ROLLBACK", number=11)
     assert discovered == [True] and _retired(case) == old
+
+
+@pytest.mark.parametrize("fault", ["read-denied", "missing", "changed"])
+@pytest.mark.parametrize(("filename", "withdrawal"), [
+    (name, origin) for name in sorted(FILES - READER_FILES) for origin in ("recorded", "prepared", "none")
+] + [(name, "recorded") for name in sorted(READER_FILES)])
+def test_command_retires_only_reader_served_withdrawals_with_invalid_checkpoint(
+    filename, withdrawal, fault, tmp_path, monkeypatch, capsys,
+):
+    from cognia.application import hermes_link as reader, hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    first = _seed_pair(case)
+    _expect(case, capsys, 0, "OK", number=9)
+    old, _, _ = _published(case, first, number=9)
+    archive = case.public.with_name(f".hermes-retired-{case.public.name}")
+    monkeypatch.setattr(reader, "EXPORTS", {(_sha(old["export.jsonl"]), _sha(old["allowlist.json"]))})
+
+    if withdrawal == "recorded":
+        if filename == "handoff.json":
+            # Spend a number without replacing the serving folder to distinguish the fallback.
+            case.paths["inventory"].write_bytes(_inventory([]))
+            _refuse(case, capsys, "INVENTORY_COMPARISON_MISMATCH", number=10)
+            case.paths["inventory"].write_bytes(first)
+        case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    elif withdrawal == "prepared":
+        rename = Path.rename
+
+        def deny_retirement(path, target):
+            if path == case.public:
+                raise PermissionError
+            return rename(path, target)
+
+        state = case.state()
+        with monkeypatch.context() as cut:
+            cut.setattr(Path, "rename", deny_retirement)
+            _refuse(case, capsys, "EXPORT_IO_REFUSED", number=11, extra=("--withdraw", REMOVED))
+        assert case.state() == state
+        assert json.loads(case.journal.read_bytes())["prepared"]["operation"] == "withdrawal"
+
+    target = case.public / filename
+    if fault == "missing":
+        target.unlink()
+    elif fault == "changed":
+        changes = {"inventory.json": _inventory([]), "audit-report": old["audit-report"] + b" "}
+        target.write_bytes(changes.get(filename, b"damaged\n"))
+    damaged = _folder(case.public)
+    state, journal = case.state(), case.journal.read_bytes()
+    archive_names = {path.name for path in archive.iterdir()} if archive.exists() else set()
+    open_path = Path.open
+
+    def deny_read(path, *args, **kwargs):
+        if path.name == filename and (path.parent == case.public or path.parent.parent == archive):
+            raise PermissionError
+        return open_path(path, *args, **kwargs)
+
+    reader_file = filename in READER_FILES
+    retires = withdrawal != "none" and not reader_file
+    with monkeypatch.context() as failure:
+        if fault == "read-denied":
+            failure.setattr(Path, "open", deny_read)
+        if reader_file:
+            with pytest.raises(reader.Refused, match="EXPORT_MISMATCH"):
+                reader.admit(case.public)
+        else:
+            assert REMOVED in reader.admit(case.public).entries
+        with _observe_files(failure, case) as access:
+            output = _expect(case, capsys, 1, "CHECKPOINT_INVALID", number=11)
+            if retires:
+                with pytest.raises(reader.Refused, match="EXPORT_MISMATCH"):
+                    reader.admit(case.public)
+                _expect(case, capsys, 1, "CHECKPOINT_INVALID", number=12)
+    assert not access.discovery and not access.source_reads
+    assert case.state() == state and case.journal.read_bytes() == journal
+    if retires:
+        _withdrawal_message(output)
+        assert not case.public.exists()
+        number = json.loads(journal)["floor"]["number"] if filename == "handoff.json" else 9
+        retirement = str(number)
+        if withdrawal == "recorded":
+            marker = json.loads(state[1])
+            length = len(json.loads(state[0])["history"])
+            retirement += f"-{marker['export_number']}-{marker['policy_revision']}-{length}-{marker['history_digest']}"
+        assert {path.name for path in archive.iterdir()} == archive_names | {retirement}
+        retained = _folder(archive / retirement)
+        assert retained == damaged
+        assert {name: retained[name] for name in READER_FILES} == {name: old[name] for name in READER_FILES}
+    else:
+        assert "restart" not in output.casefold()
+        assert _folder(case.public) == damaged
+        assert not archive.exists()
 
 
 @pytest.mark.parametrize(("role", "can_retire"), [
