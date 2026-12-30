@@ -39,9 +39,13 @@ Expected red: <specific cause>
 Red and green runners: <authorized assignments, or NOT_RUN with reason>
 ```
 
+Keep every existing assertion and check unless a ruling removes it by name. List every removed check in your reply, or report “none”.
+
 ## Static review dispatch
 
 Set `REV_PROFILES` for the wave. Keep replies and logs outside the reviewed snapshot. Pass runner-labelled focused evidence and NOT_RUN reasons in the existing evidence argument. For closure, put the marked scope section first with current criteria and unchanged constraints. `REV_PRIOR` carries validated prior coverage and reports. Use `REV_EXTRA` only for authorized evidence. Initial extras must be free of other reviewers’ verdicts. Scoped extras should address the cited findings.
+
+Use one independent review seat for a one-file test or document delta after an approved round. Keep two independent review seats for product code, release text and the final assembly.
 
 ## Mechanical peer ask
 

@@ -3,6 +3,7 @@ local tools/__pycache__/* | generated Python bytecode
 local tools/*/__pycache__/* | generated Python bytecode in tool subfolders
 local tools/lane.local.conf | this PC's account pacing and dated routing window
 local tools/env_checks.local.toml | this PC's exact marketplace exception
+local tools/closed_folders.local.txt | machine-specific closed folders
 local tools/llm_trial.ps1 | requires the owner's local model installation
 local plan/*.new | uncommitted draft files
 local plan/audit-1225/repro/_private* | owner-only reproduction data
@@ -61,7 +62,10 @@ tools/lane.conf
 tools/lane.private.conf.example
 tools/closed_folders.py
 tools/closed_folders.txt
+tools/test_closed_folders_local.py
 tools/link_check.py
+tools/reduced_drive_check.py
+tools/test_reduced_drive_check.py
 tools/llm_accept.cases.json
 tools/llm_accept.py
 tools/meaning_run.practice.json
