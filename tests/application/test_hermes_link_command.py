@@ -1289,6 +1289,20 @@ def test_command_enforces_final_audit(tmp_path, monkeypatch, capsys):
     assert (written.snapshot, written.allowlist) == (files["export.jsonl"], files["allowlist.json"])
 
 
+def test_shipped_pins_are_the_reviewed_lists():
+    import cognia.application.hermes_link_command as command
+
+    empty = "1adc208f3a8cab6c21cfb2a147ba32cfe6f38fad"
+    samples = "4743b774b80725387f0da86085b330949120fa14"
+    reviewed = {
+        _sha(f'{{"inventory_version":"si-1","commit":"{empty}","synthetic":true,"items":[]}}\n'.encode("ascii")):
+            ("invented-empty-control", "invented", empty),
+        "aff2b99a11da6cc712184c62b14e46d0b4b827e9103341e91485a645d1827291": ("ceramic-samples", "invented", samples),
+        "0a0e0512b5e8000af0acaaecb2ba6c0bf4250433d3afb6040edb20562cabf70b": ("ceramic-samples", "invented", samples),
+    }
+    assert {digest: (pin.source, pin.layout, pin.commit) for digest, pin in command._SOURCE_PINS.items()} == reviewed
+
+
 @pytest.mark.parametrize("fault", ["subtree", "source-list", "forms", "grade-rules", "locator-rules",
                                   "store", "marker", "inventory", "approval", "evidence",
                                   "pin", "gitdir", "chain", "head", "include", "shipped-pin",
