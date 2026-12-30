@@ -329,6 +329,33 @@ def test_delimiter_lookbehind_keeps_reader_findings_without_fallback_duplicates(
     assert [result.ref for result in _reader_results(calls) if isinstance(result, Passage)] == ["demo-a:12"]
 
 
+def test_whitespace_lookbehind_keeps_multiline_reader_findings_without_fallback_duplicates(
+    tmp_path, monkeypatch,
+) -> None:
+    """HE5-2 and HE5-7."""
+    import cognia.application.hermes_link_citations as audit
+    from cognia.retrieval.canon_snapshot import load_locator_rules
+
+    citing = "Heading\nsample-missing:90\ndemo-a:12"
+    selection = _selection(citing, (_source("demo-a", "demo-a"), _LINES))
+    path = _rules(tmp_path, "demo-a")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["source_id"] = r"(?<=\s)(?:demo-a|sample-[a-z0-9]+)"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    calls = _observe_reader(monkeypatch, audit)
+
+    report = audit.audit_citations(selection, withheld_ids=set(), rules_path=path)
+
+    assert _findings(report) == Counter({(2, "absent"): 1})
+    snapshot = calls[0][0]
+    expected = resolve_text(snapshot, citing, load_locator_rules(path))
+    absent, passage = expected
+    assert isinstance(absent, Unresolved) and absent.code == "absent"
+    assert isinstance(passage, Passage) and passage.first_line == passage.last_line == 12
+    assert _reader_results(calls) == list(expected)
+    assert all(reader_text == citing for _, reader_text, _ in calls)
+
+
 def test_unmatched_whole_name_uses_are_findings_once(tmp_path, monkeypatch) -> None:
     """HE5-7."""
     import cognia.application.hermes_link_citations as audit

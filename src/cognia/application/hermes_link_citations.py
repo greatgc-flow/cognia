@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Set
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -108,42 +109,43 @@ def _audit_entry(
     notes: list[AuditPlace] = []
     spellings: dict[tuple[str, str, str, str | None], tuple[str, str | None]] = {}
     noted: set[tuple[str, str, str, str | None]] = set()
-    for place, line in enumerate(text.split("\n"), 1):
-        starts = list(start.finditer(line))
-        consumed_colons = set()
-        for index, match in enumerate(starts):
-            if match.start() and _NAME_CHAR.fullmatch(line[match.start() - 1]):
-                continue
-            # Restrict the search to this occurrence while retaining its left context.
-            occurrence_rules = rules
-            if index:
-                occurrence_start = re.compile(rf"(?<=\A.{{{match.start()}}}){start.pattern}", start.flags)
-                occurrence_rules = replace(rules, start=occurrence_start)
-            end = starts[index + 1].start() if index + 1 < len(starts) else len(line)
-            results = resolve_text(snapshot, line[:end], occurrence_rules)
+    newlines = [match.start() for match in re.finditer("\n", text)]
+    starts = list(start.finditer(text))
+    consumed_colons: set[int] = set()
+    for index, match in enumerate(starts):
+        offset = match.start()
+        if offset and _NAME_CHAR.fullmatch(text[offset - 1]):
+            continue
+        place = bisect_left(newlines, offset) + 1
+        # Pin the reader to this offset without removing the surrounding text.
+        occurrence_start = re.compile(rf"(?<=\A(?s:.{{{offset}}})){start.pattern}", start.flags)
+        results = resolve_text(snapshot, text, replace(rules, start=occurrence_start))
 
-            locator = run.match(line, match.end(), end)
-            if locator is not None:
-                body = locator.group()
-                name = match.group()[:-1]
-                if locator.group("more") and not any(
-                    isinstance(result, Unresolved) and result.code == "trailing_text" for result in results
-                ):
-                    results += resolve(snapshot, f"{name}:{body}", rules)
-                for value, spelling in _marker_spellings(body, marker_item):
-                    key = (source_ids.get(name, name), *value)
-                    if spellings.setdefault(key, spelling) != spelling and key not in noted:
-                        notes.append(AuditPlace("equivalent_spelling", place))
-                        noted.add(key)
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        locator = run.match(text, match.end(), end)
+        if locator is not None:
+            body = locator.group()
+            name = match.group()[:-1]
+            if locator.group("more") and not any(
+                isinstance(result, Unresolved) and result.code == "trailing_text" for result in results
+            ):
+                results += resolve(snapshot, f"{name}:{body}", rules)
+            for value, spelling in _marker_spellings(body, marker_item):
+                key = (source_ids.get(name, name), *value)
+                if spellings.setdefault(key, spelling) != spelling and key not in noted:
+                    notes.append(AuditPlace("equivalent_spelling", place))
+                    noted.add(key)
 
-            if results:
-                consumed_colons.add(match.end() - 1)
-            codes = dict.fromkeys(result.code for result in results if isinstance(result, Unresolved))
-            findings.extend(AuditPlace(code, place) for code in codes)
+        if results:
+            consumed_colons.add(match.end() - 1)
+        codes = dict.fromkeys(result.code for result in results if isinstance(result, Unresolved))
+        findings.extend(AuditPlace(code, place) for code in codes)
 
-        for attempt in names.finditer(line):
-            if attempt.end() - 1 not in consumed_colons:
-                findings.append(AuditPlace("unmatched_name", place))
+    for attempt in names.finditer(text):
+        if attempt.end() - 1 not in consumed_colons:
+            place = bisect_left(newlines, attempt.start()) + 1
+            findings.append(AuditPlace("unmatched_name", place))
+    findings.sort(key=lambda finding: finding.place)
     return tuple(findings), tuple(notes)
 
 
