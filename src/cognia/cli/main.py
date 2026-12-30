@@ -174,7 +174,36 @@ class _Parser(argparse.ArgumentParser):
             from cognia.cli import product
 
             raise product.InvalidRequest
+        if self.get_default("hermes_command"):
+            raise _HermesSyntax
         super().error(message)
+
+
+class _HermesSyntax(Exception):
+    pass
+
+
+def _hermes_syntax() -> int:
+    print("INVALID_SYNTAX", file=sys.stderr)
+    return 2
+
+
+def _run_hermes(args: argparse.Namespace) -> int:
+    from cognia.application.hermes_link_command import Request, run_export
+
+    fields = vars(args).copy()
+    for unused in ("cmd", "data_root", "hermes_command"):
+        fields.pop(unused)
+    fields["approvals"] = tuple(fields["approvals"])
+    outcome = run_export(Request(**fields))
+    stream = sys.stderr if outcome.exit_code else sys.stdout
+    print(outcome.code, file=stream)
+    if outcome.retired:
+        print("A session that observed withdrawal stays closed and must restart. "
+              "Text already delivered cannot be recalled.", file=stream)
+    if outcome.cleanup_failed:
+        print("EXPORT_CLEANUP_FAILED", file=stream)
+    return outcome.exit_code
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -224,6 +253,16 @@ def make_parser() -> argparse.ArgumentParser:
     from cognia.cli import evidence
 
     evidence.register(sub.add_parser("kb", help="work with knowledge-base evidence", include_product=True))
+    hermes = sub.add_parser("hermes-export", help="publish a pinned invented Hermes export", allow_abbrev=False)
+    hermes.set_defaults(hermes_command=True)
+    for role in ("checkout", "source-root", "source-list", "forms", "grade-rules", "locator-rules", "store",
+                 "marker", "publication-root", "publication", "inventory"):
+        hermes.add_argument(f"--{role}", required=True, type=Path)
+    hermes.add_argument("--rule-revision", type=int, required=True)
+    hermes.add_argument("--export-number", type=int, required=True)
+    hermes.add_argument("--approval", dest="approvals", action="append", type=Path, default=[])
+    hermes.add_argument("--evidence", type=Path)
+    hermes.add_argument("--withdraw", metavar="ID")
     return p
 
 
@@ -235,12 +274,18 @@ def main(argv: list[str] | None = None) -> int:
         args, remaining = parser.parse_known_args(argv)
     except product.InvalidRequest:
         return product.invalid_request()
+    except _HermesSyntax:
+        return _hermes_syntax()
     is_product = getattr(args, "product_command", False)
     if remaining:
         if is_product:
             return product.invalid_request()
+        if args.cmd == "hermes-export":
+            return _hermes_syntax()
         parser.error(f"unrecognized arguments: {' '.join(remaining)}")
     try:
+        if args.cmd == "hermes-export":
+            return _run_hermes(args)
         if args.cmd == "kb":
             if is_product:
                 return product.run(args)
