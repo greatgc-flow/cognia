@@ -2,11 +2,17 @@
 
 Local-first AI workbench and knowledge system. Cognia is the product name; CKS (Cognitive Knowledge System) is the historical design and requirement identifier.
 
-Cognia includes a local AI workbench and is in development on `dev`. The Windows quickstart uses its knowledge-base tools to add UTF-8 text files, search them and trace hits back to their sources.
+Cognia 0.1.0 is a Windows knowledge-base pre-release. The G4 release is separate and its owner review remains open.
+
+## Release scope
+
+- **Supported on Windows with CPython 3.12–3.14.** Install from source with pip. The knowledge base supports folder and single-file ingest of plain UTF-8 files up to 1 MiB each, word search, tracing hits to their sources, removal from search, backup, restore, move and upgrade with a verified backup first. The web interface listens on loopback (`127.0.0.1`), and MCP access is read-only. Web and MCP checks use CPython 3.13 only.
+- **Experimental.** Meaning search, the local lab and model download.
+- **Unsupported.** Linux and macOS, PDF and Office files, UTF-16 and CP949 input, LAN or public access, the Hermes link and reading a real external knowledge base.
 
 ## Quickstart (Windows)
 
-Use Command Prompt (cmd) on your own PC. Start in the Cognia source folder containing `pyproject.toml`. Install Python 3.13 with the Windows Python launcher if needed. Cognia supports Python 3.12 through 3.14. The following creates a virtual environment in the source folder and installs Cognia and its Python dependencies.
+Open the [Cognia 0.1.0 GitHub release](https://github.com/greatgc-flow/cognia/releases/tag/v0.1.0), choose **Source code (zip)** and extract it. Open Command Prompt (cmd) in the extracted folder containing `pyproject.toml`. Install Python 3.13 with the Windows Python launcher if needed. The following creates a virtual environment in the source folder and installs Cognia and its Python dependencies.
 
 ```bat
 py -3.13 -m venv .venv
@@ -99,7 +105,7 @@ cognia kb search watermark
 
 The previously configured service path must be gone. Use `--from` for the direct rename. For a verified backup restore, use rebind without `--from`. Update the service selector in any client you restart.
 
-### Optional search by meaning
+### Optional search by meaning (experimental)
 
 Word search is available from setup. Meaning mode requires `semantic_profile = "e5-small"` in the selected `[[evidence]]` entry and the optional Transformers runtime and verified pinned model for that service. An owner can run the following after those prerequisites are in place.
 
@@ -158,4 +164,4 @@ Use a new `--idempotency-key` for each new add. Reuse a key only to retry the sa
 
 ## License
 
-Not yet chosen (owner decision).
+MIT License. See [LICENSE](LICENSE) for the full text.
