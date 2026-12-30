@@ -58,6 +58,9 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 | A long self-test broke because its script was edited while it ran (2026-12-28) | Run long tests on a frozen copy |
 | The release runner passed review with a mocked start, then stopped at its first real start on four conditions of the PC, one after another (2026-12-28) | Give such a tool a start-only mode and run it on the real PC before the review |
 | A writer replaced 80 tests by 20 and reported "20 passed" (2026-12-28) | Compare the test names with the base, not only the result |
+| The published-archive checker failed on private permissions for its invented profile and on a fixture that put the anchor path in the wrong field (2026-12-30) | Run the checker against the real product with invented data before the day it is needed. Check fixtures against the product's response fields. |
+| Install and upgrade evidence was tied to one commit, so late changes restarted the release checks (2026-12-30) | Reuse receipts when the install path is unchanged. Run the full suite on each candidate. |
+| A startup rehearsal hit its deadline and passed on retry (2026-12-30) | Use the shared lock or limits independent of load. |
 | The release runner and the records expected the code `SCHEMA_NEWER` from an older program; the design never promised it as a response code (the answer is `PERMANENT_FAILURE`), and a released program cannot be changed (2026-12-30) | Take the expected answer from the design, not from the internal cause name, and judge a historical program only by refusal and preservation |
 
 | A writer reported a departure from the design (`mode=rw` instead of `mode=ro`) as harmless; the static reviews did not judge it until the lead ordered a byte-identity test, which showed a real defect: the check merged the WAL into a newer ledger (2026-12-29) | Test every reported departure from the design by its effect, here file hashes before and after |
@@ -70,6 +73,7 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 
 | What happened | Do this |
 |---|---|
+| Three files took three review rounds, publication commands took four asks, and a tool took three fix rounds around its first real use (2026-12-30) | Write acceptance criteria before work, run publication scripts in dry mode before review, and use one final privacy reader backed by an executable check. |
 | A local model never made a valid call to our tools: every field was a `$ref`, and the chat template printed it with an empty type (2026-12-27) | Render the prompt that the model really gets (llama.cpp `/apply-template`) and check that names, types and allowed values are in it. A small schema is not yet a readable one |
 | An MCP client showed a refusal without its reason, because the error result had no text | Put the error code and the safe message in `content`; do not rely on structured fields alone |
 | A PowerShell runner set variables to `$null` through `[Environment]::SetEnvironmentVariable`; on current .NET they stayed as empty strings, and the program under test found no shell (2026-12-27) | Use `Remove-Item Env:NAME`, and print the child's environment once before the real run |

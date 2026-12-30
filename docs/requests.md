@@ -6,11 +6,13 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 
 | # | Step | How | Done when |
 |---|---|---|---|
+| 14 | Six release method fixes, then resume exporter work | Apply the six units in the [owner decision](DECISIONS.md#release-method-fixes) before opening exporter slices 3–5 | Each unit meets its written acceptance criteria |
+| 9 | Read-only Hermes link with invented text | Slices A–C and HE1 through HE2B are merged. After step 14, run slices 3, 4 and 5 side by side. Slice 6 is split in two, and HE8 depends on the knowledge-base side. The account kit is withdrawn. The launcher still needs Hermes facts. Every move to a less strict grade needs the owner's yes. [Exporter decision](DECISIONS.md#exporter-split-and-decisions-store-owner-decision-2026-12-30). | Each slice meets its acceptance criteria. Live runs and real-data access have their own gates. |
 | 10 | Rest of the tool update: package of the shared standard (17 files: base rules for every peer, hooks and limits moved to the project) | Passed twice on a copy (43 and 65 checks, no new environment finding, undo exact). Then: yes of the owner, apply, disk check, one restart, live gate | [R1](#collected-for-the-next-start) answered and the gate passed |
 | 13 | Routing rule "pace of cc below the others" | Draft in `_pkg/plan/cc-pace-gate` repaired and approved on copies (reviews 80, then 95 on the delta; three small points closed; tests 105/0, self-tests 44/0 and 342/0 on a copy). Files and install steps in `CHANGES.md` there; install after step 10 | Setting active in the lead's routing |
-| 7 | Install and upgrade checks, the reduced drive check, then the first release | REL1 follows HE2A on base `339ee8b`; its frozen merge is the release candidate. Rerun the release checks on that candidate, installs for 3.12, 3.13 and 3.14 and upgrades included ([Backlog](BACKLOG.md#h-hermes-link-step-9-2026-12-30) 104); the reduced drive check is still NOT_RUN ([Decisions](DECISIONS.md#first-release-owner-decision-2026-12-30)). Later exporter lanes merge to `dev`; `main` waits for the checked fast-forward. Proposal: `_pkg/plan/release-1/PROPOSAL.md`, section 4 | Checks pass on the frozen release candidate; drive check passes or is named as not done |
 | 11 | Clean-up and self-improvement | Done: closed folders for walks, self-test in nine parts (337 checks, 228 s), lessons, old plans in two runs on 2026-12-30 (two verified archives in `_pkg/archive`, plan folder from 780 to 453 files; records in `_pkg/plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`), retention defect repaired with a test. Open: clone proof on a quiet PC, the rest of the [scope](#scope-of-step-11-clean-up-and-self-improvement); the briefs folder stays 16 files over its limit, nothing due before 2027-01-13 | Each point done or listed with a reason |
-| 9 | Read-only Hermes link with invented text | Slices A–C and HE1 are merged. HE2A, source parts to cited text, is merged as feature `15822a9`, fix `ad05a95`, merge `339ee8b` on `dev` and `main`; reviews 90/97 then 93/94. Its focused check passed (39) and full non-live suite passed (4,444 passed, 5 skipped, 28 deselected, 36 warnings; 671.31 s, four shards). HE2B selection is next; after it slices 3, 4 and 5 may run side by side. The sixth slice is split in two; follow the revised exporter plan, with HE8 dependent on the knowledge-base side. No live run. The account kit is withdrawn; the launcher still needs Hermes facts. The owner requires a yes for each move to a less strict grade ([decision](DECISIONS.md#exporter-split-and-decisions-store-owner-decision-2026-12-30)). | Continue one scored slice at a time through HE2B; live and real-data gates stay separate |
+
+Step 7 closed on 2026-12-30 with the GitHub pre-release of Cognia v0.1.0 from `859dbf3`. The reduced drive check was omitted and its tool repair is open. [Release measurements](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run) · [Release follow-ups](BACKLOG.md#i-first-release-follow-ups-2026-12-30).
 
 One line goes to the other sessions at start and end of each heavy run.
 
@@ -21,10 +23,8 @@ Working time of the agents, parallel where the order allows, without waiting for
 | Step | Units and order | Parallel | Net time | Waits for |
 |---|---|---|---|---|
 | 10 rest | Guard and hand-over hook: design, red tests, change, review, install | Both at once | 30 to 45 min | Hook: the maintainer of the shared standard |
-| 7a | Install and upgrade run, then evaluation and records | One slot, alone on the PC | 45 min | The agreed slot |
-| 7b | External drive: review the draft, run, records | Review during 7a | 45 min | Nothing from the owner since 2026-12-30 (reduced check, no USB drive) |
-| 11 | Three read-only audits (growth and leftovers; start from a clone and reading cost per role; lessons and records), one combined fix, one review, one clone proof | Audits may be prepared during 7a | 60 to 90 min | Steps 10 and 7a |
-| 9 | Slices A, B and C merged on 2026-12-30; later slices one by one | One at a time | not estimated | A plan and score per slice |
+| 11 | Three read-only audits (growth and leftovers; start from a clone and reading cost per role; lessons and records), one combined fix, one review, one clone proof | Independent audits can overlap | 60 to 90 min | Step 10 |
+| 9 | Exporter slices 3, 4 and 5 | Side by side | Not estimated | Step 14 and a plan and score per slice |
 
 The total of about 7 to 9 hours of net time counted 4 to 5 hours for step 9, which did not hold. If an input of a running unit changes, the unit stops and its predecessor is finished and checked first.
 

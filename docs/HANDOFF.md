@@ -2,8 +2,8 @@
 
 ## State
 
-- **Newest, 2026-12-30; head `339ee8b`.** `dev` and `main` contain HE2A (`15822a9`, fix `ad05a95`): source part files become cited text. Reviews were 90/97, then 93/94; the 39-check focus passed and the full non-live suite passed (4,444 passed, 5 skipped, 28 deselected, 36 warnings; 671.31 s, four shards, shared-PC wait). Step 9 slices A–C, HE1 and HE2A are merged. Invented data and Windows only; no live run. The account kit is withdrawn. Exporter/release decisions are recorded [here](DECISIONS.md#exporter-split-and-decisions-store-owner-decision-2026-12-30) and [here](DECISIONS.md#first-release-owner-decision-2026-12-30); release order is HE2A, REL1 on this base, then later exporter lanes to `dev` only. The frozen REL1 merge is the release candidate; `main` waits for the checked release fast-forward. Follow-ups: [Backlog](BACKLOG.md#h-hermes-link-step-9-2026-12-30).
-- Release checks on `51912f4` (2026-12-30): install for Python 3.13 and upgrades 7 to 7 and 6 to 7 PASS; installs for 3.12 and 3.14 passed only on `0384d6a`. Shipped code changed since (backlog 104). The external-drive check is a draft, NOT_RUN, and is now reduced ([Decisions](DECISIONS.md#first-release-owner-decision-2026-12-30); [Measurements, section 2.4](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run)).
+- **2026-12-30, head `859dbf3` on `dev` and `main`.** [Cognia v0.1.0](https://github.com/greatgc-flow/cognia/releases/tag/v0.1.0) is published as a GitHub pre-release. Candidate startup rehearsals, installs and upgrades passed, as did the published source archive check (526 files and quickstart smoke). The reduced cloud-synced virtual-drive check was omitted after its tool failed to verify cleanup. [Release checks](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run) · [Closing decisions](DECISIONS.md#first-release-closing-decisions).
+- Step 9 slices A–C and HE1 through HE2B are merged. HE2A turned source parts into cited text (`339ee8b`, feature `15822a9`, fix `ad05a95`, reviews 90/97 then 93/94, focus 39 passed). HE2B (`bd1c4ad`, feature `f6fd09d`) selects invented sources by grade and part integrity. The release archive includes its source. The wheel excludes the Hermes link. No live run. The account kit is withdrawn. [Full suite results](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints).
 - Search-speed package: merged as `e44bb06` on 2026-12-26 ([Gate 1 record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952); suite counts: [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints)). `pyright` (not installed) and live tests are NOT_RUN.
 - Waves 1241, 1243, 1244 complete (M04 diagnostic remains; user path: `docs/MEASUREMENTS.md` 2.4).
 - Meaning-search practice measurement and one sealed run are done; sealed results stay private, figures unpublished (owner decision of 2026-12-25, `docs/DECISIONS.md`).
@@ -13,7 +13,7 @@
 
 ## How to continue
 
-1. Clone with `git clone -b dev https://github.com/greatgc-flow/cognia` and compare Git history to this state. The lead may push, merge to `main` and release once the checks have passed (owner, 2026-12-26); no release is made yet.
+1. Clone with `git clone -b dev https://github.com/greatgc-flow/cognia` and compare Git history to this state. The lead may push, merge to `main` and release once the checks have passed (owner, 2026-12-26).
 2. Follow `ops/lead/README.md` to install/restore lead files. In a clone, the files of `_pkg/` are under `ops/lead/`; local private files are not in Git.
 3. Read `ops/lead/briefs/resume.txt`, then open work and handover steps in `ops/lead/plan/TRACKER.md`. Read working rules before a lane; consult decisions, measurements or backlog only as needed.
 4. Continue with the first open step under Next steps; the collected list is [requests](requests.md). Approvals stay valid on the same commit; a merge on a PC without the review receipts needs a new round ([why](../ops/lead/README.md#an-unmerged-lane)). New work requires written handover, refreshed plan, score >=91 and Ready line. Before a full suite, follow the tracker's pre-suite check.
@@ -29,7 +29,7 @@
 
 - Release rule (owner, 2026-12-26): passed checks suffice for push, merge to `main` and release here. Any other transfer outside the lead PC, real data, hooks and settings still need the owner.
 - Without an answer from the owner the lead takes the recommended option and goes on, except where this file or `AGENTS.md` requires the owner's yes. A pause ends only with the owner's word.
-- A merge takes only the commit that reviewers approved; a new commit needs a new round. Review counts and suite: Working Instructions, Efficient delivery.
+- A merge takes only the approved candidate. The review and evidence rules are in [Working Instructions](WORKING-INSTRUCTIONS.md#efficient-delivery).
 
 ## Open issues
 
@@ -46,6 +46,6 @@
 
 ## Next steps
 
-The order is in [requests](requests.md#to-do-in-this-order). Prepare REL1 on base `339ee8b` after HE2A; freeze its merge as the release candidate. Later exporter lanes merge to `dev` only; `main` waits for the checked fast-forward at release. Exporter selection HE2B follows HE2A; slices 3–5 can then run side by side, with remaining gates in the plan. The launcher still needs Hermes facts, the live run needs R7, and real entries/connections need their own owner yes. The first release (0.1.0, MIT, GitHub pre-release) is not started: follow `_pkg/plan/release-1/PROPOSAL.md` section 4 and the [release decision](DECISIONS.md#first-release-owner-decision-2026-12-30). Keep this file under 9,000 bytes.
+Complete the [six approved method fixes](DECISIONS.md#release-method-fixes) first, then run exporter slices 3, 4 and 5 side by side on `dev`. The launcher still needs Hermes facts, the live run needs R7, and real entries and connections each need the owner's yes. [Ordered requests](requests.md#to-do-in-this-order) · [Release follow-ups](BACKLOG.md#i-first-release-follow-ups-2026-12-30). Keep this file under 9,000 bytes.
 
 After each step record measurements and decisions in their canonical docs, then update tracker, resume and this handoff.

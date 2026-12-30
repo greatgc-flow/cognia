@@ -153,6 +153,16 @@ Rerun 2026-12-30 01:37 to 01:48, candidate `51912f4` on a clean clone, runner wi
 
 Each check also lists 6 rows as `not_in_scope`. On data of a newer format (injected version 8), in both upgrades, the candidate refuses with exit 1, `FAILED`, `PERMANENT_FAILURE`, `retryable` false and the text "This database uses a newer Cognia format. Cognia left your data unchanged. Install the newer version of Cognia. ..." (it goes on to the backup restore), and the data is identical before and after. The historical program of schema 6 on schema 7 data still answers only "Permanent failure.", which cannot be changed after the fact; its data stays unchanged, and the runner judges that row by refusal and preservation, as the plan specifies. NOT_RUN on this candidate: installs for Python 3.12 and 3.14 (only their start proofs ran; the release guide requires them before a release), the external drive, live tests, `pyright`. Record: `_pkg/plan/user-path/results-1230/` on the lead PC.
 
+Candidate `859dbf3a217ebf97c324ca1ad6ee9fced2b2a310` was released on 2026-12-30. `main` fast-forwarded from `699ff42` to `859dbf3`. The annotated tag `v0.1.0` points to the candidate. The saved GitHub response identifies [Cognia v0.1.0](https://github.com/greatgc-flow/cognia/releases/tag/v0.1.0) as a published pre-release, with no latest release.
+
+| Release check | Result | Time or evidence |
+| --- | --- | --- |
+| Five startup rehearsals | PASS, all exit 0 after retrying the 7-to-7 rehearsal | Initial 7-to-7 rehearsal exited 2 at the postflight deadline. Candidate startup log records the successful retry. |
+| Install on Python 3.13, 3.14 and 3.12 | PASS, all exit 0 | 172 s, 76 s and 76 s, respectively. Candidate run log. |
+| Upgrade 6 to 7 and 7 to 7 | PASS, both exit 0 | 217 s and 450 s, respectively. Candidate run log. |
+| Published source archive, 2026-12-30 15:29 KST | PASS under the shared lock. Downloaded inventory of 526 files, zero missing, extra or denied. Python 3.13.17 install and quickstart smoke passed with Cognia 0.1.0, eight commands at exit 0. | Lock, inventory and smoke receipts. Two earlier attempts failed in the checker. Its invented profile lacked verifiably private permissions and its search assertion read the path from `source` instead of `origin`. The invented fixture now checks the product's anchor fields. |
+| Reduced cloud-synced virtual-drive check | Omitted. The tool trial reportedly failed while verifying its own cleanup. | The published notes say “not done.” The trial receipt was unavailable for verification. [Repair follow-up](BACKLOG.md#i-first-release-follow-ups-2026-12-30). |
+
 ### 2.5 Ingest cost by line count (pilot for the 50 MB rebuild item)
 
 The lead ran `kb_scale.py prepare` once per shape on clean `dev` at `e44bb06` on 2026-12-26, 10:10:47–10:14:38. Times are wall time for the whole process. The host was busy with other work, with 77% CPU load and 15.0 GiB free RAM at the start. See [pilot.log](../ops/lead/plan/results/rebuild-50mb/pilot.log).
@@ -301,6 +311,8 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `4f10776` (Hermes link withdrawal, HR3) | 4,418 | 5 | 250.25 s, 4 shards (28 deselected) | `merge-hermes-withdraw.full.log` |
 | `20835ae` (Hermes link export writer, HE1; 2026-12-30 10:38 KST) | 4,433 | 5 | 250.75 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | `merge-hermes-export.full.log` |
 | `339ee8b` (HE2A source text; 2026-12-30) | 4,444 | 5 | 671.31 s, 4 shards, all exit 0 (28 deselected, 36 warnings); shared-PC long-run contention | `w8-HE2A.fix1.log`; focused: 39 passed in 19.52 s |
+| `bd1c4ad` (HE2B source selection by grade and part integrity, feature `f6fd09d`) | 4,468 | 5 | 412.36 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt |
+| `859dbf3` (release archive cleanup, commits `91c9466`, `c08617b`, `125966b`) | 4,469 | 5 | 316.87 s, 4 shards, all exit 0 (28 deselected, 34 warnings) | Merge suite receipt. Review scores 98/81, 100/89, 100/100. `/ops export-ignore` keeps `ops/` in Git and excludes it from the source archive. The README opening drops internal review status and the README explains the archive scope. Eight metadata tests use plain names. The archive test uses committed attributes and checks the exact tracked file set outside `ops/` and the minimum inventory. |
 
 Merged on 2026-12-28: `be70ba5` (backlog 92), `49c24c3` (path race; elsewhere: backlog 93), `e8727e9` (`uv.lock`). `regex` comes only with the optional `torch` extra, so the suite does not cover the real tokenizer.
 

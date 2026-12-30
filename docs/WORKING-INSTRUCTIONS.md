@@ -16,6 +16,8 @@ Owner rule (2026-12-13), binding on the lead and every peer. Apply COMMON to eve
 
 ## CASE A — Software, Automation and Technical Systems
 
+Run tools before review. Run a tool intended for a real environment there once on its first day. Run startup rehearsals inside the shared lock or with limits independent of load. Reuse install and upgrade receipts on a later candidate only when no file on the install path changed. Always run the full suite on the release candidate.
+
 Reconcile source, tested, reviewed, packaged and deployed versions. Check OS, provider/tool versions and effective settings when relevant. Trace defects across equivalent adapters and consumers. Test real launch/storage/configuration paths; ensure mocks honor options, gates and failures. Isolate at the outermost entry point; validate roots before probing, creating or writing, including temporary paths. Use synthetic protected roots in rejection tests, preserve useful stderr and verify cleanup. Rehearse safely in the real environment where fixtures cannot represent imports, permissions, processes, paths, junctions or concurrency. Keep authorized regression cases. Verify intended build/install/update/release paths. Tests, baseline success and source review do not prove deployment.
 
 ## CASE B — Legal, Evidence-Based and Source-Dependent Documents
@@ -24,9 +26,13 @@ Separate source records, attributed statements, findings, allegations, inference
 
 ## CASE C — Data, Search, Synchronization and External Operations
 
+Put publication commands in scripts with a dry mode and run that mode before review. Check privacy and archive scope before freezing a release candidate. Give low-return release-day gates a prepared omission path and at most one fix round.
+
 Record source snapshots, index freshness, scope and concurrent writers. Supplement stale indexes with canonical lookups; absence in search is not proof of absence. Before changing path, scope or configuration, inspect consumers and persisted contracts including fingerprints, manifests, approvals and checkpoints. Never reset, hand-edit or bypass them to pass a check. Use genuinely non-mutating preflight where applicable. Define interruption, retry and recovery proportionately and preserve partial-completion evidence. Verify execution against approved scope and actual artifacts; distinguish planning, authorization, execution, sync, verification and closure. Respect locks; do not reuse approval for materially different operations.
 
 ## Cognia delivery gate
+
+Put acceptance criteria in the plan before work. Review against those criteria. Outside the criteria only high-severity findings block, and lower-severity findings go to the backlog.
 
 Before TDD, put REQUIREMENTS.md, DESIGN.md and PLAN.md in the wave folder and link the scored original. Include analysis, dependencies and parallel work. In a cc-only window use two different cc profiles wherever two reviewers, scorers or cross-checks are required. Every wave that needs a design package needs an independent score of 91/100 before work starts. Apply the document review gate to text-only lanes. Score small changes as deltas and review the assembled work once. Record declined findings and reasons in the plan. If a plan still scores below 91 after two rounds, reduce scope.
 
@@ -38,7 +44,9 @@ Use the [repository reply rules](../AGENTS.md). Start long reports with up to te
 
 Order dependencies and run independent work in disjoint lanes. When opening a branch, record the reviewer and queue owner in the tracker. Pass changed names, open points and measurements to waiting plans before marking them Ready. Check score, base commit and carried predecessors with lane_ready.py. Share a full suite among ready lanes. Choose model effort by task, check quota before each dispatch batch and group related small edits. Prefer general fixes with lower cost. Start performance work after a target miss and estimate resource cost before large changes. Stop dependent work when its inputs change and recheck the plan before resuming.
 
-Use the highest `MERGE_COUNT_*` among all matching review classes in lane.conf. The documents-only gate covers eligible Markdown and text lanes outside the lead tools. It runs link, copy and whitespace checks in place of the full suite. Root README changes require the suite because tests run its examples. Lead plans are release tooling in mixed lanes. Keep suite timing output out of document lanes. Product changes require a full non-live run on the host before first formal review, and again before later review if product files changed since the run. See the [missed inventory test](../ops/lead/plan/search-speed/PLAN.md#review-round-h4-the-full-suite-at-the-merge-and-fix-round-6-lead-2026-12-26-0922).
+A fix brief preserves every existing assertion unless a ruling names one to remove. Run the command to verify a reviewer's claim about a tool's behavior before starting a fix round. After approval, use one review seat for a one-file test or document delta. Otherwise use the highest `MERGE_COUNT_*` among matching review classes in lane.conf.
+
+The documents-only gate covers eligible Markdown and text lanes outside the lead tools. It runs link, copy and whitespace checks in place of the full suite. Root README changes require the suite because tests run its examples. Lead plans are release tooling in mixed lanes. Keep suite timing output out of document lanes. Product changes require a full non-live run on the host before first formal review, and again before later review if product files changed since the run. See the [missed inventory test](../ops/lead/plan/search-speed/PLAN.md#review-round-h4-the-full-suite-at-the-merge-and-fix-round-6-lead-2026-12-26-0922).
 
 Carry state updates with the next docs lane that has other content. Keep that lane out of the waiting list for its own update.
 
@@ -49,6 +57,8 @@ At weekly or session close, run env_check.py and resolve or list findings. Give 
 Review growth one folder at a time with a time limit. Use the limits in `_pkg/tools/env_checks.toml` for briefs, tmp, plans, archives and logs. Record an owner and review date for exceptions and inactive worktrees and lanes. Size alerts authorize reporting only.
 
 At session close and in lead docs lanes, review changed working files for private material and refresh the [lead copy](../ops/lead/README.md). Drop completed packages from the copy list. Before a public push, inspect every outgoing commit, including removed text, and scan tracked public text for host paths (`git_copy.py --check-public`). Allow explicit synthetic examples. Public lesson issues may use only public lessons and results (owner approval 2026-12-23).
+
+Enforce the [public-text rule](DECISIONS.md#first-release-closing-decisions) through an executable test with an explicit scope list and one final privacy reader. Include release text, README, tag and title in the work-step label check. Apply the private-material rule across public content.
 
 ## FINAL SELF-CHECK
 

@@ -309,7 +309,7 @@ Answers to R3 and R2 of [requests](requests.md); options in `_pkg/plan/release-1
 
 - **Licence (R3.1):** MIT, holder `greatgc-flow`.
 - **Version (R3.2):** 0.1.0, tag `v0.1.0`.
-- **Scope (R3.3):** the release promises only the Windows knowledge-base functions. Meaning search, the local lab and model download are experimental; what the proposal lists as not supported stays out, the Hermes link included.
+- **Scope (R3.3):** the release supports only the Windows knowledge-base functions. Meaning search, the local lab and model download are experimental. The initial Hermes link exclusion was refined in the [closing decisions](#first-release-closing-decisions).
 - **Channel (R3.4):** GitHub release only; no PyPI now.
 - **Meaning of "release" (R3.5):** tag, notes and source archive, marked pre-release.
 - **External-drive check (R3.6 reduced, R2 dropped):** no USB drive. A short scripted check on a cloud-synced virtual drive of the lead PC, with invented data only, removed afterwards. The notes then list unplugging, replugging, a change of the drive letter and NTFS as not checked. If that drive does not fit, the check is left out and named as not done.
@@ -324,3 +324,26 @@ Answers to R3 and R2 of [requests](requests.md); options in `_pkg/plan/release-1
 ## Lead tools and checks (LEAD DECISION, 2026-12-28)
 
 - The tool update comes before the clean-up (owner's order). Fixes to lead tools drop a new feature that costs review rounds instead of repairing it (reuse of old approvals was removed). The runner leaves the external drive out, because that part failed two reviews and needs the owner's drive anyway (the drive check was reduced on 2026-12-30: see "First release"). The path check became lexical, because every link is refused per component before it and `resolve()` is unreliable while files change.
+
+## First release, closing decisions
+
+Owner decision, 2026-12-30.
+
+- After two privacy reviews, take a new candidate from the tip of `dev` after the archive cleanup. It includes the Hermes link selection slice in source. The wheel excludes the Hermes link.
+- Exclude `ops/` from the source archive and keep it in the tagged repository. Keep the name “Hermes link.” Use neutral merge subjects going forward and preserve history.
+- Publish today. The release can omit the drive check with a plain sentence. Leave internal review status out of the release text and README opening.
+- Across public material, exclude private or personal names, addresses, account figures, host or user paths, drive letters, machine names and real knowledge-base content.
+- Exclude work-step labels from release text, README, tag and title. Source comments and test names follow repository conventions, with a single post-release cleanup. [Backlog](BACKLOG.md#i-first-release-follow-ups-2026-12-30).
+
+## Release method fixes
+
+Owner decision, 2026-12-30 afternoon. Complete these six units before exporter slices 3–5.
+
+1. Add an executable public-text check to the test suite with an explicit scope list. Use one final privacy reader.
+2. Put acceptance criteria in the plan before work. Judge against them. Outside those criteria, only high-severity findings block. Record the rest as follow-ups.
+3. Run first and review after. Put publication commands in scripts with a dry mode. Run a tool for a real environment there once on its first day.
+4. Reuse install and upgrade receipts on a later candidate when all files on the install path are unchanged. Always run the full suite on the candidate.
+5. Run startup rehearsals inside the shared lock or with limits that are independent of load.
+6. Keep every existing assertion unless a ruling names one to remove. Use one review seat for a one-file test or document delta after approval. Verify claims about tool behavior by running the command before a fix round. Gate privacy and archive scope before freezing a candidate. Give a low-return release-day gate a prepared omission path and at most one fix round.
+
+Repeated reading stood in for execution against written criteria. Evidence tied to one commit made each late finding restart the chain. On release day that cost three review rounds for three files, four asks for publication commands and three fix rounds for a tool that failed on its first real run.
