@@ -1886,7 +1886,7 @@ def test_accepted_run_keeps_a_pending_id_until_the_record_has_it(tmp_path, monke
     case.journal.write_bytes(_journal(0, 0, [], pending=[CITING, REMOVED]))
     case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
     _only_remaining(case)
-    _fail_build(case, capsys, monkeypatch)
+    _refuse(case, capsys, "WITHDRAWAL_REFUSED")
     record = case.journal_record()
     assert record["pending"] == [CITING] and record["held"] == [REMOVED]
 
@@ -2393,15 +2393,34 @@ def _block_retirement(case):
     return place
 
 
+def _hold_open(monkeypatch, case):
+    """Refuse the rename of the serving folder alone, as an open handle does on Windows."""
+    rename = Path.rename
+
+    def held(source, target):
+        if source == case.public:
+            raise PermissionError(PRIVATE)
+        return rename(source, target)
+
+    monkeypatch.setattr(Path, "rename", held)
+
+
+@pytest.mark.parametrize("block", ["place-is-a-file", "folder-held-open"])
 @pytest.mark.parametrize("gate", ["passed", "refused"])
-def test_a_folder_that_cannot_be_retired_overrides_the_code(gate, tmp_path, monkeypatch, capsys):
+def test_a_folder_that_cannot_be_retired_overrides_the_code(gate, block, tmp_path, monkeypatch, capsys):
     case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
     if gate == "refused":
         case.restore((case.state()[0], case.before_withdrawal[1]))
-    place = _block_retirement(case)
-    output = _refuse(case, capsys, "WITHDRAWAL_STILL_SERVING", number=2)
+    with monkeypatch.context() as fault:
+        if block == "folder-held-open":
+            _hold_open(fault, case)
+        else:
+            place = _block_retirement(case)
+        output = _refuse(case, capsys, "WITHDRAWAL_STILL_SERVING", number=2)
     assert output.splitlines() == ["WITHDRAWAL_STILL_SERVING", _STILL]
-    place.unlink()
+    assert _folder(case.public) == case.served
+    if block == "place-is-a-file":
+        place.unlink()
     _expect(case, capsys, 0 if gate == "passed" else 1,
             "OK" if gate == "passed" else "RESTORE_UNCONFIRMED", number=2)
     assert case.served in [_folder(entry) for entry in _retired(case)]
@@ -2470,7 +2489,16 @@ def test_a_pending_entry_is_not_left_served(tmp_path, monkeypatch, capsys):
     case.served = _folder(case.public)
     history = json.loads(case.state()[0])["history"]
     case.journal.write_bytes(_journal(1, 0, history, pending=[REMOVED]))
-    _assert_retired(case, _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING"))
+    state = case.state()
+    with _observe_files(monkeypatch, case) as access:
+        output = _expect(case, capsys, 1, "WITHDRAWAL_REFUSED", number=2)
+    assert not access.discovery and not access.source_reads and case.state() == state
+    assert output.splitlines() == ["WITHDRAWAL_REFUSED", (
+        "The publication journal holds a withdrawal that the store does not record, and this version has no "
+        "command that records it. Put back the store and marker that record it, and keep the journal."), _RESTART]
+    _assert_retired(case, output)
+    output = _refuse(case, capsys, "WITHDRAWAL_REFUSED", number=2)  # nothing served, still no build
+    assert case.state() == state and case.journal_record()["pending"] == [REMOVED]
 
 
 @pytest.mark.parametrize("role", ["store", "marker"])
@@ -2516,3 +2544,66 @@ def test_an_unwritable_journal_does_not_keep_a_withdrawn_entry_served(tmp_path, 
         output = _expect(case, capsys, 1, "JOURNAL_UNWRITABLE", number=2)
     assert case.journal.read_bytes() == journal
     _assert_retired(case, output)
+
+
+@pytest.mark.parametrize("held_open", [False, True])
+@pytest.mark.parametrize("written", ["pair", "store"])
+def test_a_withdrawal_found_at_the_reservation_is_retired(written, held_open, tmp_path, monkeypatch, capsys):
+    """A pair that changed during the run is judged as a refused gate: seen, retired, then answered."""
+    import cognia.application.hermes_link_command as command
+
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    withdrawn = case.state()
+    if written == "store":
+        withdrawn = (withdrawn[0], case.before_withdrawal[1])
+    case.restore(case.before_withdrawal)
+    preflight = command._source_preflight
+
+    def changed_after_the_gate(request):
+        case.restore(withdrawn)
+        return preflight(request)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command, "_source_preflight", changed_after_the_gate)
+        if held_open:
+            _hold_open(fault, case)
+        code = "WITHDRAWAL_STILL_SERVING" if held_open else "RESTORE_UNCONFIRMED"
+        output = _expect(case, capsys, 1, code, number=2)
+    assert case.state() == withdrawn and case.journal_record()["seen"] == [REMOVED]
+    if held_open:
+        assert output.splitlines() == [code, _STILL] and _folder(case.public) == case.served
+    else:
+        digest = _sha(_canonical(json.loads(withdrawn[0])["history"]))
+        marker = json.loads(withdrawn[1])
+        line = f"marker {marker['export_number']}:{marker['policy_revision']} store {digest}"
+        assert output.splitlines() == [code, "detail differs", line, command.publication.CHANGED, _RESTART]
+        _assert_retired(case, output)
+
+
+@pytest.mark.parametrize("step", ["retirement", "replacement"])
+def test_a_retired_place_that_is_a_link_is_not_used(step, tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    if step == "replacement":
+        case.restore(case.before_withdrawal)
+        case.paths["inventory"].write_bytes(_inventory([TARGET, CITING, REMOVED], CITATION, CITATION))
+    target = case.root / "invented-elsewhere"
+    target.mkdir()
+    _link(case.publication_root / ".hermes-retired-serving", target, folder=True)
+    code = "WITHDRAWAL_STILL_SERVING" if step == "retirement" else "REPLACE_REFUSED"
+    _refuse(case, capsys, code, number=2)
+    assert _folder(case.public) == case.served and not list(target.iterdir())
+
+
+def test_the_restart_notice_is_said_once(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    write_handoff = command.report.write_handoff
+
+    def appear(stage, **kwargs):
+        write_handoff(stage, **kwargs)
+        case.public.mkdir()
+
+    monkeypatch.setattr(command.report, "write_handoff", appear)
+    output = _expect(case, capsys, 0, "OK", number=2)
+    assert len(_retired(case)) == 2 and output.splitlines().count(_RESTART) == 1
