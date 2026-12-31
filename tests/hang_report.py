@@ -1,4 +1,5 @@
 """What a wait that timed out was waiting for: every thread's stack and the job's row and events."""
+import contextlib
 import functools
 import sys
 import threading
@@ -52,11 +53,12 @@ def reporting(wait):
         try:
             return wait(*args, **kwargs)
         except TimeoutError as exc:
-            try:
-                note = hang_report(exc.__traceback__)
-            except Exception as failed:  # the report must never replace the failure it describes
-                note = f"no state report: {type(failed).__name__}"
-            exc.add_note(note)
+            with contextlib.suppress(Exception):  # the report must never replace the failure it describes
+                try:
+                    note = hang_report(exc.__traceback__)
+                except Exception as failed:
+                    note = f"no state report: {type(failed).__name__}"
+                exc.add_note(note)
             raise
 
     return reported

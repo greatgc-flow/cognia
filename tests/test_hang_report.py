@@ -21,9 +21,9 @@ def test_a_timed_out_job_wait_reports_every_thread_and_the_job(tmp_path):
     def stuck_worker():
         release.wait()
 
+    service, store, job = waiting_service(tmp_path)
     thread = threading.Thread(target=stuck_worker, name="install-stuck", daemon=True)
     thread.start()
-    service, store, job = waiting_service(tmp_path)
     try:
         with pytest.raises(TimeoutError) as raised:
             service.wait(job.job_id, timeout=0)
@@ -60,3 +60,18 @@ def test_a_broken_capture_keeps_the_timeout(tmp_path, monkeypatch):
         service.wait(job.job_id, timeout=0)
     store.close()
     assert "RuntimeError" in "\n".join(raised.value.__notes__)
+
+
+def test_a_note_that_cannot_be_attached_keeps_the_timeout():
+    class Unannotatable(TimeoutError):
+        def add_note(self, note):
+            raise RuntimeError("cannot attach")
+
+    original = Unannotatable()
+
+    def wait():
+        raise original
+
+    with pytest.raises(TimeoutError) as raised:
+        hang_report.reporting(wait)()
+    assert raised.value is original
