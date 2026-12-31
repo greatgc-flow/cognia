@@ -196,14 +196,17 @@ def _journal(number, revision, history, *, held=(), seen=(), pending=()):
                        "pending": list(pending)})
 
 
-_BLOCKED = ("Restore access, pass the required approvals, or put the marker and store back from their copies. "
-            "Never write a marker by hand.")
+_BLOCKED = ("Restore access, pass the required approvals, or put back from its copy the marker or store that is lost "
+            "or damaged. Never put an older marker over one that can be read, and never write one by hand.")
 
 
 _REPAIR = "run --repair E:R:D with the numbers and the digest of the marker line"
 _EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision":0,"history":[]} as the store, '
                 f"keep the marker, run again, then {_REPAIR} that run prints, and enter lost decisions again")
 _NO_COPY = f" With no good copy of the store, set aside what is there, then {_EMPTY_STORE}."
+_DIFFERS = ("Keep the marker. If a newer copy of the store exists, put it back. "
+            f"Otherwise {_REPAIR}; then, before the next publication, withdraw again what was withdrawn after this "
+            "store was written, and take an entry that it does not know out of the source list.")
 
 
 class _TestPin(str):
@@ -3261,7 +3264,7 @@ def test_a_refused_pair_write_of_a_repair_says_how_to_go_on(role, tmp_path, monk
         fault.setattr(os, "replace", held_open)
         output = _repair(case, capsys, 1, "DECISION_UNWRITABLE")
     lines = output.splitlines()
-    assert lines[1] == _line(case) and lines[2].endswith(f"{_REPAIR}.")
+    assert lines[1] == _line(case) and lines[2].endswith(_DIFFERS)
     _repair(case, capsys)
 
 
@@ -3488,12 +3491,14 @@ def test_a_stored_number_out_of_range_is_damage(role, tmp_path, monkeypatch, cap
 
 
 def test_a_floor_revision_above_its_history_length_is_accepted(tmp_path, monkeypatch, capsys):
-    """A repair states the revision it reaches, so a revision is no count of events."""
-    case = _accepted(tmp_path, monkeypatch, capsys)
-    history = json.loads(case.state()[0])["history"]
-    case.journal.write_bytes(_journal(1, len(history) + 1, history))
-    _expect(case, capsys, 0, "OK", number=2)
-    assert case.journal_record()["floor"]["policy_revision"] == 0
+    """A repair states the revision it reaches, so a sound floor can hold more than its history counts."""
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    _edit(case.paths["marker"], policy_revision=10**12)
+    _repair(case, capsys)
+    _publish_remaining(case, capsys, number=2)
+    floor = case.journal_record()["floor"]
+    assert floor["policy_revision"] == 10**12 + 1 > floor["history_length"]
+    _publish_remaining(case, capsys, number=3)
 
 
 def _history(case):
@@ -3554,8 +3559,8 @@ def test_large_rules_and_several_revisions_are_reached_by_one_event(tmp_path, mo
     _repaired_by_one_event(case, capsys, floor=floor, recorded=1)
 
 
-def test_a_repair_over_a_backup_without_a_journal_keeps_the_numbers(tmp_path, monkeypatch, capsys):
-    """The store and the publication folder come from before the first publication; the marker stayed."""
+def test_a_backup_without_a_journal_never_leads_to_a_used_number(tmp_path, monkeypatch, capsys):
+    """The store and the whole publication folder come from before the first publication; the marker stayed."""
     case = _accepted(tmp_path, monkeypatch, capsys, padding=_LARGE_RULES)
     marker = case.paths["marker"]
     _request(case, capsys, REMOVED)
@@ -3563,8 +3568,10 @@ def test_a_repair_over_a_backup_without_a_journal_keeps_the_numbers(tmp_path, mo
     latest = marker.read_bytes()
     case.restore(case.initial)
     marker.write_bytes(latest)
-    case.journal.unlink()
-    shutil.rmtree(case.public)
+    for entry in case.publication_root.iterdir():
+        shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+    output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=5)
+    assert _DIFFERS in output.splitlines() and marker.read_bytes() == latest
     _repair(case, capsys)
     _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING", number=5)
     case.paths["inventory"].write_bytes(case.expected)  # that backup lost the withdrawal everywhere

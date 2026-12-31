@@ -100,14 +100,16 @@ class Refusal:
     detail: str | None = None
 
 
-_BLOCKED = ("Restore access, pass the required approvals, or put the marker and store back from their copies. "
-            "Never write a marker by hand.")
+_BLOCKED = ("Restore access, pass the required approvals, or put back from its copy the marker or store that is lost "
+            "or damaged. Never put an older marker over one that can be read, and never write one by hand.")
 EXHAUSTED = Refusal("RESTORE_UNCONFIRMED", _BLOCKED, "revision")  # a repair would pass the range
 _REPAIR = "run --repair E:R:D with the numbers and the digest of the marker line"
 EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision":0,"history":[]} as the store, '
                f"keep the marker, run again, then {_REPAIR} that run prints, and enter lost decisions again")
 _NO_COPY = f" With no good copy of the store, set aside what is there, then {EMPTY_STORE}."
-_DIFFERS = f"Put back a store and marker that were written together, or {_REPAIR}."
+_DIFFERS = ("Keep the marker. If a newer copy of the store exists, put it back. "
+            f"Otherwise {_REPAIR}; then, before the next publication, withdraw again what was withdrawn after this "
+            "store was written, and take an entry that it does not know out of the source list.")
 _ROLLBACK = ("The store or marker is older than an accepted run, or records less than a refused run saw withdrawn. "
              "Put the newer pair back; decisions written on the set-aside pair are lost, so repeat its "
              f"withdrawals. Or {_REPAIR}.")
