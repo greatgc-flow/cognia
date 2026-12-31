@@ -1,4 +1,5 @@
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,6 +11,7 @@ from _pytest.pathlib import make_numbered_dir
 
 # Every test may use these fixtures without importing them.
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
+from tests.hang_report import reporting
 
 
 # On Windows, 0o700 can install an ACL that excludes the sandboxed process.
@@ -26,6 +28,13 @@ class _WorktreeTempPathFactory(pytest.TempPathFactory):
         path = basetemp / basename
         path.mkdir(mode=_TEMP_MODE)
         return path
+
+
+def pytest_collection_finish(session):
+    # Collecting has imported the service wherever a test can wait on a job.
+    module = sys.modules.get("cognia.application.lab_service")
+    if module is not None:
+        module.LabService.wait = reporting(module.LabService.wait)
 
 
 @pytest.fixture(scope="session", name="tmp_path_factory")
