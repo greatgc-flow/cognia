@@ -121,7 +121,8 @@ _TOO_FAR = "A repair would have to catch up more policy revisions than it can"
 _STORE_BEHIND = (f"{_TOO_FAR}. Keep the publication journal. Put back a store and marker that were written together, "
                  f"at or near the journal's floor; {_LOST} Then run again.")
 _MARKER_AHEAD = (f"{_TOO_FAR}, as the marker is too far ahead of the store. Restore the marker copy that belongs to "
-                 "the present store, then run the ordinary command.")
+                 "the present store, then run the ordinary command, and in that run repeat every withdrawal made after "
+                 "this store was written.")
 INPUTS = "Correct the argument or file that this run read, or put it back from its copy, then run again."
 _UNREADABLE = ("Restore access to the publication journal and keep it where it is. If access cannot make it "
                f"readable, keep it under another name and {_REPAIR}.")

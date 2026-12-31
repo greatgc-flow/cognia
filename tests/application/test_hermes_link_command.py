@@ -3493,7 +3493,8 @@ def test_a_journal_revision_above_its_history_length_is_damage(tmp_path, monkeyp
 
 _MARKER_AHEAD = ("A repair would have to catch up more policy revisions than it can, as the marker is too far ahead "
                  "of the store. Restore the marker copy that belongs to the present store, "
-                 "then run the ordinary command.")
+                 "then run the ordinary command, and in that run repeat every withdrawal made after "
+                 "this store was written.")
 
 
 @pytest.mark.parametrize("journal", ["readable", "lost"])
