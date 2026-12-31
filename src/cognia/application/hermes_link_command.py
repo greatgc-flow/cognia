@@ -533,10 +533,11 @@ class _Run:
     def learn(self, pair: Inspection, journal: publication.Journal | str) -> None:
         self.ids |= publication.retirement(pair, journal)
 
-    def compare(self) -> None:
-        """The check of every write, after staging and directly before the first replace."""
+    def compare(self, done: Mapping[str, bytes] = MappingProxyType({})) -> None:
+        """The check directly before every replace and the install; `done` is what this write has replaced."""
         pair, journal = self.read()
-        if (pair.files, journal) != (self.files, self.journal):
+        expected = (done.get("store", self.files[0]), done.get("marker", self.files[1]))
+        if (pair.files, journal) != (expected, self.journal):
             raise _Changed(pair, journal)
 
     def write_journal(self, journal: publication.Journal) -> bool:
@@ -631,6 +632,7 @@ def _build(request: Request, source: _SourceInput, run: _Run, accepted: Inspecti
     (stage / "inventory.json").write_bytes(expected_inventory)
     (stage / "audit-report").write_bytes(receipt)
     report.write_handoff(stage, commit=inventory.commit, decision=reserved)
+    run.compare()
     _install(stage, request.publication, run.notices)
     return _marker_line(pair)
 

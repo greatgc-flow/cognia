@@ -11,7 +11,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from threading import get_ident
 from types import MappingProxyType
@@ -156,21 +156,28 @@ def _discard(staged: Sequence[tuple[Path, Path, str]]) -> bool:
     return removed
 
 
-def _write(writes: Sequence[tuple[Path, dict, str]], check: Callable[[], None] = lambda: None) -> None:
-    """Prepare every record beside its file, run `check`, then replace the files in order."""
-    staged = []
+def _write(
+    writes: Sequence[tuple[Path, dict, str]], check: Callable[[Mapping[str, bytes]], None] = lambda done: None
+) -> None:
+    """Prepare every record beside its file, then replace the files in order.
+
+    `check` runs before each replace with the bytes already replaced, by place.
+    """
+    staged, data, done = [], {}, {}
     place = ""
     try:
         for path, record, place in writes:
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
                 staged.append((Path(temporary.name), path, place))
-                temporary.write(_json(record))
+                data[place] = _json(record)
+                temporary.write(data[place])
                 temporary.flush()
                 os.fsync(temporary.fileno())
-        check()
         while staged:
+            check(done)
             temporary, path, place = staged[0]
             os.replace(temporary, path)
+            done[place] = data[place]
             del staged[0]
         return
     except OSError:
@@ -183,7 +190,9 @@ def _write(writes: Sequence[tuple[Path, dict, str]], check: Callable[[], None] =
     raise DecisionRefused("DECISION_UNWRITABLE", place)
 
 
-def write_record(path: Path, record: dict, place: str, check: Callable[[], None] = lambda: None) -> None:
+def write_record(
+    path: Path, record: dict, place: str, check: Callable[[Mapping[str, bytes]], None] = lambda done: None
+) -> None:
     _write(((path, record, place),), check)
 
 
@@ -664,10 +673,11 @@ class DecisionStore:
         _check_marker(_decode(marker, "marker"), state)
         return state, (store, marker)
 
-    def _compare(self, loaded: tuple[bytes, bytes | None]) -> None:
-        """Refuse unless both files still hold `loaded`; a None marker was absent."""
+    def _compare(self, loaded: tuple[bytes, bytes | None], done: Mapping[str, bytes]) -> None:
+        """Refuse unless both files hold `loaded` with `done` replaced; a None marker was absent."""
         paths = (self.store_path, self.marker_path)
         for path, place, expected in zip(paths, ("store", "marker"), loaded, strict=True):
+            expected = done.get(place, expected)
             current = _read(path, place, optional=expected is None, raw=True)
             if current != (_MISSING if expected is None else expected):
                 raise DecisionRefused("DECISION_MISMATCH", "loaded pair")
@@ -677,7 +687,7 @@ class DecisionStore:
 
         Files offer no compare-and-swap, so a change between this check and the replace goes unseen.
         """
-        _write(writes, lambda: self._compare(loaded))
+        _write(writes, partial(self._compare, loaded))
 
     @_locking
     def inspect(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
@@ -715,7 +725,7 @@ class DecisionStore:
         _, differs = _attempt(_check_marker, value, state)
         return Inspection("DIFFERS" if differs else "OK", None, view, marker, files)
 
-    def _persist(self, state: _State, check: Callable[[], None]) -> tuple[bytes, bytes]:
+    def _persist(self, state: _State, check: Callable[[Mapping[str, bytes]], None]) -> tuple[bytes, bytes]:
         store, marker = state.store(), state.marker()
         _write(((self.marker_path, marker, "marker"), (self.store_path, store, "store")), check)
         return _json(store), _json(marker)
@@ -737,11 +747,11 @@ class DecisionStore:
     @_locking
     def reserve_export(
         self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = (),
-        accepted: Inspection | None = None, check: Callable[[], None] | None = None,
+        accepted: Inspection | None = None, check: Callable[[Mapping[str, bytes]], None] | None = None,
     ) -> DecisionResult:
         approved = _approval_records(approvals)
         state, loaded = self._load(approved, accepted)
-        check = check or (lambda: self._compare(loaded))
+        check = check or partial(self._compare, loaded)
         refused = None
         try:
             number = _counter(export_number, "requested export number")
@@ -752,7 +762,7 @@ class DecisionStore:
         except DecisionRefused as error:
             refused = error
         if refused:
-            check()  # a pair changed meanwhile is the answer, not what it made us refuse
+            check({})  # a pair changed meanwhile is the answer, not what it made us refuse
             raise refused
         history = state.history
         if state.policy is None or _policy_changed(state.policy, effective):
@@ -784,7 +794,7 @@ class DecisionStore:
         self._persist(replace(
             state, revision=state.revision + 1, history=(*state.history, _event(incoming, change)),
             policy=proposed,
-        ), lambda: self._compare(loaded))
+        ), partial(self._compare, loaded))
 
     @_locking
     def set_decision(

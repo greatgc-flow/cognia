@@ -2733,14 +2733,30 @@ def test_files_restored_during_the_run_are_not_written_over(point, known_by, fil
     original, writes, restored = getattr(owner, seam), [], []
     pair = case.before_withdrawal if files == "pair-and-journal" else case.state()
 
+    def restore():
+        case.restore(pair)
+        case.journal.write_bytes(journal)
+        restored.append(True)
+
     def restoring(*args):
-        if write is not None:
-            writes.append(args[0][0][2])
-        if not restored and (write is None or (args[0][0][2], writes.count(write[0])) == write):
-            case.restore(pair)
-            case.journal.write_bytes(journal)
-            restored.append(True)
-        return original(*args)
+        if write is None:
+            if not restored:
+                restore()
+            return original(*args)
+        writes.append(args[0][0][2])
+        if restored or (args[0][0][2], writes.count(write[0])) != write:
+            return original(*args)
+        fsync, staged = os.fsync, []
+
+        def restore_once_staged(handle):
+            fsync(handle)
+            staged.append(handle)
+            if len(staged) == len(args[0]):  # the last record of this write is on disk
+                restore()
+
+        with monkeypatch.context() as staging:
+            staging.setattr(os, "fsync", restore_once_staged)
+            return original(*args)
 
     with monkeypatch.context() as fault:
         fault.setattr(owner, seam, restoring)
@@ -2754,3 +2770,55 @@ def test_files_restored_during_the_run_are_not_written_over(point, known_by, fil
         assert command.publication._DIFFERS in lines and command.publication.NOT_UPDATED in lines
     else:
         assert command.publication.CHANGED in lines
+
+
+@pytest.mark.parametrize("files", ["store", "pair-and-journal"])
+def test_a_restore_between_the_two_replaces_is_not_written_over(files, tmp_path, monkeypatch, capsys):
+    """Each replace is compared: what was restored survives, and the next run refuses the pair too."""
+    import cognia.application.hermes_link_command as command
+
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    store = json.loads(case.state()[0])
+    journal = _journal(store["export_number"] + 7, store["policy_revision"], store["history"])
+    replace, restored = os.replace, []
+
+    def restored_after_the_marker(source, target):
+        replace(source, target)
+        if Path(target) == case.paths["marker"] and not restored:
+            if files == "store":
+                case.paths["store"].write_bytes(case.before_withdrawal[0])
+            else:
+                case.restore(case.before_withdrawal)
+                case.journal.write_bytes(journal)
+            restored.append(case.state())
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", restored_after_the_marker)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
+    assert case.state() == restored[0] and command.publication.CHANGED in output.splitlines()
+    assert not case.public.exists()
+    if files == "pair-and-journal":
+        assert case.journal.read_bytes() == journal
+    _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=3)
+    assert case.state() == restored[0]
+
+
+def test_files_restored_before_the_install_leave_nothing_installed(tmp_path, monkeypatch, capsys):
+    """The comparison runs once more directly before the staged folder takes the serving name."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    served, older = _folder(case.public), case.state()
+    handoff = command.report.write_handoff
+
+    def restored_after_staging(*args, **kwargs):
+        handoff(*args, **kwargs)
+        case.restore(older)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command.report, "write_handoff", restored_after_staging)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
+    assert command.publication.CHANGED in output.splitlines()
+    assert _folder(case.public) == served and case.state() == older
