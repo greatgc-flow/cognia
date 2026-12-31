@@ -342,3 +342,29 @@ def test_uri_and_extended_path_spellings_are_reported(parts, kind):
 def test_allowed_uri_and_extended_path_spellings_pass(parts):
     rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
     assert list(copy.findings("file", "".join(parts), rules)) == []
+
+
+@pytest.mark.parametrize(("parts", "kind"), [
+    (("file://", "/home/", "%C3%A9mile/notes.txt"), "home_path"),
+    (("file://", "/%55sers/", "Invented%20Name"), "home_path"),
+    (("file://", "localhost", "/home/", "%e3%81%82"), "home_path"),
+    (("file://", "invented-server", "/share/notes.txt"), "unc_path"),
+    (("file://", "invented%2Dserver", "/share"), "unc_path"),
+    (("file:////", "invented-server", "/share"), "unc_path"),
+    (("file:///", "Q%3A/invented/notes.txt"), "drive_path"),
+])
+def test_file_uris_are_read_decoded(parts, kind):
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    assert list(copy.findings("file", "see " + "".join(parts), rules)) == [f"PRIVATE_DATA file:1 {kind}"]
+
+
+@pytest.mark.parametrize("parts", [
+    ("file://", "/home/", "%79ou/notes.txt"),
+    ("file://", "/tmp/", "a%0Ab%20c"),
+    ("file:///", "Q:/example/a%20b.txt"),
+    ("https://example.invalid", "/home/", "%C3%A9mile"),
+    ("profile://invented-server", "/share"),
+])
+def test_other_uris_stay_as_written(parts):
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    assert list(copy.findings("file", "see " + "".join(parts) + "\nnext", rules)) == []

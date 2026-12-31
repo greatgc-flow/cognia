@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 import unicodedata
+from urllib.parse import unquote
 
 PKG = Path(__file__).resolve().parents[1]
 # How a root can be spelled. The first is the table's own form; a token names the others as {{ROOT:style}}.
@@ -299,8 +300,30 @@ def masked(name, deny):
     return name
 
 
+FILE_URI = re.compile(r"""(?i)\bfile:(//([^/\\\s<>"'`]*))?(/[^\s<>"'`]*)""")
+
+
+def plain_uris(text):
+    """`text` with file URIs percent-decoded, and one that names a server written as a UNC path.
+
+    Line breaks stay where they are, so line numbers hold.
+    """
+    def plain(match):
+        host, path = (unquote(part or "") for part in match.group(2, 3))
+        if host.casefold() not in ("", "localhost"):
+            shown = f"file: //{host}{path}"
+        elif path.startswith("//"):
+            shown = f"file: {path}"
+        else:
+            shown = "file:" + (f"//{host}" if match[1] else "") + path
+        return " ".join(shown.splitlines())
+
+    return FILE_URI.sub(plain, text)
+
+
 def findings(name, content, rules):
     for line_no, line in enumerate(content.splitlines(), 1):
+        line = plain_uris(line)
         for kind, rx, allowed in rules:
             for match in rx.finditer(line):
                 matched = match.group()
