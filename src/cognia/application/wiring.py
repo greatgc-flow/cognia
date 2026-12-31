@@ -21,7 +21,9 @@ from huggingface_hub import constants
 
 from cognia.application import evidence_config, schema_refusal
 from cognia.application.facade import classified_storage_text
-from cognia.application.lab_service import LabService, _StoreCancel, _err, _guard, _safe_card, log
+from cognia.application.lab_service import (
+    LabService, UnwrittenEnd, _StoreCancel, _err, _guard, _safe_card, log, unexpected_end,
+)
 from cognia.application.models import DoctorCheck, DoctorReport, InspectResult, PlanSelection, VariantInfo
 from cognia.application.policy_config import (
     PolicyConfig, PolicyConfigError, parse_policy_slo_config, service_config_path,
@@ -334,16 +336,24 @@ class _Jobs(SQLiteJobStore):
                     continue
                 try:
                     receipt = super().claim(job_id)
-                except LabError:
+                except Exception:  # nothing was committed: a lease left behind would queue later jobs for good
                     self._admission.release(job_id)
                     self._gate.notify_all()
                     raise
                 if decision.verdict == Verdict.REJECT:
                     assert decision.error is not None
-                    self.transition(job_id, receipt.fence, JobState.FAILED, error=decision.error)
+                    try:
+                        self.transition(job_id, receipt.fence, JobState.FAILED, error=decision.error)
+                    except Exception as exc:
+                        raise UnwrittenEnd(receipt.fence, JobState.FAILED, decision.error) from exc
                     raise LabError(decision.error)
                 return receipt
             return super().claim(job_id)
+
+    def release(self, job_id: str) -> None:
+        with self._gate:
+            self._admission.release(job_id)
+            self._gate.notify_all()
 
     def request_cancel(self, job_id: str) -> JobReceipt:
         with self._gate:
@@ -498,12 +508,15 @@ class _WiredLabService(LabService):
             raise _err("UNSUPPORTED", "load", "This model is reserved for embedding.")
         return super().default_profile(artifact_id)
 
-    def _run_install(self, job_id: str, plan: DownloadPlan) -> None:
+    def _claim_to_end(self, job_id: str) -> JobReceipt:
+        # Past admission: a claim that only ends the job needs no resources and must not wait for them.
+        return SQLiteJobStore.claim(self.store, job_id)
+
+    def _release_job(self, job_id: str) -> None:
+        self.store.release(job_id)
+
+    def _run_install(self, job_id: str, plan: DownloadPlan, fence: int) -> None:
         # B1 owns verified publication. The base worker is for stage-only installers.
-        try:
-            fence = self.store.claim(job_id).fence
-        except LabError:
-            return
         cancel = _StoreCancel(self.store, job_id, fence)
 
         def progress(stage: str, done: int, total: int | None) -> None:
@@ -566,8 +579,7 @@ class _WiredLabService(LabService):
                 self._finish(job_id, fence, JobState.FAILED, redact_info(exc.info))
         except Exception as exc:
             log.error("install job %s failed: %s", job_id, type(exc).__name__)
-            self._finish(job_id, fence, JobState.FAILED, ErrorInfo(
-                code="INTERNAL", stage="install", retryable=False, message="Unexpected internal error."))
+            self._finish(job_id, fence, JobState.FAILED, unexpected_end(exc))
         # Success leaves nothing in staging; failure and Stop keep the partial. Decide by job state:
         # the "already registered" path raises after the job has SUCCEEDED (cancelled() is true then).
         if self.store.get(job_id).state is JobState.SUCCEEDED:

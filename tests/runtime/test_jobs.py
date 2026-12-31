@@ -369,3 +369,14 @@ def test_list_active_only_and_limit(store):
     assert len(store.list()) == 2
     assert len(store.list(active_only=True)) == 1
     assert len(store.list(limit=1)) == 1
+
+
+def test_a_failed_commit_leaves_no_open_transaction(store):
+    job = store.submit(JobKind.DOWNLOAD, "commit-fails", {}, ResourceRequest())
+    with pytest.raises(sqlite3.IntegrityError):
+        with store._tx() as c:
+            # A deferred foreign key is only checked by COMMIT, which then keeps the transaction open.
+            c.execute("PRAGMA defer_foreign_keys=ON")
+            c.execute("INSERT INTO job_events(job_id, seq, state, stage, ts) VALUES('nobody', 1, 'QUEUED', '', '')")
+    assert not store._conn().in_transaction
+    assert store.claim(job.job_id).state is JobState.RUNNING

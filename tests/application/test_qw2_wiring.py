@@ -1,8 +1,9 @@
 import errno
 import json
 import os
-import sys
 import sqlite3
+import sys
+import threading
 from contextlib import ExitStack, contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
@@ -13,7 +14,9 @@ import pytest
 
 from cognia.application import wiring
 from cognia.application.models import PlanSelection
-from cognia.contracts.lab import DownloadPlan, GpuInfo, HostCapabilities, JobState, LabError, ModelProfile, RepoRef, canonical_digest
+from cognia.contracts.lab import (
+    DownloadPlan, ErrorInfo, GpuInfo, HostCapabilities, JobKind, JobState, LabError, ModelProfile, RepoRef,
+    ResourceRequest, canonical_digest)
 from cognia.lab.artifacts import install as install_module
 from cognia.lab.artifacts._safety import error
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
@@ -21,6 +24,8 @@ from cognia.lab.engines import llamacpp
 from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.lab.engines.runtime_bundle import read_bundles
 from cognia.lab.engines.transformers_engine import TransformersEngine
+from cognia.runtime.admission import AdmissionDecision, ResourceAdmission, Verdict
+from cognia.runtime.jobs import SQLiteJobStore
 from cognia.storage import namespace
 from tests.lab.artifacts.test_qw2_planner import E5_LARGE, E5, GGUF, INDEX, QW1, Catalog, hf_files, hf_siblings
 
@@ -488,6 +493,244 @@ def test_qw2_rejects_slow_only_tokenizer_without_protobuf(wired_fix1, monkeypatc
         service.plan(E5_LARGE)
     assert exc.value.info.code == "UNSUPPORTED"
     assert not transport.transfers
+
+
+@pytest.mark.parametrize("failing_write", ["claim", "finish"])
+def test_qw2_install_job_ends_when_its_job_write_fails_once(wired_fix1, monkeypatch, failing_write):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    owner, name = ((SQLiteJobStore, "claim") if failing_write == "claim" else (SQLiteJobStore, "transition"))
+    original = getattr(owner, name)
+    failures = []
+
+    def fail_once(*args, **kwargs):
+        if not failures:
+            failures.append(name)
+            raise sqlite3.OperationalError("database is locked")
+        return original(*args, **kwargs)
+
+    def broken_transfer():
+        raise RuntimeError("injected transfer failure")
+
+    if failing_write == "finish":
+        transport.on_transfer = broken_transfer
+    monkeypatch.setattr(owner, name, fail_once)
+
+    ended = install(service, plan, "job-write-fails-once")
+    service.wait_idle()  # the lease is dropped just after the end state becomes visible
+
+    assert failures == [name]
+    assert ended.state == JobState.FAILED and ended.error.code == "INTERNAL" and not ended.error.retryable
+    assert not service.store._admission.active_leases()
+
+
+def test_qw2_claim_that_raises_holds_no_lease(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    job = service.store.submit(JobKind.DOWNLOAD, "unclaimable", {}, ResourceRequest())
+
+    def unwritable(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(SQLiteJobStore, "claim", unwritable)
+    with pytest.raises(sqlite3.OperationalError):
+        service.store.claim(job.job_id)
+    assert not service.store._admission.active_leases()
+
+
+def locked_database():
+    exc = sqlite3.OperationalError("database is locked")
+    exc.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    return exc
+
+
+def run_install_to_its_end(service, plan, monkeypatch, key):
+    """Start the install and join its worker; return the job and what escaped the thread."""
+    escaped = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: escaped.append(args.exc_type.__name__))
+    receipt = service.install_confirmed(plan.plan_digest, plan.plan_digest, key)
+    service.wait_idle()
+    return service.job(receipt.job_id), escaped
+
+
+@pytest.mark.parametrize(("fault", "retryable"), [(RuntimeError, False), (locked_database, True)])
+def test_qw2_failed_claim_is_recorded_with_a_usable_error(wired_fix1, monkeypatch, fault, retryable):
+    service = wired_fix1[0]
+    claim, calls = SQLiteJobStore.claim, []
+
+    def fail_once(store, job_id):
+        calls.append(job_id)
+        if len(calls) == 1:
+            raise fault()
+        return claim(store, job_id)
+
+    monkeypatch.setattr(SQLiteJobStore, "claim", fail_once)
+    ended, escaped = run_install_to_its_end(service, service.plan(QW1), monkeypatch, "claim-fails")
+
+    assert ended.state == JobState.FAILED and not escaped
+    assert ended.error.retryable is retryable
+    assert ended.error.action == "Preview and confirm the install again."
+
+
+def test_qw2_worker_leaves_a_competing_claimants_job_alone(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    claim, competitor = SQLiteJobStore.claim, []
+
+    def lose_the_race(store, job_id):
+        if not competitor:
+            competitor.append(claim(store, job_id))
+            raise locked_database()
+        return claim(store, job_id)
+
+    monkeypatch.setattr(SQLiteJobStore, "claim", lose_the_race)
+    job, escaped = run_install_to_its_end(service, service.plan(QW1), monkeypatch, "lost-race")
+
+    assert (job.state, job.fence) == (JobState.RUNNING, competitor[0].fence) and not escaped
+
+
+def test_qw2_cancel_before_the_second_claim_stays_cancelled(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    claim, calls = SQLiteJobStore.claim, []
+
+    def cancel_in_between(store, job_id):
+        calls.append(job_id)
+        if len(calls) == 1:
+            raise locked_database()
+        SQLiteJobStore.request_cancel(store, job_id)
+        return claim(store, job_id)
+
+    monkeypatch.setattr(SQLiteJobStore, "claim", cancel_in_between)
+    job, escaped = run_install_to_its_end(service, service.plan(QW1), monkeypatch, "cancelled")
+
+    assert job.state == JobState.CANCELLED and len(calls) == 2 and not escaped
+    assert not service.store._admission.active_leases()
+
+
+def test_qw2_replay_starts_a_job_whose_worker_could_not_claim_it(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    plan = service.plan(QW1)
+    calls = []
+
+    def unwritable(store, job_id):
+        calls.append(job_id)
+        raise locked_database()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(SQLiteJobStore, "claim", unwritable)
+        job, escaped = run_install_to_its_end(service, plan, fault, "same-key")
+    assert job.state == JobState.QUEUED and len(calls) == 2
+    assert not service.store._admission.active_leases()
+    assert install(service, plan, "same-key").state == JobState.SUCCEEDED
+    assert not escaped
+
+
+def test_qw2_job_that_cannot_be_ended_holds_no_lease(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    attempts = []
+
+    def broken_transfer():
+        raise RuntimeError("injected transfer failure")
+
+    def unwritable(*args, **kwargs):
+        attempts.append(args)
+        raise locked_database()
+
+    transport.on_transfer = broken_transfer
+    monkeypatch.setattr(SQLiteJobStore, "transition", unwritable)
+    job, escaped = run_install_to_its_end(service, service.plan(QW1), monkeypatch, "never-ends")
+
+    # RUNNING until the next start of the service marks it INTERRUPTED.
+    assert job.state == JobState.RUNNING and len(attempts) == 2
+    assert not service.store._admission.active_leases()
+    assert not escaped
+
+
+def test_qw2_failed_end_write_keeps_the_original_error(wired_fix1, monkeypatch):
+    service, _, _, transport, _ = wired_fix1
+    transition, calls = SQLiteJobStore.transition, []
+
+    def upstream_failure():
+        raise error("UPSTREAM_ERROR", "acquire", "The Hub connection failed.", retryable=True)
+
+    def fail_once(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise locked_database()
+        return transition(*args, **kwargs)
+
+    transport.on_transfer = upstream_failure
+    monkeypatch.setattr(SQLiteJobStore, "transition", fail_once)
+    job, escaped = run_install_to_its_end(service, service.plan(QW1), monkeypatch, "keeps-error")
+
+    assert job.state == JobState.FAILED and not escaped
+    assert (job.error.code, job.error.message) == ("UPSTREAM_ERROR", "The Hub connection failed.")
+
+
+def test_qw2_claim_interrupted_after_its_commit_keeps_the_lease(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    job = service.store.submit(JobKind.DOWNLOAD, "interrupted", {}, ResourceRequest())
+    claim = SQLiteJobStore.claim
+
+    def interrupted(store, job_id):
+        claim(store, job_id)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(SQLiteJobStore, "claim", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        service.store.claim(job.job_id)
+    assert job.job_id in service.store._admission.active_leases()
+
+
+def test_qw2_recovery_claim_does_not_wait_for_resources(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    admission, claim, calls = service.store._admission, SQLiteJobStore.claim, []
+
+    def fail_once_then_disk_is_taken(store, job_id):
+        calls.append(job_id)
+        if len(calls) == 1:
+            admission.release(job_id)
+            admission.admit("another-job", ResourceRequest(disk_bytes=fake_host().disk_free_bytes))
+            raise locked_database()
+        return claim(store, job_id)
+
+    monkeypatch.setattr(SQLiteJobStore, "claim", fail_once_then_disk_is_taken)
+    try:
+        ended, escaped = run_install_to_its_end(service, service.plan(QW1), monkeypatch, "disk-taken")
+        assert ended.state == JobState.FAILED and not escaped
+        assert list(admission.active_leases()) == ["another-job"]
+    finally:
+        service.store.release("another-job") if hasattr(service.store, "release") else admission.release("another-job")
+
+
+def test_qw2_failed_rejection_write_is_retried_with_the_rejection(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    rejection = ErrorInfo(code="INSUFFICIENT_DISK", stage="admission", retryable=True, message="No room.")
+    transition, calls = SQLiteJobStore.transition, []
+
+    def fail_once(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise locked_database()
+        return transition(*args, **kwargs)
+
+    plan = service.plan(QW1)
+    monkeypatch.setattr(ResourceAdmission, "admit", lambda *args: AdmissionDecision(Verdict.REJECT, rejection))
+    monkeypatch.setattr(SQLiteJobStore, "transition", fail_once)
+    job, escaped = run_install_to_its_end(service, plan, monkeypatch, "rejected")
+
+    assert (job.state, job.error) == (JobState.FAILED, rejection) and not escaped
+
+
+def test_qw2_transient_progress_write_failure_is_retryable(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+
+    def locked(*args, **kwargs):
+        raise locked_database()
+
+    monkeypatch.setattr(SQLiteJobStore, "update", locked)
+    job, escaped = run_install_to_its_end(service, service.plan(QW1), monkeypatch, "progress")
+
+    assert job.state == JobState.FAILED and job.error.retryable and not escaped
+    assert job.error.action == "Preview and confirm the install again."
 
 
 def install(service, plan, key):
