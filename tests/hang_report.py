@@ -4,7 +4,7 @@ import sys
 import threading
 import traceback
 
-_LIMIT = 20000
+_EVENTS, _FIELD, _STACK = 30, 2000, 4000
 
 
 def _job_state(tb):
@@ -20,39 +20,43 @@ def _job_state(tb):
         return []
     service, store, job_id = found
     lines = []
-    for name, read in (("row", lambda: store.get(job_id)), ("events", lambda: store.events(job_id)),
-                       ("service lock", lambda: service._lock), ("jobs gate", lambda: getattr(store, "_gate", None))):
+    # Locks first: reading the database can itself wait, and they may have moved by then.
+    for name, read in (("service lock", lambda: service._lock), ("jobs gate", lambda: getattr(store, "_gate", None)),
+                       ("row", lambda: store.get(job_id)), ("events", lambda: store.events(job_id)[-_EVENTS:])):
         try:
-            lines.append(f"job {name}: {read()!r}")
-        except Exception as exc:  # the report must never replace the failure it describes
-            lines.append(f"job {name}: unreadable ({type(exc).__name__}: {exc})")
+            text = repr(read())
+        except Exception as exc:  # one unreadable part must not hide the others
+            text = f"unreadable ({type(exc).__name__}: {exc})"
+        # The newest events are at the end, so an over-long field keeps its tail.
+        lines.append(f"job {name}: {text[-_FIELD:] if name == 'events' else text[:_FIELD]}")
     return lines
 
 
 def hang_report(tb) -> str:
-    # Stacks first: reading the job can itself wait on a locked database.
+    # The snapshot comes first and alone decides which threads are listed.
     frames = sys._current_frames()
-    lines = []
-    for thread in threading.enumerate():
-        frame = frames.get(thread.ident)
-        lines.append(f"thread {thread.name} (daemon={thread.daemon}, id={thread.ident})")
-        if frame is not None:
-            lines.extend(line.rstrip() for line in traceback.format_stack(frame, limit=15))
-    return "\n".join(_job_state(tb) + lines)[:_LIMIT]
+    names = {thread.ident: f"{thread.name} (daemon={thread.daemon})" for thread in threading.enumerate()}
+    stacks = []
+    for ident, frame in frames.items():
+        stacks.append(f"thread {names.get(ident, 'ended or foreign')} id={ident}")
+        # Each thread has its own budget, so neither a long history nor another stack cuts it away.
+        stacks.append("".join(traceback.format_stack(frame, limit=15))[-_STACK:].rstrip())
+    return "\n".join(_job_state(tb) + stacks)
 
 
 def reporting(wait):
     """Add the report as a note when ``wait`` times out, before any caller's cleanup changes the state."""
-    if getattr(wait, "_reports", False):
-        return wait
 
     @functools.wraps(wait)
     def reported(*args, **kwargs):
         try:
             return wait(*args, **kwargs)
         except TimeoutError as exc:
-            exc.add_note(hang_report(exc.__traceback__))
+            try:
+                note = hang_report(exc.__traceback__)
+            except Exception as failed:  # the report must never replace the failure it describes
+                note = f"no state report: {type(failed).__name__}"
+            exc.add_note(note)
             raise
 
-    reported._reports = True
     return reported

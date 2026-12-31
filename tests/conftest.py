@@ -31,10 +31,12 @@ class _WorktreeTempPathFactory(pytest.TempPathFactory):
 
 
 def pytest_collection_finish(session):
-    # Collecting has imported the service wherever a test can wait on a job.
+    # Test modules import the service at the top, so collecting them has loaded it.
     module = sys.modules.get("cognia.application.lab_service")
     if module is not None:
-        module.LabService.wait = reporting(module.LabService.wait)
+        patch = pytest.MonkeyPatch()
+        patch.setattr(module.LabService, "wait", reporting(module.LabService.wait))
+        session.config.add_cleanup(patch.undo)
 
 
 @pytest.fixture(scope="session", name="tmp_path_factory")
