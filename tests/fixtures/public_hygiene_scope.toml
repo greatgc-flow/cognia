@@ -36,6 +36,8 @@ reason = "the front page of the repository and of the source archive"
 files = "*.css"
 category = "quota_figure"
 pattern = '''(?<=[{;])[ \t]*left[ \t]*:[ \t]*\d+(?:\.\d+)?%(?=[ \t]*[;}!])'''
+# Comments and strings, also the end of a comment that opens before the text.
+skip = '''\A(?:(?!/\*)[\s\S])*?\*/|/\*[\s\S]*?(?:\*/|\Z)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?'''
 reason = "a style-sheet position declaration, not a usage figure"
 
 [[reviewed]]

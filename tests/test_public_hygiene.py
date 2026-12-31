@@ -276,7 +276,7 @@ def test_a_reviewed_value_leaves_every_other_rule_in_place(release):
 def test_an_archive_copy_does_not_keep_a_reviewed_entry_current():
     entry = {"file": "a.json", "line": 1, "category": "drive_path",
              "sha256": hygiene.text_digest(HOST_PATH), "reason": "invented"}
-    items = [hygiene.Item("archive_text", "archive 1 member #1", HOST_PATH, "top/a.json")]
+    items = [hygiene.Item("archive_text", "archive 1 member #1", HOST_PATH, "a.json")]
     found = hygiene.scan(items, scope=scope_with(reviewed=[entry]), expect=("reviewed",))
     assert [f.category for f in found] == ["stale_scope_entry"]
 
@@ -301,7 +301,7 @@ def test_diff_settings_of_the_repository_do_not_change_what_is_read(release):
                                    b"@@ -a +b @@"])
 def test_a_diff_that_is_not_fully_accounted_for_refuses(patch):
     with pytest.raises(hygiene.Refused):
-        hygiene.patch_lines(b"\x01abc\n" + patch, {b"abc"}, [])
+        hygiene.patch_lines(b"\x01abc\n" + patch, {b"abc"})
 
 
 def test_a_commit_with_an_unscanned_header_refuses(release, capsys):
@@ -424,9 +424,22 @@ def staged(repo, mode, name, content):
 
 
 def test_tracked_links_are_read_as_text_and_never_followed(release):
-    staged(release.repo, "120000", "link", HOST_PATH)
-    items = hygiene.working_tree_items(release.repo, ["README.md"])
-    assert [i.text for i in items if i.name == "link" and i.surface == "tracked_text"] == [HOST_PATH]
+    staged(release.repo, "120000", "link", "src/tool.py")
+
+    def read():
+        items = hygiene.working_tree_items(release.repo, ["README.md"])
+        return [i.text for i in items if i.name == "link" and i.surface == "tracked_text"]
+
+    with pytest.raises(hygiene.Refused):
+        read()  # deleted
+    (release.repo / "link").write_text(HOST_PATH, encoding="utf-8", newline="")  # as without symlinks
+    assert read() == [HOST_PATH]
+    (release.repo / "link").unlink()
+    try:
+        (release.repo / "link").symlink_to("invented-target")
+    except OSError:
+        return  # this account cannot create links
+    assert read() == ["invented-target"]
 
 
 @pytest.mark.parametrize("fault", ["gitlink", "missing", "readme"])
@@ -516,3 +529,90 @@ def test_tracked_tree_is_clean():
     findings = hygiene.scan(hygiene.working_tree_items(repo, readmes), expect=("reviewed", "syntax"))
     failed = [f"{f.category} {f.surface} {f.where}:{f.line}" for f in findings]
     assert not failed, failed[:hygiene.SHOWN]
+
+
+def test_distant_hunks_are_never_joined(release):
+    lines = [f"line {number}\n" for number in range(12)]
+    commit(release.repo, "long", src__long_dot_py="".join(lines))
+    run_git(release.repo, "tag", "-f", "base")
+    lines[0], lines[6] = "# Zed\n", "Placeholder = 1\n"
+    commit(release.repo, "add", src__long_dot_py="".join(lines))
+    deny = [("deny:x (deny list line 1)", re.compile(r"Zed\s+Placeholder"))]
+    items = hygiene.commit_items(release.repo, "base", "HEAD")
+    assert not hygiene.scan(items, scope=scope_with(), deny=deny)
+
+
+@pytest.mark.parametrize("field", ["name", "linkname", "uname", "gname", "prefix"])
+def test_raw_tar_fields_under_a_pax_override_are_read(field):
+    info = tarfile.TarInfo("safe")
+    pax = {"name": "path", "linkname": "linkpath", "uname": "uname", "gname": "gname", "prefix": "path"}[field]
+    if field == "linkname":
+        info.type = tarfile.SYMTYPE
+    info.pax_headers = {pax: "safe"}
+    setattr(info, "name" if field == "prefix" else field,
+            "zz-hidden/" + "a" * 99 if field == "prefix" else "zz-hidden")
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        archive.addfile(info)
+    data = buffer.getvalue()
+    if field == "prefix":  # the writer moves long names to pax only; put the prefix there by hand
+        at = 1024
+        block = bytearray(data[at:at + 512])
+        block[345:354] = b"zz-hidden"
+        block[148:156] = b" " * 8
+        block[148:156] = b"%06o\0 " % sum(block)
+        data = data[:at] + bytes(block) + data[at + 512:]
+    assert "zz-hidden" in "".join(item.text for item in hygiene.archive_items(data, []))
+
+
+def test_bytes_after_a_tar_field_end_refuse():
+    data = bytearray(packed(("a", b"x", {})))
+    at = data.find(b"ustar") - 257
+    data[at + 2:at + 8] = b"hidden"
+    data[at + 148:at + 156] = b" " * 8
+    data[at + 148:at + 156] = b"%06o\0 " % sum(data[at:at + 512])
+    with pytest.raises(hygiene.Refused):
+        list(hygiene.archive_items(bytes(data), []))
+
+
+def test_a_percent_encoded_home_path_is_found_by_the_scan():
+    text = "file://" + "/%68ome/" + "%C3%A9mile"
+    assert categories([hygiene.Item("tracked_text", "#1", text, "a.md")]) == {"home_path"}
+
+
+@pytest.mark.parametrize("text", [
+    f"/* ;{POSITION}; */", f"a{{content:\";{POSITION};\"}}", f"a{{content:';{POSITION};'}}",
+    f"/* note\n.a{{{POSITION}}}\n*/", f"end of a note\n;{POSITION};\n*/ b{{}}",
+])
+def test_comments_and_strings_are_not_declarations(text):
+    item = hygiene.Item("tracked_text", "#1", STYLE + "\n" + text, "app.css")
+    assert categories([item]) == {"quota_figure"}
+
+
+@pytest.mark.parametrize(("names", "found"), [
+    (["README.md", "src/a"], True), (["top/README.md", "top/src/a"], True),
+    (["docs/README.md", "src/a"], False), (["top/docs/README.md", "top/src/a"], False),
+])
+def test_only_the_root_readme_of_an_archive_is_the_readme(names, found):
+    data = zipped({name: "x" for name in names})
+    for archive in (data, gzip.compress(packed(*((name, b"x", {}) for name in names)))):
+        items = hygiene.archive_items(archive, ["README.md"])
+        assert any(item.surface == "readme" for item in items) is found
+    nested = zipped({"top/inner.zip": zipped({"README.md": "x"}), "top/a": "x"})
+    assert not any(item.surface == "readme" for item in hygiene.archive_items(nested, ["README.md"]))
+
+
+@pytest.mark.parametrize("ending", ["\r", "\u2028tail", ""])
+def test_only_the_very_line_that_was_accepted_may_be_removed(ending):
+    entry = {"commit": "a" * 40, "category": "drive_path", "reason": "invented"}
+    items = [hygiene.Item("commit_added", "added", HOST_PATH + " " + ending, "a" * 40),
+             hygiene.Item("commit_removed", "removed", HOST_PATH + " ", "b" * 40)]
+    found = hygiene.scan(items, scope=scope_with(history=[entry]))
+    assert [f.surface for f in found] == (["commit_removed"] if ending else [])
+
+
+def test_an_anchored_style_glob_matches_the_outgoing_path(release, monkeypatch):
+    syntax = [{**SCOPE["syntax"][0], "files": "src/web/*.css"}]
+    monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(syntax=syntax))
+    commit(release.repo, "style", src__web__my_app_dot_css=STYLE + "\n")
+    assert release.run()[1]["findings"] == {}
