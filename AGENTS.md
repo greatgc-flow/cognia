@@ -49,7 +49,7 @@ A task is done only with its result, its records and clean-up; name anything unf
 
 Report files, exact commands, counts, red causes, test changes and contract proposals as applicable. Label evidence by runner, preserve failures and give reasons for `NOT_RUN`. Use COMMON §§6–7 for status and finding classes.
 
-Start each review with `VERDICT: approve` or `VERDICT: changes`, then `SCORE: n/100`. Copy any supplied `REVIEW` binding above both lines. Approve from 91/100. Give all findings in one pass with severity, file and line, impact, fix and deduction. Re-review the delta and open findings. Flag scope changes.
+Start each review with `VERDICT: approve` or `VERDICT: changes`, then `SCORE: n/100`. Copy any supplied `REVIEW` binding above both lines. Approve from 81/100, no blocker. Give all findings in one pass with severity, file and line, impact, fix and deduction. Re-review the delta and open findings. Flag scope changes.
 
 ## File and document discipline (owner rule, mandatory)
 

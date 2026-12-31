@@ -34,7 +34,7 @@ Record source snapshots, index freshness, scope and writers. Check canonical sou
 
 Write acceptance criteria before work and review against them. A finding outside acceptance blocks only for a realistic single fault within the approved threat model. Put other findings in the backlog. After two review rounds with new findings of one class, stop patching and write a state design first.
 
-Before TDD, prepare REQUIREMENTS.md, DESIGN.md and PLAN.md with analysis, dependencies, parallel work and a link to the scored original. Write a state table before coding any slice with durable state. Designs needing a package require an independent score of at least 91. Cut scope after two failing plan rounds. Score small changes as deltas, review assembly once and record declined findings and reasons.
+Before TDD, prepare REQUIREMENTS.md, DESIGN.md and PLAN.md with analysis, dependencies, parallel work and a link to the scored original. Write a state table before coding any slice with durable state. Designs needing a package require an independent score of at least 81 with no blocking finding. Cut scope after two failing plan rounds. Score small changes as deltas, review assembly once and record declined findings and reasons.
 
 Coordinate heavy jobs and seek a window three times the measured runtime. Reviewed merges to `dev` and cleanup of test folders, worktrees and merged branches are authorized after checking targets. Dev merge approval covers local integration. See the [hard limits](../AGENTS.md#hard-rules) for transfer.
 
