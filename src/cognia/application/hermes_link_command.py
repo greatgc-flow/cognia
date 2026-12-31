@@ -636,6 +636,7 @@ def _repair(run: _Run, request: Request, pair: Inspection, journal: publication.
         _retire(run.destination, run.ids, run.notices)
         raise
     run.files = adopted.files
+    run.notices.append(publication.REPAIRED)  # every way to a repair ends here, whatever led to it
     return _accept(run, adopted, run.journal, repair=True)
 
 
@@ -799,6 +800,6 @@ def run_export(request: Request) -> Outcome:
             return Outcome("OK", cleanup_failed=True, notes=(written, *notices))
         way_out = () if run is None else (publication.INPUTS,)
         if run is not None and run.unwritten and isinstance(error, OSError):  # INPUTS is for what a run reads
-            way_out = (*((_NOTHING_SERVED,) if notices else ()), run.unwritten)
+            way_out = (*((_NOTHING_SERVED,) if _RESTART in notices else ()), run.unwritten)
         return Outcome("EXPORT_IO_REFUSED", 1, notes=(*way_out, *notices))
     return Outcome("OK", notes=(written, *notices))

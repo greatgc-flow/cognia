@@ -204,9 +204,11 @@ _REPAIR = "run --repair E:R:D with the numbers and the digest of the marker line
 _EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision":0,"history":[]} as the store, '
                 f"keep the marker, run again, then {_REPAIR} that run prints, and enter lost decisions again")
 _NO_COPY = f" With no good copy of the store, set aside what is there, then {_EMPTY_STORE}."
-_DIFFERS = ("Keep the marker. If a newer copy of the store exists, put it back. "
-            f"Otherwise {_REPAIR}; then, before the next publication, withdraw again what was withdrawn after this "
-            "store was written, and take an entry that it does not know out of the source list.")
+_DIFFERS = ("Keep the marker. If a copy of the store exists that is newer than this store and was written with this "
+            f"marker, put it back. Otherwise {_REPAIR}.")
+_REPAIRED = ("The repair knows only the withdrawals in this store and in the journal. Before the next publication "
+            "withdraw again every entry whose withdrawal came later. If its ID is refused as unknown, publish only "
+            "from a source without that entry, with a reviewed and pinned list.")
 
 
 class _TestPin(str):
@@ -2994,7 +2996,7 @@ def test_a_repair_of_an_older_store_takes_numbers_above_all_known(tmp_path, monk
     case.restore((case.initial[0], case.before[1]))  # the store is restored, the marker is kept
     output = _repair(case, capsys)
     revision = _numbers(case, "marker")[1]
-    assert output.splitlines() == ["OK", _line(case)]
+    assert output.splitlines() == ["OK", _line(case), _REPAIRED]
     assert _numbers(case, "store") == _numbers(case, "marker") == (1, 1)
     history = json.loads(case.state()[0])["history"]
     assert [event["inventory"] for event in history] == [{}] and revision == 1
@@ -3572,10 +3574,31 @@ def test_a_backup_without_a_journal_never_leads_to_a_used_number(tmp_path, monke
         shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
     output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=5)
     assert _DIFFERS in output.splitlines() and marker.read_bytes() == latest
-    _repair(case, capsys)
+    printed = next(line.split() for line in output.splitlines() if line.startswith("marker "))
+    assert _REPAIRED in _repair(case, capsys, confirmation=f"{printed[1]}:{printed[3]}").splitlines()
+    _request(case, capsys, REMOVED, code=1, diagnostic="WITHDRAWAL_UNKNOWN")  # lost everywhere, as the line says
+    source = json.loads(case.paths["source-list"].read_bytes())
+    source["items"] = [row for row in source["items"] if row["id"] != REMOVED]
+    case.pin(_json(source))
+    (case.checkout / "notes" / f"{REMOVED}.txt").unlink()
     _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING", number=5)
-    case.paths["inventory"].write_bytes(case.expected)  # that backup lost the withdrawal everywhere
     _expect(case, capsys, 0, "OK", number=6)
+    assert not any(REMOVED.encode() in _folder(case.public)[name] for name in ("allowlist.json", "export.jsonl"))
+
+
+def test_a_withdrawal_no_record_kept_is_asked_for_after_a_rollback_repair(tmp_path, monkeypatch, capsys):
+    """Withdrawn directly in the store, then the pair of an older run was put back: the journal never saw it."""
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    _expect(case, capsys, 0, "OK", number=2)
+    _withdraw(case)
+    case.restore(case.before)
+    output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=3)
+    assert "detail rollback" in output.splitlines()
+    assert "marker that were written together, and repeat every withdrawal that they lack. Or run --repair" in output
+    assert _REPAIRED in _repair(case, capsys).splitlines() and _held(case) == set()
+    _request(case, capsys, REMOVED)
+    _publish_remaining(case, capsys, number=3)
+    assert not any(REMOVED.encode() in _folder(case.public)[name] for name in ("allowlist.json", "export.jsonl"))
 
 
 def test_a_withdrawal_only_the_journal_knows_stays_out_after_the_repair(tmp_path, monkeypatch, capsys):

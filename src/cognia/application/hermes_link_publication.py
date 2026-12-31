@@ -107,12 +107,14 @@ _REPAIR = "run --repair E:R:D with the numbers and the digest of the marker line
 EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision":0,"history":[]} as the store, '
                f"keep the marker, run again, then {_REPAIR} that run prints, and enter lost decisions again")
 _NO_COPY = f" With no good copy of the store, set aside what is there, then {EMPTY_STORE}."
-_DIFFERS = ("Keep the marker. If a newer copy of the store exists, put it back. "
-            f"Otherwise {_REPAIR}; then, before the next publication, withdraw again what was withdrawn after this "
-            "store was written, and take an entry that it does not know out of the source list.")
+_DIFFERS = ("Keep the marker. If a copy of the store exists that is newer than this store and was written with this "
+            f"marker, put it back. Otherwise {_REPAIR}.")
+REPAIRED = ("The repair knows only the withdrawals in this store and in the journal. Before the next publication "
+            "withdraw again every entry whose withdrawal came later. If its ID is refused as unknown, publish only "
+            "from a source without that entry, with a reviewed and pinned list.")
 _ROLLBACK = ("The store or marker is older than an accepted run, or records less than a refused run saw withdrawn. "
-             "Put the newer pair back; decisions written on the set-aside pair are lost, so repeat its "
-             f"withdrawals. Or {_REPAIR}.")
+             "Put back the newest store and marker that were written together, and repeat every withdrawal that they "
+             f"lack. Or {_REPAIR}.")
 _NO_REBUILD = f"Put the journal of this publication back, or {_REPAIR}."
 CONFIRMATION = f"A confirmed value differs from the marker line. Check the numbers, then {_REPAIR}."
 NOT_STORED = "The withdrawal request is not stored. Repeat it once this is resolved."
