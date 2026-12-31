@@ -3491,13 +3491,23 @@ def test_a_journal_revision_above_its_history_length_is_damage(tmp_path, monkeyp
     _repair(case, capsys)
 
 
+_MARKER_AHEAD = ("A repair would have to catch up more policy revisions than it can, as the marker is too far ahead "
+                 "of the store. Restore the marker copy that belongs to the present store, "
+                 "then run the ordinary command.")
+
+
+@pytest.mark.parametrize("journal", ["readable", "lost"])
 @pytest.mark.parametrize("revision", [10**12, _LIMIT])
-def test_a_revision_too_far_ahead_refuses_the_repair_and_retires(revision, tmp_path, monkeypatch, capsys):
+def test_a_revision_too_far_ahead_refuses_the_repair_and_retires(revision, journal, tmp_path, monkeypatch, capsys):
+    """Only the marker is too far: the store is not behind the journal, so the marker is what is put back."""
     case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    if journal == "lost":
+        case.journal.unlink()
     _edit(case.paths["marker"], policy_revision=revision)
     state = case.state()
     output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
     assert "detail revision" in output.splitlines() and case.state() == state
+    assert _MARKER_AHEAD in output.splitlines() and "journal" not in output
     _assert_retired(case, output)
 
 
@@ -3521,11 +3531,32 @@ def test_a_catch_up_too_large_keeps_the_readable_journal(tmp_path, monkeypatch, 
     monkeypatch.setattr(decisions, "_CATCH_UP_BYTES", 0)
     output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
     assert "detail revision" in output.splitlines() and case.state() == case.before
-    assert "Keep the publication journal" in output and "another name" not in output
-    assert "Put back a newer store and marker that were written together" in output
+    assert ("A repair would have to catch up more policy revisions than it can. Keep the publication journal. "
+            "Put back a store and marker that were written together, at or near the journal's floor; decisions "
+            "written on the set-aside pair are lost, so repeat its withdrawals. Then run again.") in output.splitlines()
+    assert _held(case) <= set(json.loads(newer[0])["history"][-1]["inventory"])  # the replaced pair withdrew nothing
     case.restore(newer)
     _publish_remaining(case, capsys, number=3)
     assert _held(case) == {REMOVED}
+
+
+@pytest.mark.parametrize("name", sorted(READER_FILES))
+def test_a_generated_file_gone_before_the_read_back_is_a_failed_write(name, tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    write = command.write
+
+    def lose(stage, export):
+        write(stage, export)
+        (stage / name).unlink()
+
+    monkeypatch.setattr(command, "write", lose)
+    output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=2)
+    assert output.splitlines() == [
+        "EXPORT_IO_REFUSED",
+        ("The export could not be written. Free space or restore write access at the publication folder, "
+         "then run again with an export number of at least 3.")]
 
 
 def test_a_repair_may_always_append_its_first_event(tmp_path, monkeypatch, capsys):
@@ -3746,6 +3777,13 @@ def test_every_refusal_names_a_way_out_that_works(row, code, has_copy, tmp_path,
             seen.append(lines[0])
             said = " ".join(lines[1:])
             printed = next((line.split() for line in lines if line.startswith("marker ")), None)
+            if row in ("stage-write-refused", "install-refused"):  # the first line alone leads to OK
+                assert len(seen) == 1, f"refused again after the instruction: {output}"
+                assert "write access at the publication folder" in said, output
+                assert f"an export number of at least {number + 1}." in said, output
+                release()
+                number += 1
+                continue
             if "access" in said or "Close every program" in said:
                 release()
             written = re.search(r"write (\{.*?\}) as the store", said)
@@ -3755,6 +3793,8 @@ def test_every_refusal_names_a_way_out_that_works(row, code, has_copy, tmp_path,
             elif "pass the required approvals" in said and "approvals" in copies:
                 approvals = copies.pop("approvals")
             elif has_copy and copies and ("cop" in said or "Put " in said):
+                if command == "repair":  # another command only where the text says so
+                    assert "run the ordinary command" in said, output
                 for path, data in copies.items():
                     path.write_bytes(data)
                 copies, command = {}, "publish"

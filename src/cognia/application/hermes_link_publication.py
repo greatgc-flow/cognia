@@ -108,18 +108,20 @@ EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision
                f"keep the marker, run again, then {_REPAIR} that run prints, and enter lost decisions again")
 _NO_COPY = f" With no good copy of the store, set aside what is there, then {EMPTY_STORE}."
 _DIFFERS = f"Put back a store and marker that were written together, or {_REPAIR}."
+_LOST = "decisions written on the set-aside pair are lost, so repeat its withdrawals."
 _ROLLBACK = ("The store or marker is older than an accepted run, or records less than a refused run saw withdrawn. "
-             "Put the newer pair back; decisions written on the set-aside pair are lost, so repeat its "
-             f"withdrawals. Or {_REPAIR}.")
+             f"Put the newer pair back; {_LOST} Or {_REPAIR}.")
 _NO_REBUILD = f"Put the journal of this publication back, or {_REPAIR}."
 CONFIRMATION = f"A confirmed value differs from the marker line. Check the numbers, then {_REPAIR}."
 NOT_STORED = "The withdrawal request is not stored. Repeat it once this is resolved."
 UNKNOWN = "An ID is in neither the store history nor the journal, so none was stored. Check the IDs and run again."
 NOTHING_TO_REPAIR = "Run the ordinary command; it records what is still pending."
 _UNSTORED = "Restore write access to the store and marker folders."
-TOO_FAR = ("A repair would have to catch up more policy revisions than it can. Keep the publication journal. "
-           "Put back a newer store and marker that were written together, at or near the journal's floor, "
-           "then run again.")
+_TOO_FAR = "A repair would have to catch up more policy revisions than it can"
+_STORE_BEHIND = (f"{_TOO_FAR}. Keep the publication journal. Put back a store and marker that were written together, "
+                 f"at or near the journal's floor; {_LOST} Then run again.")
+_MARKER_AHEAD = (f"{_TOO_FAR}, as the marker is too far ahead of the store. Restore the marker copy that belongs to "
+                 "the present store, then run the ordinary command.")
 INPUTS = "Correct the argument or file that this run read, or put it back from its copy, then run again."
 _UNREADABLE = ("Restore access to the publication journal and keep it where it is. If access cannot make it "
                f"readable, keep it under another name and {_REPAIR}.")
@@ -154,6 +156,12 @@ def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool)
             or journal.seen - store.held - _recorded(journal.floor, store)):
         return Refusal("RESTORE_UNCONFIRMED", _ROLLBACK, "rollback")
     return None
+
+
+def too_far(store: decisions.StoreView, journal: Journal | str) -> str:
+    """The way out of a catch-up that is too large, by what drives it: the journal floor or only the marker."""
+    behind = isinstance(journal, Journal) and store.policy_revision < journal.floor.policy_revision
+    return _STORE_BEHIND if behind else _MARKER_AHEAD
 
 
 def unstored(pair: decisions.Inspection, journal: Journal | str) -> str:

@@ -630,7 +630,7 @@ def _repair(run: _Run, request: Request, pair: Inspection, journal: publication.
         run.learn(pair, journal)
         code = getattr(error, "code", None)
         if code == "CATCH_UP_TOO_LARGE":
-            refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.TOO_FAR, "revision")
+            refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.too_far(pair.store, journal), "revision")
             _refuse_gate(run, refusal, pair, run.journal)
         if isinstance(error, _Changed) or code == "DECISION_UNWRITABLE":  # both are answered by a fresh reading
             raise
@@ -702,9 +702,12 @@ def _build(request: Request, source: _SourceInput, run: _Run, accepted: Inspecti
     audited = audit.audit_export(selection, reserved, rules_path=rules_path)
     stage = workspace / "export"
     write(stage, audited.export)
-    staged = Export(*(_read(stage / name, preserve_io=True) for name in ("export.jsonl", "allowlist.json")))
+    try:
+        staged = Export(_read(stage / "export.jsonl"), _read(stage / "allowlist.json"))
+    except CommandRefused:  # a generated file that is gone or unreadable is no input
+        staged = None
     if staged != audited.export:
-        raise CommandRefused("EXPORT_IO_REFUSED", (run.unwritten,))
+        raise OSError("the staged export does not read back")  # a failed write of the export
     expected_inventory = _read(request.inventory)
     _compare_inventory(expected_inventory, staged, rules_path)
     bindings = {"source_list": source.data, "forms": source.forms_data, "grade_rules": grade_data,
