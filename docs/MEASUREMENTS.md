@@ -316,6 +316,7 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `aa47d49` (HE6A, HE6B and HE7 first publication, 2026-12-31) | 4,648 | 5 | 534.26 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-hermes-command.full.log`) |
 | `f533b07` (two invented sample lists pinned, 2026-12-31) | 4,649 | 5 | 366.52 s, 4 shards, all exit 0 (28 deselected, 35 warnings); fourth run, after 1, 3 and 1 timeout failures in 870.03, 1,788.75 and 483.56 s | Merge suite receipt (`merge-he8-pins.full.log`) and the three kept failure logs |
 | `f821648` (HE7R complete: replacement, withdrawal, retirement, repair, 2026-12-31) | 5,064 | 5 | 323.08 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-hermes-repair.full.log`) |
+| `62c7953` (two invented trial exports pinned for the reader, 2026-12-31) | 5,064 | 5 | 316.70 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-he8-exports.full.log`) |
 
 ### Invented first-publication trial (2026-12-31)
 
@@ -330,7 +331,22 @@ The knowledge-base side ran the exporter of `f533b07` on an invented repository 
 | Unlisted source file | `OPEN_FINDING`, nothing published |
 | Changed citation in the inventory; alias-only citation (2 runs) | `INVENTORY_COMPARISON_MISMATCH`, nothing published; an export number stays reserved |
 
-All 9 runs matched. NOT_RUN: a Windows reader session, withdrawal by command, replacement, retirement and restore.
+All 9 runs matched. Not part of this trial: a Windows reader session, withdrawal by command, replacement, retirement and restore; they follow in the next one.
+
+### Invented replacement, withdrawal and restore trial (2026-12-31)
+
+The knowledge-base side ran a script written by the Cognia side on the same invented repository (Windows, Python 3.12.16). It reported codes, counts and digests; the lead did not see its files. The expected results came from its separate author and were fixed by digest before each run. A separate comparer checked them, and also checked the final files without the script.
+
+| Stage | Commit | Result |
+|---|---|---|
+| 1: export, withdraw one entry, export again | `a08b874` | 3 of 3 steps as expected, 8.8 s. Published / withheld: 29/45, then 20/54. The withdrawn entry is in no file of the second export |
+| 2: all cases, with the real reader over MCP standard input and output | `62c7953` | 27 cases, 105 steps, 63.2 s with three chains: 26 cases passed, 1 is a known limit. No file outside the expected places |
+
+The 26 cases cover: higher, equal and lower export numbers; withdrawal of one and two entries, also with an unknown ID; an open reader session that is refused after a withdrawal; an old folder copied back; a folder held open by another program; a withdrawal and a repair cut short; older, lost or unreadable store, marker and journal, with the repair of each; a used confirmation; a blocked replacement; wrong arguments; two exports at once.
+
+- **Known limit:** when the served folder, store, marker and journal are all put back together, the next export returns `OK` and publishes the withdrawn entry again. No record that the exporter reads then still holds the withdrawal.
+- **Readings corrected after the expectation was fixed, not counted as matches:** the state after a blocked replacement and after a withdrawal with an open handle, and the history length in 15 cases. The design did not say that a reservation adds a history event only when the policy changed. History lengths and digests are therefore confirmed only against the rule of the code.
+- **NOT_RUN:** the reader's answers beyond the script's own check, the number of audit rounds, states inside a step, power loss, Linux, real entries.
 
 Merged on 2026-12-28: `be70ba5` (backlog 92), `49c24c3` (path race; elsewhere: backlog 93), `e8727e9` (`uv.lock`). `regex` comes only with the optional `torch` extra, so the suite does not cover the real tokenizer.
 

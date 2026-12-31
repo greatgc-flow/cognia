@@ -399,7 +399,7 @@ Accepted limits:
 
 - There is no interlock with readers: a folder stays served until a run retires it, and open sessions or hand copies keep the text.
 - A withdrawal made directly in the decision store takes effect on the export at the next run.
-- If a store restore also replaces the marker, only the journal's memory protects.
+- If a store restore also replaces the marker, only the journal's memory protects. If the journal and the served folder are put back too, a withdrawn entry is published again (seen in the [HE8 trial](MEASUREMENTS.md#invented-replacement-withdrawal-and-restore-trial-2026-12-31)).
 - A marker lost with no copy has no way out by command.
 - A store write that is cut or refused needs a person to run the repair.
 - A withdrawal request is lost if the journal is lost before the decision store records it, or if the journal and the retired folder are both lost before anything was published.

@@ -7,7 +7,7 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 | # | Step | How | Done when |
 |---|---|---|---|
 | 14 | Tools mirror and Group II tool fixes | Refresh and verify the mirror, then complete the remaining tool fixes. [Method decisions](DECISIONS.md#release-method-fixes). | Each remaining unit meets its written acceptance criteria. |
-| 9 | Remaining Hermes link work with invented data | HE7R (replacement, withdrawal, retirement and recovery) is complete at `f821648`. The HE8 first-publication trial passed at `f533b07`; its remaining exercises are next. The launcher still needs Hermes facts; R7 gates the separate live run. | HE8 meets its scoped acceptance criteria. Real export requires a separate design and direct owner approval. |
+| 9 | Remaining Hermes link work with invented data | HE7R (replacement, withdrawal, retirement and recovery) is complete at `f821648`. The HE8 trial is complete at `62c7953`, with one known limit ([figures](MEASUREMENTS.md#invented-replacement-withdrawal-and-restore-trial-2026-12-31)). The launcher still needs Hermes facts; R7 gates the separate live run. | The launcher and the live run are done. Real export requires a separate design and direct owner approval. |
 | 10 | Rest of the tool update: package of the shared standard (17 files: base rules for every peer, hooks and limits moved to the project) | Passed twice on a copy (43 and 65 checks, no new environment finding, undo exact). Then: yes of the owner, apply, disk check, one restart, live gate | [R1](#collected-for-the-next-start) answered and the gate passed |
 | 13 | Routing rule "pace of cc below the others" | Draft in `_pkg/plan/cc-pace-gate` repaired and approved on copies (reviews 80, then 95 on the delta; three small points closed; tests 105/0, self-tests 44/0 and 342/0 on a copy). Files and install steps in `CHANGES.md` there; install after step 10 | Setting active in the lead's routing |
 | 11 | Clean-up and self-improvement | Done: closed folders for walks, self-test in nine parts (337 checks, 228 s), lessons, old plans in two runs on 2026-12-30 (two verified archives in `_pkg/archive`, plan folder from 780 to 453 files; records in `_pkg/plan/env-audit-1228/OLD-PLANS-PROPOSAL.md`), retention defect repaired with a test. Open: clone proof on a quiet PC, the rest of the [scope](#scope-of-step-11-clean-up-and-self-improvement); the briefs folder stays 16 files over its limit, nothing due before 2027-01-13 | Each point done or listed with a reason |
@@ -26,7 +26,7 @@ Working time of the agents, parallel where the order allows, without waiting for
 |---|---|---|---|---|
 | 10 rest | Guard and hand-over hook: design, red tests, change, review, install | Both at once | 30 to 45 min | Hook: the maintainer of the shared standard |
 | 11 | Three read-only audits (growth and leftovers; start from a clone and reading cost per role; lessons and records), one combined fix, one review, one clone proof | Independent audits can overlap | 60 to 90 min | Step 10 |
-| 9 | HE8 invented-layout exercise: replacement, withdrawal, retirement, restore | HE7R and the HE8 first publication are done | Estimate with the exercise plan | HE7R on `dev` |
+| 9 | Launcher, then the live run (HE8 is done) | One after the other | Estimate once the Hermes facts are known | Hermes facts; R7 for the live run |
 
 The total of about 7 to 9 hours of net time counted 4 to 5 hours for step 9, which did not hold. If an input of a running unit changes, the unit stops and its predecessor is finished and checked first.
 

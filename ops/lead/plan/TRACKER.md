@@ -4,7 +4,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- NEXT: refresh and verify the tools mirror, then complete Group II tool fixes. HE7R is done; plan the remaining HE8 exercises. The launcher still needs Hermes facts and R7 gates live runs. Step 11 clone proof and the rest of its scope stay open.
+- NEXT: refresh and verify the tools mirror, then complete Group II tool fixes. HE7R and HE8 are done. The launcher still needs Hermes facts and R7 gates live runs. Step 11 clone proof and the rest of its scope stay open.
 - Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link: see NEXT (the earlier 96/100 no longer applies to the assembled plan). Merged lanes are in Git history.
 - Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; last run on `51912f4` (row wave-1245 below).
 - Start a new chain only after written predecessor handover, refreshed plan, independent score >=81 and a Ready line.
@@ -46,13 +46,5 @@ Updated by the lead when a step changes; times are KST. The current session summ
 | wave-1245 | DONE: lane A `dev` `8d970f2`, lane B in `plan/user-path`; release checks passed on `51912f4` (`plan/user-path/results-1230/RERUN.md`); backlog 94 closed | Before a release: the checks again (shipped code changed, backlog 104), 3.12 and 3.14, external drive |
 | wave-1244 | NEXTCMD merged; no open implementation step | Retain unrun pyright/live checks in handoff state |
 | hermes-link | Slices A, B and C DONE. A: HL0 `2e14ca6` (93, 97), HR1 `596db75` after one fix round (`b8ec3a3`; 95, 98; suite 4,384 passed, 5 skipped, 28 deselected), plan `plan/hermes-reader/PLAN.md` (76, 90, 100). B: HR2 `98d09db` (lane `4d43917`, no fix round; 92, 98; suite 4,400 passed, 5 skipped, 28 deselected), plan `plan/hermes-serve/PLAN.md` (68, 89, 100). C: HR3 `4f10776` (lane `1c66d94`, one fix round `a84c5b0`; 95, 99; suite 4,418 passed, 5 skipped, 28 deselected), plan `plan/hermes-withdraw/PLAN.md` (79, 95). Kit (`lane/hermes-kit` `a23e05f`) withdrawn, unmerged; `plan/hermes-link` is a draft for later slices, nothing dispatched | Lead: kit branch and worktree (backlog 101); next slice plan when step 9 is taken up again (backlog 102); leftovers need the owner's administrator session (99) |
-| HE2B | DONE on `dev` at `bd1c4ad`. Selection by grade and part integrity. | — |
-| HE3 | DONE on `dev` at `1adc208`. Decision store, including withdrawal history and restore confirmation. | — |
-| HE4 | DONE on `dev` at `10875a3`. Withheld-name audit and safe labels. | — |
-| HE5 | DONE on `dev` at `ca07a62`. Citation and locator audit. | — |
-| HE6A | DONE on `dev` at `aa47d49`. Repeated withholding until the audited set stabilizes. | — |
-| HE6B | DONE on `dev` at `aa47d49`. Bound audit report and six-field handoff. | — |
-| HE7 | DONE on `dev` at `aa47d49`. First publication from a source checkout with 11 fault controls. | — |
-| X1 | DONE on `dev` at `aa47d49`. Both HE67 lane seats approved the assembled tip `e3b0af7`; no separate check. | — |
-| HE7R | DONE on `dev` at `f821648`. Replacement, withdrawal, retirement, repair | — |
-| HE8 | OPEN. First publication passed at `f533b07` (9 of 9) | Replacement, withdrawal, retirement and restore on Windows with invented entries. |
+| HE2B to HE7R, X1 | DONE on `dev` at `f821648`: selection, decision store, audits, first publication, then replacement, withdrawal, retirement and repair. Commits per slice: `docs/HANDOFF.md`, State. | — |
+| HE8 | DONE. First publication at `f533b07` (9 of 9); the rest at `62c7953` (26 of 27 cases, 1 known limit). Figures: `docs/MEASUREMENTS.md`. | — |
