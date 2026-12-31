@@ -32,6 +32,19 @@ class Floor:
         return len(history) >= length and decisions.history_digest(history[:length]) == self.history_digest
 
 
+def retirement(pair: decisions.Inspection, journal: Journal | str) -> frozenset[str]:
+    """IDs that the serving folder must not keep after this run's gate, whatever the gate said.
+
+    What the journal had accepted is left out only for a history that replays and extends its floor.
+    """
+    held = pair.store.held if pair.store else frozenset()
+    if not isinstance(journal, Journal):
+        return held
+    replayed = pair.state != "BLOCKED" or pair.reason == "marker"
+    trusted = replayed and journal.floor.extended_by(pair.store.history)
+    return held | journal.pending | journal.seen | (frozenset() if trusted else journal.held)
+
+
 @dataclass(frozen=True, repr=False)
 class Journal:
     floor: Floor

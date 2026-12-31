@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import ExitStack, contextmanager
@@ -25,7 +26,7 @@ from cognia.application.hermes_link_select import (
     parse_grade_rules,
 )
 from cognia.application.hermes_link_source import strict_json
-from cognia.application.portable import RootLock
+from cognia.application.portable import RootLock, _check_entry
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -116,15 +117,19 @@ def _decode(data: bytes, place: str) -> object:
 
 
 def _read(path: Path, place: str, *, optional: bool = False, raw: bool = False) -> object:
+    """A state file read from a plain file on a path without links; absent only when it has no entry."""
     try:
-        data = path.read_bytes()
+        _check_entry(path)
+        entry = path.lstat()
+        data = path.read_bytes() if stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1 else None
     except FileNotFoundError:
         if optional:
             return _MISSING
-    except OSError:
+    except (OSError, ValueError):
         pass
     else:
-        return data if raw else _decode(data, place)
+        if data is not None:
+            return data if raw else _decode(data, place)
     raise DecisionRefused("DECISION_UNREADABLE", place)
 
 
@@ -676,6 +681,14 @@ class DecisionStore:
     @_locking
     def inspect(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
         """Classify the pair without writing; `None` approvals could not be read. Bad content never raises."""
+        return self._judge(approvals)
+
+    def inspect_unlocked(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
+        """For a pair whose state lock cannot be taken: what can be read of it, and never better than blocked."""
+        seen = self._judge(approvals)
+        return seen if seen.state == "BLOCKED" else replace(seen, state="BLOCKED", reason="record")
+
+    def _judge(self, approvals: Sequence[bytes] | None) -> Inspection:
         files = self._files()
         raw, value = (None if data is None else _attempt(_decode, data, "pair")[0] for data in files)
         view = None

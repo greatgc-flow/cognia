@@ -10,6 +10,7 @@ from typing import NoReturn
 
 _PUBLICATION_GUIDANCE = (
     "A newer export replaces the published folder. "
+    "A run sets aside a published folder that may serve a withdrawn entry, even when it refuses. "
     "This version has no command that withdraws entries or repairs the record."
 )
 

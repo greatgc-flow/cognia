@@ -741,3 +741,25 @@ def test_a_pair_changed_during_the_last_staging_flush_is_not_replaced(tmp_path: 
     assert (error.code, len(flushed)) == ("DECISION_MISMATCH", 2)
     assert _files(paths) == (other, independent)
     assert [path for path in tmp_path.rglob("tmp*") if path.is_file()] == []
+
+
+def test_a_dangling_marker_link_is_not_an_absent_marker(tmp_path: Path) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store, marker = paths
+    lane = decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    lane.set_decision(policy, "demo-a", grade="internal")
+    history = json.loads(store.read_bytes())["history"]
+    marker.unlink()
+    try:
+        marker.symlink_to(tmp_path / "invented-nowhere")
+    except OSError:
+        pytest.skip("symbolic links unavailable on this platform")
+    error = _refusal(
+        decisions, lane.confirm_restore, policy, export_number=4, policy_revision=1,
+        history_digest=decisions.history_digest(history),
+    )
+    assert error.code == "DECISION_UNREADABLE"
+    assert marker.is_symlink() and not (tmp_path / "invented-nowhere").exists()

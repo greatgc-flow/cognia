@@ -1791,8 +1791,9 @@ def test_refused_run_stores_what_it_saw(tmp_path, monkeypatch, capsys):
     marker = case.state()[1]
     case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
     case.restore((case.state()[0], marker))
-    _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
     assert case.journal_record() == {**accepted, "seen": [REMOVED]}
+    assert not case.public.exists()
 
 
 def test_reinstatements_take_one_approval_file_each(tmp_path, monkeypatch, capsys):
@@ -2104,12 +2105,12 @@ def test_refused_run_says_when_the_journal_was_not_updated(tmp_path, monkeypatch
 
     with monkeypatch.context() as fault:
         fault.setattr(os, "replace", held_open)
-        output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
     lines = output.splitlines()
     assert lines[:3] == ["RESTORE_UNCONFIRMED", "detail differs", _line(case)]
     assert lines[4:] == ["The publication journal could not be updated. "
-                         "Restore access to it before anything is put back."]
-    assert case.journal.read_bytes() == journal
+                         "Restore access to it before anything is put back.", _RESTART]
+    assert case.journal.read_bytes() == journal and not case.public.exists()
 
 
 @pytest.mark.parametrize("first", ["G1", "G2"])
@@ -2140,7 +2141,8 @@ def test_the_first_matching_gate_row_answers(first, tmp_path, monkeypatch, capsy
     ("publication", PermissionError(PRIVATE),
      ["EXPORT_IO_REFUSED", "Restore access to a plain lock file in the publication folder and run again."]),
     ("independent", PermissionError(PRIVATE),
-     ["DECISION_UNREADABLE", "Restore access to the store and marker folders and run again."]),
+     ["RESTORE_UNCONFIRMED", "detail record", "<marker>", "<blocked>",
+      "Restore access to the store and marker folders and run again."]),
 ])
 def test_only_a_busy_lock_is_answered_as_busy(lock, error, expected, tmp_path, monkeypatch, capsys):
     """Another lock failure has its own answer and way out."""
@@ -2157,7 +2159,9 @@ def test_only_a_busy_lock_is_answered_as_busy(lock, error, expected, tmp_path, m
 
     with monkeypatch.context() as fault:
         fault.setattr(command.RootLock, "__enter__", failing)
-        assert _refuse(case, capsys, expected[0]).splitlines() == expected
+        output = _refuse(case, capsys, expected[0])
+    known = {"<marker>": _line(case), "<blocked>": _BLOCKED}
+    assert output.splitlines() == [known.get(line, line) for line in expected]
 
 
 _RESTART = "A session that observed withdrawal stays closed and must restart. Text already delivered cannot be recalled."
@@ -2224,3 +2228,291 @@ def test_a_failed_install_after_the_folder_was_set_aside_says_so(tmp_path, monke
     assert not case.public.exists() and len(_retired(case)) == 1
     _expect(case, capsys, 0, "OK", number=3)
     _published(case, expected, number=3)
+
+
+def _link(path, target, *, folder=False):
+    """A symbolic link at `path`, or a junction for a folder where Windows allows only that."""
+    if folder and os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(path))
+        return
+    try:
+        path.symlink_to(target, target_is_directory=folder)
+    except OSError:
+        pytest.skip("symbolic links unavailable on this platform")
+
+
+def _served_then_withdrawn(tmp_path, monkeypatch, capsys):
+    """A published folder that serves REMOVED, which the store then withdraws."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    case.before_withdrawal, case.served = case.state(), _folder(case.public)
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    case.remaining = _only_remaining(case)
+    return case
+
+
+def _assert_retired(case, output):
+    assert not case.public.exists()
+    retired, = _retired(case)
+    assert _folder(retired) == case.served
+    assert output.splitlines()[-1] == _RESTART
+
+
+@pytest.mark.parametrize("refusal,code", [
+    ("differs", "RESTORE_UNCONFIRMED"), ("journal-lost", "JOURNAL_MISSING"),
+    ("journal-damaged", "JOURNAL_INVALID"), ("approval", "APPROVAL_REQUIRED"),
+    ("source-list", "SOURCE_LIST_UNREADABLE"), ("number", "EXPORT_NUMBER_NOT_INCREASING"),
+    ("role", "PATH_REFUSED"), ("rule-revision", "DECISION_INVALID"),
+])
+def test_a_withdrawn_entry_leaves_the_serving_name_under_a_refusal(refusal, code, tmp_path, monkeypatch, capsys):
+    """Retirement waits neither for the gate nor for the build, and precedes any source access."""
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    number, overrides, extra = 2, {}, ()
+    if refusal == "differs":
+        case.restore((case.state()[0], case.before_withdrawal[1]))
+    elif refusal == "journal-lost":
+        case.journal.unlink()
+    elif refusal == "journal-damaged":
+        case.journal.write_bytes(b"{")
+    elif refusal == "approval":
+        extra = ("--approval", str(case.controls / "approval.json"))
+    elif refusal == "source-list":
+        case.paths["source-list"].unlink()
+    elif refusal == "number":
+        number = 1
+    elif refusal == "role":
+        forms = case.paths["forms"]
+        forms.unlink()
+        forms.mkdir()
+    else:
+        overrides = {"rule-revision": -1}
+    with _observe_files(monkeypatch, case) as access:
+        output = _expect(case, capsys, 1, code, number=number, extra=extra, **overrides)
+    assert not access.discovery and not access.source_reads
+    _assert_retired(case, output)
+
+
+@pytest.mark.parametrize("fault,code,detail", [
+    ("marker-folder-absent", "RESTORE_UNCONFIRMED", "marker"),
+    ("marker-folder-linked", "RESTORE_UNCONFIRMED", "marker"),
+    ("marker-linked", "RESTORE_UNCONFIRMED", "marker"),
+    ("marker-hard-linked", "RESTORE_UNCONFIRMED", "marker"),
+    ("store-linked", "RESTORE_UNCONFIRMED", "record"),
+    ("store-lock", "RESTORE_UNCONFIRMED", "record"),
+    ("marker-lock", "RESTORE_UNCONFIRMED", "record"),
+    ("journal-linked", "JOURNAL_UNREADABLE", None),
+])
+def test_a_fault_in_the_pair_or_journal_still_retires(fault, code, detail, tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    independent = case.paths["marker"].parent
+    aside = case.root / "invented-aside"
+    if fault.startswith("marker-folder"):
+        independent.rename(aside)
+        if fault.endswith("linked"):
+            _link(independent, aside, folder=True)
+    elif fault.endswith("-lock"):
+        lock = (case.controls if fault == "store-lock" else independent) / ".portable.lock"
+        lock.unlink(missing_ok=True)
+        lock.mkdir()
+    else:
+        path = case.journal if fault == "journal-linked" else case.paths[fault.split("-")[0]]
+        if fault == "store-linked":
+            case.accept()  # an unreadable store tells nothing; the journal alone holds the withdrawal
+        data = path.read_bytes()
+        path.rename(aside)
+        if fault.endswith("hard-linked"):
+            os.link(aside, path)
+        else:
+            _link(path, aside)
+    output = _expect(case, capsys, 1, code, number=2)
+    lines = output.splitlines()
+    if detail is not None:
+        assert lines[:2] == [code, f"detail {detail}"] and _BLOCKED in lines
+    unlockable = fault.endswith("-lock") or fault.startswith("marker-folder")
+    assert ("Restore access to the store and marker folders and run again." in lines) == unlockable
+    _assert_retired(case, output)
+    if fault.endswith(("-linked", "hard-linked")) and not fault.startswith("marker-folder"):
+        assert aside.read_bytes() == data and (path.is_symlink() or path.stat().st_nlink == 2)
+
+
+def test_a_junction_at_the_serving_name_is_set_aside_itself(tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    target = case.root / "invented-target"
+    case.public.rename(target)
+    _link(case.public, target, folder=True)
+    case.paths["source-list"].unlink()
+    _expect(case, capsys, 1, "SOURCE_LIST_UNREADABLE", number=2)
+    retired, = _retired(case)
+    assert not os.path.lexists(case.public) and _folder(target) == case.served
+    assert os.path.samefile(retired, target) and os.path.lexists(retired)
+
+
+@pytest.mark.parametrize("damage", ["export", "allowlist", "listed-only", "unlisted-entry"])
+def test_a_folder_that_is_not_certainly_clean_is_retired(damage, tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    if damage == "export":
+        (case.public / "export.jsonl").write_bytes(b"invented\n")
+    elif damage == "allowlist":
+        (case.public / "allowlist.json").unlink()
+    elif damage == "unlisted-entry":  # the text is still in the folder, only the list no longer names it
+        allowlist = case.public / "allowlist.json"
+        record = json.loads(allowlist.read_bytes())
+        allowlist.write_bytes(_json({**record, "ids": [ident for ident in record["ids"] if ident != REMOVED]}))
+    else:
+        _expect(case, capsys, 0, "OK", number=2)
+        allowlist = case.public / "allowlist.json"
+        record = json.loads(allowlist.read_bytes())
+        allowlist.write_bytes(_json({**record, "ids": [*record["ids"], REMOVED]}))
+    served = _folder(case.public)
+    case.paths["source-list"].unlink()
+    _expect(case, capsys, 1, "SOURCE_LIST_UNREADABLE", number=3)
+    assert not case.public.exists() and served in [_folder(entry) for entry in _retired(case)]
+
+
+def test_a_folder_clean_of_the_withdrawn_entry_stays(tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    _expect(case, capsys, 0, "OK", number=2)
+    served = _folder(case.public)
+    case.paths["source-list"].unlink()
+    output = _expect(case, capsys, 1, "SOURCE_LIST_UNREADABLE", number=3)
+    assert _folder(case.public) == served and _RESTART not in output
+
+
+_STILL = ("Close every program that uses the serving folder, or move .hermes-retired-serving aside, "
+          "then run again.")
+
+
+def _block_retirement(case):
+    place = case.publication_root / ".hermes-retired-serving"
+    place.write_bytes(b"invented")
+    return place
+
+
+@pytest.mark.parametrize("gate", ["passed", "refused"])
+def test_a_folder_that_cannot_be_retired_overrides_the_code(gate, tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    if gate == "refused":
+        case.restore((case.state()[0], case.before_withdrawal[1]))
+    place = _block_retirement(case)
+    output = _refuse(case, capsys, "WITHDRAWAL_STILL_SERVING", number=2)
+    assert output.splitlines() == ["WITHDRAWAL_STILL_SERVING", _STILL]
+    place.unlink()
+    _expect(case, capsys, 0 if gate == "passed" else 1,
+            "OK" if gate == "passed" else "RESTORE_UNCONFIRMED", number=2)
+    assert case.served in [_folder(entry) for entry in _retired(case)]
+
+
+def test_an_older_pair_does_not_keep_what_the_journal_held(tmp_path, monkeypatch, capsys):
+    """An accepted withdrawal stays known when the folder could not be retired and the pair goes back."""
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    place = _block_retirement(case)
+    _refuse(case, capsys, "WITHDRAWAL_STILL_SERVING", number=2)
+    place.unlink()
+    case.restore(case.before_withdrawal)
+    output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
+    assert "detail rollback" in output.splitlines()
+    _assert_retired(case, output)
+
+
+def test_an_old_reinstatement_does_not_free_a_held_entry(tmp_path, monkeypatch, capsys):
+    """A reinstatement in the older record says nothing about the withdrawal accepted after it."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    policy = case.policy()
+    case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+    rules = {"revision": 1, "digest": _sha(policy.rule_data)}
+    approval = case.controls / "approval.json"
+    approval.write_bytes(_canonical({
+        "approval_version": "ha-1", "id": REMOVED, "policy_revision": 1,
+        "previous": {"grade": "general", "withdrawn": True, "eligible": False},
+        "proposed": {"grade": "general", "withdrawn": False, "eligible": True},
+        "previous_rule": rules, "proposed_rule": rules,
+    }))
+    approvals = [approval.read_bytes()]
+    case.store.set_decision(policy, REMOVED, grade="general", approvals=approvals)
+    extra = ("--approval", str(approval))
+    _expect(case, capsys, 0, "OK", extra=extra)
+    older, case.served = case.state(), _folder(case.public)
+    case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True, approvals=approvals)
+    _only_remaining(case)
+    place = _block_retirement(case)
+    _refuse(case, capsys, "WITHDRAWAL_STILL_SERVING", number=2, extra=extra)
+    place.unlink()
+    case.restore(older)
+    output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2, extra=extra)
+    _assert_retired(case, output)
+
+
+def test_what_a_refused_run_saw_is_retired_later(tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    withdrawn = case.state()
+    case.restore((withdrawn[0], case.before_withdrawal[1]))
+    place = _block_retirement(case)
+    _refuse(case, capsys, "WITHDRAWAL_STILL_SERVING", number=2)
+    place.unlink()
+    case.restore((case.before_withdrawal[0], withdrawn[1]))  # differs again, and holds nothing itself
+    _assert_retired(case, _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2))
+
+
+def test_a_pending_entry_is_not_left_served(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    case.served = _folder(case.public)
+    history = json.loads(case.state()[0])["history"]
+    case.journal.write_bytes(_journal(1, 0, history, pending=[REMOVED]))
+    _assert_retired(case, _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING"))
+
+
+@pytest.mark.parametrize("role", ["store", "marker"])
+@pytest.mark.parametrize("kind", ["symbolic", "hard"])
+def test_a_link_put_in_place_during_the_run_is_not_written_over(role, kind, tmp_path, monkeypatch, capsys):
+    """A link to a byte-identical copy is refused right before the first replace."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    state, path, copy = case.state(), case.paths[role], case.root / "invented-copy"
+    preflight = command._source_preflight
+
+    def linked_after_the_gate(request):
+        path.rename(copy)
+        if kind == "hard":
+            os.link(copy, path)
+        else:
+            _link(path, copy)
+        return preflight(request)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command, "_source_preflight", linked_after_the_gate)
+        output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    lines = output.splitlines()
+    assert lines[1] == f"detail {'record' if role == 'store' else 'marker'}"
+    assert lines[-1] == command.publication.CHANGED
+    assert path.is_symlink() if kind == "symbolic" else path.stat().st_nlink == 2
+    assert case.state() == state and not case.public.exists()
+
+
+def test_an_unwritable_journal_does_not_keep_a_withdrawn_entry_served(tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    journal, replace = case.journal.read_bytes(), os.replace
+
+    def held_open(source, target):
+        if target == case.journal:
+            raise PermissionError(PRIVATE)
+        return replace(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", held_open)
+        output = _expect(case, capsys, 1, "JOURNAL_UNWRITABLE", number=2)
+    assert case.journal.read_bytes() == journal
+    _assert_retired(case, output)
