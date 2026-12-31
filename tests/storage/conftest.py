@@ -13,8 +13,8 @@ import pytest
 from cognia.storage import publish
 
 
-def _workspace_pkg() -> Path:
-    marker = Path(__file__).absolute().parents[2] / ".git"
+def _workspace_pkg(root: Path | None = None) -> Path:
+    marker = (root or Path(__file__).absolute().parents[2]) / ".git"
     if marker.is_dir():
         common = marker
     else:
@@ -29,9 +29,9 @@ def _workspace_pkg() -> Path:
     return common.parent.parent / "_pkg"
 
 
-def _checkout_pkg() -> Path | None:
+def _checkout_pkg(root: Path | None = None) -> Path | None:
     try:
-        return _workspace_pkg()
+        return _workspace_pkg(root)
     except (OSError, ValueError):
         return None
 

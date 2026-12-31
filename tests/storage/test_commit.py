@@ -14,12 +14,12 @@ from hmac import compare_digest, digest
 from io import BytesIO
 from pathlib import Path
 from queue import Empty, Queue
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
 
 import pytest
-import sys
 
 from cognia.contracts.ports import CaptureContext, Lease, NotFound, SourceOrigin
 from cognia.storage import publish
@@ -53,7 +53,7 @@ def commit_path(request):
     except PermissionError:
         fallback = os.environ.get("COGNIA_TEST_SCRATCH")
         if not fallback:
-            pytest.skip("NOT_RUN: tmp_path denied and COGNIA_TEST_SCRATCH is not set")
+            pytest.fail("tmp_path denied: set COGNIA_TEST_SCRATCH to a writable folder")
         try:
             scratch = TemporaryDirectory(prefix="a4-", dir=fallback)
         except OSError as exc:

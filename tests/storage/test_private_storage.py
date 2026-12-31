@@ -21,10 +21,23 @@ def _invented_pkg(monkeypatch) -> Path:
     return pkg
 
 
-def test_m2_fixture_boundary_is_the_checkout_pkg():
+@pytest.mark.parametrize("layout", ["clone", "worktree", "export"])
+def test_m2_fixture_boundary_is_the_checkout_pkg(tmp_path, layout):
     from . import conftest
 
-    assert conftest._CHECKOUT_PKG == conftest._workspace_pkg()
+    clone = tmp_path / "workspace" / "cognia"
+    root = clone / ".worktrees" / "lane" if layout == "worktree" else clone
+    root.mkdir(parents=True)
+    if layout == "clone":
+        (root / ".git").mkdir()
+    elif layout == "worktree":
+        gitdir = clone / ".git" / "worktrees" / "lane"
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+        (root / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")
+    expected = None if layout == "export" else (tmp_path / "workspace" / "_pkg").resolve()
+    found = conftest._checkout_pkg(root)
+    assert (found and found.resolve()) == expected
 
 
 @pytest.mark.parametrize("case", ["empty", "relative", "traversal", "profile", "alias", "acl"])
