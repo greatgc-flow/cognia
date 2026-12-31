@@ -19,6 +19,7 @@ from threading import Event, Thread
 from time import monotonic
 
 import pytest
+import sys
 
 from cognia.contracts.ports import CaptureContext, Lease, NotFound, SourceOrigin
 from cognia.storage import publish
@@ -30,8 +31,7 @@ from cognia.storage.publication_intent import load_canonical_publication
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-_PYTHON = Path("D:/Engram2/workspace/cognia/.venv/Scripts/python.exe")
-_SCRATCH = Path("D:/Engram2/_sys/data/temp/peerhub-ask-be637010d1ca4a75a608e08d3da25283")
+_PYTHON = Path(sys.executable)
 _NS = "a4"
 _AUTHOR = "submitter"
 _REVIEWER = "reviewer"
@@ -51,8 +51,11 @@ def commit_path(request):
     try:
         path = request.getfixturevalue("tmp_path")
     except PermissionError:
+        fallback = os.environ.get("COGNIA_TEST_SCRATCH")
+        if not fallback:
+            pytest.skip("NOT_RUN: tmp_path denied and COGNIA_TEST_SCRATCH is not set")
         try:
-            scratch = TemporaryDirectory(prefix="a4-", dir=_SCRATCH)
+            scratch = TemporaryDirectory(prefix="a4-", dir=fallback)
         except OSError as exc:
             pytest.skip(f"NOT_RUN: tmp_path denied and A4 scratch unavailable ({exc})")
         with scratch as path:

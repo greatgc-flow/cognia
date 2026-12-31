@@ -12,6 +12,7 @@ from threading import Event, Lock, Thread
 from unittest.mock import Mock
 
 import pytest
+import sys
 
 from cognia.application import evidence, ingest
 from cognia.compiler.spans import PrimarySpan, SpanBatch
@@ -42,7 +43,7 @@ PARSER = sha256(b"fixture byte ranges").hexdigest()
 RAW = b"\xea\xb0\x80A\r\n"
 RANGES = ((0, 3), (3, 4), (4, 6))
 UNIT_IDS = {0: "hangul", 3: "ascii", 4: "line-ending"}
-INTERPRETER = "D:/Engram2/workspace/cognia/.venv/Scripts/python.exe"
+INTERPRETER = sys.executable
 WORKTREE_SRC = Path(__file__).resolve().parents[2] / "src"
 
 

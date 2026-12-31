@@ -29,6 +29,17 @@ def _workspace_pkg() -> Path:
     return common.parent.parent / "_pkg"
 
 
+def _checkout_pkg() -> Path | None:
+    try:
+        return _workspace_pkg()
+    except (OSError, ValueError):
+        return None
+
+
+# Read at import, before any test replaces Path methods. Without it only LOCALAPPDATA is accepted.
+_CHECKOUT_PKG = _checkout_pkg()
+
+
 def _private_base() -> Path:
     raw = os.environ.get("COGNIA_TEST_PRIVATE_ROOT")
     if os.name == "nt":
@@ -38,7 +49,8 @@ def _private_base() -> Path:
         if (not base.is_absolute() or ".." in base.parts
                 or (raw is not None and os.path.normpath(raw) != raw.replace("/", os.sep))
                 or (not base.is_relative_to(local) and (
-                    not base.is_relative_to("D:/Engram2/workspace/_pkg")
+                    _CHECKOUT_PKG is None
+                    or not base.is_relative_to(_CHECKOUT_PKG)
                     or base.is_relative_to(home)))
                 or any(part.endswith((" ", ".")) or ":" in part for part in base.parts[1:])):
             raise ValueError("Invalid Windows COGNIA_TEST_PRIVATE_ROOT")

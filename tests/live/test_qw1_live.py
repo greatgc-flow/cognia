@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 from cognia.application.wiring import build_service
 from cognia.contracts.lab import JobState, LabError, ModelProfile
 from cognia.web.app import create_app
+from tests.storage.conftest import _workspace_pkg
 
-_ARCHIVES = Path("D:/Engram2/workspace/_pkg/downloads/llamacpp-b13171")
+_ARCHIVES = _workspace_pkg() / "downloads" / "llamacpp-b13171"
 _MODEL_URL = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF"
 _MODEL_FILE = "Qwen3-1.7B-Q4_K_M.gguf"
 _ORIGIN = "http://127.0.0.1:8765"
