@@ -17,6 +17,7 @@ export GAP_CONF=$X/gap.conf GAP_LOAD=$X/load.sh GAP_STOP=$X/stop.sh GAP_POLL=0.2
 # --- stand-ins
 sed '/private\/lane[.]private[.]conf/d' "$T/lane.conf" > "$LANE_CONF"
 printf 'COMMIT_TRAILER="Co-Authored-By: selftest <selftest@example.invalid>"\nCC_ONLY_UNTIL="2027-01-02 09:00"\n' >> "$LANE_CONF"
+echo 'MERGE_COUNT_product=2' >> "$LANE_CONF"   # the cases test how a count is enforced, not which count is in force
 . "$LANE_CONF" || exit 2
 cat > "$X/suite.sh" <<EOF
 #!/usr/bin/env bash
