@@ -45,7 +45,15 @@ _END_RETRY_SECONDS = 0.1
 _TRANSIENT_SQLITE = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
-def _unexpected_end(cause: Exception) -> ErrorInfo:
+class UnwrittenEnd(Exception):
+    """The end of a claimed job could not be written: what to write, and the fence that may write it."""
+
+    def __init__(self, fence: int, state: JobState, error: ErrorInfo | None) -> None:
+        super().__init__(fence, state, error)
+        self.fence, self.state, self.error = fence, state, error
+
+
+def unexpected_end(cause: Exception) -> ErrorInfo:
     transient = (isinstance(cause, sqlite3.OperationalError)
                  and getattr(cause, "sqlite_errorcode", 0) & 0xFF in _TRANSIENT_SQLITE)
     return ErrorInfo(code="INTERNAL", stage="install", retryable=transient, message="Unexpected internal error.",
@@ -306,25 +314,30 @@ class LabService:
                 return  # cancelled or rejected before start, or owned elsewhere
             self._run_install(job_id, plan, fence)
         except Exception as exc:  # a job write raised; nothing else would end this job
-            log.error("install job %s stopped: %s", job_id, type(exc).__name__)
+            log.error("install job %s stopped: %s", job_id, type(exc.__cause__ or exc).__name__)
             self._end_after_failure(job_id, fence, exc)
 
     def _end_after_failure(self, job_id: str, fence: int | None, cause: Exception) -> None:
         """Try once more to end the job; failing that, free what it holds and leave it to a replay or restart."""
-        # The end that could not be written, when the failure was in writing it.
-        state, error = getattr(cause, "job_end", None) or (JobState.FAILED, _unexpected_end(cause))
+        if isinstance(cause, UnwrittenEnd):
+            fence, state, error = cause.fence, cause.state, cause.error
+        else:
+            state, error = JobState.FAILED, unexpected_end(cause)
         try:
             time.sleep(_END_RETRY_SECONDS)
             if fence is None:
                 try:
-                    fence = self.store.claim(job_id).fence
+                    fence = self._claim_to_end(job_id).fence
                 except LabError:
                     return
             self._finish(job_id, fence, state, error)
         except Exception as exc:
-            log.error("install job %s could not be ended: %s", job_id, type(exc).__name__)
+            log.error("install job %s could not be ended: %s", job_id, type(exc.__cause__ or exc).__name__)
             if fence is not None:
                 self._release_job(job_id)
+
+    def _claim_to_end(self, job_id: str) -> JobReceipt:
+        return self.store.claim(job_id)
 
     def _release_job(self, job_id: str) -> None:
         """Free what the store holds for a job that this service can no longer end."""
@@ -370,10 +383,9 @@ class LabService:
             return
         except LabError as e:
             self._finish(job_id, fence, JobState.FAILED, redact_info(e.info))
-        except Exception:
+        except Exception as exc:
             log.error("Install job failed with an unexpected error.")
-            self._finish(job_id, fence, JobState.FAILED, ErrorInfo(
-                code="INTERNAL", stage="install", retryable=False, message="Unexpected internal error."))
+            self._finish(job_id, fence, JobState.FAILED, unexpected_end(exc))
 
     def _finish(self, job_id: str, fence: int, state: JobState, error: ErrorInfo | None = None) -> JobReceipt:
         try:
@@ -390,8 +402,7 @@ class LabService:
                     current = latest
             return current
         except Exception as exc:
-            exc.job_end = (state, error)
-            raise
+            raise UnwrittenEnd(fence, state, error) from exc
 
     # ---- jobs ----------------------------------------------------------------------
     def jobs(self, *, active_only: bool = False) -> list[JobReceipt]:
