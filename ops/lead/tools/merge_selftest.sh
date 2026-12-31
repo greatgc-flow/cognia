@@ -37,7 +37,7 @@ if [[ -e $X/suite.fail ]] || grep -rqs FAIL_ME "\$root/src"; then printf 'FAILED
 echo "\$n passed" > "\$log"
 EOF
 # ROOT: fails when sync.fail exists; notes the lock it follows, then blocks half way while sync.block exists.
-printf '#!/usr/bin/env bash\n[[ ! -e "%s/sync.fail" ]] || exit 1\ncat "$1/uv.lock" >> "%s/sync.log"\nwhile [[ -e "%s/sync.block" ]]; do sleep 0.2; done\n' "$X" "$X" "$X" > "$X/sync.sh"
+printf '#!/usr/bin/env bash\n[[ ! -e "%s/sync.fail" ]] || exit 1\ncat "$1/uv.lock" >> "%s/sync.log"\necho "$1" > "%s/sync.root"\nwhile [[ -e "%s/sync.block" ]]; do sleep 0.2; done\n' "$X" "$X" "$X" "$X" > "$X/sync.sh"
 # ROOT: stands in for git_copy.py --check; notes the tree it was given and fails while copy.fail exists.
 printf '#!/usr/bin/env bash\necho "$1" >> "%s/copy.calls"\n[[ ! -e "%s/copy.fail" ]] || { echo "STALE tools/x"; exit 1; }\n' "$X" "$X" > "$X/copy.sh"
 cat > "$X/ask.sh" <<EOF
@@ -472,6 +472,7 @@ has u1 "^FULL [0-9]+ passed$" "up1: suite ran after hold repair and removal"
 has u1 "^MERGED_PUSHED up1 [0-9a-f]{7}$" "up1: merges and pushes"
 has u1 "^WORKTREE_REMOVED up1$" "up1: worktree removed"
 is "$(tail -n 1 "$X/sync.log")" lock1 "up1: the venv followed the new lock"
+is "$(cat "$X/sync.root")" "$R" "up1: the venv points at the main checkout, not at the removed worktree"
 d=$(dev); REVIEW_REF=deps/up2 review up2 "1 2"; run u2 bash "$T/merge_deps.sh" deps/up2 "$(git -C "$R" rev-parse --short deps/up2)"
 has u2 "^MERGE_CONFLICT up2:" "up2: conflict refused with the repair"
 rc u2 1 "up2: exit 1"

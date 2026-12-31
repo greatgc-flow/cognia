@@ -99,7 +99,7 @@ MERGE_NEED=$need gated && [[ $MG_SHA == "$approved" ]] ||
 [[ $(git -C "$R" branch --show-current) == dev && $(git -C "$R" rev-parse HEAD) == "$PRE" ]] &&
   git -C "$R" merge -q --ff-only "$M" ||
   { echo "DEV_MOVED $S: reconcile dev and rerun the dependency merge"; exit 1; }
-dirty_venv=
+# dirty_venv stays set: cleanup syncs .venv from the merged dev, since its editable install still points at $W.
 git -C "$R" push origin dev 2>&1 | tail -n 1; [[ ${PIPESTATUS[0]} == 0 ]] || { echo "PUSH_FAIL (local dev holds the tested merge $(mg_short "$M"); run: git -C $R push origin dev)"; exit 1; }
 echo "MERGED_PUSHED $S ${M:0:7}"
 git -C "$R" worktree remove "$R/.worktrees/$S" && echo "WORKTREE_REMOVED $S" ||

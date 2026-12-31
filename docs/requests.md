@@ -6,7 +6,6 @@ The ordered list of open steps and of what the owner is asked. State: [Handoff](
 
 | # | Step | How | Done when |
 |---|---|---|---|
-| 14 | Tools mirror and Group II tool fixes | Refresh and verify the mirror, then complete the remaining tool fixes. [Method decisions](DECISIONS.md#release-method-fixes). | Each remaining unit meets its written acceptance criteria. |
 | 9 | Remaining Hermes link work with invented data | HE7R (replacement, withdrawal, retirement and recovery) is complete at `f821648`. The HE8 trial is complete at `62c7953`, with one known limit ([figures](MEASUREMENTS.md#invented-replacement-withdrawal-and-restore-trial-2026-12-31)). The launcher still needs Hermes facts; R7 gates the separate live run. | The launcher and the live run are done. Real export requires a separate design and direct owner approval. |
 | 10 | Rest of the tool update: package of the shared standard (17 files: base rules for every peer, hooks and limits moved to the project) | Passed twice on a copy (43 and 65 checks, no new environment finding, undo exact). Then: yes of the owner, apply, disk check, one restart, live gate | [R1](#collected-for-the-next-start) answered and the gate passed |
 | 13 | Routing rule "pace of cc below the others" | Draft in `_pkg/plan/cc-pace-gate` repaired and approved on copies (reviews 80, then 95 on the delta; three small points closed; tests 105/0, self-tests 44/0 and 342/0 on a copy). Files and install steps in `CHANGES.md` there; install after step 10 | Setting active in the lead's routing |

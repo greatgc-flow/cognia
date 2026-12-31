@@ -47,6 +47,6 @@
 
 ## Next steps
 
-Complete the Group II tool fixes. Diagnose the install wait in [backlog 130](BACKLOG.md). The launcher still needs Hermes facts, and R7 gates the separate live run. [Ordered requests](requests.md#to-do-in-this-order).
+The Group II tool fixes are complete (checked 2027-01-01; the receipt reuse was dropped by the owner). The install wait in [backlog 130](BACKLOG.md) has not come back; its cause can be found only from the stacks of a next occurrence. The launcher still needs Hermes facts, and R7 gates the separate live run. [Ordered requests](requests.md#to-do-in-this-order).
 
 Record each stage in HANDOFF and DECISIONS, and add measurements at a release or milestone. Refresh the delivery tracker and resume at handoff.
