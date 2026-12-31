@@ -111,12 +111,11 @@ class SQLiteJobStore:
         c.execute("BEGIN IMMEDIATE")
         try:
             yield c
+            c.execute("COMMIT")  # a refused COMMIT can keep the transaction open
         except BaseException:
             if c.in_transaction:
                 c.execute("ROLLBACK")
             raise
-        else:
-            c.execute("COMMIT")
 
     def _init_schema(self) -> None:
         with self._tx() as c:
