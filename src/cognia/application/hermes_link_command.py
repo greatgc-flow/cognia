@@ -70,6 +70,7 @@ _INVENTED_APPROVALS = ("controls/approval.json",)
 _INVENTED_APPROVAL_FOLDER = "controls/approvals"
 _INVENTED_EVIDENCE = "controls/evidence.json"
 _PUBLICATION_LOCK = "Make the lock file of the publication folder a plain file again."
+_PUBLICATION_ACCESS = "Restore access to a plain lock file in the publication folder and run again."
 _STATE_LOCK = "Restore access to the store and marker folders and run again."
 
 
@@ -555,6 +556,8 @@ def run_export(request: Request) -> Outcome:
                 if str(error) == "ROOT_BUSY":
                     raise CommandRefused("EXPORT_BUSY") from None
                 raise CommandRefused("PATH_REFUSED", (_PUBLICATION_LOCK,)) from None
+            except OSError:
+                raise CommandRefused("EXPORT_IO_REFUSED", (_PUBLICATION_ACCESS,)) from None
             store = DecisionStore(request.store, request.marker)
             try:
                 locks.enter_context(store.locked())

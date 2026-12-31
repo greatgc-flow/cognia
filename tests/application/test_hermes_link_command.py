@@ -1948,22 +1948,44 @@ def test_inspection_judges_one_read_of_the_store(tmp_path, monkeypatch, capsys):
     _seed_pair(case)
     older = case.state()
     _fail_build(case, capsys, monkeypatch)
-    newer, journal = case.state(), case.journal.read_bytes()
+    newer = case.state()
     case.restore((newer[0], older[1]))
-    read, reads = decisions._read, []
+    read_bytes, reads = Path.read_bytes, []
 
-    def restored_after_first_read(path, *args, **kwargs):
-        value = read(path, *args, **kwargs)
-        if path == case.paths["store"] and not reads:
+    def restored_after_first_read(path):
+        data = read_bytes(path)
+        if path == case.paths["store"]:
             reads.append(path)
             path.write_bytes(older[0])
-        return value
+        return data
 
     with monkeypatch.context() as fault:
-        fault.setattr(decisions, "_read", restored_after_first_read)
+        fault.setattr(Path, "read_bytes", restored_after_first_read)
+        inspection = decisions.DecisionStore(case.paths["store"], case.paths["marker"]).inspect(())
+    assert (inspection.state, len(reads)) == ("DIFFERS", 1)
+
+
+def test_a_store_replaced_during_evaluation_is_kept(tmp_path, monkeypatch, capsys):
+    """The pair is compared again after the policy is judged, right before it is written."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    older = case.state()
+    _fail_build(case, capsys, monkeypatch)
+    newer, journal = case.state(), case.journal.read_bytes()
+    evaluate = decisions.DecisionStore._evaluate
+
+    def replaced_during_evaluation(*args):
+        case.paths["store"].write_bytes(older[0])
+        return evaluate(*args)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(decisions.DecisionStore, "_evaluate", staticmethod(replaced_during_evaluation))
         output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
-    assert reads and "detail differs" in output.splitlines()
-    assert case.journal.read_bytes() == journal and case.state() == older
+    assert "detail differs" in output.splitlines()
+    assert case.state() == (older[0], newer[1]) and case.journal.read_bytes() == journal
+    assert not case.public.exists()
 
 
 @pytest.mark.parametrize("change", ["older", "missing"])
@@ -2095,6 +2117,8 @@ def test_the_first_matching_gate_row_answers(first, tmp_path, monkeypatch, capsy
     ("publication", ValueError("ROOT_BUSY"), ["EXPORT_BUSY"]),
     ("publication", ValueError("ESCAPE_DENIED"),
      ["PATH_REFUSED", "Make the lock file of the publication folder a plain file again."]),
+    ("publication", PermissionError(PRIVATE),
+     ["EXPORT_IO_REFUSED", "Restore access to a plain lock file in the publication folder and run again."]),
     ("independent", PermissionError(PRIVATE),
      ["DECISION_UNREADABLE", "Restore access to the store and marker folders and run again."]),
 ])

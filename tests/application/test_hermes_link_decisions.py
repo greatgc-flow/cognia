@@ -663,3 +663,39 @@ def test_locked_is_held_by_one_thread_of_an_instance(tmp_path: Path) -> None:
         store.reserve_export(policy, 5)
     second_thread()
     assert answers == ["DECISION_BUSY", "written"]
+
+
+@pytest.mark.parametrize("call", ["set_decision", "record_policy", "confirm_restore", "confirm_marker"])
+def test_a_decision_write_keeps_a_store_changed_after_it_was_read(call, tmp_path: Path, monkeypatch) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store, marker = paths
+    lane = decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    lane.set_decision(policy, "demo-a", grade="internal")
+    record = json.loads(store.read_bytes())
+    coordinates = {"export_number": 4, "policy_revision": 1}
+    if call == "confirm_restore":
+        marker.write_bytes(_json({**json.loads(marker.read_bytes()), "export_number": 5}))
+        coordinates["export_number"] = 5
+    elif call == "confirm_marker":
+        coordinates["history_digest"] = decisions.history_digest(record["history"])
+        marker.unlink()
+    write = {
+        "set_decision": lambda: lane.set_decision(policy, "demo-b", grade="internal"),
+        "record_policy": lambda: lane.record_policy(_policy(decisions, rule_revision=2)),
+    }.get(call, lambda: lane.confirm_restore(policy, **coordinates))
+    independent = marker.read_bytes() if marker.exists() else None
+    other = _json({**record, "export_number": 3})
+    parse = decisions._policy_input
+
+    def changed_meanwhile(value):
+        store.write_bytes(other)
+        return parse(value)
+
+    monkeypatch.setattr(decisions, "_policy_input", changed_meanwhile)
+    assert _refusal(decisions, write).code == "DECISION_MISMATCH"
+    assert store.read_bytes() == other
+    assert (marker.read_bytes() if marker.exists() else None) == independent
+    assert sorted(path.parent for path in tmp_path.rglob("tmp*") if path.is_file()) == []
