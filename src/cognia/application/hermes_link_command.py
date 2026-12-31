@@ -629,9 +629,8 @@ def _repair(run: _Run, request: Request, pair: Inspection, journal: publication.
     except (CommandRefused, DecisionRefused, OSError, _Changed) as error:  # step 4 runs whatever stopped it
         run.learn(pair, journal)
         code = getattr(error, "code", None)
-        if code == "CATCH_UP_TOO_LARGE":
-            refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.too_far(pair.store, journal), "revision")
-            _refuse_gate(run, refusal, pair, run.journal)
+        if code == "REVISION_EXHAUSTED":
+            _refuse_gate(run, publication.EXHAUSTED, pair, run.journal)
         if isinstance(error, _Changed) or code == "DECISION_UNWRITABLE":  # both are answered by a fresh reading
             raise
         _retire(run.destination, run.ids, run.notices)

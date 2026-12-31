@@ -2865,12 +2865,16 @@ def _publish_remaining(case, capsys, *, number):
     _published(case, expected, number=number, revision=_numbers(case, "store")[1], withheld=1)
 
 
-def _accepted(tmp_path, monkeypatch, capsys):
+_LARGE_RULES = 9 * 1024 * 1024  # spaces; in an event, hex makes such rules over 16 MiB
+
+
+def _accepted(tmp_path, monkeypatch, capsys, padding=0):
     """An accepted publication of all three entries; `before` is its pair."""
     import cognia.application.hermes_link_command as command
 
     case = _Case(tmp_path, monkeypatch, command)
     case.expected = _seed_pair(case)
+    case.paths["grade-rules"].write_bytes(case.paths["grade-rules"].read_bytes() + b" " * padding)
     case.initial = case.state()
     _expect(case, capsys, 0, "OK")
     case.before = case.state()
@@ -3483,38 +3487,93 @@ def test_a_stored_number_out_of_range_is_damage(role, tmp_path, monkeypatch, cap
     assert case.state() == state
 
 
-def test_a_journal_revision_above_its_history_length_is_damage(tmp_path, monkeypatch, capsys):
+def test_a_floor_revision_above_its_history_length_is_accepted(tmp_path, monkeypatch, capsys):
+    """A repair states the revision it reaches, so a revision is no count of events."""
     case = _accepted(tmp_path, monkeypatch, capsys)
     history = json.loads(case.state()[0])["history"]
     case.journal.write_bytes(_journal(1, len(history) + 1, history))
-    _expect(case, capsys, 1, "JOURNAL_INVALID", number=2)
-    _repair(case, capsys)
+    _expect(case, capsys, 0, "OK", number=2)
+    assert case.journal_record()["floor"]["policy_revision"] == 0
 
 
-_MARKER_AHEAD = ("A repair would have to catch up more policy revisions than it can, as the marker is too far ahead "
-                 "of the store. Restore the marker copy that belongs to the present store, "
-                 "then run the ordinary command, and in that run repeat every withdrawal made after "
-                 "this store was written.")
+def _history(case):
+    return json.loads(case.paths["store"].read_bytes())["history"]
 
 
-@pytest.mark.parametrize("journal", ["readable", "lost"])
-@pytest.mark.parametrize("revision", [10**12, _LIMIT])
-def test_a_revision_too_far_ahead_refuses_the_repair_and_retires(revision, journal, tmp_path, monkeypatch, capsys):
-    """Only the marker is too far: the store is not behind the journal, so the marker is what is put back."""
+def _repaired_by_one_event(case, capsys, *, floor=(0, 0), recorded=0):
+    """--repair adds one event that reaches a revision above all three; the numbers then go on.
+
+    `floor` is the journal's export number and policy revision; `recorded` counts the pending
+    withdrawals that the same run writes after the repair.
+    """
+    history, marker, store = _history(case), _numbers(case, "marker"), _numbers(case, "store")
+    confirmation = _confirmed(case)
+    _repair(case, capsys, confirmation=confirmation)
+    after = _history(case)
+    reached = max(marker[1], store[1], floor[1]) + 1
+    assert len(after) == len(history) + 1 + recorded and after[:len(history)] == history
+    assert after[len(history)]["revision"] == reached
+    spent = max(marker[0], store[0], floor[0])
+    assert _numbers(case, "store") == _numbers(case, "marker") == (spent, reached + recorded)
+    _repair(case, capsys, 1, "NOTHING_TO_REPAIR", confirmation=confirmation)
+    _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING", number=spent)
+    _publish_remaining(case, capsys, number=spent + 1)
+
+
+@pytest.mark.parametrize("journal", ["readable", "lost", "damaged"])
+def test_a_marker_far_ahead_is_reached_by_one_event(journal, tmp_path, monkeypatch, capsys):
     case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
     if journal == "lost":
         case.journal.unlink()
-    _edit(case.paths["marker"], policy_revision=revision)
-    state = case.state()
-    output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
-    assert "detail revision" in output.splitlines() and case.state() == state
-    assert _MARKER_AHEAD in output.splitlines() and "journal" not in output
-    _assert_retired(case, output)
+    elif journal == "damaged":
+        case.journal.write_bytes(b"{")
+    _edit(case.paths["marker"], policy_revision=10**12)
+    _repaired_by_one_event(case, capsys, floor=(1, 0) if journal == "readable" else (0, 0))
 
 
-def test_a_catch_up_too_large_keeps_the_readable_journal(tmp_path, monkeypatch, capsys):
+def test_a_floor_far_ahead_of_an_older_pair_is_reached_by_one_event(tmp_path, monkeypatch, capsys):
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    _edit(case.paths["marker"], policy_revision=10**12)
+    _repair(case, capsys)
+    floor = _numbers(case, "store")
+    case.restore(case.before_withdrawal)
+    _repaired_by_one_event(case, capsys, floor=floor, recorded=1)  # the journal's held entry
+    assert _held(case) == {REMOVED}
+
+
+def test_large_rules_and_several_revisions_are_reached_by_one_event(tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys, padding=_LARGE_RULES)
+    older = case.state()
+    _request(case, capsys, REMOVED)
+    case.store.set_decision(case.policy(), CITING, grade="internal")
+    _only_remaining(case)
+    _expect(case, capsys, 0, "OK", number=2)
+    floor = _numbers(case, "store")
+    assert floor[1] == 2
+    case.restore(older)
+    _repaired_by_one_event(case, capsys, floor=floor, recorded=1)
+
+
+def test_a_repair_over_a_backup_without_a_journal_keeps_the_numbers(tmp_path, monkeypatch, capsys):
+    """The store and the publication folder come from before the first publication; the marker stayed."""
+    case = _accepted(tmp_path, monkeypatch, capsys, padding=_LARGE_RULES)
+    marker = case.paths["marker"]
+    _request(case, capsys, REMOVED)
+    _publish_remaining(case, capsys, number=5)
+    latest = marker.read_bytes()
+    case.restore(case.initial)
+    marker.write_bytes(latest)
+    case.journal.unlink()
+    shutil.rmtree(case.public)
+    _repair(case, capsys)
+    _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING", number=5)
+    case.paths["inventory"].write_bytes(case.expected)  # that backup lost the withdrawal everywhere
+    _expect(case, capsys, 0, "OK", number=6)
+
+
+def test_a_withdrawal_only_the_journal_knows_stays_out_after_the_repair(tmp_path, monkeypatch, capsys):
     """An older pair was put back; only the journal knows the withdrawal that was cut."""
-    case = _accepted(tmp_path, monkeypatch, capsys)
+    case = _accepted(tmp_path, monkeypatch, capsys, padding=_LARGE_RULES)
     case.store.set_decision(case.policy(), CITING, grade="internal")
     _expect(case, capsys, 0, "OK", number=2)
     newer, replace = case.state(), os.replace
@@ -3529,16 +3588,19 @@ def test_a_catch_up_too_large_keeps_the_readable_journal(tmp_path, monkeypatch, 
         _request(case, capsys, REMOVED, code=1, diagnostic="DECISION_UNWRITABLE")
     assert case.journal_record()["pending"] == [REMOVED] and case.state() == newer
     case.restore(case.before)
-    monkeypatch.setattr(decisions, "_CATCH_UP_BYTES", 0)
-    output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
-    assert "detail revision" in output.splitlines() and case.state() == case.before
-    assert ("A repair would have to catch up more policy revisions than it can. Keep the publication journal. "
-            "Put back a store and marker that were written together, at or near the journal's floor; decisions "
-            "written on the set-aside pair are lost, so repeat its withdrawals. Then run again.") in output.splitlines()
-    assert _held(case) <= set(json.loads(newer[0])["history"][-1]["inventory"])  # the replaced pair withdrew nothing
-    case.restore(newer)
-    _publish_remaining(case, capsys, number=3)
+    _repaired_by_one_event(case, capsys, floor=(2, 1), recorded=1)
     assert _held(case) == {REMOVED}
+
+
+def test_a_revision_at_the_end_of_the_range_is_not_repaired(tmp_path, monkeypatch, capsys):
+    """Only a damaged or hand-written file holds it."""
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    _edit(case.paths["marker"], policy_revision=_LIMIT)
+    state = case.state()
+    output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
+    lines = output.splitlines()
+    assert "detail revision" in lines and _BLOCKED in lines and case.state() == state
+    _assert_retired(case, output)
 
 
 @pytest.mark.parametrize("name", sorted(READER_FILES))
@@ -3654,15 +3716,11 @@ def _way_out_row(case, capsys, monkeypatch, row, fault):
             _edit(marker, history_digest=None)
         else:
             _edit(marker, policy_revision=10**12)
-            command = "repair"
     elif row.startswith("journal-"):
-        history = json.loads(case.state()[0])["history"]
         if row == "journal-lost":
             case.journal.unlink()
         elif row == "journal-damaged":
             case.journal.write_bytes(b"{")
-        elif row == "journal-impossible":
-            case.journal.write_bytes(_journal(2, len(history) + 1, history))
         else:
             case.journal.unlink()
             case.journal.mkdir()
@@ -3730,10 +3788,9 @@ def _way_out_row(case, capsys, monkeypatch, row, fault):
     ("pair-old", "RESTORE_UNCONFIRMED", False),
     ("marker-lost", "RESTORE_UNCONFIRMED", True),
     ("marker-without-digest", "RESTORE_UNCONFIRMED", True),
-    ("marker-too-far", "RESTORE_UNCONFIRMED", True),
+    ("marker-too-far", "RESTORE_UNCONFIRMED", False),
     ("journal-lost", "JOURNAL_MISSING", False),
     ("journal-damaged", "JOURNAL_INVALID", False),
-    ("journal-impossible", "JOURNAL_INVALID", False),
     ("journal-directory", "JOURNAL_UNREADABLE", False),
     ("state-lock", "RESTORE_UNCONFIRMED", False),
     ("approval-not-passed", "APPROVAL_REQUIRED", True),
@@ -3794,8 +3851,6 @@ def test_every_refusal_names_a_way_out_that_works(row, code, has_copy, tmp_path,
             elif "pass the required approvals" in said and "approvals" in copies:
                 approvals = copies.pop("approvals")
             elif has_copy and copies and ("cop" in said or "Put " in said):
-                if command == "repair":  # another command only where the text says so
-                    assert "run the ordinary command" in said, output
                 for path, data in copies.items():
                     path.write_bytes(data)
                 copies, command = {}, "publish"

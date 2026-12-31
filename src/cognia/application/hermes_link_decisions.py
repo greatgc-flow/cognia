@@ -30,7 +30,6 @@ from cognia.application.portable import RootLock, _check_entry
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 COUNTER_LIMIT = 10**18 - 1  # export numbers and policy revisions; 18 digits, as --repair reads them
-_CATCH_UP_BYTES = 16_777_216  # the most that a repair appends beyond its first event to reach a revision
 
 
 class DecisionRefused(Exception):
@@ -507,7 +506,10 @@ def _event(
 
 def _parse_event(raw: object, index: int) -> tuple[_Policy, tuple[str, _Decision] | None, bool]:
     place = f"history event {index}"
-    row = _record(raw, "event_version rule_revision rule_data inventory decision reservation", place)
+    keys = "event_version rule_revision rule_data inventory decision reservation"
+    if isinstance(raw, dict) and "revision" in raw:  # judged by the replay, which knows the revision before
+        keys += " revision"
+    row = _record(raw, keys, place)
     if row["event_version"] != "he-1" or not isinstance(row["inventory"], dict):
         raise _invalid(place)
     encoded = _name(row["rule_data"], place)
@@ -564,7 +566,13 @@ def _replay(raw: object, approved: set[bytes]) -> _State:
         relaxed = _transition(prior, proposed, incoming.facts.keys(), revision, approved, changed)
         if reservation and relaxed:
             raise _invalid(f"history event {index}")
-        revision += not reservation
+        if "revision" not in event:
+            revision += not reservation
+        else:  # the one event of a repair states the revision that it reaches
+            stated = _number(event["revision"], f"history event {index}")
+            if change or reservation or stated <= revision:
+                raise _invalid(f"history event {index}")
+            revision = stated
         previous = proposed
     if _number(row["policy_revision"], place) != revision:
         raise _invalid("store policy revision")
@@ -833,13 +841,13 @@ class DecisionStore:
         self._update(policy, None, approvals)
 
     def _append(
-        self, state: _State, number: int, events: Sequence[dict], approved: set[bytes],
+        self, state: _State, number: int, event: dict, approved: set[bytes],
         check: Callable[[Mapping[str, bytes]], None],
     ) -> Inspection:
         """Replay the whole new history, then persist it; returns the pair as written."""
         raw = {
             "store_version": "hd-1", "export_number": number,
-            "policy_revision": state.revision + len(events), "history": [*state.history, *events],
+            "policy_revision": event.get("revision", state.revision + 1), "history": [*state.history, event],
         }
         written, refused = _attempt(_replay, raw, approved)
         if refused:
@@ -871,7 +879,7 @@ class DecisionStore:
         event = _event(incoming, (ident, _Decision(grade, True)))
         try:
             return self._append(
-                state, state.export_number, (event,), approved, check or partial(self._compare, loaded))
+                state, state.export_number, event, approved, check or partial(self._compare, loaded))
         except DecisionRefused as error:
             if error.detail != "new history":
                 raise
@@ -896,13 +904,10 @@ class DecisionStore:
         number = max(export_number, state.export_number, floor[0])
         revision = max(policy_revision, state.revision, floor[1]) + 1
         rules = state.policy.rules if state.policy else _rules(*fallback_rules())
-        event, count = _event(_Policy(rules, {}, {}), None), revision - state.revision
-        # The first event is the repair itself and always goes; the limit bounds the catch-up after it.
-        if revision > COUNTER_LIMIT or (count - 1) * len(_json(event)) > _CATCH_UP_BYTES:
-            raise DecisionRefused("CATCH_UP_TOO_LARGE", "policy revision")  # judged before any event is built
-        events = (event,) * count
-        return self._append(
-            state, number, events, approved, check or partial(self._compare, (store, pair.files[1])))
+        if revision > COUNTER_LIMIT:
+            raise DecisionRefused("REVISION_EXHAUSTED", "policy revision")
+        event = {**_event(_Policy(rules, {}, {}), None), "revision": revision}
+        return self._append(state, number, event, approved, check or partial(self._compare, (store, pair.files[1])))
 
     @_locking
     def confirm_restore(

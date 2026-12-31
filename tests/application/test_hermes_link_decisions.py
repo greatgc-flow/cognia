@@ -840,6 +840,53 @@ def test_adopt_needs_the_marker_numbers_and_the_store_digest(tmp_path: Path) -> 
     adopted = store.adopt(6, 0, digest, (8, 2), _no_fallback)
     record = json.loads(paths[0].read_bytes())
     assert (record["export_number"], record["policy_revision"]) == (8, 3) == adopted.marker
-    assert [(event["reservation"], event["decision"], event["inventory"]) for event in record["history"][1:]] == [
-        (False, None, {})] * 3
+    event, = record["history"][1:]
+    assert (event["reservation"], event["decision"], event["inventory"], event["revision"]) == (False, None, {}, 3)
     assert adopted.files == _files(paths) and store.inspect().state == "OK"
+
+
+@pytest.mark.parametrize("damage", [
+    {"decision": {"id": "demo-a", "grade": "general", "withdrawn": True},
+     "inventory": {"demo-a": {"grade": "general", "candidate": False}}},
+    {"reservation": True},
+    {"revision": 0},
+    {"revision": "1"},
+    {"revision": 1.0},
+    {"revision": True},
+    {"revision": 10**18},
+], ids=["with-decision", "with-reservation", "not-greater", "text", "fraction", "flag", "above-range"])
+def test_a_stated_revision_that_does_not_fit_is_damage(damage, tmp_path: Path) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store = decisions.DecisionStore(*paths)
+    store.reserve_export(_policy(decisions), 6)
+    digest = decisions.history_digest(json.loads(paths[0].read_bytes())["history"])
+    store.adopt(6, 0, digest, (0, 0), _no_fallback)
+    record = json.loads(paths[0].read_bytes())
+    event = record["history"][-1]
+    assert event["revision"] == 1 and store.inspect().state == "OK"
+
+    event.update(damage)
+    stated = event["revision"]
+    revision = stated if type(stated) is int else 1
+    paths[0].write_bytes(_json({**record, "policy_revision": revision}))
+    paths[1].write_bytes(_json({"marker_version": "hw-1", "export_number": 6, "policy_revision": revision,
+                                "history_digest": decisions.history_digest(record["history"])}))
+
+    inspection = store.inspect()
+    assert (inspection.state, inspection.reason, inspection.unusable) == ("BLOCKED", "record", True)
+
+
+def test_a_store_without_stated_revisions_replays_by_count(tmp_path: Path) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store = decisions.DecisionStore(*paths)
+    store.reserve_export(_policy(decisions), 5)
+    store.set_decision(_policy(decisions), "demo-a", grade="internal")
+    store.set_decision(_policy(decisions), "demo-a", grade="internal", withdrawn=True)
+    history = json.loads(paths[0].read_bytes())["history"]
+
+    assert [event.keys() for event in history if "revision" in event] == []
+    assert store.inspect().state == "OK" and store.inspect().store.policy_revision == 2
