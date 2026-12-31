@@ -277,10 +277,22 @@ class LabService:
             return receipt
 
     def _start_install_worker(self, receipt: JobReceipt, plan: DownloadPlan) -> None:
-        thread = threading.Thread(target=self._run_install, args=(receipt.job_id, plan), daemon=True,
+        thread = threading.Thread(target=self._install_worker, args=(receipt.job_id, plan), daemon=True,
                                   name=f"install-{receipt.job_id}")
         thread.start()
         self._threads[receipt.job_id] = thread
+
+    def _install_worker(self, job_id: str, plan: DownloadPlan) -> None:
+        """Run the install and never leave its job without an end state."""
+        try:
+            self._run_install(job_id, plan)
+        except Exception as exc:  # a job write itself failed; nobody else would end this job
+            log.error("install job %s stopped: %s", job_id, type(exc).__name__)
+            receipt = self.store.get(job_id)
+            if receipt.state in _UNCLAIMED:
+                receipt = self.store.claim(job_id)
+            self._finish(job_id, receipt.fence, JobState.FAILED, ErrorInfo(
+                code="INTERNAL", stage="install", retryable=True, message="Unexpected internal error."))
 
     def _run_install(self, job_id: str, plan: DownloadPlan) -> None:
         try:

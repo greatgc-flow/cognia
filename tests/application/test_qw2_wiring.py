@@ -1,8 +1,8 @@
 import errno
 import json
 import os
-import sys
 import sqlite3
+import sys
 from contextlib import ExitStack, contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
@@ -13,7 +13,9 @@ import pytest
 
 from cognia.application import wiring
 from cognia.application.models import PlanSelection
-from cognia.contracts.lab import DownloadPlan, GpuInfo, HostCapabilities, JobState, LabError, ModelProfile, RepoRef, canonical_digest
+from cognia.contracts.lab import (
+    DownloadPlan, GpuInfo, HostCapabilities, JobKind, JobState, LabError, ModelProfile, RepoRef,
+    ResourceRequest, canonical_digest)
 from cognia.lab.artifacts import install as install_module
 from cognia.lab.artifacts._safety import error
 from cognia.lab.artifacts.registry import SQLiteArtifactRegistry
@@ -21,6 +23,7 @@ from cognia.lab.engines import llamacpp
 from cognia.lab.engines.llamacpp import LlamaCppEngine
 from cognia.lab.engines.runtime_bundle import read_bundles
 from cognia.lab.engines.transformers_engine import TransformersEngine
+from cognia.runtime.jobs import SQLiteJobStore
 from cognia.storage import namespace
 from tests.lab.artifacts.test_qw2_planner import E5_LARGE, E5, GGUF, INDEX, QW1, Catalog, hf_files, hf_siblings
 
@@ -488,6 +491,47 @@ def test_qw2_rejects_slow_only_tokenizer_without_protobuf(wired_fix1, monkeypatc
         service.plan(E5_LARGE)
     assert exc.value.info.code == "UNSUPPORTED"
     assert not transport.transfers
+
+
+@pytest.mark.parametrize("failing_write", ["claim", "finish"])
+def test_qw2_install_job_ends_when_its_job_write_fails_once(wired_fix1, monkeypatch, failing_write):
+    service, _, _, transport, _ = wired_fix1
+    plan = service.plan(QW1)
+    owner, name = ((SQLiteJobStore, "claim") if failing_write == "claim" else (SQLiteJobStore, "transition"))
+    original = getattr(owner, name)
+    failures = []
+
+    def fail_once(*args, **kwargs):
+        if not failures:
+            failures.append(name)
+            raise sqlite3.OperationalError("database is locked")
+        return original(*args, **kwargs)
+
+    def broken_transfer():
+        raise RuntimeError("injected transfer failure")
+
+    if failing_write == "finish":
+        transport.on_transfer = broken_transfer
+    monkeypatch.setattr(owner, name, fail_once)
+
+    ended = install(service, plan, "job-write-fails-once")
+
+    assert failures == [name]
+    assert ended.state == JobState.FAILED and ended.error.code == "INTERNAL"
+    assert not service.store._admission.active_leases()
+
+
+def test_qw2_claim_that_raises_holds_no_lease(wired_fix1, monkeypatch):
+    service = wired_fix1[0]
+    job = service.store.submit(JobKind.DOWNLOAD, "unclaimable", {}, ResourceRequest())
+
+    def unwritable(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(SQLiteJobStore, "claim", unwritable)
+    with pytest.raises(sqlite3.OperationalError):
+        service.store.claim(job.job_id)
+    assert not service.store._admission.active_leases()
 
 
 def install(service, plan, key):

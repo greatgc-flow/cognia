@@ -334,7 +334,7 @@ class _Jobs(SQLiteJobStore):
                     continue
                 try:
                     receipt = super().claim(job_id)
-                except LabError:
+                except BaseException:  # no claim, no lease: a leaked one would queue later jobs for good
                     self._admission.release(job_id)
                     self._gate.notify_all()
                     raise
