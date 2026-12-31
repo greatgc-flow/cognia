@@ -38,7 +38,7 @@ def test_repo_ref_accepts_hub_ids(rid):
     assert c.RepoRef(kind="model", repo_id=rid).repo_id == rid
 
 
-@pytest.mark.parametrize("rid", ["../etc/passwd", "a/b/c", "a/../b", "/abs", "C:\\x", "a b/c", "", "a/" + "x" * 200, "-a/b", "a/b."])
+@pytest.mark.parametrize("rid", ["../etc/passwd", "a/b/c", "a/../b", "/abs", "C:\\example", "a b/c", "", "a/" + "x" * 200, "-a/b", "a/b."])
 def test_repo_ref_rejects_unsafe_ids(rid):
     with pytest.raises(ValidationError):
         c.RepoRef(kind="model", repo_id=rid)
@@ -77,7 +77,7 @@ def test_plan_digest_is_stable_and_binds_contents():
 
 
 def test_plan_rejects_unsafe_file_paths():
-    for bad in ["../x.gguf", "/x.gguf", "a/../../x", "C:/x.gguf", "a\\b.gguf"]:
+    for bad in ["../x.gguf", "/x.gguf", "a/../../x", "C:/example/x.gguf", "a\\b.gguf"]:
         with pytest.raises(ValidationError):
             c.PlannedFile(path=bad, size=1, sha256=None, digest_source="none")
 

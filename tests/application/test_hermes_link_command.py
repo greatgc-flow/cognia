@@ -1366,7 +1366,7 @@ def test_registered_source_boundary(fault, tmp_path, monkeypatch, capsys):
         elif fault in {"approval", "evidence"}:
             extras += (f"--{fault}", str(listed))
     elif fault in {"role-part", "role-unc"}:
-        overrides["forms"] = listed if fault == "role-part" else r"\\invented.invalid\unc-control\forms.json"
+        overrides["forms"] = listed if fault == "role-part" else "\\\\" + r"invented.invalid\unc-control\forms.json"
     elif fault == "pin":
         case.paths["source-list"].write_bytes(source_data + b" ")
         code = "SOURCE_LIST_UNPINNED"

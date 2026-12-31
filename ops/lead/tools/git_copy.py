@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 import unicodedata
+from urllib.parse import quote, unquote
 
 PKG = Path(__file__).resolve().parents[1]
 # How a root can be spelled. The first is the table's own form; a token names the others as {{ROOT:style}}.
@@ -299,17 +300,62 @@ def masked(name, deny):
     return name
 
 
+FILE_URI = re.compile(r"""(?i)\bfile:([^\s<>"'`]+)""")
+LINE_BREAKS = re.compile(r"[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def decoded(text):
+    """`text` with every percent escape read; only line breaks stay escaped, so line numbers hold."""
+    def read(run):
+        return LINE_BREAKS.sub(lambda found: quote(found[0]), unquote(run[0]))
+
+    return re.sub(r"(?:%[0-9A-Fa-f]{2})+", read, text) if "%" in text else text
+
+
+def uri_values(text):
+    """The decoded path of every file URI, whole; one that names a server is written as a UNC path."""
+    for match in FILE_URI.finditer(text) if "file:" in text.casefold() else ():
+        uri, open_brackets = match[1], []
+        for position, char in enumerate(uri):  # a bracket that the URI did not open closes the text
+            if char in "([{":
+                open_brackets.append(char)
+            elif char in ")]}" and (not open_brackets or open_brackets.pop() != "([{"[")]}".index(char)]):
+                uri = uri[:position]
+                break
+        uri = uri.rstrip(".,;:!?")
+        host, path = "", uri
+        if uri.startswith("//"):
+            host, slash, path = uri[2:].partition("/")
+            host, path = decoded(host), slash + path
+        if host.casefold() not in ("", "localhost"):
+            yield f"//{host}{decoded(path)}"
+        elif path.startswith("/"):
+            yield decoded(path)
+
+
+def reported(rx, allowed, text, whole):
+    """Whether a match of `rx` is not excused; a `whole` text is one path and is judged to its end."""
+    for match in rx.finditer(text):
+        if whole:  # an allowed entry has to cover the match and end where a part of the path ends
+            path = text[match.start():]
+            ends = [cut.start() for cut in re.finditer(r"[\\/]", path)] + [len(path)]
+            candidates = [path[:end] for end in ends if end >= len(match[0])]
+        else:
+            path = unquote(re.sub(r"(?i)%(?=2f|5c)", "%25", match[0]))  # written separators stay
+            candidates = [path, path.rstrip(".")]  # a full stop may end the sentence
+        if ".." in re.split(r"[\\/]+", path) or not any(
+            rule.fullmatch(candidate) for rule in allowed for candidate in candidates
+        ):
+            return True
+    return False
+
+
 def findings(name, content, rules):
     for line_no, line in enumerate(content.splitlines(), 1):
+        texts = [(line, False), *((value, True) for value in uri_values(line))]
         for kind, rx, allowed in rules:
-            for match in rx.finditer(line):
-                matched = match.group()
-                if ".." not in re.split(r"[\\/]+", matched) and any(
-                    rule.fullmatch(matched) for rule in allowed
-                ):
-                    continue
+            if any(reported(rx, allowed, text, whole) for text, whole in texts):
                 yield f"PRIVATE_DATA {name}:{line_no} {kind}"
-                break
 
 
 def check_public(tree, rules):

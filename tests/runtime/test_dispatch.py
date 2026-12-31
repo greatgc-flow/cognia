@@ -21,8 +21,8 @@ from cognia.runtime.dispatch_identity import ExecutionIdentity
 from cognia.runtime.leases import LeaseStore
 
 
-SRC = "D:/Engram2/workspace/cognia/.worktrees/b6-dispatch/src"
-PYTHON = "D:/Engram2/workspace/cognia/.venv/Scripts/python.exe"
+SRC = (Path(__file__).resolve().parents[2] / "src").as_posix()
+PYTHON = sys.executable
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 DEADLINE = START + timedelta(minutes=5)
 

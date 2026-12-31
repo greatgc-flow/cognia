@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sys
 
 from tests.application.test_facade import NEWER_SAVED, NEWER_UNCHANGED
 from tests.kb_user.conftest import (  # noqa: F401
@@ -20,7 +21,7 @@ from tests.storage.test_publish import legacy_capture
 
 WORKTREE = Path(__file__).resolve().parents[2]
 IMPORT_ROOT = WORKTREE / "src"
-PYTHON = "D:/Engram2/workspace/cognia/.venv/Scripts/python.exe"
+PYTHON = sys.executable
 VECTORS = WORKTREE / "contracts" / "cks" / "v1" / "vectors"
 
 SEARCH = ("search", "0012", "--mode", "exact")

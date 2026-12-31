@@ -105,7 +105,7 @@ def test_doctor_exit_code(as_json, tmp_path, monkeypatch, capsys):
 
 def test_json_keeps_korean(home, capsys):
     code, out, err = home.run(
-        ["kb", "ingest", "--root-id", "documents", "--relative-path", "C:/회의 자료/notes.txt",
+        ["kb", "ingest", "--root-id", "documents", "--relative-path", "C:/example/회의 자료/notes.txt",
          "--idempotency-key", "k"], capsys)
     assert err == ""
     assert "회의 자료" in out

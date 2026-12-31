@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import stat
 from collections.abc import Callable, Mapping, Sequence
@@ -17,7 +18,6 @@ from cognia.lab.experiments.runner import ExperimentRunner
 from cognia.lab.experiments.spec import freeze_run
 
 
-LAB_DATA_ROOT = Path("D:/Engram2/workspace/cognia-data")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _HASH_CHUNK_SIZE = 1024 * 1024
 _Profile = tuple[Engine, ModelProfile, InstalledArtifact]
@@ -25,6 +25,11 @@ _Profile = tuple[Engine, ModelProfile, InstalledArtifact]
 
 def _error(code: str, message: str) -> LabError:
     return LabError(ErrorInfo(code=code, stage="smoke", retryable=False, message=message))
+
+
+def lab_data_root() -> Path:
+    """The service folder, chosen as the command line chooses it: COGNIA_HOME, else ~/.cognia."""
+    return Path(os.environ.get("COGNIA_HOME", str(Path.home() / ".cognia")))
 
 
 def _require_pin(pins: Mapping[str, str], key: str) -> str:
@@ -144,7 +149,7 @@ def run_smoke(
     jobs: JobStore, runner: ExperimentRunner, spec: RunSpec, pins: Mapping[str, str],
     profiles: Sequence[tuple[Engine, ModelProfile, InstalledArtifact]], *,
     evaluate: Callable[[Engine, LoadedModel, str, CancelToken], tuple[CaseResult, bytes | None]],
-    idempotency_key: str, resources: ResourceRequest, data_root: Path = LAB_DATA_ROOT,
+    idempotency_key: str, resources: ResourceRequest, data_root: Path | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[JobReceipt, dict[str, object]]:
     """Verify local pins, execute one arm, and validate its committed case ledger.
@@ -166,7 +171,7 @@ def run_smoke(
 
     limits = _limits(spec, pins)
     device = _require_pin(pins, "device")
-    data_root = data_root.resolve()
+    data_root = (data_root or lab_data_root()).resolve()
     _verify_dataset(spec, pins, profiles, data_root, check_cancelled=check_cancelled)
     assets = _verify_profiles(profiles, pins, data_root, check_cancelled=check_cancelled)
     manifest: dict[str, object] = {

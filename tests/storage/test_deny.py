@@ -21,7 +21,7 @@ from cognia.storage.migrations import MIGRATIONS, migrate
 
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
-_PYTHON = Path("D:/Engram2/workspace/cognia/.venv/Scripts/python.exe")
+_PYTHON = Path(sys.executable)
 _CTX = AuthorityContext("owner-a", "synthetic", ("scope-a",), None, "owner", 7)
 _SOURCE = RefV1(namespace=_CTX.namespace, kind="source_version", id="source-a", revision=1)
 _CONTROL = RefV1(namespace=_CTX.namespace, kind="span", id="span-b", revision=1)

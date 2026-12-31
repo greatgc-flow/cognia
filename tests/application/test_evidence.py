@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+import sys
 
 from cognia.application import evidence
 from cognia.cli import evidence as cli_evidence
@@ -30,7 +31,7 @@ from tests.storage.conftest import _publication_run as _publication_run, publica
 
 
 WORKTREE = Path(__file__).resolve().parents[2]
-PYTHON = "D:/Engram2/workspace/cognia/.venv/Scripts/python.exe"
+PYTHON = sys.executable
 ROOT_ID = "documents"
 ACTOR = "local-evidence-service"
 SCOPE = "local"

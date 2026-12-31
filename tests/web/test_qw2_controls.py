@@ -51,7 +51,7 @@ const arms = ["lexical", "e5-small", "e5-large", "llm-extract"];
 const api = "/api/compare/";
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const raw = Buffer.from(' { "sample": "한글", "seed": 7 }\r\n');
-const hostile = '<img src=x onerror=alert(1)> C:\\private\\model https://evil.invalid/';
+const hostile = '<img src=x onerror=alert(1)> C:\\example\\private\\model https://evil.invalid/';
 
 class Element {
   children = [];

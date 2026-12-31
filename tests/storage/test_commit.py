@@ -14,6 +14,7 @@ from hmac import compare_digest, digest
 from io import BytesIO
 from pathlib import Path
 from queue import Empty, Queue
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
@@ -30,8 +31,7 @@ from cognia.storage.publication_intent import load_canonical_publication
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-_PYTHON = Path("D:/Engram2/workspace/cognia/.venv/Scripts/python.exe")
-_SCRATCH = Path("D:/Engram2/_sys/data/temp/peerhub-ask-be637010d1ca4a75a608e08d3da25283")
+_PYTHON = Path(sys.executable)
 _NS = "a4"
 _AUTHOR = "submitter"
 _REVIEWER = "reviewer"
@@ -48,13 +48,21 @@ _EFFECT_TABLES = (
 
 @pytest.fixture
 def commit_path(request):
+    yield from _scratch(request)
+
+
+def _scratch(request):
     try:
         path = request.getfixturevalue("tmp_path")
     except PermissionError:
+        configured = os.environ.get("COGNIA_TEST_SCRATCH", "")
+        root = Path(configured)
+        if not (configured and root.is_absolute() and root.is_dir() and root.resolve() == root):
+            pytest.fail("tmp_path denied: set COGNIA_TEST_SCRATCH to an existing scratch folder")
         try:
-            scratch = TemporaryDirectory(prefix="a4-", dir=_SCRATCH)
+            scratch = TemporaryDirectory(prefix="a4-", dir=root)
         except OSError as exc:
-            pytest.skip(f"NOT_RUN: tmp_path denied and A4 scratch unavailable ({exc})")
+            pytest.fail(f"tmp_path denied: COGNIA_TEST_SCRATCH is unusable ({type(exc).__name__})")
         with scratch as path:
             yield Path(path)
     else:
@@ -892,3 +900,26 @@ def test_imp17_commit_preserves_business_identity_and_mfx13_mfx14(commit_path):
     assert (first == replay, outbox_rows, audit_rows, publish_guarded, repair_guarded) == (
         True, [(2, "left")], [("left",)], True, True,
     )
+
+
+@pytest.mark.parametrize("configured", [None, "relative", "missing", "file", "usable"])
+def test_a_denied_tmp_path_uses_only_a_usable_configured_scratch(tmp_path, monkeypatch, configured):
+    class Denied:
+        def getfixturevalue(self, name):
+            raise PermissionError(name)
+
+    (tmp_path / "file").write_bytes(b"")
+    (tmp_path / "usable").mkdir()
+    value = {None: None, "relative": "relative"}.get(configured, str(tmp_path / str(configured)))
+    if value is None:
+        monkeypatch.delenv("COGNIA_TEST_SCRATCH", raising=False)
+    else:
+        monkeypatch.setenv("COGNIA_TEST_SCRATCH", value)
+    scratch = _scratch(Denied())
+    if configured != "usable":
+        with pytest.raises(pytest.fail.Exception, match="COGNIA_TEST_SCRATCH"):
+            next(scratch)
+        return
+    assert next(scratch).parent == tmp_path / "usable"
+    scratch.close()
+    assert not list((tmp_path / "usable").iterdir())

@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from cognia.application.wiring import build_service
 from cognia.contracts.lab import JobState, LabError, ModelProfile
 from cognia.web.app import create_app
+from tests.storage.conftest import _workspace_pkg
 
-_ARCHIVES = Path("D:/Engram2/workspace/_pkg/downloads/llamacpp-b13171")
 _MODEL_URL = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF"
 _MODEL_FILE = "Qwen3-1.7B-Q4_K_M.gguf"
 _ORIGIN = "http://127.0.0.1:8765"
@@ -19,7 +19,8 @@ _ORIGIN = "http://127.0.0.1:8765"
 
 @pytest.mark.live
 def test_qw1_live_gpu_runtime_hf_install_and_web_chat(tmp_path):
-    service = build_service(tmp_path, install_llama=True, runtime_archives=_ARCHIVES)
+    archives = _workspace_pkg() / "downloads" / "llamacpp-b13171"
+    service = build_service(tmp_path, install_llama=True, runtime_archives=archives)
     try:
         with TestClient(create_app(service, session_token="qw1-live", port=8765), base_url=_ORIGIN) as client:
             client.get("/").raise_for_status()

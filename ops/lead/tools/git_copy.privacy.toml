@@ -3,7 +3,8 @@
 public_path_patterns = ["drive_path", "shell_drive_path", "home_path", "dashed_path", "unc_path"]
 
 [patterns]
-drive_path = '''(?ix)(?<![\w\\])(?:
+# A drive may follow the extended-length prefix.
+drive_path = '''(?ix)(?:(?<![\w\\])|(?<=\\\?\\)|(?<=\\\\\?\\\\))(?:
     (?<=["'`])[a-z]:[\\/][^<>"'`|?*:]* (?=["'`])  # quoted paths may contain spaces
   | [a-z]:[\\/][^\s<>"'`|?*:,;()\[\]{}]*
 )'''

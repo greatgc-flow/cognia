@@ -12,11 +12,39 @@ from cognia.contracts.ports import NotFound
 from cognia.storage import publish
 
 
+def _invented_pkg(monkeypatch) -> Path:
+    """Stand an invented workspace folder in for the checkout's, outside any user profile."""
+    from . import conftest
+
+    pkg = Path(Path(__file__).resolve().anchor) / "example" / "_pkg"
+    monkeypatch.setattr(conftest, "_CHECKOUT_PKG", pkg)
+    return pkg
+
+
+@pytest.mark.parametrize("layout", ["clone", "worktree", "export"])
+def test_m2_fixture_boundary_is_the_checkout_pkg(tmp_path, layout):
+    from . import conftest
+
+    clone = tmp_path / "workspace" / "cognia"
+    root = clone / ".worktrees" / "lane" if layout == "worktree" else clone
+    root.mkdir(parents=True)
+    if layout == "clone":
+        (root / ".git").mkdir()
+    elif layout == "worktree":
+        gitdir = clone / ".git" / "worktrees" / "lane"
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+        (root / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")
+    expected = None if layout == "export" else (tmp_path / "workspace" / "_pkg").resolve()
+    found = conftest._checkout_pkg(root)
+    assert (found and found.resolve()) == expected
+
+
 @pytest.mark.parametrize("case", ["empty", "relative", "traversal", "profile", "alias", "acl"])
 def test_m2_fixture_rejects_before_mutation(monkeypatch, request, case):
     if os.name != "nt" and case == "acl":
         pytest.skip("Windows override ACL")
-    base = Path("D:/Engram2/workspace/_pkg/tmp") if os.name == "nt" else Path("/private")
+    base = _invented_pkg(monkeypatch) / "tmp" if os.name == "nt" else Path("/private")
     profile = base / "profile"
     overrides = {
         "empty": "", "relative": "relative", "traversal": str(base / ".." / "storage"),
@@ -45,7 +73,8 @@ def test_m2_fixture_rejects_before_mutation(monkeypatch, request, case):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows workspace boundary")
 def test_m2_fixture_rejects_outside_pkg(monkeypatch, request):
-    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", "D:/Engram2/workspace/other")
+    outside = _invented_pkg(monkeypatch).parent / "other"
+    monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(outside))
     mkdir = Mock(side_effect=AssertionError("unexpected creation"))
     monkeypatch.setattr(Path, "mkdir", mkdir)
     monkeypatch.setattr(publish, "_managed", Mock(side_effect=AssertionError("unexpected probe")))
@@ -59,7 +88,7 @@ def test_m2_fixture_preserves_override_and_siblings(monkeypatch, reject):
     import shutil
     from . import conftest
 
-    base = Path("D:/Engram2/workspace/_pkg/tmp/private") if os.name == "nt" else Path("/private")
+    base = _invented_pkg(monkeypatch) / "tmp/private" if os.name == "nt" else Path("/private")
     monkeypatch.setenv("COGNIA_TEST_PRIVATE_ROOT", str(base))
     monkeypatch.setattr(Path, "resolve", lambda self, **kw: self)
     monkeypatch.setattr(publish, "_managed", Mock())
@@ -90,7 +119,7 @@ def test_m2_fixture_preserves_override_and_siblings(monkeypatch, reject):
 def test_m2_fixture_default_and_local_override(monkeypatch):
     from . import conftest
 
-    home = Path("C:/synthetic")
+    home = Path("C:/example")
     local = home / "AppData/Local"
     base = local / "cognia-tests"
     monkeypatch.setattr(Path, "home", lambda: home)

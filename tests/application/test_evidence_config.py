@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import sys
 
 from cognia.application.evidence import load_local_config
 from cognia.cli.main import main
@@ -16,7 +17,7 @@ from cognia.storage import namespace
 from tests.storage.conftest import _publication_run as _publication_run, publication_root as publication_root
 
 
-PYTHON = "D:/Engram2/workspace/cognia/.venv/Scripts/python.exe"
+PYTHON = sys.executable
 WORKTREE = Path(__file__).resolve().parents[2]
 SOURCE = RefV1(namespace="notes", kind="source_version", id="source", revision=1)
 

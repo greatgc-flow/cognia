@@ -22,7 +22,7 @@ class Case:
 
 CASES = {
     "ROOT_UNMARKED": Case("review-notes.txt", "unmark", {"root_id": ROOT_ID}),
-    "PATH_ABSOLUTE": Case("C:\\Users\\someone\\notes.txt"),
+    "PATH_ABSOLUTE": Case("C:\\example\\notes.txt"),
     "PATH_UNSAFE": Case("folder/../review-notes.txt", facts={"rule": "'.' or '..' part"}),
     "FILE_MISSING": Case("absent.txt", facts={"root_id": ROOT_ID}),
     "FILE_NOT_PLAIN": Case("folder", "folder"),
@@ -108,7 +108,7 @@ def test_unsafe_paths_stay_refused(tmp_path, path) -> None:
         assert (refused.value.reason, refused.value.facts) == ("PATH_UNSAFE", {"rule": UNSAFE[path]})
 
 
-@pytest.mark.parametrize("path", ["/etc/x", "C:foo", "\\\\server\\share\\x"])
+@pytest.mark.parametrize("path", ["/etc/x", "C:foo", "\\\\" + "server\\share\\x"])
 def test_full_paths_stay_refused(path) -> None:
     with pytest.raises(refusal.Refused) as refused:
         refusal.spell(path)

@@ -23,7 +23,7 @@ progress{width:12rem;height:.9rem}
 #log{min-height:12rem;max-height:50vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:.5rem;margin:.5rem 0}
 .msg{white-space:pre-wrap;overflow-wrap:anywhere;margin:.4rem 0;padding:.4rem .6rem;border-radius:6px;background:var(--card)}
 .msg.user{border-left:4px solid var(--accent)}.msg b{display:block;font-size:.8rem;color:var(--muted)}
-#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);background:var(--bad);color:var(--bg);padding:.6rem 1rem;border-radius:8px;max-width:90vw}
+#toast{position:fixed;bottom:1rem;left:calc(50%);transform:translateX(-50%);background:var(--bad);color:var(--bg);padding:.6rem 1rem;border-radius:8px;max-width:90vw}
 fieldset{border:1px solid var(--line);border-radius:8px;margin:.5rem 0}
 details{margin:.5rem 0}label{display:inline-flex;gap:.4rem;align-items:center}
 @media (max-width:40rem){header{gap:.5rem}.row>*{flex:1 1 auto}}

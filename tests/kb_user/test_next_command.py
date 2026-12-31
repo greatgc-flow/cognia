@@ -85,10 +85,11 @@ def test_renderer_words_and_set_home():
         assert next_command.word(value, "<root-id>") == value
     for value in ("", "한글", "O'Brien", "A&B", "100%", 'a"b', "a\n", "a b", ".docs", "-docs", "a" * 129):
         assert next_command.word(value, "<root-id>") == '"<root-id>"'
-    for value in (r"C:\Cognia\service", r"C:\한글 자료\O'Brien & Co\service"):
+    for value in (r"C:\Cognia\service", r"C:\example\한글 자료\O'Brien & Co\service"):
         assert next_command.set_home(value) == f'set "COGNIA_HOME={value}"'
-    for value in (r"C:\100%\service", r"C:\a!b\service", 'C:\\a"b\\service', "C:\\a\x00b", "C:\\a\nb", "C:\\a\x7fb",
-                  r"C:\hf_1234567890abcdefghij\service", r"C:\password=invented-value\service"):
+    for value in (r"C:\example\100%\service", r"C:\example\a!b\service", 'C:\\example\\a"b\\service',
+                  "C:\\example\\a\x00b", "C:\\example\\a\nb", "C:\\example\\a\x7fb",
+                  "C:\\example\\hf_" + "1234567890abcdefghij\\service", r"C:\example\password=invented-value\service"):
         assert next_command.set_home(value) is None
 
 

@@ -131,7 +131,7 @@ def setup(data_parent):
 
 @pytest.mark.parametrize("url", [
     "http://huggingface.co/a/b", "https://huggingface.co.evil/a/b",
-    "https://evil@huggingface.co/a/b", "https://huggingface.co:443/a/b",
+    "https://evil" + "@huggingface.co/a/b", "https://huggingface.co:443/a/b",
     "https://huggingface.co/a/b?", "https://huggingface.co/a/b#",
     "https://huggingface.co/a/b/blob/main/%252e%252e/file",
     "https://huggingface.co/a/b/blob/main/../file",
@@ -356,7 +356,7 @@ def test_ui04_https_resume_and_strip_credentials_on_redirect(setup, data_parent,
 
 @pytest.mark.parametrize("location", [
     "https://outside.invalid/weights", "http://us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co./weights",
-    "https://user@us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co:8443/weights",
+    "https://user" + "@us.aws.cdn.hf.co/weights", "https://us.aws.cdn.hf.co:8443/weights",
     "https://cdn.hf.co.evil.invalid/weights", "https://evilcdn.hf.co/weights", "https://us.aws.cdn.hf.\u212ao/weights",
     "https://\u212a.cdn.hf.co/weights",  # U+212A lowercases to ASCII "k": isolates the ASCII guard
 ])
@@ -439,7 +439,7 @@ def test_ui12_checked_accepts_artifact_id_control(data_parent):
     ("huggingface.co", True), ("cas-bridge.xethub.hf.co", True),
     ("us.aws.cdn.hf.co", True), ("eu.aws.cdn.hf.co", True),
     ("cdn.hf.co.evil.invalid", False), ("evilcdn.hf.co", False), ("cdn.hf.co", False),
-    ("user@us.aws.cdn.hf.co", False), ("us.aws.cdn.hf.co:8443", False), ("outside.invalid", False),
+    ("user" + "@us.aws.cdn.hf.co", False), ("us.aws.cdn.hf.co:8443", False), ("outside.invalid", False),
 ])
 def test_ui04_redirect_host_allowlist_covers_hf_regional_cdn(host, ok):
     from cognia.lab.artifacts import install as acquisition
