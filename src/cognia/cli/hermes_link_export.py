@@ -9,8 +9,9 @@ from typing import NoReturn
 
 
 _PUBLICATION_GUIDANCE = (
-    "This command neither replaces nor withdraws a published folder. "
-    "Until HE7R, taking a folder out of service is the operator's step."
+    "A newer export replaces the published folder. "
+    "A run sets aside a published folder that may serve a withdrawn entry, even when it refuses. "
+    "This version has no command that withdraws entries or repairs the record."
 )
 
 
@@ -60,8 +61,6 @@ def main(argv: list[str] | None = None) -> int:
     print(outcome.code, file=stream)
     for note in outcome.notes:
         print(note, file=stream)
-    if outcome.code == "PUBLICATION_EXISTS":
-        print(_PUBLICATION_GUIDANCE, file=stream)
     if outcome.cleanup_failed:
         print("EXPORT_CLEANUP_FAILED", file=stream)
     return outcome.exit_code

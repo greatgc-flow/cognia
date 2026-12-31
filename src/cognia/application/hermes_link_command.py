@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import stat
 from collections import Counter
 from collections.abc import Mapping
@@ -12,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
+from typing import NoReturn
 
 from cognia.application import hermes_link_audit as audit, hermes_link_report as report
 from cognia.application import hermes_link_publication as publication
@@ -72,6 +74,10 @@ _INVENTED_EVIDENCE = "controls/evidence.json"
 _PUBLICATION_LOCK = "Make the lock file of the publication folder a plain file again."
 _PUBLICATION_ACCESS = "Restore access to a plain lock file in the publication folder and run again."
 _STATE_LOCK = "Restore access to the store and marker folders and run again."
+_RESTART = "A session that observed withdrawal stays closed and must restart. Text already delivered cannot be recalled."
+_NOTHING_SERVED = "Nothing is served now. Run again with a higher export number."
+_PENDING = ("The publication journal holds a withdrawal that the store does not record, and this version has no "
+            "command that records it. Put back the store and marker that record it, and keep the journal.")
 
 
 def _registered_roots() -> tuple[Path, ...]:
@@ -155,9 +161,8 @@ def _regular(path: Path) -> os.stat_result | None:
     return entry
 
 
-def _validate_roles(request: Request) -> Request:
-    if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
-        raise CommandRefused("DECISION_INVALID")
+def _validate_layout(request: Request) -> Request:
+    """Place every role lexically; only the publication folder is looked at before the gate."""
     paths = {role: _lexical_absolute(getattr(request, role)) for role in _INVENTED_ROLES}
     request = replace(request, **paths, approvals=tuple(map(_lexical_absolute, request.approvals)),
                       evidence=_lexical_absolute(request.evidence) if request.evidence is not None else None)
@@ -172,18 +177,22 @@ def _validate_roles(request: Request) -> Request:
             or len(set(request.approvals)) != len(request.approvals)
             or (request.evidence is not None and request.evidence.parts != (root / _INVENTED_EVIDENCE).parts)):
         raise CommandRefused("PATH_REFUSED")
-    directories = {request.checkout, request.source_root, request.publication_root}
-    authorized = tuple(paths.values())  # approval files are checked where their refusal is G1
-    if request.evidence is not None:
-        authorized += (request.evidence,)
-    for path in authorized:
-        if path == request.publication:
-            continue
-        _check_path(path, allow_missing_parents=path == request.source_root)
-        if path not in directories:
-            _regular(path)
+    _check_path(request.publication_root)
     _directory(request.publication_root)
     return request
+
+
+def _validate_build_roles(request: Request) -> None:
+    """Check what only a build reads; the pair, the journal and the approvals are judged by the gate."""
+    if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
+        raise CommandRefused("DECISION_INVALID")
+    files = [request.source_list, request.forms, request.grade_rules, request.locator_rules, request.inventory]
+    if request.evidence is not None:
+        files.append(request.evidence)
+    for path in (request.checkout, request.source_root, *files):
+        _check_path(path, allow_missing_parents=path == request.source_root)
+    for path in files:
+        _regular(path)
 
 
 def _bounded(stream, limit: int) -> bytes:
@@ -429,9 +438,50 @@ def _journal_path(destination: Path) -> Path:
     return destination.with_name(f".hermes-journal-{destination.name}.json")
 
 
-def _require_absent(path: Path) -> None:
-    if _present(path):
-        raise CommandRefused("PUBLICATION_EXISTS")
+def _clean(folder: Path, ids: frozenset[str]) -> bool:
+    """Whether the folder certainly serves none of `ids`; any doubt says no."""
+    try:
+        _directory(folder)
+        allowed = parse_allowlist(_read(folder / "allowlist.json"), recipient="local")
+        snapshot = parse_snapshot(_read(folder / "export.jsonl"), allowed)
+        # An entry the list does not name is hidden from readers, yet its text is in the folder.
+        unlisted = {ident for ident, why in snapshot.hidden.items() if why == "not_allowed"}
+        return not ids & (allowed.ids | snapshot.entries.keys() | unlisted)
+    except Exception:  # whatever cannot be read or parsed is not certainly clean
+        return False
+
+
+def _retired_place(destination: Path) -> Path:
+    return destination.with_name(f".hermes-retired-{destination.name}")
+
+
+def _set_aside(destination: Path) -> None:
+    """Rename what holds the serving name, a junction itself included, into a new retired folder."""
+    place = _retired_place(destination)
+    place.mkdir(mode=0o700, exist_ok=True)
+    _directory(place)  # a link would take the folder wherever it points
+    destination.rename(place / secrets.token_hex(16))
+
+
+def _say_restart(notices: list[str]) -> None:
+    if _RESTART not in notices:
+        notices.append(_RESTART)
+
+
+def _retire(destination: Path, ids: frozenset[str], notices: list[str]) -> None:
+    """Take out of service a folder that may serve one of `ids`."""
+    if not ids or not _occupied(destination) or _clean(destination, ids):
+        return
+    try:
+        _set_aside(destination)
+    except (CommandRefused, OSError):
+        raise CommandRefused("WITHDRAWAL_STILL_SERVING", (f"{_held_open(destination)}.",)) from None
+    _say_restart(notices)
+
+
+def _held_open(destination: Path) -> str:
+    return (f"Close every program that uses the {destination.name} folder, "
+            f"or move {_retired_place(destination).name} aside, then run again")
 
 
 def _marker_line(pair: Inspection) -> str:
@@ -459,43 +509,91 @@ def _read_journal(path: Path) -> publication.Journal | str:
     return publication.parse(data) or "DAMAGED"
 
 
-def _write_journal(path: Path, journal: publication.Journal, pair: Inspection) -> None:
-    if not publication.write(path, journal):
-        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
+class _Changed(Exception):
+    """A file is not what the run last read or wrote; `args` is the reading that showed it."""
 
 
-def _gate(
-    store: DecisionStore, approvals: tuple[bytes, ...] | None, destination: Path,
-) -> tuple[Inspection, publication.Journal]:
-    """Refuse an unconfirmed pair or journal, else move the journal floor to the pair."""
-    journal_path = _journal_path(destination)
-    pair = store.inspect(approvals)
-    journal = _read_journal(journal_path)
-    known = isinstance(journal, publication.Journal)
-    published = journal == "ABSENT" and (
-        _present(destination) or _occupied(destination.with_name(f".hermes-retired-{destination.name}")))
+@dataclass
+class _Run:
+    """What a run expects on disk, and every withdrawn ID it has learned from anything it read."""
+
+    store: DecisionStore
+    approvals: tuple[bytes, ...] | None
+    destination: Path
+    locked: bool
+    notices: list[str]
+    files: tuple = (None, None)  # the store and marker bytes
+    journal: publication.Journal | str = "ABSENT"
+    ids: frozenset[str] = frozenset()
+
+    def read(self) -> tuple[Inspection, publication.Journal | str]:
+        inspect = self.store.inspect if self.locked else self.store.inspect_unlocked
+        return inspect(self.approvals), _read_journal(_journal_path(self.destination))
+
+    def learn(self, pair: Inspection, journal: publication.Journal | str) -> None:
+        self.ids |= publication.retirement(pair, journal)
+
+    def compare(self, done: Mapping[str, bytes] = MappingProxyType({})) -> None:
+        """The check directly before every replace and the install; `done` is what this write has replaced."""
+        pair, journal = self.read()
+        expected = (done.get("store", self.files[0]), done.get("marker", self.files[1]))
+        if (pair.files, journal) != (expected, self.journal):
+            raise _Changed(pair, journal)
+
+    def write_journal(self, journal: publication.Journal) -> bool:
+        written = publication.write(_journal_path(self.destination), journal, self.compare)
+        if written:
+            self.journal = journal
+        return written
+
+
+def _refuse_gate(
+    run: _Run, refusal: publication.Refusal, pair: Inspection, journal: publication.Journal | str
+) -> NoReturn:
+    """The one way of a refused gate, for the gate's reading or the one that showed a change."""
+    run.files, run.journal = pair.files, journal
+    run.learn(pair, journal)
+    lost = False
+    if isinstance(journal, publication.Journal) and pair.store is not None:
+        seen = publication.observe(journal, pair.store)
+        try:
+            # The gate's refusal stands when this write is lost; the run then says so.
+            lost = seen != journal and not run.write_journal(seen)
+        except _Changed as changed:  # nothing is written over, and nothing is tried again
+            run.learn(*changed.args)
+            lost = True
+    notes = () if refusal.detail is None else (f"detail {refusal.detail}",)
+    if refusal.code != "APPROVAL_REQUIRED":
+        notes += (_marker_line(pair),)
+    notes += (refusal.way_out, *(() if run.locked else (_STATE_LOCK,)),
+              *((publication.NOT_UPDATED,) if lost else ()))
+    _retire(run.destination, run.ids, run.notices)
+    raise CommandRefused(refusal.code, notes)
+
+
+def _gate(run: _Run) -> Inspection:
+    """Move the journal floor to a confirmed pair and retire what must not be served, or refuse."""
+    pair, journal = run.read()
+    published = journal == "ABSENT" and (_occupied(run.destination) or _occupied(_retired_place(run.destination)))
     refusal = publication.gate(pair, journal, published=published)
     if refusal is not None:
-        lost = False
-        if known and pair.store is not None:
-            seen = publication.observe(journal, pair.store)
-            # The gate's refusal stands when this write is lost; the run then says so.
-            lost = seen != journal and not publication.write(journal_path, seen)
-        notes = () if refusal.detail is None else (f"detail {refusal.detail}",)
-        if refusal.code != "APPROVAL_REQUIRED":
-            notes += (_marker_line(pair),)
-        notes += (refusal.way_out, *((publication.NOT_UPDATED,) if lost else ()))
-        raise CommandRefused(refusal.code, notes)
-    accepted = publication.accept(journal if known else None, pair.store)
-    if accepted != journal:
-        _write_journal(journal_path, accepted, pair)
-    return pair, accepted
+        _refuse_gate(run, refusal, pair, journal)
+    run.files, run.journal = pair.files, journal
+    accepted = publication.accept(None if journal == "ABSENT" else journal, pair.store)
+    try:
+        lost = accepted != journal and not run.write_journal(accepted)
+    except _Changed:
+        run.learn(pair, journal)  # nothing was accepted, so all of this reading still counts
+        raise
+    # only an accepted journal releases what the history reinstated
+    run.learn(pair, run.journal)
+    _retire(run.destination, run.ids, run.notices)
+    if lost:
+        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
+    return pair
 
 
-def _build(
-    request: Request, source: _SourceInput, store: DecisionStore, approvals: tuple[bytes, ...],
-    accepted: Inspection, journal: publication.Journal, locks: ExitStack,
-) -> str:
+def _build(request: Request, source: _SourceInput, run: _Run, accepted: Inspection, locks: ExitStack) -> str:
     """Install the export and return the marker line of the pair that its reservation wrote."""
     grade_data = _read(request.grade_rules)
     grades = parse_grade_rules(grade_data)
@@ -503,20 +601,15 @@ def _build(
     inventory = source.inventory
     selection = select(inventory, source.forms, grades, _parts(request, inventory))
     policy = PolicyInput(inventory, selection, request.rule_revision, grade_data)
-    try:
-        reserved = store.reserve_export(policy, request.export_number, approvals=approvals, accepted=accepted)
-    except DecisionRefused as error:
-        if error.code not in ("DECISION_MISMATCH", "DECISION_UNREADABLE"):
-            raise
-        detail = "differs" if error.code == "DECISION_MISMATCH" else "record" if error.detail == "store" else "marker"
-        notes = (f"detail {detail}", _marker_line(store.inspect(approvals)), publication.CHANGED)
-        raise CommandRefused("RESTORE_UNCONFIRMED", notes) from None
+    reserved = run.store.reserve_export(
+        policy, request.export_number, approvals=run.approvals, accepted=accepted, check=run.compare)
     pair = Inspection(
         "OK", store=StoreView(reserved.export_number, reserved.policy_revision, reserved.history),
         marker=(reserved.export_number, reserved.policy_revision),
     )
-    _write_journal(_journal_path(request.publication),
-                   replace(journal, floor=publication.Floor.of(pair.store)), pair)
+    run.files = reserved.files
+    if not run.write_journal(replace(run.journal, floor=publication.Floor.of(pair.store))):
+        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
 
     workspace = Path(locks.enter_context(TemporaryDirectory(prefix=".hermes-stage-", dir=request.publication_root)))
     rules_path = workspace / "locator-rules.json"
@@ -539,16 +632,34 @@ def _build(
     (stage / "inventory.json").write_bytes(expected_inventory)
     (stage / "audit-report").write_bytes(receipt)
     report.write_handoff(stage, commit=inventory.commit, decision=reserved)
-    _require_absent(request.publication)
-    stage.rename(request.publication)
+    run.compare()
+    _install(stage, request.publication, run.notices)
     return _marker_line(pair)
 
 
-def run_export(request: Request) -> Outcome:
-    """Serialize cooperating writers through the first installation."""
-    installed = False
+def _install(stage: Path, destination: Path, notices: list[str]) -> None:
+    """Set aside what is served, then give the staged folder the serving name."""
+    if _occupied(destination):
+        try:
+            _set_aside(destination)
+        except (CommandRefused, OSError):
+            way_out = f"{_held_open(destination)} with a higher export number."
+            raise CommandRefused("REPLACE_REFUSED", (way_out,)) from None
+        _say_restart(notices)
     try:
-        request = _validate_roles(request)
+        stage.rename(destination)
+    except OSError:
+        if not notices:  # nothing was taken out of service
+            raise
+        raise CommandRefused("EXPORT_IO_REFUSED", (_NOTHING_SERVED,)) from None
+
+
+def run_export(request: Request) -> Outcome:
+    """Serialize cooperating writers through the installation."""
+    installed = False
+    notices: list[str] = []  # said on every outcome once the serving folder was set aside
+    try:
+        request = _validate_layout(request)
         with ExitStack() as locks:
             try:
                 locks.enter_context(RootLock(request.publication_root))
@@ -559,24 +670,35 @@ def run_export(request: Request) -> Outcome:
             except OSError:
                 raise CommandRefused("EXPORT_IO_REFUSED", (_PUBLICATION_ACCESS,)) from None
             store = DecisionStore(request.store, request.marker)
+            locked = True
             try:
                 locks.enter_context(store.locked())
             except DecisionRefused as error:
-                if error.code != "DECISION_BUSY":
-                    raise CommandRefused(error.code, (_STATE_LOCK,)) from None
-                raise CommandRefused("EXPORT_BUSY") from None
-            approvals = _read_approvals(request.approvals)
-            pair, journal = _gate(store, approvals, request.publication)
-            _require_absent(request.publication)
-            if request.export_number <= pair.store.export_number:
-                raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
-            written = _build(request, _source_preflight(request), store, approvals, pair, journal, locks)
-            installed = True
+                if error.code == "DECISION_BUSY":
+                    raise CommandRefused("EXPORT_BUSY") from None
+                locked = False  # the pair is blocked, which does not keep a withdrawn entry served
+            run = _Run(store, _read_approvals(request.approvals), request.publication, locked, notices)
+            try:
+                pair = _gate(run)
+                # An accepted run keeps as pending only what the store does not hold withdrawn. No command
+                # records it yet, so a build would publish it again.
+                if run.journal.pending:
+                    raise CommandRefused("WITHDRAWAL_REFUSED", (_PENDING,))
+                if 0 <= request.export_number <= pair.store.export_number:
+                    raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
+                _validate_build_roles(request)
+                written = _build(request, _source_preflight(request), run, pair, locks)
+                installed = True
+            except _Changed as changed:
+                pair, journal = changed.args
+                detail = "record" if pair.files[0] is None else "marker" if pair.files[1] is None else "differs"
+                refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.CHANGED, detail)
+                _refuse_gate(run, refusal, pair, journal)
     except (CommandRefused, DecisionRefused, SelectionRefused, SourceRefused, SnapshotRefused,
             audit.AuditRefused, report.ReportRefused) as error:
-        return Outcome(error.code, 1, notes=getattr(error, "notes", ()))
+        return Outcome(error.code, 1, notes=(*getattr(error, "notes", ()), *notices))
     except (OSError, RuntimeError, ValueError):
         if installed:
-            return Outcome("OK", cleanup_failed=True, notes=(written,))
-        return Outcome("EXPORT_IO_REFUSED", 1)
-    return Outcome("OK", notes=(written,))
+            return Outcome("OK", cleanup_failed=True, notes=(written, *notices))
+        return Outcome("EXPORT_IO_REFUSED", 1, notes=tuple(notices))
+    return Outcome("OK", notes=(written, *notices))

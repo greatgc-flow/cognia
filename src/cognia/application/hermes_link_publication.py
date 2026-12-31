@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -30,6 +31,19 @@ class Floor:
     def extended_by(self, history: tuple) -> bool:
         length = self.history_length
         return len(history) >= length and decisions.history_digest(history[:length]) == self.history_digest
+
+
+def retirement(pair: decisions.Inspection, journal: Journal | str) -> frozenset[str]:
+    """IDs that the serving folder must not keep after this run's gate, whatever the gate said.
+
+    What the journal had accepted is left out only for a history that replays and extends its floor.
+    """
+    held = pair.store.held if pair.store else frozenset()
+    if not isinstance(journal, Journal):
+        return held
+    replayed = pair.state != "BLOCKED" or pair.reason == "marker"
+    trusted = replayed and journal.floor.extended_by(pair.store.history)
+    return held | journal.pending | journal.seen | (frozenset() if trusted else journal.held)
 
 
 @dataclass(frozen=True, repr=False)
@@ -63,7 +77,9 @@ def parse(data: bytes) -> Journal | None:
         return None
 
 
-def write(path: Path, journal: Journal) -> bool:
+def write(
+    path: Path, journal: Journal, check: Callable[[Mapping[str, bytes]], None] = lambda done: None
+) -> bool:
     """Replace the journal atomically; False when the write was refused.
 
     A record that would not be read back as this journal is refused, so the old one stays.
@@ -72,7 +88,7 @@ def write(path: Path, journal: Journal) -> bool:
     if len(data) > READ_LIMIT or parse(data) != journal:
         return False
     try:
-        decisions.write_record(path, journal.record(), "journal")
+        decisions.write_record(path, journal.record(), "journal", check)
     except decisions.DecisionRefused:
         return False
     return True
@@ -96,7 +112,7 @@ _UNREADABLE = "Restore access to the publication journal and keep it where it is
 UNWRITABLE = "Restore write access to the publication folder and run again."
 NOT_UPDATED = ("The publication journal could not be updated. "
                "Restore access to it before anything is put back.")
-CHANGED = "The store or marker changed during the run. Check that nothing else writes them, then run again."
+CHANGED = "The store, marker or journal changed during the run. Check that nothing else writes them, then run again."
 
 
 def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool) -> Refusal | None:
