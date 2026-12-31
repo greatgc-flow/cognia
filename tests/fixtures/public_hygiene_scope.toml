@@ -1,0 +1,40 @@
+# Scope of the public-text scanner (tests/public_hygiene.py).
+# Private-shape patterns and their allow rules are not repeated here: they are
+# ops/lead/tools/git_copy.privacy.toml, shared with the lead copy. Private names come only
+# from the deny list that a release run names on its command line.
+
+# Every surface is required by a release scan. private: shape patterns and the deny list.
+# labels: the work-step label rule.
+[surfaces]
+tracked_text = { private = true, labels = false }   # candidate tree blobs, source comments included
+tracked_names = { private = true, labels = false }
+commit_text = { private = true, labels = false }    # outgoing messages, identities and paths
+commit_added = { private = true, labels = false }
+commit_removed = { private = true, labels = false }
+archive_names = { private = true, labels = false }  # nested archives included
+archive_text = { private = true, labels = false }
+release_body = { private = true, labels = true }
+readme = { private = false, labels = true }         # their private text is in tracked/archive text
+tag_name = { private = true, labels = true }
+tag_annotation = { private = true, labels = true }
+tag_title = { private = true, labels = true }
+
+[labels]
+# Short upper-case tag with a number, a numbered slice/wave/phase, or a lane branch.
+pattern = '''(?<![\w.-])(?:[A-Z]{1,3}\d{1,2}[A-Za-z]?|REL\d+|(?i:slice|wave|phase)[ ]\d+|lane/[a-z0-9][a-z0-9-]*)(?![\w-])'''
+allow = ["MP3", "MP4", "S3"]  # product and format names of the same shape
+readme_names = "readme*"      # matched against the lower-case file name, at any depth
+
+# What the product suite does not yet assert on the tracked tree. A release scan applies every rule.
+# Names and documents are held to every kind below; other files are not, until the kind is cleared.
+# The suite fails once a kind has no finding left, so its entry is removed then.
+# Work-step labels in tracked README files are not asserted by the suite either.
+[tree]
+documents = ["*.md", "*.rst", "*.txt"]
+
+[tree.pending]
+drive_path = "made-up and checkout paths in code, tests and vectors predate this scan"
+unc_path = "share-shaped test inputs predate this scan"
+email = "URL user-info test inputs have the shape of an address"
+credential = "made-up tokens in tests have the shape of a key"
+quota_figure = "a style-sheet position has the shape of a usage figure"
