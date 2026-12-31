@@ -14,7 +14,7 @@ commit_removed = { private = true, labels = false }
 archive_names = { private = true, labels = false }  # nested archives included
 archive_text = { private = true, labels = false }
 release_body = { private = true, labels = true }
-readme = { private = false, labels = true }         # their private text is in tracked/archive text
+readme = { private = false, labels = true }         # the files listed below; private text is scanned above
 tag_name = { private = true, labels = true }
 tag_annotation = { private = true, labels = true }
 tag_title = { private = true, labels = true }
@@ -23,18 +23,44 @@ tag_title = { private = true, labels = true }
 # Short upper-case tag with a number, a numbered slice/wave/phase, or a lane branch.
 pattern = '''(?<![\w.-])(?:[A-Z]{1,3}\d{1,2}[A-Za-z]?|REL\d+|(?i:slice|wave|phase)[ ]\d+|lane/[a-z0-9][a-z0-9-]*)(?![\w-])'''
 allow = ["MP3", "MP4", "S3"]  # product and format names of the same shape
-readme_names = "readme*"      # matched against the lower-case file name, at any depth
 
-# What the product suite does not yet assert on the tracked tree. A release scan applies every rule.
-# Names and documents are held to every kind below; other files are not, until the kind is cleared.
-# The suite fails once a kind has no finding left, so its entry is removed then.
-# Work-step labels in tracked README files are not asserted by the suite either.
-[tree]
-documents = ["*.md", "*.rst", "*.txt"]
+# README files that users read. The immutable design package is a record, not a user document.
+[[labels.readme]]
+path = "README.md"
+reason = "the front page of the repository and of the source archive"
 
-[tree.pending]
-drive_path = "made-up and checkout paths in code, tests and vectors predate this scan"
-unc_path = "share-shaped test inputs predate this scan"
-email = "URL user-info test inputs have the shape of an address"
-credential = "made-up tokens in tests have the shape of a key"
-quota_figure = "a style-sheet position has the shape of a usage figure"
+# Text that has a private shape only by the syntax around it. Removed before the shape patterns.
+[[syntax]]
+pattern = '''(?<=[{;])[ \t]*left[ \t]*:[ \t]*\d+(?:\.\d+)?%(?=[ \t]*[;}!])'''
+reason = "a style-sheet position declaration, not a usage figure"
+
+[[reviewed]]
+file = "contracts/cks/v1/vectors/capture.json"
+line = 644
+category = "drive_path"
+sha256 = "55370d4a221d834c9b23d133e3abe20d20d52b1033fc7b045c7a256c2c6c9d33"
+reason = "made-up value in a frozen contract vector"
+
+[[reviewed]]
+file = "contracts/cks/v1/vectors/search.json"
+line = 1216
+category = "drive_path"
+sha256 = "9cef01e390be689d1c745744a2bb0039111695623e6493eafbdd08a51c3d1ab8"
+reason = "made-up value in a frozen contract vector"
+
+[[reviewed]]
+file = "contracts/cks/v1/vectors/search.json"
+line = 1813
+category = "drive_path"
+sha256 = "efdd3ceb28579a9a3da2a7fe9e274ddb3fd46b5ae25497960dfa945c2d0d0f9a"
+reason = "made-up value in a frozen contract vector"
+
+[[history]]
+commit = "aa47d4914af7a9c3377a7e329eb0f4714a18caa2"
+category = "unc_path"
+reason = "made-up share-shaped test input, already in the branch history"
+
+[[history]]
+commit = "cb2c94c0047acebd91b7b73b555843a4f45b1f0b"
+category = "unc_path"
+reason = "made-up share-shaped test input, already in the branch history"

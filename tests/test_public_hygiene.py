@@ -2,12 +2,13 @@
 
 Forbidden shapes are assembled at run time so that this file stays clean under its own scan.
 """
-from fnmatch import fnmatchcase
 import gzip
+import hashlib
 import io
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 
@@ -22,6 +23,11 @@ SCOPE = hygiene.load_scope()
 HOST_PATH = "Q:" + "/invented-host/notes.txt"
 NAME = "Zed " + "Placeholder"
 LABEL = "ZZ7"
+
+
+def scope_with(**changes):
+    """The real scope without the entries that name this repository's files and commits."""
+    return {**SCOPE, "reviewed": [], "history": [], **changes}
 
 
 def run_git(repo, *args):
@@ -90,7 +96,8 @@ def template(tmp_path_factory):
 
 
 @pytest.fixture
-def release(tmp_path, template):
+def release(tmp_path, template, monkeypatch):
+    monkeypatch.setattr(hygiene, "load_scope", scope_with)
     return Release(tmp_path, template)
 
 
@@ -133,8 +140,6 @@ def test_every_scope_row_is_scanned(surface, release, capsys):
     elif surface in ("commit_added", "commit_removed"):
         commit(release.repo, "x", src__tool_dot_py=f"# {text}\n")
         commit(release.repo, "y", src__tool_dot_py="VALUE = 4\n")
-        if surface == "commit_removed":  # the line is already public; only its removal goes out
-            run_git(release.repo, "tag", "-f", "base", "HEAD~1")
     elif surface == "archive_names":
         release.archive.write_bytes(zipped({"a/inner.zip": zipped({NAME + ".txt": "plain\n"}),
                                             "README.md": "x\n"}))
@@ -143,7 +148,7 @@ def test_every_scope_row_is_scanned(surface, release, capsys):
     elif surface == "release_body":
         release.body.write_text(text, encoding="utf-8")
     elif surface == "readme":
-        commit(release.repo, "x", docs__README_dot_md=text + "\n")
+        commit(release.repo, "x", README_dot_md=text + "\n")
     else:
         release.values[{"tag_name": "tag", "tag_annotation": "annotation", "tag_title": "title"}[surface]] = text
     status, _ = release.run()
@@ -153,12 +158,83 @@ def test_every_scope_row_is_scanned(surface, release, capsys):
     assert "invented-host" not in output and "Placeholder" not in output
 
 
-def test_labels_are_free_in_source_comments_and_test_names(release):
-    commit(release.repo, f"test {LABEL}",
+def test_labels_are_free_in_source_comments_test_names_and_unlisted_readmes(release):
+    commit(release.repo, f"test {LABEL}", docs__design__README_dot_md=f"Gate {LABEL}.\n",
            tests__test_tool_dot_py=f"def test_{LABEL}():\n    pass  # {LABEL}\n")
     assert release.run()[0] == 0
     release.values["title"] = f"Tool {LABEL}"
     assert release.run()[1]["findings"] == {"work_step_label": 1}
+
+
+def test_a_removed_line_that_the_base_holds_is_already_public(release):
+    commit(release.repo, "old", src__old_dot_py=f"# {HOST_PATH}\n")
+    run_git(release.repo, "tag", "-f", "base")
+    commit(release.repo, "clean", src__old_dot_py="# plain\n")
+    status, receipt = release.run()
+    assert (status, receipt["findings"]) == (0, {})
+
+
+def test_a_line_added_and_removed_inside_the_range_is_reported(release, capsys):
+    commit(release.repo, "add", src__old_dot_py=f"# {HOST_PATH}\n")
+    commit(release.repo, "clean", src__old_dot_py="# plain\n")
+    status, receipt = release.run()
+    assert (status, receipt["findings"]) == (1, {"drive_path": 2})
+    output = capsys.readouterr().out
+    assert "commit_added" in output and "commit_removed" in output
+
+
+def test_a_history_entry_accepts_only_its_commit_and_category(release, monkeypatch, capsys):
+    commit(release.repo, "add", src__old_dot_py="# first\n# " + HOST_PATH + "\n")
+    added = subprocess.check_output(["git", "-C", str(release.repo), "rev-parse", "HEAD"], text=True).strip()
+    run_git(release.repo, "tag", "-f", "base", "HEAD~1")
+    commit(release.repo, "clean", src__old_dot_py="# plain\n")
+    entry = {"commit": added, "category": "drive_path", "reason": "invented"}
+
+    def run(history):
+        monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(history=history))
+        return release.run()[1]["findings"]
+
+    # The later removal is its own line of history: only the named commit's addition is accepted.
+    assert run([entry]) == {"drive_path": 1}
+    assert run([{**entry, "category": "unc_path"}]) == {"drive_path": 2, "stale_scope_entry": 1}
+    assert run([{**entry, "commit": "0" * 40}]) == {"drive_path": 2, "stale_scope_entry": 1}
+
+
+def test_a_reviewed_value_is_accepted_on_its_file_line_and_digest_only(release, monkeypatch):
+    commit(release.repo, "vector", data__vector_dot_json=f'["{HOST_PATH}"]\n')
+    run_git(release.repo, "tag", "-f", "base")
+    commit(release.repo, "later", src__tool_dot_py="VALUE = 5\n")
+    release.archive.write_bytes(zipped({"tool/data/vector.json": f'["{HOST_PATH}"]\n',
+                                        "tool/README.md": "Invented tool.\n"}))
+    entry = {"file": "data/vector.json", "line": 1, "category": "drive_path",
+             "sha256": hashlib.sha256(HOST_PATH.encode()).hexdigest(), "reason": "invented"}
+
+    def run(**changes):
+        monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(reviewed=[{**entry, **changes}]))
+        return release.run()[1]["findings"]
+
+    assert run() == {}
+    for change in ({"sha256": "0" * 64}, {"line": 2}, {"file": "data/other.json"}):
+        assert run(**change) == {"drive_path": 2, "stale_scope_entry": 1}
+
+
+def test_style_position_is_not_a_usage_figure():
+    def found(text):
+        return categories([hygiene.Item("tracked_text", "#1", text)])
+
+    position = "left:" + "50%"
+    assert found(f".toast{{bottom:1rem;{position};color:red}}") == set()
+    assert found(f"quota {position} today") == {"quota_figure"}
+
+
+@pytest.mark.parametrize("setting", [False, True])
+def test_loading_the_shared_rules_writes_no_bytecode(setting, monkeypatch, tmp_path):
+    shutil.copy(hygiene.TOOLS / "git_copy.py", tmp_path / "git_copy.py")
+    monkeypatch.setattr(hygiene, "TOOLS", tmp_path)
+    monkeypatch.setattr(sys, "dont_write_bytecode", setting)
+    hygiene.shared.__wrapped__()
+    assert not (tmp_path / "__pycache__").exists()
+    assert sys.dont_write_bytecode is setting
 
 
 def test_deny_list_reports_its_label_and_line_only(release, capsys):
@@ -206,7 +282,7 @@ def test_tar_gzip_members_and_their_headers_are_read():
         info.size, info.uname = len(HOST_PATH), NAME
         archive.addfile(info, io.BytesIO(HOST_PATH.encode()))
     data = zipped({"a.tar.gz": gzip.compress(buffer.getvalue())})
-    items = list(hygiene.archive_items(data, "readme*"))
+    items = list(hygiene.archive_items(data, ["README.md"]))
     assert {HOST_PATH, NAME, "a.txt", "a.tar.gz"} <= {item.text for item in items}
 
 
@@ -221,15 +297,7 @@ def test_tracked_tree_is_clean():
     repo = hygiene.HERE.parent
     if not (repo / ".git").exists():
         pytest.skip("not a git checkout")
-    tree = SCOPE["tree"]
-
-    def asserted(finding):
-        return (finding.surface == "tracked_names" or finding.category not in tree["pending"]
-                or any(fnmatchcase(finding.name, pattern) for pattern in tree["documents"]))
-
-    findings = hygiene.scan(hygiene.working_tree_items(repo))
-    failed = [f"{f.category} {f.name if f.surface == 'tracked_text' else f.where}:{f.line}"
-              for f in findings if asserted(f)]
+    readmes = [entry["path"] for entry in SCOPE["labels"]["readme"]]
+    findings = hygiene.scan(hygiene.working_tree_items(repo, readmes), expect=("reviewed",))
+    failed = [f"{f.category} {f.name if f.surface == 'tracked_text' else f.where}:{f.line}" for f in findings]
     assert not failed, failed[:hygiene.SHOWN]
-    cleared = set(tree["pending"]) - {f.category for f in findings if not asserted(f)}
-    assert not cleared, f"remove from [tree.pending]: {sorted(cleared)}"

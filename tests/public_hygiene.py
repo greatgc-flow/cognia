@@ -12,7 +12,6 @@ Output names categories, counts and positions; never matched text or a matched n
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from fnmatch import fnmatchcase
 import functools
 import gzip
 import hashlib
@@ -46,7 +45,7 @@ class Item(NamedTuple):
     surface: str
     where: str      # a position that identifies no matched text
     text: str
-    name: str = ""  # tracked path, only for the suite's own reports
+    name: str = ""  # tracked path, archive member path or full commit id
 
 
 class Finding(NamedTuple):
@@ -61,12 +60,18 @@ class Finding(NamedTuple):
 def shared():
     spec = importlib.util.spec_from_file_location("public_hygiene_git_copy", TOOLS / "git_copy.py")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # A bytecode folder under ops/lead would count as an unexpected file of the lead copy.
+    setting = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = setting
     return module
 
 
-def load_scope(path=SCOPE):
-    with path.open("rb") as handle:
+def load_scope():
+    with SCOPE.open("rb") as handle:
         return tomllib.load(handle)
 
 
@@ -80,16 +85,19 @@ def decode(data, where):
     return text
 
 
-def _scan_shard(items, surfaces, shapes, deny, label, allowed):
+def _scan_shard(items, surfaces, shapes, deny, label, allowed, syntax):
     found = []
     for item in items:
         rule = surfaces[item.surface]
         hits = set()
         if rule["private"]:
             text = unicodedata.normalize("NFC", item.text)
-            likely = [shape for shape in shapes if shape[1].search(item.text)]
+            shaped = item.text
+            for rx in syntax:
+                shaped = rx.sub("", shaped)
+            likely = [shape for shape in shapes if shape[1].search(shaped)]
             if likely:
-                for finding in shared().findings("-", item.text, likely):
+                for finding in shared().findings("-", shaped, likely):
                     location, kind = finding.removeprefix("PRIVATE_DATA ").rsplit(" ", 1)
                     hits.add((kind, int(location.rsplit(":", 1)[1])))
             for kind, rx in deny:
@@ -101,12 +109,47 @@ def _scan_shard(items, surfaces, shapes, deny, label, allowed):
     return found
 
 
-def scan(items, *, scope=None, deny=()):
-    """[Finding] of the items under the surface table; deny is git_copy.deny_rules output."""
+def is_member(path, item):
+    """Whether the item holds the tracked file `path`: itself, or an archive's copy under its top folder."""
+    if item.surface == "tracked_text" or item.surface == "readme":
+        return item.name == path
+    return item.surface == "archive_text" and path in (item.name, item.name.partition("/")[2])
+
+
+def without_reviewed(items, entries, shapes):
+    """The items with each reviewed made-up value taken off its line, and the entries that applied."""
+    patterns = {kind: rx for kind, rx, _ in shapes}
+    result, used = [], set()
+    for item in items:
+        for number, entry in enumerate(entries, 1):
+            if not is_member(entry["file"], item):
+                continue
+            lines = item.text.split("\n")
+            if entry["line"] > len(lines):
+                continue
+            line = lines[entry["line"] - 1]
+            for match in list(patterns[entry["category"]].finditer(line)):
+                if hashlib.sha256(match.group().encode()).hexdigest() == entry["sha256"]:
+                    line = line.replace(match.group(), "")
+                    used.add(number)
+            lines[entry["line"] - 1] = line
+            item = item._replace(text="\n".join(lines))
+        result.append(item)
+    return result, used
+
+
+def scan(items, *, scope=None, deny=(), expect=()):
+    """[Finding] of the items under the surface table; deny is git_copy.deny_rules output.
+
+    `expect` names the scope lists ("reviewed", "history") whose every entry must still apply.
+    """
     scope = scope or load_scope()
     shapes = shared().privacy_rules(TOOLS / "git_copy.privacy.toml")
+    reviewed, history = scope.get("reviewed", []), scope.get("history", [])
+    items, used_reviewed = without_reviewed(items, reviewed, shapes)
     args = (scope["surfaces"], shapes, list(deny), re.compile(scope["labels"]["pattern"]),
-            frozenset(scope["labels"]["allow"]))
+            frozenset(scope["labels"]["allow"]),
+            [re.compile(entry["pattern"]) for entry in scope.get("syntax", [])])
     workers = min(8, os.cpu_count() or 1)
     if workers < 2 or sum(len(item.text) for item in items) < PARALLEL:
         found = _scan_shard(items, *args)
@@ -120,7 +163,19 @@ def scan(items, *, scope=None, deny=()):
         with ProcessPoolExecutor(workers) as pool:
             jobs = [pool.submit(_scan_shard, shard, *args) for shard in shards]
             found = [finding for job in jobs for finding in job.result()]
-    return sorted(found)
+    accepted = {(entry["commit"], entry["category"]): number for number, entry in enumerate(history, 1)}
+    kept, used_history = [], set()
+    for finding in found:
+        number = accepted.get((finding.name, finding.category))
+        if number and finding.surface == "commit_added":
+            used_history.add(number)
+        else:
+            kept.append(finding)
+    for kind, entries, used in (("reviewed", reviewed, used_reviewed), ("history", history, used_history)):
+        if kind in expect:
+            kept.extend(Finding("stale_scope_entry", "scope", f"{kind} #{number}", 0, "")
+                        for number in range(1, len(entries) + 1) if number not in used)
+    return sorted(kept)
 
 
 def git(repo, *args, data=None):
@@ -136,21 +191,28 @@ def names_of(raw):
     return [decode(part, "a path") for part in raw.split(b"\0") if part.strip(b"\n")]
 
 
-def working_tree_items(repo):
+def readme_item(name, text, where):
+    return Item("readme", where, text, name)
+
+
+def working_tree_items(repo, readmes):
     """Tracked names and their current content, for the product suite."""
     items = []
     for number, name in enumerate(names_of(git(repo, "ls-files", "-z", "--deduplicate")), 1):
         items.append(Item("tracked_names", f"#{number}", name, name))
         path = repo / name
         if path.is_file():  # a deleted or redirected entry has no content of its own
-            items.append(Item("tracked_text", f"#{number}", decode(path.read_bytes(), f"tracked #{number}"), name))
+            text = decode(path.read_bytes(), f"tracked #{number}")
+            items.append(Item("tracked_text", f"#{number}", text, name))
+            if name in readmes:
+                items.append(readme_item(name, text, f"tracked #{number}"))
     return items
 
 
-def tree_items(repo, candidate, readme_names):
-    """Tracked names and blobs of the candidate, numbered in `git ls-tree -r` order."""
+def blobs(repo, commit):
+    """[(path, bytes)] of a commit, in `git ls-tree -r` order."""
     entries = []
-    for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", candidate).split(b"\0"):
+    for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
         if record:
             meta, name = record.split(b"\t", 1)
             _, kind, sha = meta.split()
@@ -159,20 +221,34 @@ def tree_items(repo, candidate, readme_names):
             entries.append((decode(name, "a path"), sha))
     output = io.BytesIO(git(repo, "cat-file", "--batch",
                             data=b"".join(sha + b"\n" for _, sha in entries)))
-    items = []
-    for number, (name, _) in enumerate(entries, 1):
+    result = []
+    for name, _ in entries:
         size = int(output.readline().split()[2])
-        text = decode(output.read(size), f"tracked #{number}")
+        result.append((name, output.read(size)))
         output.read(1)
+    return result
+
+
+def tree_items(repo, candidate, readmes):
+    """Tracked names and blobs of the candidate."""
+    items = []
+    for number, (name, data) in enumerate(blobs(repo, candidate), 1):
+        text = decode(data, f"tracked #{number}")
         items.append(Item("tracked_names", f"#{number}", name, name))
         items.append(Item("tracked_text", f"#{number}", text, name))
-        if fnmatchcase(name.rsplit("/", 1)[-1].casefold(), readme_names):
-            items.append(Item("readme", f"tracked #{number}", text, name))
+        if name in readmes:
+            items.append(readme_item(name, text, f"tracked #{number}"))
+    absent = len(set(readmes) - {item.name for item in items if item.surface == "readme"})
+    if absent:
+        raise Refused(f"missing required surface: {absent} listed README file(s)")
     return items
 
 
 def commit_items(repo, base, candidate):
-    """Messages, identities, paths and added/removed lines of base..candidate, merges per parent."""
+    """Messages, identities, paths and added/removed lines of base..candidate, merges per parent.
+
+    A removed line that the base tree holds is public already and is not listed.
+    """
     span = f"{base}..{candidate}"
     log = ("log", "--no-show-signature", "--encoding=UTF-8", "--diff-merges=separate", "--no-renames")
     fields = git(repo, "log", "--no-show-signature", "--encoding=UTF-8", "-z",
@@ -181,7 +257,7 @@ def commit_items(repo, base, candidate):
     for sha, author, committer, message in zip(*[iter(fields)] * 4):
         where = f"commit {sha[:12].decode('ascii')}"
         for part, data in (("author", author), ("committer", committer), ("message", message)):
-            items.append(Item("commit_text", f"{where} {part}", decode(data, where)))
+            items.append(Item("commit_text", f"{where} {part}", decode(data, where), sha.decode("ascii")))
     if not items:
         return []
     paths = names_of(git(repo, *log, "--name-only", "-z", "--format=", span))
@@ -200,16 +276,20 @@ def commit_items(repo, base, candidate):
                 sides.setdefault((sha, "commit_added"), []).append(line[1:])
                 new -= 1
         elif line.startswith(b"\x01"):
-            sha = line[1:13].decode("ascii")
+            sha = line[1:].decode("ascii")
         elif match := re.match(rb"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line):
             old, new = (int(count) if count is not None else 1 for count in match.groups())
+    public = {line for _, data in blobs(repo, base) for line in data.split(b"\n")}
     for (sha, surface), lines in sides.items():
-        where = f"commit {sha} {surface.removeprefix('commit_')} lines"
-        items.append(Item(surface, where, decode(b"\n".join(lines), where)))
+        where = f"commit {sha[:12]} {surface.removeprefix('commit_')} lines"
+        if surface == "commit_removed":
+            lines = [line for line in lines if line not in public]
+        if lines:
+            items.append(Item(surface, where, decode(b"\n".join(lines), where), sha))
     return items
 
 
-def archive_items(data, readme_names, where="archive", name="", depth=0):
+def archive_items(data, readmes, where="archive", name="", depth=0):
     """Names and text of an archive and of every archive or gzip stream inside it."""
     if depth > DEPTH:
         raise Refused(f"archives nested too deeply: {where}")
@@ -218,7 +298,7 @@ def archive_items(data, readme_names, where="archive", name="", depth=0):
         inner = f"{where} member #{number}"
         yield Item("archive_names", inner, member_name)
         if content is not None:
-            yield from archive_items(content, readme_names, inner, member_name, depth + 1)
+            yield from archive_items(content, readmes, inner, member_name, depth + 1)
 
     try:
         if data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
@@ -233,7 +313,7 @@ def archive_items(data, readme_names, where="archive", name="", depth=0):
                                       None if info.is_dir() else archive.read(info))
             return
         if data.startswith(b"\x1f\x8b"):
-            yield from archive_items(gzip.decompress(data), readme_names, where, name, depth + 1)
+            yield from archive_items(gzip.decompress(data), readmes, where, name, depth + 1)
             return
         if data[257:262] == b"ustar":
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
@@ -253,25 +333,26 @@ def archive_items(data, readme_names, where="archive", name="", depth=0):
     if depth == 0:
         raise Refused(f"not a zip or tar archive: {where}")
     text = decode(data, where)
-    yield Item("archive_text", where, text)
-    if fnmatchcase(name.rsplit("/", 1)[-1].casefold(), readme_names):
-        yield Item("readme", where, text)
+    yield Item("archive_text", where, text, name)
+    for path in readmes:
+        if path in (name, name.partition("/")[2]):
+            yield readme_item(path, text, where)
 
 
 def release_items(args, scope):
     """All surfaces of one release, and the digests that bind a reader's approval to them."""
-    readme_names = scope["labels"]["readme_names"]
+    readmes = [entry["path"] for entry in scope["labels"]["readme"]]
     candidate = git(args.repo, "rev-parse", "--verify", f"{args.candidate}^{{commit}}").decode().strip()
     base = git(args.repo, "rev-parse", "--verify", f"{args.base}^{{commit}}").decode().strip()
     tree = git(args.repo, "rev-parse", f"{candidate}^{{tree}}").decode().strip()
-    items = tree_items(args.repo, candidate, readme_names)
+    items = tree_items(args.repo, candidate, readmes)
     items += commit_items(args.repo, base, candidate)
     bound = {"base": base, "candidate": candidate, "tree": tree, "archives": []}
     for number, path in enumerate(args.archive or [], 1):
         data = path.read_bytes()
         bound["archives"].append(hashlib.sha256(data).hexdigest())
         items.append(Item("archive_names", f"archive {number} file name", path.name))
-        items += archive_items(data, readme_names, f"archive {number}")
+        items += archive_items(data, readmes, f"archive {number}")
     if args.body:
         data = args.body.read_bytes()
         bound["body"] = hashlib.sha256(data).hexdigest()
@@ -327,7 +408,7 @@ def main(argv=None):
         except (OSError, ValueError, re.error):
             raise Refused("deny list is missing, empty, still the example or malformed") from None
         items, bound = release_items(args, scope)
-        findings = scan(items, scope=scope, deny=deny)
+        findings = scan(items, scope=scope, deny=deny, expect=("reviewed", "history"))
         receipt = {"verdict": "FINDINGS" if findings else "PASS", **bound,
                    "scanned": dict(Counter(item.surface for item in items)),
                    "findings": report(findings),
