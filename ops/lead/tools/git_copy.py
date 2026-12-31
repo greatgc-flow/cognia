@@ -341,7 +341,7 @@ def reported(rx, allowed, text, whole):
             ends = [cut.start() for cut in re.finditer(r"[\\/]", path)] + [len(path)]
             candidates = [path[:end] for end in ends if end >= len(match[0])]
         else:
-            path = unquote(match[0])
+            path = unquote(re.sub(r"(?i)%(?=2f|5c)", "%25", match[0]))  # written separators stay
             candidates = [path, path.rstrip(".")]  # a full stop may end the sentence
         if ".." in re.split(r"[\\/]+", path) or not any(
             rule.fullmatch(candidate) for rule in allowed for candidate in candidates

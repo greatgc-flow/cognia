@@ -398,6 +398,9 @@ POSITIVE_PATHS = [
     ("unc_path", BS * 2 + "invented" + BS + "share"),
     ("unc_path", BS * 4 + "invented" + BS * 2 + "share"),
     ("drive_path", BS * 2 + "?" + BS + "J" + ":" + BS + "invented" + BS + "notes.txt"),
+    # An escaped separator in a written path is part of a folder's name, not a way below a placeholder.
+    ("drive_path", DRIVE + "example%2F2026/report.txt"),
+    ("drive_path", DRIVE + "example%5C2026/report.txt"),
 ]
 ALLOWED_PATHS = [DRIVE + tail for tail in ("example", "Users/you", "Users/YourName/notes", "path/to",
                                           "src/cognia", "Cognia", "cognia-backup-1")] + [

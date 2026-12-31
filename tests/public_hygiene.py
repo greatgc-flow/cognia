@@ -16,9 +16,8 @@ Known limit: outgoing lines are read hunk by hunk, without the unchanged lines a
 term split between a changed and an unchanged line and taken out again within the same range is not
 seen; the privacy reader reads the patch.
 
-Also not covered, because each needs a real folder whose name begins with an allowed placeholder and
-goes on with that punctuation: a ")" inside an angle-bracketed URI directly after the placeholder,
-which is read as the end of the URI, and a literal "%2F" there, which is read as a path separator.
+Also not covered: a ")" inside an angle-bracketed URI directly after an allowed placeholder is read
+as the end of the URI. It needs a real folder whose name begins with the placeholder and goes on so.
 """
 import argparse
 from collections import Counter
