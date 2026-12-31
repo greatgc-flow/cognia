@@ -29,6 +29,7 @@ from cognia.application.hermes_link_source import strict_json
 from cognia.application.portable import RootLock, _check_entry
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+COUNTER_LIMIT = 10**18 - 1  # export numbers and policy revisions; 18 digits, as --repair reads them
 
 
 class DecisionRefused(Exception):
@@ -52,6 +53,14 @@ def _counter(value: object, place: str) -> int:
     if type(value) is not int or value < 0:
         raise _invalid(place)
     return value
+
+
+def _number(value: object, place: str) -> int:
+    """An export number or policy revision: a counter that --repair can read."""
+    number = _counter(value, place)
+    if number > COUNTER_LIMIT:
+        raise _invalid(place)
+    return number
 
 
 def is_id(value: object) -> bool:
@@ -218,6 +227,7 @@ class Inspection:
     store: StoreView | None = None
     marker: tuple[int, int] | None = None
     files: tuple[bytes | None, bytes | None] = (None, None)  # the store and marker bytes judged here
+    unusable: bool = False  # the store was read, and its history does not replay
 
 
 @dataclass(frozen=True, repr=False)
@@ -496,7 +506,10 @@ def _event(
 
 def _parse_event(raw: object, index: int) -> tuple[_Policy, tuple[str, _Decision] | None, bool]:
     place = f"history event {index}"
-    row = _record(raw, "event_version rule_revision rule_data inventory decision reservation", place)
+    keys = "event_version rule_revision rule_data inventory decision reservation"
+    if isinstance(raw, dict) and "revision" in raw:  # judged by the replay, which knows the revision before
+        keys += " revision"
+    row = _record(raw, keys, place)
     if row["event_version"] != "he-1" or not isinstance(row["inventory"], dict):
         raise _invalid(place)
     encoded = _name(row["rule_data"], place)
@@ -530,12 +543,18 @@ def _parse_event(raw: object, index: int) -> tuple[_Policy, tuple[str, _Decision
     return _Policy(rules, facts, {}), change, reservation
 
 
+def confirms(pair: Inspection, export_number: int, policy_revision: int, digest: str) -> bool:
+    """Whether a person named the marker's numbers and the digest of the store history that a repair adopts."""
+    return (pair.state != "BLOCKED" and pair.marker == (export_number, policy_revision)
+            and history_digest(pair.store.history) == digest)
+
+
 def _replay(raw: object, approved: set[bytes]) -> _State:
     place = "store"
     row = _record(raw, "store_version export_number policy_revision history", place)
     if row["store_version"] != "hd-1" or not isinstance(row["history"], list):
         raise _invalid(place)
-    number = _counter(row["export_number"], place)
+    number = _number(row["export_number"], place)
     history = row["history"]
     previous = None
     revision = 0
@@ -547,9 +566,15 @@ def _replay(raw: object, approved: set[bytes]) -> _State:
         relaxed = _transition(prior, proposed, incoming.facts.keys(), revision, approved, changed)
         if reservation and relaxed:
             raise _invalid(f"history event {index}")
-        revision += not reservation
+        if "revision" not in event:
+            revision += not reservation
+        else:  # the one event of a repair states the revision that it reaches
+            stated = _number(event["revision"], f"history event {index}")
+            if change or reservation or stated <= revision:
+                raise _invalid(f"history event {index}")
+            revision = stated
         previous = proposed
-    if _counter(row["policy_revision"], place) != revision:
+    if _number(row["policy_revision"], place) != revision:
         raise _invalid("store policy revision")
     return _State(number, revision, tuple(history), previous)
 
@@ -560,9 +585,11 @@ def _marker_numbers(value: object) -> tuple[int, int] | None:
     if not isinstance(value, dict) or value.keys() - {"history_digest"} != fields or value["marker_version"] != "hw-1":
         return None
     numbers = (value["export_number"], value["policy_revision"])
-    if any(type(number) is not int or number < 0 for number in numbers):
+    if any(type(number) is not int or not 0 <= number <= COUNTER_LIMIT for number in numbers):
         return None
-    return numbers if "history_digest" not in value or is_digest(value["history_digest"]) else None
+    if "history_digest" not in value:  # only the virgin marker has none
+        return numbers if numbers == (0, 0) else None
+    return numbers if is_digest(value["history_digest"]) else None
 
 
 def _check_marker(value: object, state: _State) -> None:
@@ -642,6 +669,9 @@ class DecisionStore:
         return (_attempt(_read, self.store_path, "store", raw=True)[0],
                 _attempt(_read, self.marker_path, "marker", raw=True)[0])
 
+    def _distinct(self) -> bool:
+        return _attempt(self._check_distinct)[1] is None
+
     def _check_distinct(self) -> None:
         try:
             same = self.store_path.resolve() == self.marker_path.resolve()
@@ -697,7 +727,8 @@ class DecisionStore:
     def inspect_unlocked(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
         """For a pair whose state lock cannot be taken: what can be read of it, and never better than blocked."""
         seen = self._judge(approvals)
-        return seen if seen.state == "BLOCKED" else replace(seen, state="BLOCKED", reason="record")
+        reason = seen.reason if seen.state == "BLOCKED" else "record"
+        return replace(seen, state="BLOCKED", reason=reason, unusable=False)
 
     def _judge(self, approvals: Sequence[bytes] | None) -> Inspection:
         files = self._files()
@@ -707,7 +738,7 @@ class DecisionStore:
             view = StoreView(raw.get("export_number"), raw.get("policy_revision"), tuple(raw["history"]))
         marker = _marker_numbers(value)
         approved, unapproved = _attempt(_approval_records, () if approvals is None else approvals)
-        reason = None
+        reason, unusable = None, False
         if view is None:
             reason = "record"
         elif approvals is None or unapproved:
@@ -718,10 +749,11 @@ class DecisionStore:
                 state, refused = _attempt(_replay, raw, approved)
             if refused:
                 reason = "APPROVAL_REQUIRED" if refused == "APPROVAL_REQUIRED" else "record"
+                unusable = state is None and reason == "record" and self._distinct()
         if reason is None and marker is None:
             reason = "marker"
         if reason is not None:
-            return Inspection("BLOCKED", reason, view, marker, files)
+            return Inspection("BLOCKED", reason, view, marker, files, unusable)
         _, differs = _attempt(_check_marker, value, state)
         return Inspection("DIFFERS" if differs else "OK", None, view, marker, files)
 
@@ -754,7 +786,7 @@ class DecisionStore:
         check = check or partial(self._compare, loaded)
         refused = None
         try:
-            number = _counter(export_number, "requested export number")
+            number = _number(export_number, "requested export number")
             if number <= state.export_number:
                 raise DecisionRefused("EXPORT_NUMBER_NOT_INCREASING", "requested export number")
             incoming = _policy_input(policy)
@@ -808,6 +840,75 @@ class DecisionStore:
     def record_policy(self, policy: PolicyInput, *, approvals: Sequence[bytes] = ()) -> None:
         self._update(policy, None, approvals)
 
+    def _append(
+        self, state: _State, number: int, event: dict, approved: set[bytes],
+        check: Callable[[Mapping[str, bytes]], None],
+    ) -> Inspection:
+        """Replay the whole new history, then persist it; returns the pair as written."""
+        raw = {
+            "store_version": "hd-1", "export_number": number,
+            "policy_revision": event.get("revision", state.revision + 1), "history": [*state.history, event],
+        }
+        written, refused = _attempt(_replay, raw, approved)
+        if refused:
+            raise DecisionRefused(refused, "new history")
+        files = self._persist(written, check)
+        return Inspection(
+            "OK", store=StoreView(number, written.revision, written.history),
+            marker=(number, written.revision), files=files,
+        )
+
+    @_locking
+    def withdraw(
+        self, ident: str, fallback_rules: Callable[[], tuple[int, bytes]], *, approvals: Sequence[bytes] = (),
+        accepted: Inspection | None = None, check: Callable[[Mapping[str, bytes]], None] | None = None,
+    ) -> Inspection:
+        """Record a withdrawal from the stored facts alone: no inventory and no reservation.
+
+        The rules are the latest in the history, else `fallback_rules`. An ID without a ranked grade
+        gets the strictest.
+        """
+        approved = _approval_records(approvals)
+        state, loaded = self._load(approved, accepted)
+        rules = state.policy.rules if state.policy else _rules(*fallback_rules())
+        ranks = rules.grades.rank
+        grade = state.policy.fact(ident, stored=True)["grade"] if state.policy else None
+        if grade not in ranks:
+            grade = max(ranks, key=ranks.__getitem__)
+        incoming = _Policy(rules, {_name(ident, "decision item"): _Fact(grade, False)}, {})
+        event = _event(incoming, (ident, _Decision(grade, True)))
+        try:
+            return self._append(
+                state, state.export_number, event, approved, check or partial(self._compare, loaded))
+        except DecisionRefused as error:
+            if error.detail != "new history":
+                raise
+        raise DecisionRefused("WITHDRAWAL_REFUSED", "new history")
+
+    @_locking
+    def adopt(
+        self, export_number: int, policy_revision: int, digest: str, floor: tuple[int, int],
+        fallback_rules: Callable[[], tuple[int, bytes]], *, approvals: Sequence[bytes] = (),
+        accepted: Inspection | None = None, check: Callable[[Mapping[str, bytes]], None] | None = None,
+    ) -> Inspection:
+        """Make the confirmed store history the pair again, under numbers never used before.
+
+        `export_number` and `policy_revision` must be the marker's and `digest` the store history's.
+        `floor` holds the export number and policy revision of the last accepted run.
+        """
+        approved = _approval_records(approvals)
+        pair = accepted or self.inspect(approvals)
+        if not confirms(pair, export_number, policy_revision, digest):
+            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
+        state, store = self._read_store(approved, pair.files[0])
+        number = max(export_number, state.export_number, floor[0])
+        revision = max(policy_revision, state.revision, floor[1]) + 1
+        rules = state.policy.rules if state.policy else _rules(*fallback_rules())
+        if revision > COUNTER_LIMIT:
+            raise DecisionRefused("REVISION_EXHAUSTED", "policy revision")
+        event = {**_event(_Policy(rules, {}, {}), None), "revision": revision}
+        return self._append(state, number, event, approved, check or partial(self._compare, (store, pair.files[1])))
+
     @_locking
     def confirm_restore(
         self, policy: PolicyInput, *, export_number: int, policy_revision: int | None = None,
@@ -816,8 +917,8 @@ class DecisionStore:
         """Recreate a lost marker using coordinates and a history digest retained independently."""
         approved = _approval_records(approvals)
         state, store = self._read_store(approved)
-        number = _counter(export_number, "confirmed export number")
-        revision = _counter(policy_revision, "confirmed policy revision")
+        number = _number(export_number, "confirmed export number")
+        revision = _number(policy_revision, "confirmed policy revision")
         marker = _read(self.marker_path, "marker", optional=True, raw=True)
         loaded = (store, None if marker is _MISSING else marker)
         if revision != state.revision or number < state.export_number:

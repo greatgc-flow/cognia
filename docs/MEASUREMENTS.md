@@ -325,7 +325,7 @@ The knowledge-base side ran the exporter of `f533b07` on an invented repository 
 | Base list | `OK`, 29 published, 45 withheld, 14 citations |
 | One entry withdrawn in the decision store | `OK`, 20 published, 54 withheld, 9 citations |
 | Unpinned list | `SOURCE_LIST_UNPINNED`, nothing published |
-| Existing folder, archive or journal (3 runs) | `PUBLICATION_EXISTS`, nothing published |
+| Existing folder, archive or journal (3 runs) | `PUBLICATION_EXISTS`, nothing published (behaviour of `f533b07`; a newer export now replaces the published folder) |
 | Unlisted source file | `OPEN_FINDING`, nothing published |
 | Changed citation in the inventory; alias-only citation (2 runs) | `INVENTORY_COMPARISON_MISMATCH`, nothing published; an export number stays reserved |
 
