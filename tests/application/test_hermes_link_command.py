@@ -2239,7 +2239,9 @@ def test_a_failed_install_after_the_folder_was_set_aside_says_so(tmp_path, monke
         fault.setattr(Path, "rename", fail_the_install)
         output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=2)
     assert output.splitlines() == [
-        "EXPORT_IO_REFUSED", "Nothing is served now. Run again with a higher export number.", _RESTART]
+        "EXPORT_IO_REFUSED", "Nothing is served now.",
+        ("The export could not be written. Free space or restore write access at the publication folder, "
+         "then run again with an export number of at least 3."), _RESTART]
     assert not case.public.exists() and len(_retired(case)) == 1
     _expect(case, capsys, 0, "OK", number=3)
     _published(case, expected, number=3)
@@ -3444,9 +3446,12 @@ def _edit(path, **fields):
     path.write_bytes(_canonical({key: value for key, value in record.items() if value is not None}))
 
 
-def test_a_marker_that_lost_its_digest_is_not_repaired_over(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("after", ["first-publication", "withdrawal"])
+def test_a_marker_that_lost_its_digest_is_not_repaired_over(after, tmp_path, monkeypatch, capsys):
+    """Only the virgin marker, export number 0 and policy revision 0, has no digest."""
     case = _accepted(tmp_path, monkeypatch, capsys)
-    _request(case, capsys, REMOVED)
+    if after == "withdrawal":
+        _request(case, capsys, REMOVED)
     _edit(case.paths["marker"], history_digest=None)
     state = case.state()
     output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
@@ -3494,6 +3499,46 @@ def test_a_revision_too_far_ahead_refuses_the_repair_and_retires(revision, tmp_p
     output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
     assert "detail revision" in output.splitlines() and case.state() == state
     _assert_retired(case, output)
+
+
+def test_a_catch_up_too_large_keeps_the_readable_journal(tmp_path, monkeypatch, capsys):
+    """An older pair was put back; only the journal knows the withdrawal that was cut."""
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    case.store.set_decision(case.policy(), CITING, grade="internal")
+    _expect(case, capsys, 0, "OK", number=2)
+    newer, replace = case.state(), os.replace
+
+    def held_open(source, target):
+        if Path(target) == case.paths["marker"]:
+            raise PermissionError(PRIVATE)
+        return replace(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", held_open)
+        _request(case, capsys, REMOVED, code=1, diagnostic="DECISION_UNWRITABLE")
+    assert case.journal_record()["pending"] == [REMOVED] and case.state() == newer
+    case.restore(case.before)
+    monkeypatch.setattr(decisions, "_CATCH_UP_BYTES", 0)
+    output = _repair(case, capsys, 1, "RESTORE_UNCONFIRMED")
+    assert "detail revision" in output.splitlines() and case.state() == case.before
+    assert "Keep the publication journal" in output and "another name" not in output
+    assert "Put back a newer store and marker that were written together" in output
+    case.restore(newer)
+    _publish_remaining(case, capsys, number=3)
+    assert _held(case) == {REMOVED}
+
+
+def test_a_repair_may_always_append_its_first_event(tmp_path, monkeypatch, capsys):
+    """Rules that a publication accepted do not keep a lost journal from being rebuilt."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    rules = case.paths["grade-rules"]
+    rules.write_bytes(rules.read_bytes() + b" " * (9 * 1024 * 1024))  # in an event, hex makes it over 16 MiB
+    _expect(case, capsys, 0, "OK")
+    case.journal.unlink()
+    _repair(case, capsys)
 
 
 @pytest.mark.parametrize("command,role", [(c, r) for c in ("publish", "withdraw") for r in ("marker", "store")])
@@ -3610,16 +3655,26 @@ def _way_out_row(case, capsys, monkeypatch, row, fault):
         release = refuse_replace(case.journal)
     elif row == "withdraw-unrecordable":
         def refused(*args, **kwargs):
-            fault.undo()
             raise decisions.DecisionRefused("WITHDRAWAL_REFUSED", "new history")
 
         fault.setattr(decisions.DecisionStore, "withdraw", refused)
+        release = fault.undo  # once the store that the line names is written
     elif row == "stage-write-refused":
         def refused(*args, **kwargs):
-            fault.undo()
             raise PermissionError(PRIVATE)
 
         fault.setattr(sys.modules["cognia.application.hermes_link_command"], "write", refused)
+        release = fault.undo
+    elif row == "install-refused":
+        rename = Path.rename
+
+        def refused(source, target):
+            if target == case.public:
+                raise PermissionError(PRIVATE)
+            return rename(source, target)
+
+        fault.setattr(Path, "rename", refused)
+        release = fault.undo
     elif row == "held-open":
         _hold_open(fault, case)
         release = fault.undo
@@ -3660,6 +3715,7 @@ def _way_out_row(case, capsys, monkeypatch, row, fault):
     ("held-open", "WITHDRAWAL_STILL_SERVING", False),
     ("source-list", "SOURCE_LIST_UNREADABLE", True),
     ("stage-write-refused", "EXPORT_IO_REFUSED", False),
+    ("install-refused", "EXPORT_IO_REFUSED", False),
     ("grade-rules", "INPUT", True),
     ("inventory", "INVENTORY_COMPARISON_MISMATCH", True),
 ])
@@ -3704,6 +3760,7 @@ def test_every_refusal_names_a_way_out_that_works(row, code, has_copy, tmp_path,
                 copies, command = {}, "publish"
             elif written:
                 case.paths["store"].write_bytes(written[1].encode("ascii"))
+                release()
                 command = "publish"  # "run again"
             elif "--repair" in said and printed and printed[1] != "-" and printed[3] != "-":
                 if "under another name" in said:

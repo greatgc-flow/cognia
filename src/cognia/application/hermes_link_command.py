@@ -76,12 +76,19 @@ _PUBLICATION_LOCK = "Make the lock file of the publication folder a plain file a
 _PUBLICATION_ACCESS = "Restore access to a plain lock file in the publication folder and run again."
 _STATE_LOCK = "Restore access to the store and marker folders and run again."
 _RESTART = "A session that observed withdrawal stays closed and must restart. Text already delivered cannot be recalled."
-_NOTHING_SERVED = "Nothing is served now. Run again with a higher export number."
+_NOTHING_SERVED = "Nothing is served now."
 _UNRECORDABLE = f"The store cannot record a withdrawal. Keep a copy of the store, then {publication.EMPTY_STORE}."
 
 
 def _registered_roots() -> tuple[Path, ...]:
     return (Path.home() / ".cognia" / "hermes-export",)
+
+
+def _unwritten(number: int) -> str:
+    """The way out of a failed write of the export that reserved `number`."""
+    way = (f"then run again with an export number of at least {number + 1}." if number < COUNTER_LIMIT
+           else "no higher export number exists.")
+    return f"The export could not be written. Free space or restore write access at the publication folder, {way}"
 
 
 class CommandRefused(Exception):
@@ -529,6 +536,7 @@ class _Run:
     files: tuple = (None, None)  # the store and marker bytes
     journal: publication.Journal | str = "ABSENT"
     ids: frozenset[str] = frozenset()
+    unwritten: str | None = None  # the way out once the run writes its export
 
     def __post_init__(self) -> None:
         self.ids |= self.requested  # they leave the serving folder whatever the gate says
@@ -687,15 +695,16 @@ def _build(request: Request, source: _SourceInput, run: _Run, accepted: Inspecti
     if not run.write_journal(replace(run.journal, floor=publication.Floor.of(pair.store))):
         raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
 
+    run.unwritten = _unwritten(request.export_number)
     workspace = Path(locks.enter_context(TemporaryDirectory(prefix=".hermes-stage-", dir=request.publication_root)))
     rules_path = workspace / "locator-rules.json"
     rules_path.write_bytes(locator_data)
     audited = audit.audit_export(selection, reserved, rules_path=rules_path)
     stage = workspace / "export"
     write(stage, audited.export)
-    staged = Export(_read(stage / "export.jsonl"), _read(stage / "allowlist.json"))
+    staged = Export(*(_read(stage / name, preserve_io=True) for name in ("export.jsonl", "allowlist.json")))
     if staged != audited.export:
-        raise CommandRefused("EXPORT_IO_REFUSED")
+        raise CommandRefused("EXPORT_IO_REFUSED", (run.unwritten,))
     expected_inventory = _read(request.inventory)
     _compare_inventory(expected_inventory, staged, rules_path)
     bindings = {"source_list": source.data, "forms": source.forms_data, "grade_rules": grade_data,
@@ -722,12 +731,7 @@ def _install(stage: Path, destination: Path, notices: list[str]) -> None:
             way_out = f"{_held_open(destination)} with a higher export number."
             raise CommandRefused("REPLACE_REFUSED", (way_out,)) from None
         _say_restart(notices)
-    try:
-        stage.rename(destination)
-    except OSError:
-        if not notices:  # nothing was taken out of service
-            raise
-        raise CommandRefused("EXPORT_IO_REFUSED", (_NOTHING_SERVED,)) from None
+    stage.rename(destination)
 
 
 def run_export(request: Request) -> Outcome:
@@ -788,9 +792,11 @@ def run_export(request: Request) -> Outcome:
         if not notes and run is not None:  # a refusal met after the roles were placed has a way out too
             notes = (publication.INPUTS,)
         return Outcome(error.code, 1, notes=(*notes, *notices))
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError) as error:
         if installed:
             return Outcome("OK", cleanup_failed=True, notes=(written, *notices))
         way_out = () if run is None else (publication.INPUTS,)
+        if run is not None and run.unwritten and isinstance(error, OSError):  # INPUTS is for what a run reads
+            way_out = (*((_NOTHING_SERVED,) if notices else ()), run.unwritten)
         return Outcome("EXPORT_IO_REFUSED", 1, notes=(*way_out, *notices))
     return Outcome("OK", notes=(written, *notices))

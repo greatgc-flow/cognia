@@ -30,7 +30,7 @@ from cognia.application.portable import RootLock, _check_entry
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 COUNTER_LIMIT = 10**18 - 1  # export numbers and policy revisions; 18 digits, as --repair reads them
-_CATCH_UP_BYTES = 16_777_216  # the most that a repair appends to reach a revision
+_CATCH_UP_BYTES = 16_777_216  # the most that a repair appends beyond its first event to reach a revision
 
 
 class DecisionRefused(Exception):
@@ -579,8 +579,8 @@ def _marker_numbers(value: object) -> tuple[int, int] | None:
     numbers = (value["export_number"], value["policy_revision"])
     if any(type(number) is not int or not 0 <= number <= COUNTER_LIMIT for number in numbers):
         return None
-    if "history_digest" not in value:  # only a history without any policy event has none
-        return None if numbers[1] else numbers
+    if "history_digest" not in value:  # only the virgin marker has none
+        return numbers if numbers == (0, 0) else None
     return numbers if is_digest(value["history_digest"]) else None
 
 
@@ -897,7 +897,8 @@ class DecisionStore:
         revision = max(policy_revision, state.revision, floor[1]) + 1
         rules = state.policy.rules if state.policy else _rules(*fallback_rules())
         event, count = _event(_Policy(rules, {}, {}), None), revision - state.revision
-        if revision > COUNTER_LIMIT or count * len(_json(event)) > _CATCH_UP_BYTES:
+        # The first event is the repair itself and always goes; the limit bounds the catch-up after it.
+        if revision > COUNTER_LIMIT or (count - 1) * len(_json(event)) > _CATCH_UP_BYTES:
             raise DecisionRefused("CATCH_UP_TOO_LARGE", "policy revision")  # judged before any event is built
         events = (event,) * count
         return self._append(

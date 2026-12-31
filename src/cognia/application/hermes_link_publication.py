@@ -117,9 +117,9 @@ NOT_STORED = "The withdrawal request is not stored. Repeat it once this is resol
 UNKNOWN = "An ID is in neither the store history nor the journal, so none was stored. Check the IDs and run again."
 NOTHING_TO_REPAIR = "Run the ordinary command; it records what is still pending."
 _UNSTORED = "Restore write access to the store and marker folders."
-TOO_FAR = ("The policy revision that a repair would have to reach is too large for a store, so the marker or the "
-           "journal is damaged. Put it back from its copy. A journal without a copy can be kept under another name, "
-           f"then {_REPAIR}.")
+TOO_FAR = ("A repair would have to catch up more policy revisions than it can. Keep the publication journal. "
+           "Put back a newer store and marker that were written together, at or near the journal's floor, "
+           "then run again.")
 INPUTS = "Correct the argument or file that this run read, or put it back from its copy, then run again."
 _UNREADABLE = ("Restore access to the publication journal and keep it where it is. If access cannot make it "
                f"readable, keep it under another name and {_REPAIR}.")
