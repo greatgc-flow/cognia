@@ -15,6 +15,10 @@ Whatever the scan cannot account for, it refuses.
 Known limit: outgoing lines are read hunk by hunk, without the unchanged lines around them. A denied
 term split between a changed and an unchanged line and taken out again within the same range is not
 seen; the privacy reader reads the patch.
+
+Also not covered, because each needs a real folder whose name begins with an allowed placeholder and
+goes on with that punctuation: a ")" inside an angle-bracketed URI directly after the placeholder,
+which is read as the end of the URI, and a literal "%2F" there, which is read as a path separator.
 """
 import argparse
 from collections import Counter
@@ -581,7 +585,7 @@ def release_items(args, scope):
         bound["archives"].append(hashlib.sha256(data).hexdigest())
         items.append(Item("archive_names", f"archive {number} file name", path.name))
         items += archive_items(data, readmes, f"archive {number}",
-                               prefix=args.prefix.rstrip("/") + "/")
+                               prefix=args.prefix and args.prefix.rstrip("/") + "/")  # "" is unwrapped
     if args.body:
         data = args.body.read_bytes()
         bound["body"] = hashlib.sha256(data).hexdigest()

@@ -654,3 +654,9 @@ def test_the_archive_prefix_is_given_and_never_guessed(pack):
     for members in ({"docs/README.md": "x", "docs/guide.md": "x"}, {"tool-1/a": "x", "b": "x"}):
         with pytest.raises(hygiene.Refused, match="prefix"):
             readmes(members, "tool-1/")
+
+
+def test_an_explicit_empty_prefix_reads_an_unwrapped_archive(release):
+    release.archive.write_bytes(zipped({"README.md": f"Ships step {LABEL}.\n", "src/tool.py": "x\n"}))
+    status, receipt = release.run(prefix="")
+    assert (status, receipt["findings"]) == (1, {"work_step_label": 1})  # the root README of the archive
