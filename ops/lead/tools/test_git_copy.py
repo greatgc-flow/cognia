@@ -318,3 +318,27 @@ def test_default_deny_list_is_in_the_private_folder(tmp_path, capsys, monkeypatc
     monkeypatch.setattr(copy, "PKG", tmp_path / "_pkg")
     assert copy.main(["--check", "--tree", str(tmp_path / "repo"), "--list", str(HERE / "git_copy.list")]) == 2
     assert str(Path("_pkg/private/git_copy.deny")) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("parts", "kind"), [
+    (("file://", "/home/", "invented"), "home_path"),
+    (("file://", "localhost", "/Users/", "Invented"), "home_path"),
+    (("file:", "/home/", "invented"), "home_path"),
+    (("\\\\?\\", "Q:", "\\invented\\notes.txt"), "drive_path"),
+    (("\\\\\\\\?\\\\", "Q:", "\\\\invented\\\\notes.txt"), "drive_path"),
+])
+def test_uri_and_extended_path_spellings_are_reported(parts, kind):
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    assert list(copy.findings("file", "".join(parts), rules)) == [f"PRIVATE_DATA file:1 {kind}"]
+
+
+@pytest.mark.parametrize("parts", [
+    ("file://", "/home/", "you/notes.txt"),
+    ("file://", "localhost", "/Users/", "YourName"),
+    ("\\\\?\\", "Q:\\example\\notes.txt"),
+    ("\\\\\\\\?\\\\", "Q:\\\\example\\\\notes.txt"),
+    ("https://example.invalid", "/home/", "invented"),
+])
+def test_allowed_uri_and_extended_path_spellings_pass(parts):
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    assert list(copy.findings("file", "".join(parts), rules)) == []

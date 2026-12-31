@@ -3,13 +3,14 @@
 public_path_patterns = ["drive_path", "shell_drive_path", "home_path", "dashed_path", "unc_path"]
 
 [patterns]
-drive_path = '''(?ix)(?<![\w\\])(?:
+# A drive may follow the extended-length prefix, and a home folder a file URI's scheme and host.
+drive_path = '''(?ix)(?:(?<![\w\\])|(?<=\\\?\\)|(?<=\\\\\?\\\\))(?:
     (?<=["'`])[a-z]:[\\/][^<>"'`|?*:]* (?=["'`])  # quoted paths may contain spaces
   | [a-z]:[\\/][^\s<>"'`|?*:,;()\[\]{}]*
 )'''
 # The same drive as other shells write it: the letter as a folder at the root, or under mnt or cygdrive.
 shell_drive_path = '''(?i)(?<![\w./\\:$}*?)\]-])(?:/(?:mnt|cygdrive))?/[a-z]/[\w.~-][^\s<>"'`|?*:,;()\[\]{}]*'''
-home_path = '''(?i)(?<![\w./\\:$}*?)\]-])/(?:home|Users)/[\w.-]+|(?<![\w./\\])~[a-z][\w.-]*/'''
+home_path = '''(?i)(?:(?<![\w./\\:$}*?)\]-])|(?<=\bfile:)|(?<=\bfile://)|(?<=\bfile://localhost))/(?:home|Users)/[\w.-]+|(?<![\w./\\])~[a-z][\w.-]*/'''
 # A drive path written as one folder name, as the assistant does under its projects folder.
 dashed_path = '''(?i)(?<![a-z0-9-])[a-z]--[a-z0-9][\w-]*'''
 unc_path = '''(?<![\w/\\])(?:\\\\[\w.-]+\\|\\{4}[\w.-]+\\\\)[\w.$-]+|(?<![\w:/\\.$})*?\]-])//[a-z0-9][\w.-]*/[\w.$-]+'''
