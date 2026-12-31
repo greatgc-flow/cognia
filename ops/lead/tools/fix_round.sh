@@ -20,7 +20,7 @@ if [[ ! -s $brief ]]; then
   echo "BRIEF_AUTO $brief"
 fi
 # The cx pace gate holds cx fixers only (2026-12-22, as in lane_go.sh).
-if [[ ${FIX_BY:-} != lead && $FIX_PROFILE == cx.* ]]; then route_cx_wait 300 || exit $?; fi
+if [[ ${FIX_BY:-} != lead && $FIX_PROFILE == cx.* ]]; then route_cx_wait 300 "$S" || exit $?; fi
 t0=$B/$S.$G.start; touch "$t0" || exit 1
 rc=0
 if [[ ${FIX_BY:-} == lead ]]; then  # the lead already fixed the worktree: commit it, then CI and re-review

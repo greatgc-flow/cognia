@@ -28,7 +28,9 @@ bash "$T/lane_fix.sh" "$S" "$G" "src/**,tests/**,static/**"
 echo "$G $(tail -n1 "$B/$wave-$S.$G.log")"
 set -C
 unset PYTEST_ADDOPTS
-"$R/.venv/Scripts/python.exe" "$T/pt_shards.py" --root "$W" --log "$log" "${targets[@]}" > /dev/null 2>&1 || { echo "GREEN_FAIL $(tail -n1 "$log")"; exit 1; }
+guards=$(guard_tests "$W" dev "${targets[@]}")
+[[ -z $guards ]] || mapfile -t -O "${#targets[@]}" targets <<< "$guards"
+host_tests "$W" "$log" "${targets[@]}" || { echo "GREEN_FAIL $(tail -n1 "$log")"; exit 1; }
 g=$(tail -n1 "$log"); echo "GREEN $g"
 head=$(git -C "$W" rev-parse --verify HEAD)
 export REV_COUNT=$N

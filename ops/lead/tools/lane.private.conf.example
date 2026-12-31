@@ -25,8 +25,10 @@
 # PACE_SLACK_cc — allowed distance below the cc pace line
 # CX_PACE_CAP — cx admission pace ceiling
 # CX_ADMIT_GAP — seconds between cx admissions
+# CX_WAIT_MAX — seconds a lane waits at the cx pace cap
+# HEAVY_WAIT_MAX — seconds a full suite waits for the heavy lock and a quiet host
 # COMMIT_TRAILER — attribution trailer for lane commits
-# HEAVY_LOCK — shared suite lock folder, used by suite_gap.sh
+# HEAVY_LOCK — shared suite lock folder, taken by every full suite
 # REVIEW_PASS — score required for a passing review
 # MERGE_CLASSES — configured change classes
 # MERGE_PATH_tests — test path classifier

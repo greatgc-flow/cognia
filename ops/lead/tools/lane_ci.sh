@@ -29,6 +29,8 @@ git -C "$W" commit -q -m "$MSG
 $COMMIT_TRAILER" || die "commit failed"
 # Lanes may edit the same files at the same time (different functions). When dev moved in this lane's files, take dev in now,
 # so that CI and the reviewers judge the combined code. A real conflict stops the lane for the lead (then lane_rejoin.sh).
+# A full run waits for the heavy lock here, before the candidate is fixed: dev may move meanwhile.
+if [[ ${LANE_FULL:-1} != 0 ]] || ! git -C "$W" diff --diff-filter=d --name-only dev...HEAD -- tests | grep -qE "(^|/)test_[^/]*\.py$"; then heavy_for lane_ci "$S" "$W" tests; fi
 synced=; tip=$(git -C "$W" rev-parse HEAD)
 if ! git -C "$W" merge-base --is-ancestor "$(lane_base)" HEAD; then
     git -C "$W" merge -q --no-edit dev > /dev/null 2>&1 || { x=$(git -C "$W" diff --name-only --diff-filter=U | tr "\n" " "); git -C "$W" merge --abort; echo "SYNC_CONFLICT $S $x"; exit 1; }
@@ -42,7 +44,9 @@ rc=0
 unset PYTEST_ADDOPTS
 targets=("$W/tests"); if [[ ${LANE_FULL:-1} == 0 ]]; then mapfile -t ft < <(git -C "$W" diff --diff-filter=d --name-only "$dev...$tip" -- tests | grep -E "(^|/)test_[^/]*\.py$"); ((${#ft[@]})) && targets=("${ft[@]/#/$W/}"); fi  # LANE_FULL=0 (owner 2026-12-20): focused lane CI; merge_lane.sh full suite on dev gates the push
 if [[ -n $synced && ${LANE_FULL:-1} == 0 && -n ${SYNC_TESTS:-} ]]; then read -ra ft <<< "$SYNC_TESTS"; targets=("${ft[@]/#/$W/}"); fi  # combined code: the lane's whole focused set again
-g1=$W/tests/qualification/test_g1.py; [[ ${targets[0]} == "$W/tests" || " ${targets[*]} " == *" $g1 "* || ! -f $g1 ]] || targets+=("$g1")  # import layering: 5 s here, a failed merge train without it
+guards=$(guard_tests "$W" "$dev" "${targets[@]}")
+[[ -z $guards ]] || mapfile -t -O "${#targets[@]}" targets <<< "$guards"
+heavy_for lane_ci "$S" "$W" "${targets[@]}"
 "$PY" "$(dirname -- "$0")/pt_shards.py" --root "$W" --log "$L" "${targets[@]}" > /dev/null 2>&1 || rc=$?
 echo "FULL $S $tip rc=$rc scope=$( [[ ${targets[0]} == "$W/tests" ]] && echo full || echo focused:${#targets[@]} ) $(tail -n1 "$L")"
 (( rc == 0 )) || exit "$rc"

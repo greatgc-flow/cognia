@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # merge_gate.sh: sourced by merge_lane.sh, merge_after.sh, merge_deps.sh, hand_lane.sh, suite_gap.sh and wait_merged.sh.
-# One place for: where the repo, the briefs and the merge queue are; the approval rule of the merge train; the queue lock; the hold.
+# One place for: where the repo, the briefs and the merge queue are; the approval rule of the merge train; the queue lock; the hold;
+# the shared heavy lock of every full suite (the lane tools source it for that too, through peer_common.sh).
 # The paths default to this workspace. MERGE_REPO, MERGE_BRIEFS and MERGE_QUEUE point a test at a throwaway copy (merge_selftest.sh).
 MG_T=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 2
 if command -v cygpath > /dev/null; then MG_T=$(cygpath -m "$MG_T") || return 2; fi
@@ -17,7 +18,7 @@ if [[ ! ${REVIEW_PASS:-} =~ ^([1-9][0-9]?|100)$ || ! ${MERGE_CLASSES:-} ||
       ! ${MERGE_STATUS_INTERVAL:-} =~ ^[1-9][0-9]*$ || ! ${MERGE_WAIT_MAX:-} =~ ^[1-9][0-9]*$ ]]; then
   echo "MERGE_CONF_BAD $MG_CONF: repair review, path, time and wait settings"; return 2
 fi
-for MG_KEY in CI_WAIT_MAX MERGE_LOCK_GRACE SUITE_SHARDS GAP_MIN_FREE_GB GAP_MAX_CPU GAP_LOAD_RETRY; do
+for MG_KEY in CI_WAIT_MAX HEAVY_WAIT_MAX MERGE_LOCK_GRACE SUITE_SHARDS GAP_MIN_FREE_GB GAP_MAX_CPU GAP_LOAD_RETRY; do
   [[ ${!MG_KEY:-} =~ ^[1-9][0-9]*$ ]] || { echo "MERGE_CONF_BAD $MG_CONF: set $MG_KEY to a whole number above 0"; return 2; }
 done
 
@@ -141,9 +142,86 @@ mg_lock_free(){
   rm -f "$MG_Q/state.suite.$(mg_ident)" "$MG_Q/lock/pid" "$MG_Q/lock/owner"; rmdir "$MG_Q/lock" 2> /dev/null; return 0
 }
 
+# --- heavy lock: every full suite takes the directory lock HEAVY_LOCK (private/lane.private.conf), shared with other projects, and starts
+# only on a quiet host. HEAVY_LOCK/who.txt names the holder and only the holder removes it; a lock of someone else is waited for, never
+# removed. GAP_CONF and GAP_LOAD name stand-ins for the private conf and the load reading (merge_selftest.sh).
+MG_HEAVY=; MG_HEAVY_WHO=; MG_HEAVY_WHY=; MG_HEAVY_STATE=; MG_HEAVY_WAITING=
+mg_heavy_conf(){
+  local conf=${GAP_CONF:-$MG_ROOT/_pkg/private/lane.private.conf}
+  HEAVY_LOCK=
+  if [[ ! -r $conf ]] || ! . "$conf" || [[ -z $HEAVY_LOCK ]]; then echo "GAP_CONF_BAD $conf: restore the configuration and shared HEAVY_LOCK"; return 2; fi
+}
+mg_load(){
+  if [[ -n ${GAP_LOAD:-} ]]; then "$GAP_LOAD"; return; fi
+  # CPU is the share of non-idle time over 5 s. Not LoadPercentage: its spot readings ran 10 to 20 points too high and closed quiet windows (2026-12-27).
+  powershell -NoProfile -Command '$o=Get-CimInstance Win32_OperatingSystem; function Get-Idle { Get-CimInstance Win32_PerfRawData_PerfOS_Processor -Filter "Name='\''_Total'\''" }; $a=Get-Idle; Start-Sleep 5; $b=Get-Idle; "{0} {1}" -f [int]($o.FreeVirtualMemory/1MB*10),[int](100*(1-($b.PercentIdleTime-$a.PercentIdleTime)/($b.Timestamp_Sys100NS-$a.Timestamp_Sys100NS)))' | tr -d '\r'
+}
+mg_heavy_who(){ echo "cognia $1${2:+ $2} pid $$ $(date +%H:%M) id $(mg_ident)"; }
+# The open gap of suite_gap.sh holds the lock for the merge queue: it names its own who.txt in tmp/mergeq/heavy.grant.
+mg_heavy_covered(){
+  local who; who=$(cat "$MG_Q/heavy.grant" 2> /dev/null) || return 1
+  [[ -n $who && $who == "$(cat "$HEAVY_LOCK/who.txt" 2> /dev/null)" ]] && mg_ident_alive "${who##* id }"
+}
+mg_held_off(){ local h rc=0; h=$(mg_hold) || rc=$?; (( rc == 2 || (rc == 0 && h > $(date +%s)) )); }
+# mg_heavy_blocked NAME: the lane check NAME is alive and waits for the lock, so whoever holds it must not wait for that check.
+mg_heavy_blocked(){ local id; id=$(cat "$MG_Q/heavy.wait.$1" 2> /dev/null); [[ -n $id ]] && mg_ident_alive "$id"; }
+# mg_full_suite ROOT PATH...: true when a PATH is the whole tests folder of ROOT.
+mg_full_suite(){ local root=$1 p; shift; for p in "$@"; do p=${p%/}; [[ $p != tests && $p != "$root/tests" ]] || return 0; done; return 1; }
+mg_heavy_free(){
+  if [[ -n $MG_HEAVY && $(cat "$MG_HEAVY/who.txt" 2> /dev/null) == "$MG_HEAVY_WHO" ]]; then rm -f "$MG_HEAVY/who.txt"; rmdir "$MG_HEAVY"; fi
+  MG_HEAVY=
+  if [[ -n $MG_HEAVY_STATE ]]; then rm -f "$MG_HEAVY_STATE"; MG_HEAVY_STATE=; fi
+  if [[ -n $MG_HEAVY_WAITING ]]; then rm -f "$MG_HEAVY_WAITING"; MG_HEAVY_WAITING=; fi
+}
+# mg_heavy_take TAG SECONDS WHO MODE NAME: 0 = the lock is held (or, MODE queue, the open gap holds it); 1 = not within SECONDS
+# (MG_HEAVY_WHY says what blocked); 2 = no usable configuration. MODE queue: a train or dependency merge, which also keeps to the hold;
+# check: a lane check; gap: suite_gap.sh, which records its own state. Waits say TAG_LOCK_WAIT or show the load reading.
+mg_heavy_take(){
+  local tag=$1 secs=$2 who=$3 mode=$4 name=$5 mem cpu last next=0 holder
+  [[ -z $MG_HEAVY ]] || return 0
+  mg_heavy_conf || return 2
+  MG_HEAVY_WHO=$who
+  if [[ $mode != gap ]]; then  # what a hard kill would leave behind (mg_recover_gap)
+    MG_HEAVY_STATE=$MG_Q/state.heavy.$(mg_ident)
+    mkdir -p "$MG_Q" && mg_state_put "$MG_HEAVY_STATE" "owner=$(mg_ident)" "heavy=$HEAVY_LOCK" "who=$who" ||
+      { MG_HEAVY_WHY="unwritable $MG_Q"; MG_HEAVY_STATE=; return 1; }
+  fi
+  MG_HEAVY_WHY="host load"; last=$((SECONDS + secs))
+  while (( SECONDS < last )); do
+    if [[ $mode == queue ]]; then
+      if mg_heavy_covered; then echo "HEAVY_COVERED $name: the open gap holds the lock ($(cat "$HEAVY_LOCK/who.txt"))"; mg_heavy_free; return 0; fi
+      if mg_held_off; then mg_hold_wait "$name"; last=$((SECONDS + secs)); continue; fi
+    fi
+    if ! mkdir "$HEAVY_LOCK" 2> /dev/null; then
+      mg_recover_gap
+      holder=$(head -n 1 "$HEAVY_LOCK/who.txt" 2> /dev/null)
+      MG_HEAVY_WHY="shared lock $HEAVY_LOCK (${holder:-holder not named})"
+      if (( SECONDS >= next )); then
+        echo "${tag}_LOCK_WAIT $MG_HEAVY_WHY. Wait for its owner to release it, up to $(( (secs + 59) / 60 )) min."
+        next=$((SECONDS + MERGE_STATUS_INTERVAL))
+      fi
+    elif ! echo "$who" > "$HEAVY_LOCK/who.txt"; then
+      rmdir "$HEAVY_LOCK"; MG_HEAVY_WHY="unwritable $HEAVY_LOCK/who.txt"; break
+    else
+      MG_HEAVY=$HEAVY_LOCK; MG_HEAVY_WHY="host load"
+      read -r mem cpu < <(mg_load)
+      echo "$(date +%H:%M) lock 1, free commit ${mem:-?}/10 GB, CPU ${cpu:-?}%"
+      if (( ${mem:-0} >= GAP_MIN_FREE_GB * 10 && ${cpu:-100} < GAP_MAX_CPU )); then
+        [[ -z $MG_HEAVY_WAITING ]] || rm -f "$MG_HEAVY_WAITING"; MG_HEAVY_WAITING=
+        return 0
+      fi
+      rm -f "$HEAVY_LOCK/who.txt"; rmdir "$HEAVY_LOCK"; MG_HEAVY=
+    fi
+    if [[ $mode == check && -z $MG_HEAVY_WAITING ]]; then MG_HEAVY_WAITING=$MG_Q/heavy.wait.$name; mg_ident > "$MG_HEAVY_WAITING"; fi
+    if [[ $MG_HEAVY_WHY == "host load" ]]; then sleep "$GAP_LOAD_RETRY"; else sleep "${GAP_POLL:-2}"; fi
+  done
+  mg_heavy_free; return 1
+}
+
 # --- leftovers of a hard kill (kill -9, power loss), which runs no trap. A tool writes what it is about to change to
 # tmp/mergeq/state.KIND.IDENT and removes the file at its normal end; a file whose IDENT is provably gone is a leftover:
 #   gap    suite_gap.sh: the hold it replaced and the heavy lock it took
+#   heavy  a train, dependency merge or lane check: the heavy lock it took
 #   deps   merge_deps.sh: its worktree and the .venv that may follow the candidate lock
 #   suite  a train that runs its suite now; the heavy lock of a killed gap stays until that suite ends
 # Recovery only puts things back. It never merges, fast-forwards or pushes; a killed merge is asked for again.
@@ -192,13 +270,14 @@ mg_suite(){
   rm -f "$f"; mg_recover_gap; return "$rc"
 }
 mg_recover_gap(){
-  local f c owner mine old had cur heavy who said
-  c=$MG_Q/state.gap.$(mg_ident).c
+  local f c kind owner mine old had cur heavy who said
   while IFS= read -r f; do
+    kind=${f##*/state.}; kind=${kind%%.*}; c=$MG_Q/state.$kind.$(mg_ident).c
     mine=$(mg_state "$f" mine)
     [[ -z $mine ]] && mg_suite_live && continue  # hold done or never changed; the heavy lock waits for the suite
     mv -T "$f" "$c" 2> /dev/null || continue     # one recovery wins
     owner=$(mg_state "$c" owner); heavy=$(mg_state "$c" heavy); who=$(mg_state "$c" who); said=
+    [[ -z $who || $(cat "$MG_Q/heavy.grant" 2> /dev/null) != "$who" ]] || rm -f "$MG_Q/heavy.grant"
     if [[ -n $mine ]]; then
       had=$(mg_state "$c" had); old=$(mg_state "$c" old); cur=$(cat "$MG_Q/hold" 2> /dev/null)
       if [[ $cur != "$mine" ]]; then said="hold is ${cur:-absent}, not the value of the gap: kept"
@@ -210,11 +289,11 @@ mg_recover_gap(){
     elif [[ ! -e $heavy/who.txt ]]; then said+="${said:+; }heavy lock $heavy names no owner: kept, remove it by hand if no suite runs"
     elif [[ $(cat "$heavy/who.txt") != "$who" ]]; then said+="${said:+; }heavy lock has another owner: kept"
     elif mg_suite_live; then
-      echo "GAP_RECOVERED killed gap ${owner%%-*}: ${said:-hold unchanged}; heavy lock stays until the running suite ends"
+      echo "${kind^^}_RECOVERED killed $kind ${owner%%-*}: ${said:-hold unchanged}; heavy lock stays until the running suite ends"
       mg_state_put "$c" "owner=$owner" "heavy=$heavy" "who=$who" && mv -T "$c" "$f"; continue
     else rm -f "$heavy/who.txt"; rmdir "$heavy" && said+="${said:+; }heavy lock freed" || said+="${said:+; }heavy lock $heavy is not empty: remove it by hand"; fi
-    rm -f "$c"; echo "GAP_RECOVERED killed gap ${owner%%-*}: ${said:-nothing to put back}"
-  done < <(mg_left gap)
+    rm -f "$c"; [[ $kind == heavy && -z $said ]] || echo "${kind^^}_RECOVERED killed $kind ${owner%%-*}: ${said:-nothing to put back}"
+  done < <(mg_left gap; mg_left heavy)
   return 0
 }
 # mg_sync ROOT: .venv follows the uv.lock of ROOT. MERGE_SYNC names a stand-in (merge_selftest.sh).

@@ -9,7 +9,8 @@
 # approved exactly that commit in the latest round, and the train merges that recorded commit, not the branch name. A lane
 # whose tip moved, or whose approvals are for another commit or an older round, ends with STALE_APPROVAL or NOT_APPROVED.
 # A request whose requester is gone is set aside as SUFFIX.orphan (ORPHAN_REQUEST), never merged for it.
-# Waits report what is blocking progress: QUEUED, CI_WAIT, HOLD_WAIT, DEV_WAIT.
+# A full suite runs under the shared heavy lock on a quiet host (merge_gate.sh); after HEAVY_WAIT_MAX: SUITE_NOT_STARTED.
+# Waits report what is blocking progress: QUEUED, CI_WAIT, HOLD_WAIT, HEAVY_LOCK_WAIT, DEV_WAIT.
 . "$(dirname -- "${BASH_SOURCE[0]}")/merge_gate.sh" || exit 2
 set +e
 S=${1:-}; TITLE=${2:-}; R=$MG_R; B=$MG_B; Q=$MG_Q; W=$R/.worktrees/merge-train; PY=$R/.venv/Scripts/python.exe
@@ -23,7 +24,7 @@ mg_gate "$S" || { echo "$MG_LINE"; exit 1; }
 rm -f "$Q/$S.orphan" "$Q/$S.done"
 printf '%s\n' "${TITLE//$'\n'/ }" "sha=$MG_SHA" "need=$MG_NEED" "pid=$$" "owner=$(mg_ident)" "born=$BORN" > "$Q/$S.req.new" && mv -f "$Q/$S.req.new" "$Q/$S.req" || { echo "NO_REQUEST $S cannot write $Q/$S.req. Restore write access and retry."; exit 1; }
 # The request lives as long as this process: a normal end or a signal removes it, a hard kill leaves an orphan for the next train.
-trap '[[ $(mg_req "$S" pid) == "$$" ]] && rm -f "$Q/$S.req"; mg_lock_free' EXIT
+trap '[[ $(mg_req "$S" pid) == "$$" ]] && rm -f "$Q/$S.req"; mg_heavy_free; mg_lock_free' EXIT
 trap 'echo "REQUEST_CANCELLED $S: submit the reviewed lane again to resume"; exit 130' INT
 trap 'echo "REQUEST_CANCELLED $S: submit the reviewed lane again to resume"; exit 143' TERM
 echo "REQUEST $S reviewed $(mg_short "$MG_SHA") ($MG_NOTE, need=$MG_NEED, classes=$MG_CLASSES_HIT${MERGE_NEED:+, caller MERGE_NEED=$MERGE_NEED})"
@@ -33,6 +34,8 @@ mg_recover || { echo "NOT_STARTED $S: resolve the recovery error above and submi
 done_here
 finish(){ local s=$1; shift; printf '%s\n' "$@" > "$Q/$s.done"; rm -f "$Q/$s.req"; [[ $s == "$S" ]] || echo "TRAIN $s: ${*: -1}"; }
 running(){ ps -ef | grep -oE "[b]ash [^ ]*$1\.sh [A-Za-z0-9._-]+" | awk '{print $NF}' | sort -u; }
+# A check that waits for the heavy lock is not waited for: the holder of the lock may be waiting for this train.
+busy(){ local s; for s in $(running "$1"); do mg_heavy_blocked "$s" || echo "$s"; done; }
 files(){ git -C "$R" diff --no-renames --name-only "dev...$1" | LC_ALL=C sort -u; }
 # suite NICE ROOT LOG SHARDS PATH...: one test run. MERGE_SUITE names a stand-in that takes ROOT LOG PATH... (merge_selftest.sh).
 suite(){
@@ -120,8 +123,15 @@ train(){
     ran="DOCS_ONLY lanes=${in[*]}: no full suite (class documents); passed: link check, git_copy --check, git diff --check"
   else
     log=$B/merge-${in[0]}.full.log
+    if ! mg_heavy_take HEAVY "$HEAVY_WAIT_MAX" "$(mg_heavy_who merge_lane "${in[*]}")" queue "$S"; then
+      rm -f "$Q/candidate"
+      for s in "${in[@]}"; do finish "$s" "SUITE_NOT_STARTED $s: blocked by $MG_HEAVY_WHY for $HEAVY_WAIT_MAX s (dev unchanged). Wait for the holder or a quiet host, then submit the lane again."; done; return 0
+    fi
+    t0=$(date +%s)
     echo "SUITE_START lanes=${in[*]} candidate $(git -C "$W" rev-parse --short HEAD) at $(mg_kst "$t0"), log $log"
-    if ! mg_suite suite 5 "$W" "$log" "${PT_SHARDS_FULL:-$SUITE_SHARDS}" "$W/tests"; then
+    local red=0; mg_suite suite 5 "$W" "$log" "${PT_SHARDS_FULL:-$SUITE_SHARDS}" "$W/tests" || red=$?
+    mg_heavy_free
+    if (( red )); then
       rm -f "$Q/candidate"
       suite_stopped "$t0" "${in[@]}" && return 1
       (( ${#in[@]} > 1 )) && { suspects "$log" "$t0" "${in[@]}"; return 1; }
@@ -131,7 +141,7 @@ train(){
     ran="FULL $(tail -n1 "$log") lanes=${in[*]}"
   fi
   # A check or review compares its lane with dev, so only a running one that shares a file with this train makes dev wait.
-  while [[ -z ${MERGE_ALONE:-} ]] && { rev=; for rev in $(running "lane_(ci|reci|review)"); do [[ -n $(LC_ALL=C comm -12 <(files "lane/$rev") <(files "$(git -C "$W" rev-parse HEAD)")) ]] && break; rev=; done; [[ -n ${rev:-} ]]; }; do
+  while [[ -z ${MERGE_ALONE:-} ]] && { rev=; for rev in $(busy "lane_(ci|reci|review)"); do [[ -n $(LC_ALL=C comm -12 <(files "lane/$rev") <(files "$(git -C "$W" rev-parse HEAD)")) ]] && break; rev=; done; [[ -n ${rev:-} ]]; }; do
     if [[ $told != "$rev" ]] || (( SECONDS >= next )); then
       echo "DEV_WAIT checks passed; dev moves when the running check or review of $rev ends (it shares a file with this train)"; told=$rev; next=$((SECONDS + MERGE_STATUS_INTERVAL))
     fi
@@ -161,7 +171,7 @@ train(){
 # One heavy test at a time, but never starve: after CI_WAIT_MAX seconds the train leaves anyway.
 ci_end=$((SECONDS + CI_WAIT_MAX)); next=0
 while [[ -z ${MERGE_ALONE:-} ]] && (( SECONDS < ci_end )); do
-  r=$(running "lane_(ci|reci)" | tr '\n' ' '); [[ -z $r ]] && break
+  r=$(busy "lane_(ci|reci)" | tr '\n' ' '); [[ -z $r ]] && break
   if (( SECONDS >= next )); then echo "CI_WAIT $S waits up to $CI_WAIT_MAX s for lane checks to finish: $r"; next=$((SECONDS + MERGE_STATUS_INTERVAL)); fi
   sleep "$MG_POLL"
 done

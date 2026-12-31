@@ -860,7 +860,136 @@ release_tooling=2,security=2 ops/lead/plan/security/x.md
 END
 }
 
-parts=(approvals train hand deps gaps recovery completion docs policy)
+part_heavy() {
+echo "== 20 every full suite takes the shared heavy lock and passes the load check"
+other(){ mkdir "$X/heavy" && echo "another project" > "$X/heavy/who.txt"; }
+release(){ rm -f "$X/heavy/who.txt"; rmdir "$X/heavy"; }
+printf '#!/usr/bin/env bash\n[[ ! -e "%s/load.high" ]] || { echo "100 99"; exit; }\necho "100 5"\n' "$X" > "$X/load.sh"
+lane h1 src/h1.txt one; review h1 "1 2"; other; n=$(runs)
+bg h1 bash "$ML" h1 "h1: waits for the lock"; await grep -qE '^(HEAVY_LOCK_WAIT|MERGED_PUSHED)' "$O/h1.txt"
+has h1 "^HEAVY_LOCK_WAIT shared lock .*another project.*up to 60 min" "held lock: the wait names the holder and the bound"
+is "$(runs) $(cat "$X/heavy/who.txt" 2> /dev/null)" "$n another project" "held lock: no suite, the lock of someone else is untouched"
+release; wait "$BG"
+has h1 "^MERGED_PUSHED h1 " "held lock: the suite starts after its release"
+not "held lock: free after the suite" test -e "$X/heavy"
+
+lane h2 src/h2.txt one; review h2 "1 2"; other; d=$(dev); n=$(runs); echo 'HEAVY_WAIT_MAX=3' >> "$LANE_CONF"
+run h2 bash "$ML" h2 "h2: the lock stays held"
+has h2 "^SUITE_NOT_STARTED h2: .*shared lock .*submit" "bounded wait: ends with what blocked it and what to do"
+rc h2 1 "bounded wait: exit 1"
+is "$(dev) $(runs) $(cat "$X/heavy/who.txt" 2> /dev/null) $(ls "$Q" | tr '\n' ' ')" "$d $n another project " "bounded wait: nothing moved, lock kept, queue clean"
+release; sed -i '/^HEAVY_WAIT_MAX=3$/d' "$LANE_CONF"
+
+lane h3 src/h3.txt one; review h3 "1 2"; touch "$X/load.high"; echo 'GAP_LOAD_RETRY=1' >> "$LANE_CONF"; n=$(runs)
+bg h3 bash "$ML" h3 "h3: busy host"; await grep -qE 'CPU 99%|^MERGED_PUSHED' "$O/h3.txt"
+is "$(runs)" "$n" "load: no suite on a busy host"
+rm -f "$X/load.high"; wait "$BG"
+has h3 "CPU 5%$" "load: looked again"
+has h3 "^MERGED_PUSHED h3 " "load: then the suite runs"
+
+lane h4 src/h4.txt FAIL_ME; review h4 "1 2"; touch "$X/suite.block"; rm -f "$X/suite.started"
+bg h4 bash "$ML" h4 "h4: failing suite"; await test -e "$X/suite.started"
+yes "failing suite: who.txt names the holder while it runs" grep -qE '^cognia merge_lane h4 pid [0-9]+ .* id [0-9]+-[0-9]+-[0-9]+$' "$X/heavy/who.txt"
+rm -f "$X/suite.block"; wait "$BG"
+has h4 "^FULL_FAIL " "failing suite: reported"
+is "$(ls -d "$X/heavy" 2> /dev/null)$(ls "$Q" | grep -E 'state|heavy' | tr '\n' ' ')" "" "failing suite: the lock is released"
+
+lane h5 src/h5.txt one; review h5 "1 2"; touch "$X/suite.block"; rm -f "$X/suite.started"
+bg h5 bash "$ML" h5 "h5: interrupted"; await test -e "$X/suite.started"
+yes "interrupt: the lock is held" test -s "$X/heavy/who.txt"
+kill -TERM "$(sed -n 's/^pid=//p' "$Q/h5.req")"; rm -f "$X/suite.block"; wait "$BG"
+has h5 "^REQUEST_CANCELLED h5" "interrupt: the request ends"
+not "interrupt: the lock is released" test -e "$X/heavy"
+
+lane h6 src/h6.txt one; review h6 "1 2"; echo $(( $(date +%s) + 3600 )) > "$Q/hold"
+bg h6 bash "$ML" h6 "h6: merges in a gap"; await grep -q '^HOLD_WAIT h6' "$O/h6.txt"
+run gaph6 bash "$T/suite_gap.sh" "$(TZ=$ROUTE_TZ date +%H%M)" 5 1; wait "$BG"
+has h6 "^HEAVY_COVERED .*suite_gap" "gap: the train runs under the lock of the gap"
+hasnt h6 "^HEAVY_LOCK_WAIT" "gap: and never waits for it"
+has h6 "^MERGED_PUSHED h6 " "gap: merged"
+has gaph6 "^IN h6$" "gap: reports it"
+is "$(ls -d "$X/heavy" 2> /dev/null)$(ls "$Q" | grep -E 'state|heavy' | tr '\n' ' ')" "" "gap: lock and grant are gone"
+rm -f "$Q/hold"
+
+lane h7 docs/h7.md one; review h7 "1"; other; run h7 bash "$ML" h7 "h7: documents"
+has h7 "^DOCS_ONLY lanes=h7:" "documents only: no lock needed"
+has h7 "^MERGED_PUSHED h7 " "documents only: merges while the lock is held"
+lane h8 uv.lock lock8 deps/h8; REVIEW_REF=deps/h8 review h8 "1 2"; n=$(runs)
+bg h8 bash "$T/merge_deps.sh" deps/h8 "$(git -C "$R" rev-parse --short deps/h8)"; await grep -qE '^(HEAVY_LOCK_WAIT|MERGED_PUSHED)' "$O/h8.txt"
+is "$(runs) $(wc -l < "$X/sync.log")" "$n 0" "dependency merge: neither sync nor suite while the lock is held"
+release; wait "$BG"
+has h8 "^MERGED_PUSHED h8 " "dependency merge: merges after the release"
+not "dependency merge: the lock is free" test -e "$X/heavy"
+
+# A lane check that waits for the lock is no reason for the train to wait: the gap that holds the lock waits for the train.
+printf '#!/usr/bin/env bash\nwhile [[ -e "%s/ci.block" ]]; do sleep 0.2; done\n' "$X" > "$X/lane_ci.sh"; touch "$X/ci.block"
+bash "$X/lane_ci.sh" hw & c1=$!; await eval 'ps -ef | grep -qE "[b]ash [^ ]*lane_ci[.]sh hw"'
+mkdir -p "$Q"; gate_id=$(bash -c '. "$1/merge_gate.sh" && mg_ident "$2"' _ "$T" "$c1"); echo "$gate_id" > "$Q/heavy.wait.hw"
+lane h9 src/h9.txt one; review h9 "1 2"
+run h9 env -u MERGE_ALONE bash "$ML" h9 "h9: next to a waiting check"
+hasnt h9 "^CI_WAIT" "a check that waits for the lock does not hold the train"
+has h9 "^MERGED_PUSHED h9 " "and the lane merges"
+rm -f "$X/ci.block" "$Q/heavy.wait.hw"; wait "$c1"
+}
+
+part_checks() {
+echo "== 21 lane checks: full runs take the lock, focused runs include the guard tests"
+C=$X/tree; mkdir -p "$C/_pkg/tools" "$C/_pkg/briefs"; printf 'Invented base rules.\n' > "$C/PEER_BASE.md"
+for f in lane_ci lane_reci lane_round peer_common peer_route peer_slot merge_gate; do cp "$T/$f.sh" "$C/_pkg/tools/"; done
+cp "$T/pt_shards.py" "$C/_pkg/tools/"; [[ ! -f $T/lane_guards.py ]] || cp "$T/lane_guards.py" "$C/_pkg/tools/"
+cp "$LANE_CONF" "$C/_pkg/tools/lane.conf"; printf 'PEER_BASE_FILE="%s/PEER_BASE.md"\n' "$C" >> "$C/_pkg/tools/lane.conf"
+export LANE_CONF=$C/_pkg/tools/lane.conf MERGE_QUEUE=$C/q; Q=$C/q
+git init -q -b dev "$C/cognia"; G=(git -C "$C/cognia" -c user.name=t -c user.email=t@example.invalid -c core.hooksPath="$X/no-hooks")
+git -C "$C/cognia" config user.name t; git -C "$C/cognia" config user.email t@example.invalid; git -C "$C/cognia" config core.hooksPath "$X/no-hooks"; git -C "$C/cognia" config core.autocrlf false
+mkdir -p "$C/cognia/src" "$C/cognia/tests" "$C/cognia/.venv/Scripts"; printf '.venv/\n.worktrees/\n' > "$C/cognia/.gitignore"
+echo base > "$C/cognia/src/a.py"
+printf 'from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\ndef test_tree():\n    list((ROOT / "src").rglob("*.py"))\ndef test_other():\n    pass\n' > "$C/cognia/tests/test_tree.py"
+"${G[@]}" add -A; "${G[@]}" commit -q -m base
+# The venv python: the guard selection runs for real, a test run only records its arguments.
+real=$(command -v "${PYTHON:-python}")
+cat > "$C/cognia/.venv/Scripts/python.exe" <<EOF
+#!/usr/bin/env bash
+for a; do [[ \$a != *lane_guards.py ]] || exec "$real" "\$@"; done
+printf '%s\n' "\$*" >> "$X/pytest.args"
+[[ -f "$X/heavy/who.txt" ]] && cat "$X/heavy/who.txt" >> "$X/pytest.lock"
+while (( \$# )); do [[ \$1 != --log ]] || echo "1 passed" > "\$2"; shift; done
+EOF
+chmod +x "$C/cognia/.venv/Scripts/python.exe"
+work(){  # work SUFFIX PATH TEXT: a lane worktree with an uncommitted change and its brief
+  git -C "$C/cognia" worktree add -q -b "lane/$1" "$C/cognia/.worktrees/$1" dev; mkdir -p "$(dirname "$C/cognia/.worktrees/$1/$2")"; echo "$3" > "$C/cognia/.worktrees/$1/$2"
+  printf 'Worktree .worktrees/%s\nOwned: %s\nOwned: tests/test_%s.py\n' "$1" "$2" "$1" > "$C/_pkg/briefs/w1-$1.md"; }
+work c1 src/new.py "x = 1"; mkdir "$X/heavy"; echo "another project" > "$X/heavy/who.txt"; : > "$X/pytest.args"; : > "$X/pytest.lock"
+bg c1 env LANE_FULL=1 bash "$C/_pkg/tools/lane_ci.sh" c1 "c1: full lane check"; await grep -qE '^(HEAVY_LOCK_WAIT|FULL )' "$O/c1.txt"
+has c1 "^HEAVY_LOCK_WAIT .*another project" "full lane check: waits for the lock"
+is "$(wc -l < "$X/pytest.args")" 0 "full lane check: no tests meanwhile"
+rm -f "$X/heavy/who.txt"; rmdir "$X/heavy"; wait "$BG"
+has c1 "^FULL c1 [0-9a-f]{40} rc=0 scope=full " "full lane check: runs after the release"
+yes "full lane check: under the lock, named" grep -q '^cognia lane_ci c1 pid ' "$X/pytest.lock"
+is "$(ls -d "$X/heavy" 2> /dev/null)$(ls "$Q" 2> /dev/null | tr '\n' ' ')" "" "full lane check: the lock is released"
+
+work c2 src/new2.py "x = 2"; echo "def test_c2(): pass" > "$C/cognia/.worktrees/c2/tests/test_c2.py"; : > "$X/pytest.args"
+mkdir "$X/heavy"; echo "another project" > "$X/heavy/who.txt"
+run c2 env LANE_FULL=0 bash "$C/_pkg/tools/lane_ci.sh" c2 "c2: focused lane check"
+has c2 "^FULL c2 [0-9a-f]{40} rc=0 scope=focused:" "focused lane check: needs no lock"
+yes "focused lane check: the changed test and the matching guard run" grep -qE 'test_c2[.]py .*tests/test_tree[.]py::test_tree' "$X/pytest.args"
+not "focused lane check: other tests of the guard file do not" grep -q 'test_other' "$X/pytest.args"
+rm -f "$X/heavy/who.txt"; rmdir "$X/heavy"
+work c3 src/new3.py "x = 3"; echo "def test_c3(): pass" > "$C/cognia/.worktrees/c3/tests/test_c3.py"; git -C "$C/cognia/.worktrees/c3" add -A; git -C "$C/cognia/.worktrees/c3" commit -q -m c3
+: > "$X/pytest.args"; run c3 env LANE_FULL=0 bash "$C/_pkg/tools/lane_reci.sh" c3
+yes "focused rerun: the guard runs too" grep -q 'tests/test_tree[.]py::test_tree' "$X/pytest.args"
+
+# The shared runner of the green runs: the wait is said where the caller reads it, not only in the runner's scratch log.
+printf '. "%s/_pkg/tools/peer_common.sh"\nhost_tests "$1" "$2" "$1/tests"\n' "$C" > "$X/host.sh"
+mkdir "$X/heavy"; echo "another project" > "$X/heavy/who.txt"; : > "$X/pytest.args"; : > "$X/pytest.lock"
+bg ht bash "$X/host.sh" "$C/cognia" "$X/host.log"; await grep -qs 'HEAVY_LOCK_WAIT' "$O/ht.txt" "$X/host.log.start" "$X/host.log"
+has ht "^HEAVY_LOCK_WAIT .*another project" "full host run: the wait is visible to the caller"
+rm -f "$X/heavy/who.txt"; rmdir "$X/heavy"; wait "$BG"
+rc ht 0 "full host run: passes after the release"
+yes "full host run: under the lock, named" grep -q '^cognia host_tests cognia pid ' "$X/pytest.lock"
+not "full host run: the lock is released" test -e "$X/heavy"
+}
+
+parts=(approvals train hand deps gaps recovery completion docs policy heavy checks)
 
 valid_part(){
   local part

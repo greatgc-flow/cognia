@@ -6,7 +6,7 @@
 #                         gives way to the next allowed lane.conf alternative (QUOTA_REROUTE line). No allowed value: one QUOTA_STOP line, return 3.
 #   route_defaults        the same seats by date only, without a quota read; sets only what the caller left unset (peer_common.sh calls it).
 #   route_pools           rows "family pool state left_pct pace_pp action": the only reader of `peerhub diag --plan --json --brief`.
-#   route_cx_pace         prints the cx pace; 0 = at or below lane.conf CX_PACE_CAP, 1 = above, 2 = bad config, 3 = unreadable plan. route_cx_wait SECONDS waits for 0.
+#   route_cx_pace         prints the cx pace; 0 = at or below lane.conf CX_PACE_CAP, 1 = above, 2 = bad config, 3 = unreadable plan. route_cx_wait SECONDS waits for 0, at most CX_WAIT_MAX.
 # The plan JSON must be v 2.x and name its pool columns in pool_cols; anything else is POOLS_UNREADABLE (return 3), never a silent pass.
 # Tests: ROUTE_NOW="YYYY-MM-DD HH:MM" sets "now"; ROUTE_CONF names another conf file. Self-test without peers: peer_route_test.sh.
 ROUTE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -35,6 +35,7 @@ _route_init() {
     if [[ ! ${CX_ADMIT_GAP:-} =~ ^(0|[1-9][0-9]*)$ ]] || ! _route_number "${CX_PACE_CAP:-}"; then
         _route_conf_bad "CX_ADMIT_GAP or CX_PACE_CAP"; return 2
     fi
+    if [[ ! ${CX_WAIT_MAX:-3600} =~ ^[1-9][0-9]*$ ]]; then _route_conf_bad "CX_WAIT_MAX"; return 2; fi
     if [[ ! ${REVIEW_PASS:-} =~ ^([1-9][0-9]?|100)$ ]]; then _route_conf_bad "REVIEW_PASS"; return 2; fi
     now=$(_route_now) || { _route_conf_bad "ROUTE_NOW must be YYYY-MM-DD HH:MM"; return 2; }
     ROUTE_MODE=normal
@@ -246,13 +247,29 @@ route_cx_pace() {
       _route_number "$v" || { echo "POOLS_UNREADABLE no pace for cx $pool in the plan JSON. Refresh the quota plan or repair the pool setting."; exit 3; }
       awk -v v="$v" -v c="$CX_PACE_CAP" 'BEGIN{printf "%.2f\n", v; exit !(v+0<=c+0)}' )
 }
-route_cx_wait() {  # route_cx_wait SECONDS: holds until the cx pace is at or below CX_PACE_CAP; sets CX_PACE. For cx implementers and fixers only.
+# route_cx_held TAG NAME PACE SECONDS: one look at a wait that the cap (or an unreadable plan) causes. The first look says why and what
+# the lead can do; after CX_WAIT_MAX seconds it returns 7, else it sets CX_NAP, at most SECONDS. Unset CX_HELD_SINCE ends the wait.
+route_cx_held() {
+    local cap max why
+    cap=$(route_value CX_PACE_CAP); max=$(route_value CX_WAIT_MAX); max=${max:-3600}
+    why="pace=$3 above CX_PACE_CAP=$cap"; [[ $3 != POOLS_UNREADABLE* ]] || why="$3 (CX_PACE_CAP=$cap)"
+    if [[ -z ${CX_HELD_SINCE:-} ]]; then
+        CX_HELD_SINCE=$SECONDS
+        echo "$1 $2: held by the cx pace cap: $why. Waits up to $max s, then exit 7. Lead: wait, raise CX_PACE_CAP (private/lane.private.conf), or start the lane on another family (profile, e.g. cc.effort)."
+    fi
+    CX_NAP=$(( CX_HELD_SINCE + max - SECONDS ))
+    if (( CX_NAP <= 0 )); then echo "CX_WAIT_TIMEOUT $2: still held after $max s: $why. Not started; raise the cap or choose another family, then run again."; return 7; fi
+    (( CX_NAP <= $4 )) || CX_NAP=$4
+}
+route_cx_wait() {  # route_cx_wait SECONDS [NAME]: holds until the cx pace is at or below CX_PACE_CAP, looking every SECONDS; sets CX_PACE. 7 after CX_WAIT_MAX. For cx implementers and fixers only.
     local rc
+    CX_HELD_SINCE=
     while :; do
         rc=0; CX_PACE=$(route_cx_pace) || rc=$?
         if (( rc == 0 )); then return 0; fi
         if (( rc == 2 )); then echo "$CX_PACE"; return 2; fi
-        echo "CX_WAIT pace=$CX_PACE $(date +%H:%M). Wait for the configured cap, or repair an unreadable quota plan."; sleep "$1"
+        route_cx_held CX_WAIT "${2:-cx}" "$CX_PACE" "$1" || return $?
+        sleep "$CX_NAP"
     done
 }
 

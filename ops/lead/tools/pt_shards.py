@@ -3,7 +3,7 @@
 
 pt_shards.py --root DIR --log FILE [--py PYTHON] [--shards N] PATH... [-- PYTEST_ARGS...]
 
-PATHs are files or directories, relative to --root or absolute. Every test file goes to exactly one
+PATHs are files, directories or node ids (file::test), relative to --root or absolute. A file named whole covers its node ids. Every test file goes to exactly one
 shard, balanced by the durations of earlier runs (pt_durations.json next to this script; file size is
 the fallback for unknown files). The last log line is a pytest-style summary, so `tail -n1` works as with one pytest run.
 Exit 0 only if every shard passed and at least one test ran.
@@ -24,20 +24,27 @@ COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|deselected|xfailed|xpa
 
 
 def collect(root, paths):
-    files = {}
+    """Files to run with their sizes, and the node ids of the files of which only some tests run."""
+    files, picked = {}, {}
     for raw in paths:
-        path = root / raw
-        if path.is_dir():
+        name, sep, node = raw.partition("::")
+        path = root / name
+        if path.is_dir() and not sep:
             found = [f for pat in ("test_*.py", "*_test.py") for f in path.rglob(pat)]
         elif path.is_file():
             found = [path]
         else:
             sys.exit(f"pt_shards: no such test path: {path}")
         for f in found:
-            files[f.resolve()] = f.stat().st_size
+            if sep:
+                picked.setdefault(f.resolve(), []).append(node)
+            else:
+                files[f.resolve()] = f.stat().st_size
+    only = {f: nodes for f, nodes in picked.items() if f not in files}
+    files.update((f, f.stat().st_size) for f in only)
     if not files:
         sys.exit("pt_shards: no test files")
-    return files
+    return files, only
 
 
 def load_times():
@@ -99,10 +106,12 @@ def main():
     env.pop("PYTEST_ADDOPTS", None)
     start, runs = time.time(), []
     times = load_times()
-    for i, names in enumerate(split(weigh(collect(root, a.paths), root, times), max(1, a.shards)), 1):
+    files, only = collect(root, a.paths)
+    for i, names in enumerate(split(weigh(files, root, times), max(1, a.shards)), 1):
         part = a.log.with_name(f"{a.log.name}.shard{i}")
         cmd = [a.py, "-m", "pytest", "-q", "-m", "not live", "-o", "addopts=", "-p", "no:cacheprovider",
-               "--rootdir", str(root), f"--junitxml={part}.xml", *extra, *names]
+               "--rootdir", str(root), f"--junitxml={part}.xml", *extra,
+               *(arg for n in names for arg in ([f"{n}::{node}" for node in only[Path(n)]] if Path(n) in only else [n]))]
         out = part.open("wb")
         runs.append((i, part, names, out, subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env)))
     total, codes = Counter(), []
@@ -117,7 +126,7 @@ def main():
             log.write(f"== shard {i} rc={codes[-1]}\n{text}\n")
             part.unlink()
             report = Path(f"{part}.xml")
-            record(root, names, report, times)
+            record(root, [n for n in names if Path(n) not in only], report, times)  # a part of a file says nothing about its duration
             report.unlink(missing_ok=True)
         # rc 5 = this shard had only deselected tests; fine when other shards ran tests.
         ok = all(c in (0, 5) for c in codes) and total["passed"] > 0

@@ -150,6 +150,17 @@ n0=$(calls); out=$(WAVE_PROFILE=cc.effort bash "$ST/cx_admit.sh" sfx 2>&1; echo 
 ok "cx_admit passes a cc implementer at once, no pool read" 'has "^CX_ADMIT skip cc\.effort" && has "^rc=0" && [[ $(calls) == "$n0" ]]'
 ok "the fake peerhub saw only plan reads ($(calls) calls)" '! grep -qv "^diag --plan --json --brief$" "$FAKE_CALLS"'
 
+echo "== 6b a lane held by the cx pace cap says so once and ends after CX_WAIT_MAX"
+printf '. "%s/lane.conf"\nCX_PACE_CAP=15\nCX_WAIT_MAX=2\n' "$ST" > "$SB/wait.conf"
+held='pace=20\.00.*CX_PACE_CAP=15'
+plan ok 95 33 20; : > "$STUB_LOG"; out=$(ROUTE_CONF=$SB/wait.conf WAVE_PROFILE=cx.effort timeout 30 bash "$ST/cx_admit.sh" sfx 2>&1; echo "rc=$?")
+ok "cx_admit over the cap: one start line with reason, figure, cap and the lead's options, then its own exit code" '[[ $(grep -c "^CX_ADMIT_WAIT" <<< "$out") == 1 ]] && has "^CX_ADMIT_WAIT sfx: .*$held.*Lead:" && has "^CX_WAIT_TIMEOUT sfx: .*$held" && has "^rc=7"'
+out=$(ROUTE_CONF=$SB/wait.conf ROUTE_NOW="$AFTER" timeout 30 bash "$ST/lane_go.sh" WPX sfx cx.effort 2 tests/x.py "msg" 2>&1; echo "rc=$?")
+ok "lane_go over the cap: the same, nothing started" '[[ $(grep -c "^CX_WAIT " <<< "$out") == 1 ]] && has "^CX_WAIT sfx: .*$held.*Lead:" && has "^CX_WAIT_TIMEOUT sfx:" && has "^rc=7" && ! has "LANE_START" && [[ ! -s $STUB_LOG ]]'
+printf '. "%s/lane.conf"\nCX_WAIT_MAX=soon\n' "$ST" > "$SB/bad.conf"; rs "$AFTER" "export ROUTE_CONF=$SB/bad.conf" review
+ok "malformed CX_WAIT_MAX stops" 'has "^ROUTE_CONF_BAD CX_WAIT_MAX" && has "^rc=2"'
+plan ok 95 33
+
 cat > "$ST/lane_run.sh" <<'EOF'
 #!/usr/bin/env bash
 # Simulate a reviewer which wrote a reply then failed its postflight check.

@@ -16,7 +16,10 @@ source "$T/peer_route.sh"
 route_start implement review || { echo "LANE_GO_DONE $S"; exit 3; }
 PROF=$WAVE_PROFILE
 # The cx pace gate holds cx implementers only.
-if [[ $PROF == cx.* ]]; then route_cx_wait 900 || exit $?; echo "CX_OK pace=$CX_PACE"; fi
+if [[ $PROF == cx.* ]]; then
+  route_cx_wait 900 "$S" || { rc=$?; echo "LANE_GO_DONE $S"; exit "$rc"; }; echo "CX_OK pace=$CX_PACE"
+  if [[ -z ${LANE_RESUME:-} ]]; then WAVE_PROFILE=$PROF bash "$T/cx_admit.sh" "$S" || { rc=$?; echo "LANE_GO_DONE $S"; exit "$rc"; }; export CX_ADMITTED=$S; fi
+fi
 echo "REV_PROFILES=$REV_PROFILES"
 run() { local p=$1 s=$2 wp=$3 tp=$4 msg=$5 first=lane_run.sh; [[ -z ${LANE_RESUME:-} ]] || first=lane_resume.sh
   local i rc=0 W=$R/.worktrees/$s

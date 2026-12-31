@@ -24,7 +24,7 @@ rm -f "$MG_Q/$S.orphan"
 mg_state_put "$MG_Q/$S.deps" "$BR (uv.lock only)" "sha=$approved" "need=$need" "pid=$$" "owner=$(mg_ident)" "born=$(date +%s)" ||
   { echo "NO_REQUEST $S cannot write $MG_Q/$S.deps. Restore write access and retry."; exit 1; }
 drop(){ [[ $(sed -n 's/^pid=//p' "$MG_Q/$S.deps" 2> /dev/null) != "$$" ]] || rm -f "$MG_Q/$S.deps"; }
-trap 'mg_lock_free; drop' EXIT
+trap 'mg_heavy_free; mg_lock_free; drop' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mg_recover_gap
@@ -40,6 +40,7 @@ cleanup(){
   fi
   [[ ! $created ]] || git -C "$R" worktree remove --force "$W"
   [[ $dirty_venv ]] || rm -f "$state"
+  mg_heavy_free
   mg_lock_free
 }
 trap 'cleanup; drop' EXIT
@@ -68,13 +69,21 @@ if ! git -C "$W" merge --no-ff "$approved" -m "merge: $BR (uv.lock only, lane $T
   echo "MERGE_CONFLICT $S: resolve against dev and re-review"; exit 1
 fi
 M=$(git -C "$W" rev-parse HEAD) || { echo "CANDIDATE_UNREADABLE $S: restore the candidate worktree and retry"; exit 1; }
+heavy(){
+  mg_heavy_take HEAVY "$HEAVY_WAIT_MAX" "$(mg_heavy_who merge_deps "$S")" queue "$S" ||
+    { echo "SUITE_NOT_STARTED $S: blocked by $MG_HEAVY_WHY for $HEAVY_WAIT_MAX s (dev unchanged). Wait for the holder or a quiet host, then retry."; exit 1; }
+}
+heavy
 note venv=dirty "candidate=$M"
 dirty_venv=1
 mg_sync "$W" > "$B/merge-$S.sync.log" 2>&1 ||
   { echo "SYNC_FAIL $S: see $B/merge-$S.sync.log, fix the lock or sync environment and retry"; exit 1; }
-mg_hold_wait "$S"
+# A hold set during the sync is waited for without the lock, so that a gap can take it.
+! mg_held_off || mg_heavy_free
+heavy
 t0=$(date +%s)
 rc=0; mg_suite suite || rc=$?
+mg_heavy_free
 if mg_stopped_since "$t0"; then
   rm -f "$MG_Q/suite-stopped"
   echo "SUITE_STOPPED $S: suite_gap.sh ended the gap. The request stays queued for the next permitted suite."

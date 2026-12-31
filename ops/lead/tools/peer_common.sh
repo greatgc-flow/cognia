@@ -57,7 +57,7 @@ lane_lock() {
     W=$R/.worktrees/$S
     [[ -d $W && ! -L $W && -f $W/.git ]] || die "Missing worktree"
     mkdir "$B/.lane-$S.lock" || die "Lane busy"
-    trap 'rmdir "$B/.lane-$S.lock"; if [[ -n ${dispatch_lock:-} ]]; then rmdir "$dispatch_lock"; fi' EXIT
+    trap '! declare -F mg_heavy_free > /dev/null || mg_heavy_free; rmdir "$B/.lane-$S.lock"; if [[ -n ${dispatch_lock:-} ]]; then rmdir "$dispatch_lock"; fi' EXIT
     [[ $(git -C "$W" symbolic-ref HEAD) == "refs/heads/lane/$S" ]] || die "Wrong lane"
 }
 
@@ -258,12 +258,36 @@ prior_reports() {
     done
 }
 
+# A full run of a lane tool takes the shared heavy lock too (merge_gate.sh), as the merge train does.
+# heavy_for USE NAME ROOT PATH...: takes it when a PATH is the whole tests folder; the caller's EXIT trap frees it.
+heavy_for() {
+    local use=$1 name=$2 w=$3; shift 3
+    declare -F mg_heavy_take > /dev/null || . "$root/_pkg/tools/merge_gate.sh" >&2 || die "Cannot load merge_gate.sh"
+    mg_full_suite "$w" "$@" || return 0
+    mg_heavy_take HEAVY "$HEAVY_WAIT_MAX" "$(mg_heavy_who "$use" "$name")" check "$name" >&2 ||
+        die "SUITE_NOT_STARTED $name: blocked by ${MG_HEAVY_WHY:-the configuration above}. Wait for the holder or a quiet host, then run again (a committed lane: lane_reci.sh)."
+}
+
+# guard_tests ROOT BASE PATH...: node ids of the repository guard tests that the change of ROOT against BASE can break
+# (lane_guards.py), without those inside PATHs. A focused run adds them, or they fail first in the merge suite.
+guard_tests() {
+    local w=$1 base=$2 out; shift 2
+    out=$("${COGNIA_PYTHON:-$R/.venv/Scripts/python.exe}" -B "$root/_pkg/tools/lane_guards.py" --root "$w" --base "$base" "$@") ||
+        die "GUARD_SELECT_FAIL $w: repair the error above and run again"
+    [[ -z $out ]] || printf '%s\n' "${out//$'\r'/}"
+}
+
 # host_tests worktree log paths... [-- pytest args]: test files in LANE_SHARDS parallel shards, one merged log.
 # Returns pytest's meaning: 0 passed, 1 tests failed, 2 a shard could not run (collection, usage, crash) or nothing ran.
 host_tests() {
     local w=$1 log=$2 codes; shift 2
     rm -f "$log"
-    COLUMNS=240 "${COGNIA_PYTHON:-$R/.venv/Scripts/python.exe}" "$(dirname -- "${BASH_SOURCE[0]}")/pt_shards.py" --root "$w" --log "$log" --shards "${LANE_SHARDS:-2}" "$@" > "$log.start" 2>&1 && { rm -f "$log.start"; return 0; }
+    (  # a subshell, so that its traps free the heavy lock of a full run however it ends
+        trap '! declare -F mg_heavy_free > /dev/null || mg_heavy_free' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+        heavy_for host_tests "${w##*/}" "$w" "$@"
+        COLUMNS=240 "${COGNIA_PYTHON:-$R/.venv/Scripts/python.exe}" "$(dirname -- "${BASH_SOURCE[0]}")/pt_shards.py" --root "$w" --log "$log" --shards "${LANE_SHARDS:-2}" "$@" > "$log.start" 2>&1
+    ) && { rm -f "$log.start"; return 0; }
+    [[ -e $log.start ]] || return 2  # not started: heavy_for said why
     [[ -s $log ]] || { mv -f "$log.start" "$log"; return 2; }
     rm -f "$log.start"
     codes=$(tail -n 1 "$log" | sed -n 's/.*shards, rc=\([-0-9,]*\)).*/\1/p')

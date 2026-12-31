@@ -49,6 +49,7 @@ tools/lane_ci.sh
 tools/lane_complete.sh
 tools/lane_fix.sh
 tools/lane_go.sh
+tools/lane_guards.py
 tools/lane_ready.py
 tools/lane_reci.sh
 tools/lane_rejoin.sh
@@ -91,6 +92,7 @@ tools/test_env_check.py
 tools/test_git_copy.py
 tools/test_link_check.py
 tools/test_guard.py
+tools/test_lane_guards.py
 tools/wait_merged.sh
 tools/wave.sh
 
