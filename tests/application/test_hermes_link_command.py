@@ -201,6 +201,9 @@ _BLOCKED = ("Restore access, pass the required approvals, or put back from its c
 
 
 _REPAIR = "run --repair E:R:D with the numbers and the digest of the marker line"
+_BUSY = "Wait for the other run to end, then repeat the command."
+_SYNTAX = ("INVALID_SYNTAX\n"
+           "Use exactly one of --export-number N, --withdraw ID (repeatable), or --repair E:R:D. See --help.\n")
 _EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision":0,"history":[]} as the store, '
                 f"keep the marker, run again, then {_REPAIR} that run prints, and enter lost decisions again")
 _NO_COPY = f" With no good copy of the store, set aside what is there, then {_EMPTY_STORE}."
@@ -649,18 +652,14 @@ def test_command_rejects_edited_decision_history(history_fault, tmp_path, monkey
     case.restore((_json(record), recorded[1]))
     assert f"detail {detail}" in _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=5).splitlines()
 
-    case.restore(recorded)
-    retained_marker = json.loads(recorded[1])
-    case.paths["marker"].unlink()
-    case.store.confirm_restore(policy, export_number=4, policy_revision=2,
-                               history_digest=retained_marker["history_digest"])
-    case.accept()
+    case.restore((recorded[0], before_same_grade[1]))
+    _repair(case, capsys)
     (case.source / f"{REMOVED}.txt").unlink()
     remaining = _inventory([TARGET, CITING], CITATION, CITATION)
     case.seed(_row(TARGET, TARGET_TEXT), _row(CITING, CITING_TEXT), inventory=remaining)
     assert REMOVED in case.store.evaluate(case.policy()).withdrawn_ids
     _expect(case, capsys, 0, "OK", number=5)
-    _, _, report = _published(case, remaining, number=5, revision=2)
+    _, _, report = _published(case, remaining, number=5, revision=3)
     assert not report["withheld_counts"]
 
 
@@ -1225,8 +1224,20 @@ def test_command_module_reports_missing_option_on_stderr():
         timeout=60,
     )
     assert result.returncode == 2
-    assert result.stderr == "INVALID_SYNTAX\n"
+    assert result.stderr == _SYNTAX
     assert result.stdout == ""
+
+
+def test_busy_outcome_carries_retry_guidance(monkeypatch):
+    from cognia.application import hermes_link_command as command
+
+    def busy(_root):
+        raise ValueError("ROOT_BUSY")
+
+    monkeypatch.setattr(command, "_validate_layout", lambda request: request)
+    monkeypatch.setattr(command, "RootLock", busy)
+    outcome = command.run_export(SimpleNamespace(publication_root=Path("invented")))
+    assert (outcome.code, outcome.exit_code, outcome.notes) == ("EXPORT_BUSY", 1, (_BUSY,))
 
 
 @pytest.mark.parametrize("invalid, code, exit_code", [
@@ -1631,7 +1642,7 @@ def test_command_answers_busy_while_the_state_is_locked(tmp_path, monkeypatch, c
     expected = _seed_pair(case)
     state = case.state()
     with case.store.locked():
-        _refuse(case, capsys, "EXPORT_BUSY")
+        assert _refuse(case, capsys, "EXPORT_BUSY").splitlines() == ["EXPORT_BUSY", _BUSY]
         assert case.state() == state
     _expect(case, capsys, 0, "OK")
     _published(case, expected)
@@ -2158,7 +2169,7 @@ def test_the_first_matching_gate_row_answers(first, tmp_path, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("lock, error, expected", [
-    ("publication", ValueError("ROOT_BUSY"), ["EXPORT_BUSY"]),
+    ("publication", ValueError("ROOT_BUSY"), ["EXPORT_BUSY", _BUSY]),
     ("publication", ValueError("ESCAPE_DENIED"),
      ["PATH_REFUSED", "Make the lock file of the publication folder a plain file again."]),
     ("publication", PermissionError(PRIVATE),
@@ -3038,7 +3049,7 @@ def test_a_repair_without_the_exact_confirmation_changes_nothing(wrong, tmp_path
 def test_a_confirmation_of_another_shape_is_invalid_syntax(value, tmp_path, monkeypatch, capsys):
     case = _accepted(tmp_path, monkeypatch, capsys)
     before = _tree(tmp_path)
-    assert case.run(capsys, number=None, extra=(f"--repair={value}",)) == (2, "INVALID_SYNTAX\n")
+    assert case.run(capsys, number=None, extra=(f"--repair={value}",)) == (2, _SYNTAX)
     assert _tree(tmp_path) == before
 
 
@@ -3046,7 +3057,7 @@ def test_a_confirmation_of_another_shape_is_invalid_syntax(value, tmp_path, monk
 def test_exactly_one_command_is_given(number, tmp_path, monkeypatch, capsys):
     case = _accepted(tmp_path, monkeypatch, capsys)
     extra = () if number is None else ("--repair", _confirmed(case))
-    assert case.run(capsys, number=number, extra=extra) == (2, "INVALID_SYNTAX\n")
+    assert case.run(capsys, number=number, extra=extra) == (2, _SYNTAX)
 
 
 def test_a_confirmation_cannot_be_used_twice(tmp_path, monkeypatch, capsys):
@@ -3446,7 +3457,7 @@ def test_a_withdrawal_runs_alone(other, tmp_path, monkeypatch, capsys):
     case = _accepted(tmp_path, monkeypatch, capsys)
     before = _tree(tmp_path)
     extra = ("--withdraw", REMOVED, *other)
-    assert case.run(capsys, number=None, extra=extra) == (2, "INVALID_SYNTAX\n")
+    assert case.run(capsys, number=None, extra=extra) == (2, _SYNTAX)
     assert _tree(tmp_path) == before
 
 
