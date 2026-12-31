@@ -207,8 +207,11 @@ _NO_COPY = f" With no good copy of the store, set aside what is there, then {_EM
 _DIFFERS = ("Keep the marker. If a copy of the store exists that is newer than this store and was written with this "
             f"marker, put it back. Otherwise {_REPAIR}.")
 _REPAIRED = ("The repair knows only the withdrawals in this store and in the journal. Before the next publication "
-            "withdraw again every entry whose withdrawal came later. If its ID is refused as unknown, publish only "
-            "from a source without that entry, with a reviewed and pinned list.")
+            "repeat every withdrawal that still applies and is in neither. If an ID is refused as unknown, publish "
+            "only from a source without that entry, with a reviewed and pinned list.")
+_ROLLBACK = ("The store or marker is older than an accepted run, or records less than a refused run saw withdrawn. "
+             "Put back a store and marker only if they were written together and are newer than these, then repeat "
+             f"every withdrawal that they lack. Otherwise {_REPAIR}.")
 
 
 class _TestPin(str):
@@ -3586,6 +3589,28 @@ def test_a_backup_without_a_journal_never_leads_to_a_used_number(tmp_path, monke
     assert not any(REMOVED.encode() in _folder(case.public)[name] for name in ("allowlist.json", "export.jsonl"))
 
 
+def test_an_older_journal_never_leads_to_an_older_marker(tmp_path, monkeypatch, capsys):
+    """Only the journal from before a repair came back: the pair on disk is newer than every saved one."""
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    case.store.set_decision(case.policy(), CITING, grade="internal")
+    _expect(case, capsys, 0, "OK", number=2)
+    journal = case.journal.read_bytes()
+    case.restore(case.before)
+    _repair(case, capsys)
+    _request(case, capsys, REMOVED)
+    _publish_remaining(case, capsys, number=3)
+    marker = _numbers(case, "marker")
+    case.journal.write_bytes(journal)
+    output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=4)
+    assert "detail rollback" in output.splitlines() and _ROLLBACK in output.splitlines()
+    assert _numbers(case, "marker") == marker
+    printed = next(line.split() for line in output.splitlines() if line.startswith("marker "))
+    _repair(case, capsys, confirmation=f"{printed[1]}:{printed[3]}")
+    _expect(case, capsys, 1, "EXPORT_NUMBER_NOT_INCREASING", number=3)
+    assert _held(case) == {REMOVED} and _numbers(case, "marker")[1] > marker[1]
+    _publish_remaining(case, capsys, number=4)
+
+
 def test_a_withdrawal_no_record_kept_is_asked_for_after_a_rollback_repair(tmp_path, monkeypatch, capsys):
     """Withdrawn directly in the store, then the pair of an older run was put back: the journal never saw it."""
     case = _accepted(tmp_path, monkeypatch, capsys)
@@ -3594,7 +3619,7 @@ def test_a_withdrawal_no_record_kept_is_asked_for_after_a_rollback_repair(tmp_pa
     case.restore(case.before)
     output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=3)
     assert "detail rollback" in output.splitlines()
-    assert "marker that were written together, and repeat every withdrawal that they lack. Or run --repair" in output
+    assert _ROLLBACK in output.splitlines()
     assert _REPAIRED in _repair(case, capsys).splitlines() and _held(case) == set()
     _request(case, capsys, REMOVED)
     _publish_remaining(case, capsys, number=3)

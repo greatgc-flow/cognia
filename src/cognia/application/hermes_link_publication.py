@@ -110,11 +110,11 @@ _NO_COPY = f" With no good copy of the store, set aside what is there, then {EMP
 _DIFFERS = ("Keep the marker. If a copy of the store exists that is newer than this store and was written with this "
             f"marker, put it back. Otherwise {_REPAIR}.")
 REPAIRED = ("The repair knows only the withdrawals in this store and in the journal. Before the next publication "
-            "withdraw again every entry whose withdrawal came later. If its ID is refused as unknown, publish only "
-            "from a source without that entry, with a reviewed and pinned list.")
+            "repeat every withdrawal that still applies and is in neither. If an ID is refused as unknown, publish "
+            "only from a source without that entry, with a reviewed and pinned list.")
 _ROLLBACK = ("The store or marker is older than an accepted run, or records less than a refused run saw withdrawn. "
-             "Put back the newest store and marker that were written together, and repeat every withdrawal that they "
-             f"lack. Or {_REPAIR}.")
+             "Put back a store and marker only if they were written together and are newer than these, then repeat "
+             f"every withdrawal that they lack. Otherwise {_REPAIR}.")
 _NO_REBUILD = f"Put the journal of this publication back, or {_REPAIR}."
 CONFIRMATION = f"A confirmed value differs from the marker line. Check the numbers, then {_REPAIR}."
 NOT_STORED = "The withdrawal request is not stored. Repeat it once this is resolved."
