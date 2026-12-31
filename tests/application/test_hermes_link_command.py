@@ -155,6 +155,19 @@ class _Case:
     def journal(self):
         return self.publication_root / ".hermes-journal-serving.json"
 
+    def accept(self):
+        """Write the journal that an accepted run leaves for the current pair."""
+        history = json.loads(self.paths["store"].read_bytes())["history"]
+        record = json.loads(self.paths["store"].read_bytes())
+        latest = {event["decision"]["id"]: event["decision"]["withdrawn"] for event in history if event["decision"]}
+        self.journal.write_bytes(_journal(
+            record["export_number"], record["policy_revision"], history,
+            held=sorted(ident for ident, withdrawn in latest.items() if withdrawn),
+        ))
+
+    def journal_record(self):
+        return json.loads(self.journal.read_bytes())
+
     def run(self, capsys, *, number=1, extra=(), **overrides):
         from cognia.cli.hermes_link_export import main
 
@@ -167,6 +180,21 @@ class _Case:
         exit_code = main([*argv, *extra])
         captured = capsys.readouterr()
         return exit_code, captured.out + captured.err
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def _journal(number, revision, history, *, held=(), seen=(), pending=()):
+    floor = {"export_number": number, "policy_revision": revision, "history_length": len(history),
+             "history_digest": _sha(_canonical(history))}
+    return _canonical({"journal_version": "hj-1", "floor": floor, "held": list(held), "seen": list(seen),
+                       "pending": list(pending)})
+
+
+_BLOCKED = ("Restore access, pass the required approvals, or put the marker and store back from their copies. "
+            "Never write a marker by hand.")
 
 
 class _TestPin(str):
@@ -439,9 +467,10 @@ def test_command_audit_faults(fault, tmp_path, monkeypatch, capsys):
         expected = _only_remaining(second)
 
         second.restore((old[0], current[1]))
-        _refuse(second, capsys, "DECISION_MISMATCH", number=4)
+        _refuse(second, capsys, "RESTORE_UNCONFIRMED", number=4)
         assert second.state() == (old[0], current[1])
         second.restore(current)
+        second.accept()
         _refuse(second, capsys, "EXPORT_NUMBER_NOT_INCREASING", number=3)
         assert second.state() == current
         _expect(second, capsys, 0, "OK", number=4)
@@ -454,7 +483,7 @@ def test_command_audit_faults(fault, tmp_path, monkeypatch, capsys):
         _seed_pair(case)
         initial = case.state()
         case.paths["store"].unlink()
-        _refuse(case, capsys, "DECISION_UNREADABLE")
+        _refuse(case, capsys, "RESTORE_UNCONFIRMED")
         case.restore(initial)
         policy = case.policy()
         case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
@@ -593,21 +622,22 @@ def test_command_rejects_edited_decision_history(history_fault, tmp_path, monkey
     assert len(history) == 3
     if history_fault == "edited":
         history[1]["decision"]["withdrawn"] = PRIVATE
-        code = "DECISION_INVALID"
+        detail = "record"
     elif history_fault == "reordered":
         history[1], history[2] = history[2], history[1]
-        code = "DECISION_MISMATCH"
+        detail = "differs"
     else:
         history.pop()
-        code = "DECISION_INVALID"
+        detail = "record"
     case.restore((_json(record), recorded[1]))
-    _refuse(case, capsys, code, number=5)
+    assert f"detail {detail}" in _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=5).splitlines()
 
     case.restore(recorded)
     retained_marker = json.loads(recorded[1])
     case.paths["marker"].unlink()
     case.store.confirm_restore(policy, export_number=4, policy_revision=2,
                                history_digest=retained_marker["history_digest"])
+    case.accept()
     (case.source / f"{REMOVED}.txt").unlink()
     remaining = _inventory([TARGET, CITING], CITATION, CITATION)
     case.seed(_row(TARGET, TARGET_TEXT), _row(CITING, CITING_TEXT), inventory=remaining)
@@ -684,7 +714,7 @@ def _observe_files(monkeypatch, case):
 @pytest.mark.parametrize("name", ["serving", "archive", "journal"])
 @pytest.mark.parametrize("condition", ["complete", "empty", "damaged", "unreadable"])
 def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, monkeypatch, capsys):
-    """HE7-F1 checks names under the locks before opening any inputs."""
+    """HE7-F1 checks names under the locks before opening any source or rule input."""
     import cognia.application.hermes_link_command as command
 
     case = _Case(tmp_path, monkeypatch, command)
@@ -708,10 +738,14 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
             if name == "archive":
                 archive.mkdir()
                 case.public.rename(archive / "1")
+                case.journal.unlink()
     elif condition == "empty" and name != "journal":
         artifact.mkdir()
     else:
         artifact.write_bytes(b"" if condition == "empty" else PRIVATE.encode())
+
+    if name == "serving" and condition != "complete":
+        case.accept()
 
     def artifact_bytes():
         if artifact.is_dir():
@@ -719,7 +753,7 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
         return artifact.read_bytes()
 
     state, original = case.state(), artifact_bytes()
-    probes, locked = [], set()
+    probes, locked = set(), set()
     roots = {case.publication_root, case.controls, case.paths["marker"].parent}
     lstat, lock_enter = Path.lstat, command.RootLock.__enter__
 
@@ -731,7 +765,7 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
     def probe(path):
         if path in names.values():
             assert locked == roots
-            probes.append(path)
+            probes.add(path)
             if path == artifact and condition == "unreadable":
                 raise PermissionError(PRIVATE)
         return lstat(path)
@@ -745,14 +779,20 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
         blocked.setattr(command.DecisionStore, "reserve_export", unexpected)
         blocked.setattr(command, "TemporaryDirectory", unexpected)
         with _observe_files(blocked, case) as access:
-            code = "EXPORT_IO_REFUSED" if condition == "unreadable" else "PUBLICATION_EXISTS"
+            if name == "serving":
+                code = "EXPORT_IO_REFUSED" if condition == "unreadable" else "PUBLICATION_EXISTS"
+            elif name == "archive":
+                code = "JOURNAL_MISSING"
+            else:
+                code = "JOURNAL_UNREADABLE" if condition == "unreadable" else "JOURNAL_INVALID"
             output = _expect(case, capsys, 1, code, number=2)
-    assert probes == list(names.values())[:list(names).index(name) + 1]
+    assert artifact in probes
     assert not access.discovery and not access.source_reads
-    assert all(path.name == ".portable.lock" for path in access.control_reads)
+    opened = {case.paths["store"], case.paths["marker"], case.journal}
+    assert all(path.name == ".portable.lock" or path in opened for path in access.control_reads)
     assert case.state() == state and artifact_bytes() == original
-    assert {path for path in names.values() if path.exists()} == {artifact}
-    if condition != "unreadable":
+    assert {path for path in names.values() if path.exists()} - {case.journal} == {artifact} - {case.journal}
+    if code == "PUBLICATION_EXISTS":
         assert "neither replaces nor withdraws a published folder" in output
         assert "taking a folder out of service is the operator's step" in output and "HE7R" in output
 
@@ -770,6 +810,7 @@ def test_command_never_publishes_a_withdrawn_entry(pair, tmp_path, monkeypatch, 
     older = case.state()
     case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
     current = case.state()
+    case.accept()
     expected = _only_remaining(case)
 
     if pair == "current":
@@ -779,10 +820,8 @@ def test_command_never_publishes_a_withdrawn_entry(pair, tmp_path, monkeypatch, 
         assert all(REMOVED.encode() not in files[name] for name in READER_FILES)
         return
 
-    code = "DECISION_MISMATCH"
     if pair == "invalid":
         case.restore((b"{", current[1]))
-        code = "DECISION_INVALID"
     elif pair == "rolled-back-store":
         case.restore((older[0], current[1]))
     else:
@@ -800,7 +839,7 @@ def test_command_never_publishes_a_withdrawn_entry(pair, tmp_path, monkeypatch, 
         assert stored == current[0] and json.loads(marker)["export_number"] == 3
 
     refused = case.state()
-    _refuse(case, capsys, code, number=4)
+    _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=4)
     assert case.state() == refused
     assert not list(case.publication_root.glob(".hermes-stage-*"))
 
@@ -1190,7 +1229,7 @@ def test_command_module_reports_missing_option_on_stderr():
     ("forms-missing", "CONTROL_UNREADABLE", 1), ("grade-rules", "GRADE_RULES_INVALID", 1),
     ("locator-rules", "LOCATOR_RULES_INVALID", 1), ("synthetic", "NOT_SYNTHETIC", 1),
     ("id", "INVENTORY_INVALID", 1), ("path", "INVENTORY_INVALID", 1),
-    ("approval", "DECISION_INVALID", 1), ("history", "DECISION_INVALID", 1),
+    ("approval", "APPROVAL_REQUIRED", 1), ("history", "RESTORE_UNCONFIRMED", 1),
 ])
 def test_command_rejects_invalid_input_without_rewriting(invalid, code, exit_code, tmp_path, monkeypatch, capsys):
     import cognia.application.hermes_link_command as command
@@ -1522,6 +1561,7 @@ def test_command_keeps_private_values_out_of_every_output(tmp_path, monkeypatch,
     second.seed(*rows, inventory=clean)
     second.pin(_json(data))
     second.restore(case.state())
+    second.accept()
     evidence = second.controls / "evidence.json"
     stale = {**report, "notes": [{"id": hidden_id, "code": "equivalent_spelling", "place": 1},
                                 {"id": PRIVATE, "code": PRIVATE, "place": str(case.root)}]}
@@ -1545,3 +1585,588 @@ def test_command_keeps_private_values_out_of_every_output(tmp_path, monkeypatch,
     for private in (hidden_id, hidden_alias, original_name, original_hash, REMOVED, PRIVATE,
                     str(case.root), "invented-hidden-part.txt"):
         assert private.encode() not in public
+
+
+def test_run_keeps_a_second_writer_out(tmp_path, monkeypatch, capsys):
+    """During a run another writer gets DECISION_BUSY."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    policy = case.policy()
+    other = decisions.DecisionStore(case.paths["store"], case.paths["marker"])
+    audit_export = command.audit.audit_export
+    answers = []
+
+    def second_writer(*args, **kwargs):
+        before = case.state()
+        try:
+            other.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+        except decisions.DecisionRefused as error:
+            answers.append(error.code)
+        else:
+            answers.append("written")
+        assert case.state() == before
+        return audit_export(*args, **kwargs)
+
+    with monkeypatch.context() as during:
+        during.setattr(command.audit, "audit_export", second_writer)
+        _expect(case, capsys, 0, "OK")
+    assert answers == ["DECISION_BUSY"]
+    _published(case, expected)
+    other.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+
+
+def test_command_answers_busy_while_the_state_is_locked(tmp_path, monkeypatch, capsys):
+    """While another holds locked(), the command answers EXPORT_BUSY."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    state = case.state()
+    with case.store.locked():
+        _refuse(case, capsys, "EXPORT_BUSY")
+        assert case.state() == state
+    _expect(case, capsys, 0, "OK")
+    _published(case, expected)
+
+
+def test_reservation_cut_after_the_marker_refuses_the_next_run(tmp_path, monkeypatch, capsys):
+    """The marker is written first, so a cut reservation is never taken for a whole one."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    replace = os.replace
+
+    def cut_store_write(source, target):
+        if target == case.paths["store"]:
+            raise PermissionError
+        return replace(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", cut_store_write)
+        _refuse(case, capsys, "DECISION_UNWRITABLE")
+    cut = case.state()
+    _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    assert case.state() == cut
+
+
+def _tree(root):
+    return {path.relative_to(root): path.read_bytes() if path.is_file() else None
+            for path in root.rglob("*") if path.name != ".portable.lock"}
+
+
+def _marker_line(case, output):
+    record = json.loads(case.paths["marker"].read_bytes())
+    history = json.loads(case.paths["store"].read_bytes())["history"]
+    line = f"marker {record['export_number']}:{record['policy_revision']} store {_sha(_canonical(history))}"
+    assert line in output.splitlines()
+
+
+def _fail_build(case, capsys, monkeypatch, *, number=1):
+    """Cut a run at its installation, after the reservation."""
+    def fail(*args, **kwargs):
+        raise PermissionError(PRIVATE)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "rename", fail)
+        _refuse(case, capsys, "EXPORT_IO_REFUSED", number=number)
+
+
+@pytest.mark.parametrize("row,code,detail", [
+    ("store-missing", "RESTORE_UNCONFIRMED", "record"),
+    ("store-damaged", "RESTORE_UNCONFIRMED", "record"),
+    ("store-unreadable", "RESTORE_UNCONFIRMED", "record"),
+    ("marker-missing", "RESTORE_UNCONFIRMED", "marker"),
+    ("marker-damaged", "RESTORE_UNCONFIRMED", "marker"),
+    ("marker-unreadable", "RESTORE_UNCONFIRMED", "marker"),
+    ("differs", "RESTORE_UNCONFIRMED", "differs"),
+    ("rollback", "RESTORE_UNCONFIRMED", "rollback"),
+    ("journal-damaged", "JOURNAL_INVALID", None),
+    ("journal-unreadable", "JOURNAL_UNREADABLE", None),
+    ("journal-lost", "JOURNAL_MISSING", None),
+])
+def test_unconfirmed_state_changes_nothing(row, code, detail, tmp_path, monkeypatch, capsys):
+    """Each refused row changes no byte, makes no file, opens no source and prints the way out."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    initial = case.state()
+    _expect(case, capsys, 0, "OK")
+    target, _, fault = row.partition("-")
+    if target in ("store", "marker", "journal"):
+        path = case.journal if target == "journal" else case.paths[target]
+        if fault in ("missing", "lost"):
+            path.unlink()
+        elif fault == "damaged":
+            path.write_bytes(b"{" + PRIVATE.encode())
+    elif row == "differs":
+        store, marker = case.state()
+        case.restore((store, _canonical({**json.loads(marker), "export_number": 9})))
+    else:
+        case.restore(initial)
+    before = _tree(tmp_path)
+    read_bytes, open_file = Path.read_bytes, Path.open
+
+    def denied(original):
+        def call(self, *args, **kwargs):
+            if fault == "unreadable" and self == path:
+                raise PermissionError(PRIVATE)
+            return original(self, *args, **kwargs)
+        return call
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Path, "read_bytes", denied(read_bytes))
+        blocked.setattr(Path, "open", denied(open_file))
+        with _observe_files(blocked, case) as access:
+            output = _refuse(case, capsys, code, number=2)
+    assert not access.source_reads and not access.discovery
+    assert _tree(tmp_path) == before
+    lines = output.splitlines()
+    assert lines[0] == code
+    assert [line for line in lines if line.startswith("detail ")] == ([f"detail {detail}"] if detail else [])
+    line, = (line for line in lines if line.startswith("marker "))
+    assert line.startswith("marker - ") is (target == "marker")
+    assert line.endswith(" store -") is (target == "store")
+    assert len(lines) >= 3 + bool(detail) and "delet" not in output.casefold()
+
+
+def test_floor_keeps_the_history_of_a_failed_build(tmp_path, monkeypatch, capsys):
+    """An older pair with the same export number and another history is a rollback."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    initial = case.state()
+    _fail_build(case, capsys, monkeypatch)
+    case.restore(initial)
+    policy = case.policy()
+    case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+    case.store.reserve_export(policy, 1)
+    _only_remaining(case)
+    _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+
+
+def test_floor_follows_a_decision_seen_by_a_later_run(tmp_path, monkeypatch, capsys):
+    """After a run accepted an added decision, the pair without it is a rollback."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    older = case.state()
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    _refuse(case, capsys, "PUBLICATION_EXISTS", number=2)
+    assert case.journal_record()["held"] == [REMOVED]
+    case.restore(older)
+    output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    assert "detail rollback" in output.splitlines()
+
+
+def test_lost_journal_is_not_a_new_folder(tmp_path, monkeypatch, capsys):
+    """A used pair without its journal publishes nothing."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _fail_build(case, capsys, monkeypatch)
+    case.journal.unlink()
+    before = _tree(tmp_path)
+    _refuse(case, capsys, "JOURNAL_MISSING", number=2)
+    assert _tree(tmp_path) == before
+
+
+def test_floor_reaches_the_number_before_the_install(tmp_path, monkeypatch, capsys):
+    """A run cut before its install leaves the floor at its number."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    _fail_build(case, capsys, monkeypatch, number=3)
+    history = json.loads(case.state()[0])["history"]
+    assert case.journal.read_bytes() == _journal(3, 0, history)
+    output = _expect(case, capsys, 0, "OK", number=4)
+    _marker_line(case, output)
+    _published(case, expected, number=4)
+
+
+def test_refused_run_stores_what_it_saw(tmp_path, monkeypatch, capsys):
+    """A refused run records a later withdrawal as seen and leaves the floor and held."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    accepted = case.journal_record()
+    marker = case.state()[1]
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    case.restore((case.state()[0], marker))
+    _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    assert case.journal_record() == {**accepted, "seen": [REMOVED]}
+
+
+def test_reinstatements_take_one_approval_file_each(tmp_path, monkeypatch, capsys):
+    """Every file directly in controls/approvals is one approval record."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    policy = case.policy()
+    folder = case.controls / "approvals"
+    folder.mkdir()
+    rules = {"revision": 1, "digest": _sha(policy.rule_data)}
+    paths = []
+    for index, (ident, revision) in enumerate(((REMOVED, 1), (TARGET, 3))):
+        case.store.set_decision(policy, ident, grade="general", withdrawn=True,
+                                approvals=[path.read_bytes() for path in paths])
+        record = _canonical({
+            "approval_version": "ha-1", "id": ident, "policy_revision": revision,
+            "previous": {"grade": "general", "withdrawn": True, "eligible": False},
+            "proposed": {"grade": "general", "withdrawn": False, "eligible": True},
+            "previous_rule": rules, "proposed_rule": rules,
+        })
+        paths.append(folder / f"invented-{index}.json")
+        paths[-1].write_bytes(record)
+        case.store.set_decision(policy, ident, grade="general",
+                                approvals=[path.read_bytes() for path in paths])
+    extra = tuple(value for path in paths for value in ("--approval", str(path)))
+    output = _refuse(case, capsys, "APPROVAL_REQUIRED", extra=extra[:2])
+    assert output.splitlines() == ["APPROVAL_REQUIRED", _BLOCKED]
+    _expect(case, capsys, 0, "OK", extra=extra)
+    _published(case, expected, revision=4)
+
+
+@pytest.mark.parametrize("change", [
+    {"journal_version": "hj-2"}, {"extra": []}, {"held": ["b", "a"]}, {"seen": ["a", "a"]}, {"pending": [1]},
+    {"held": [""]}, {"floor": {}}, {"floor.export_number": -1}, {"floor.history_length": True},
+    {"floor.history_digest": "0" * 63}, {"spaced": True},
+])
+def test_journal_of_another_shape_is_damaged(change, tmp_path, monkeypatch, capsys):
+    """Only the exact canonical record is read as a journal."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    case.accept()
+    record = case.journal_record()
+    for key, value in change.items():
+        place, _, field = key.partition(".")
+        if field:
+            record[place][field] = value
+        elif place != "spaced":
+            record[place] = value
+    data = json.dumps(record).encode() if "spaced" in change else _canonical(record)
+    case.journal.write_bytes(data)
+    _refuse(case, capsys, "JOURNAL_INVALID")
+    assert case.journal.read_bytes() == data
+
+
+@pytest.mark.parametrize("when", ["accept", "install"])
+def test_unwritable_journal_stops_before_the_install(when, tmp_path, monkeypatch, capsys):
+    """A refused journal write ends the run; only step 9 has spent a number."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    replace, writes = os.replace, []
+
+    def cut_journal_write(source, target):
+        if target == case.journal:
+            writes.append(target)
+            if len(writes) == (1 if when == "accept" else 2):
+                raise PermissionError(PRIVATE)
+        return replace(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", cut_journal_write)
+        output = _refuse(case, capsys, "JOURNAL_UNWRITABLE")
+    _marker_line(case, output)
+    assert json.loads(case.state()[0])["export_number"] == (0 if when == "accept" else 1)
+    assert list(case.publication_root.glob(".hermes-*.json")) == ([] if when == "accept" else [case.journal])
+
+
+def test_accepted_run_keeps_a_pending_id_until_the_record_has_it(tmp_path, monkeypatch, capsys):
+    """Pending drops what the record withdrew after the floor or holds, and keeps the rest."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    policy = case.policy()
+    case.journal.write_bytes(_journal(0, 0, [], pending=[CITING, REMOVED]))
+    case.store.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+    _only_remaining(case)
+    _fail_build(case, capsys, monkeypatch)
+    record = case.journal_record()
+    assert record["pending"] == [CITING] and record["held"] == [REMOVED]
+
+
+def _line(case):
+    record = json.loads(case.paths["marker"].read_bytes())
+    history = json.loads(case.paths["store"].read_bytes())["history"]
+    return f"marker {record['export_number']}:{record['policy_revision']} store {_sha(_canonical(history))}"
+
+
+def test_empty_decision_id_never_reaches_the_journal(tmp_path, monkeypatch, capsys):
+    """An empty ID in a damaged history leaves the readable journal as it was."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    accepted, journal = case.state(), case.journal.read_bytes()
+    record = json.loads(accepted[0])
+    damaged = {**record["history"][-1], "decision": {"id": "", "grade": "general", "withdrawn": True}}
+    case.restore((_json({**record, "history": [*record["history"], damaged]}), accepted[1]))
+    _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    assert case.journal.read_bytes() == journal
+    case.restore(accepted)
+    _refuse(case, capsys, "PUBLICATION_EXISTS", number=2)
+
+
+def test_journal_write_refuses_what_its_parser_would_not_read(tmp_path, monkeypatch):
+    """A readable journal is never replaced by an unreadable one."""
+    import cognia.application.hermes_link_publication as publication
+
+    path = tmp_path / "journal.json"
+    good = publication.Journal(publication.Floor(0, 0, 0, _sha(b"[]")))
+    assert publication.write(path, good)
+    before = path.read_bytes()
+    for held in ({""}, {PRIVATE * 9}):
+        with monkeypatch.context() as small:
+            small.setattr(publication, "READ_LIMIT", len(before) + 16, raising=False)
+            assert not publication.write(path, publication.Journal(good.floor, held=frozenset(held)))
+        assert path.read_bytes() == before and list(tmp_path.iterdir()) == [path]
+
+
+def test_inspection_judges_one_read_of_the_store(tmp_path, monkeypatch, capsys):
+    """A store restored between two reads cannot pass with the history of one and the marker of the other."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    older = case.state()
+    _fail_build(case, capsys, monkeypatch)
+    newer = case.state()
+    case.restore((newer[0], older[1]))
+    read_bytes, reads = Path.read_bytes, []
+
+    def restored_after_first_read(path):
+        data = read_bytes(path)
+        if path == case.paths["store"]:
+            reads.append(path)
+            path.write_bytes(older[0])
+        return data
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "read_bytes", restored_after_first_read)
+        inspection = decisions.DecisionStore(case.paths["store"], case.paths["marker"]).inspect(())
+    assert (inspection.state, len(reads)) == ("DIFFERS", 1)
+
+
+def test_a_store_replaced_during_evaluation_is_kept(tmp_path, monkeypatch, capsys):
+    """The pair is compared again after the policy is judged, right before it is written."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    older = case.state()
+    _fail_build(case, capsys, monkeypatch)
+    newer, journal = case.state(), case.journal.read_bytes()
+    evaluate = decisions.DecisionStore._evaluate
+
+    def replaced_during_evaluation(*args):
+        case.paths["store"].write_bytes(older[0])
+        return evaluate(*args)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(decisions.DecisionStore, "_evaluate", staticmethod(replaced_during_evaluation))
+        output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    assert "detail differs" in output.splitlines()
+    assert case.state() == (older[0], newer[1]) and case.journal.read_bytes() == journal
+    assert not case.public.exists()
+
+
+def test_a_pair_restored_with_older_rules_after_the_gate_is_answered_as_changed(tmp_path, monkeypatch, capsys):
+    """The refusal that the older rules cause does not hide that the pair on disk is another one."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _fail_build(case, capsys, monkeypatch)
+    older, older_rules = case.state(), case.paths["grade-rules"].read_bytes()
+    rules = json.loads(older_rules)
+    for grade in rules["grades"]:
+        grade["eligible"] = grade["name"] == "general"
+    case.paths["grade-rules"].write_bytes(_json(rules))
+    newer_revision = {"rule-revision": 2}
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "rename", lambda *args: (_ for _ in ()).throw(PermissionError(PRIVATE)))
+        _refuse(case, capsys, "EXPORT_IO_REFUSED", number=2, **newer_revision)
+    journal = case.journal.read_bytes()
+    preflight = command._source_preflight
+
+    def restored_after_the_gate(request):
+        case.restore(older)
+        case.paths["grade-rules"].write_bytes(older_rules)
+        return preflight(request)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command, "_source_preflight", restored_after_the_gate)
+        output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=3, **newer_revision)
+    lines = output.splitlines()
+    assert "detail differs" in lines and lines[-1] == command.publication.CHANGED
+    assert case.state() == older and case.journal.read_bytes() == journal
+
+
+@pytest.mark.parametrize("change", ["older", "missing"])
+def test_reservation_needs_the_pair_the_gate_accepted(change, tmp_path, monkeypatch, capsys):
+    """A pair that changed after the gate is not reserved from, and the floor stays."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    older = case.state()
+    _fail_build(case, capsys, monkeypatch)
+    journal = case.journal.read_bytes()
+    select = command.select
+
+    def changed_meanwhile(*args, **kwargs):
+        if change == "older":
+            case.restore(older)
+        else:
+            case.paths["store"].unlink()
+        return select(*args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command, "select", changed_meanwhile)
+        output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    lines = output.splitlines()
+    assert lines[1] == ("detail differs" if change == "older" else "detail record")
+    assert lines[2].startswith("marker ") and len(lines) == 4
+    assert case.journal.read_bytes() == journal
+    if change == "older":
+        assert case.state() == older
+
+
+def test_floor_after_reservation_needs_no_further_read(tmp_path, monkeypatch, capsys):
+    """The floor at the reserved number comes from the state the reservation wrote."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    read = decisions._read
+
+    def busy_after_reservation(path, *args, **kwargs):
+        if path == case.paths["store"] and json.loads(path.read_bytes())["export_number"]:
+            raise decisions.DecisionRefused("DECISION_UNREADABLE", "store")
+        return read(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(decisions, "_read", busy_after_reservation)
+        output = _expect(case, capsys, 0, "OK")
+    history = json.loads(case.state()[0])["history"]
+    assert case.journal.read_bytes() == _journal(1, 0, history)
+    assert output.splitlines() == ["OK", _line(case)]
+    _published(case, expected)
+
+
+@pytest.mark.parametrize("fault", ["missing-folder", "denied"])
+def test_approval_that_cannot_be_read_blocks_with_a_way_out(fault, tmp_path, monkeypatch, capsys):
+    """An authorized approval path that is missing or denied is APPROVAL_REQUIRED."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    path = case.controls / "approvals" / "invented.json"
+    if fault == "denied":
+        path.parent.mkdir()
+        path.write_bytes(b"{}")
+    lstat = Path.lstat
+
+    def denied(self):
+        if fault == "denied" and self == path:
+            raise PermissionError(PRIVATE)
+        return lstat(self)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Path, "lstat", denied)
+        output = _refuse(case, capsys, "APPROVAL_REQUIRED", extra=("--approval", str(path)))
+    assert output.splitlines() == ["APPROVAL_REQUIRED", _BLOCKED]
+    assert not case.journal.exists()
+
+
+def test_refused_run_says_when_the_journal_was_not_updated(tmp_path, monkeypatch, capsys):
+    """A lost `seen` update keeps the gate's code and says to restore access first."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    journal, marker = case.journal.read_bytes(), case.state()[1]
+    case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
+    case.restore((case.state()[0], marker))
+    replace = os.replace
+
+    def held_open(source, target):
+        if target == case.journal:
+            raise PermissionError(PRIVATE)
+        return replace(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", held_open)
+        output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    lines = output.splitlines()
+    assert lines[:3] == ["RESTORE_UNCONFIRMED", "detail differs", _line(case)]
+    assert lines[4:] == ["The publication journal could not be updated. "
+                         "Restore access to it before anything is put back."]
+    assert case.journal.read_bytes() == journal
+
+
+@pytest.mark.parametrize("first", ["G1", "G2"])
+def test_the_first_matching_gate_row_answers(first, tmp_path, monkeypatch, capsys):
+    """An unreadable record outranks an unreadable journal, which outranks a differing marker."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    store, marker = case.state()
+    case.journal.unlink()
+    case.journal.mkdir()  # A folder in its place cannot be read as a journal.
+    if first == "G1":
+        case.paths["store"].write_bytes(b"{")
+        expected = ["RESTORE_UNCONFIRMED", "detail record", "marker 1:0 store -", _BLOCKED]
+    else:
+        case.restore((store, _canonical({**json.loads(marker), "export_number": 9})))
+        expected = ["JOURNAL_UNREADABLE", _line(case),
+                    "Restore access to the publication journal and keep it where it is."]
+    assert _refuse(case, capsys, expected[0], number=2).splitlines() == expected
+
+
+@pytest.mark.parametrize("lock, error, expected", [
+    ("publication", ValueError("ROOT_BUSY"), ["EXPORT_BUSY"]),
+    ("publication", ValueError("ESCAPE_DENIED"),
+     ["PATH_REFUSED", "Make the lock file of the publication folder a plain file again."]),
+    ("publication", PermissionError(PRIVATE),
+     ["EXPORT_IO_REFUSED", "Restore access to a plain lock file in the publication folder and run again."]),
+    ("independent", PermissionError(PRIVATE),
+     ["DECISION_UNREADABLE", "Restore access to the store and marker folders and run again."]),
+])
+def test_only_a_busy_lock_is_answered_as_busy(lock, error, expected, tmp_path, monkeypatch, capsys):
+    """Another lock failure has its own answer and way out."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    enter = command.RootLock.__enter__
+
+    def failing(self):
+        if self._root == case.root / lock:
+            raise error
+        return enter(self)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command.RootLock, "__enter__", failing)
+        assert _refuse(case, capsys, expected[0]).splitlines() == expected

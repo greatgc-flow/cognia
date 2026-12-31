@@ -7,9 +7,12 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
+from functools import wraps
 from pathlib import Path
+from threading import get_ident
 from types import MappingProxyType
 
 from cognia.application.hermes_link_export import Item
@@ -22,6 +25,7 @@ from cognia.application.hermes_link_select import (
     parse_grade_rules,
 )
 from cognia.application.hermes_link_source import strict_json
+from cognia.application.portable import RootLock
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -49,8 +53,13 @@ def _counter(value: object, place: str) -> int:
     return value
 
 
+def is_id(value: object) -> bool:
+    """A name or ID, in a record or in the publication journal."""
+    return isinstance(value, str) and value != ""
+
+
 def _name(value: object, place: str) -> str:
-    if not isinstance(value, str) or not value:
+    if not is_id(value):
         raise _invalid(place)
     return value
 
@@ -69,6 +78,35 @@ def _json(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
+def is_digest(value: object) -> bool:
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+canonical = _json
+
+
+def history_digest(history: Sequence[object]) -> str:
+    return _digest(_json(history))
+
+
+def held_ids(history: object) -> frozenset[str]:
+    """IDs whose latest decision in a raw history is withdrawn; empty for any other shape."""
+    latest = {}
+    if not isinstance(history, (list, tuple)):
+        return frozenset()
+    for event in history:
+        if not isinstance(event, dict) or "decision" not in event:
+            return frozenset()
+        decision = event["decision"]
+        if decision is None:
+            continue
+        if (not isinstance(decision, dict) or not is_id(decision.get("id"))
+                or not isinstance(decision.get("withdrawn"), bool)):
+            return frozenset()
+        latest[decision["id"]] = decision["withdrawn"]
+    return frozenset(ident for ident, withdrawn in latest.items() if withdrawn)
+
+
 def _decode(data: bytes, place: str) -> object:
     try:
         return strict_json(data)
@@ -77,7 +115,7 @@ def _decode(data: bytes, place: str) -> object:
     raise _invalid(place)
 
 
-def _read(path: Path, place: str, *, optional: bool = False) -> object:
+def _read(path: Path, place: str, *, optional: bool = False, raw: bool = False) -> object:
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -86,31 +124,86 @@ def _read(path: Path, place: str, *, optional: bool = False) -> object:
     except OSError:
         pass
     else:
-        return _decode(data, place)
+        return data if raw else _decode(data, place)
     raise DecisionRefused("DECISION_UNREADABLE", place)
 
 
 _MISSING = object()
 
 
-def _write(path: Path, record: dict, place: str) -> None:
-    staged = None
+def _attempt(read, *args, **kwargs) -> tuple[object, str | None]:
+    """The value of `read`, or the code of its refusal."""
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
-            staged = Path(temporary.name)
-            temporary.write(_json(record))
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.replace(staged, path)
+        return read(*args, **kwargs), None
+    except DecisionRefused as error:
+        return None, error.code
+    except RecursionError:
+        return None, "DECISION_INVALID"
+
+
+def _discard(staged: Sequence[tuple[Path, Path, str]]) -> bool:
+    removed = True
+    for temporary, _, _ in staged:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            removed = False
+    return removed
+
+
+def _write(writes: Sequence[tuple[Path, dict, str]], check: Callable[[], None] = lambda: None) -> None:
+    """Prepare every record beside its file, run `check`, then replace the files in order."""
+    staged = []
+    place = ""
+    try:
+        for path, record, place in writes:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+                staged.append((Path(temporary.name), path, place))
+                temporary.write(_json(record))
+                temporary.flush()
+                os.fsync(temporary.fileno())
+        check()
+        while staged:
+            temporary, path, place = staged[0]
+            os.replace(temporary, path)
+            del staged[0]
         return
     except OSError:
         pass
-    if staged is not None:
-        try:
-            staged.unlink(missing_ok=True)
-        except OSError:
-            place = f"{place} staging cleanup"
+    except BaseException:
+        _discard(staged)
+        raise
+    if not _discard(staged):
+        place = f"{place} staging cleanup"
     raise DecisionRefused("DECISION_UNWRITABLE", place)
+
+
+def write_record(path: Path, record: dict, place: str) -> None:
+    _write(((path, record, place),))
+
+
+@dataclass(frozen=True, repr=False)
+class StoreView:
+    """A store record as read; its numbers are verified only when the pair replays."""
+
+    export_number: object
+    policy_revision: object
+    history: tuple
+
+    @property
+    def held(self) -> frozenset[str]:
+        return held_ids(self.history)
+
+
+@dataclass(frozen=True, repr=False)
+class Inspection:
+    """The pair as the command's gate sees it."""
+
+    state: str  # "OK", "DIFFERS" or "BLOCKED"
+    reason: str | None = None  # of "BLOCKED": "APPROVAL_REQUIRED", "record" or "marker"
+    store: StoreView | None = None
+    marker: tuple[int, int] | None = None
+    files: tuple[bytes | None, bytes | None] = (None, None)  # the store and marker bytes judged here
 
 
 @dataclass(frozen=True, repr=False)
@@ -144,6 +237,7 @@ class DecisionResult:
     withdrawn_ids: frozenset[str] = field(repr=False)
     refused_ids: frozenset[str] = field(repr=False)
     withheld: tuple[Withheld, ...] = field(repr=False)
+    history: tuple = field(default=(), repr=False)
 
     def check_candidate_set(self, candidate_ids: Sequence[str]) -> None:
         if self.refused_ids.intersection(candidate_ids):
@@ -445,6 +539,17 @@ def _replay(raw: object, approved: set[bytes]) -> _State:
     return _State(number, revision, tuple(history), previous)
 
 
+def _marker_numbers(value: object) -> tuple[int, int] | None:
+    """Export number and policy revision of a well-formed marker, whatever store it belongs to."""
+    fields = {"marker_version", "export_number", "policy_revision"}
+    if not isinstance(value, dict) or value.keys() - {"history_digest"} != fields or value["marker_version"] != "hw-1":
+        return None
+    numbers = (value["export_number"], value["policy_revision"])
+    if any(type(number) is not int or number < 0 for number in numbers):
+        return None
+    return numbers if "history_digest" not in value or is_digest(value["history_digest"]) else None
+
+
 def _check_marker(value: object, state: _State) -> None:
     fields = "marker_version export_number policy_revision"
     if state.history:
@@ -465,7 +570,7 @@ def _result(state: _State, policy: _Policy, selection: Selection) -> DecisionRes
     grades = {ident: fact["grade"] for ident, fact in facts.items() if fact["grade"] is not None}
     return DecisionResult(
         state.export_number, state.revision, items, _PrivateGrades(MappingProxyType(grades)),
-        withdrawn, frozenset(refused) | withdrawn, selection.withheld,
+        withdrawn, frozenset(refused) | withdrawn, selection.withheld, state.history,
     )
 
 
@@ -477,30 +582,129 @@ def _policy_changed(previous: _Policy, proposed: _Policy) -> bool:
     )
 
 
+def _locking(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.locked():
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 @dataclass(frozen=True)
 class DecisionStore:
     """A single-writer store and its independently retained high-water marker."""
 
     store_path: Path = field(repr=False)
     marker_path: Path = field(repr=False)
+    _holding: list[int] = field(default_factory=list, init=False, repr=False, compare=False)
 
-    def _read_store(self, approved: set[bytes]) -> _State:
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Hold the locks of both state folders; the owning thread may re-enter, any other holder is busy."""
+        if get_ident() in self._holding:
+            yield
+            return
+        with ExitStack() as locks:
+            refused = None
+            try:
+                for root in sorted({self.store_path.parent, self.marker_path.parent}):
+                    locks.enter_context(RootLock(root))
+            except ValueError as error:
+                refused = "DECISION_BUSY" if str(error) == "ROOT_BUSY" else "DECISION_UNREADABLE"
+            except OSError:
+                refused = "DECISION_UNREADABLE"
+            if refused:
+                raise DecisionRefused(refused, "state lock")
+            self._holding.append(get_ident())
+            try:
+                yield
+            finally:
+                self._holding.clear()
+
+    def _files(self) -> tuple[bytes | None, bytes | None]:
+        """The store and marker bytes, None for one that cannot be read."""
+        return (_attempt(_read, self.store_path, "store", raw=True)[0],
+                _attempt(_read, self.marker_path, "marker", raw=True)[0])
+
+    def _check_distinct(self) -> None:
         try:
             same = self.store_path.resolve() == self.marker_path.resolve()
         except (OSError, RuntimeError):
             same = True
         if same:
             raise _invalid("store and marker paths")
-        return _replay(_read(self.store_path, "store"), approved)
 
-    def _load(self, approved: set[bytes]) -> _State:
-        state = self._read_store(approved)
-        _check_marker(_read(self.marker_path, "marker"), state)
-        return state
+    def _read_store(self, approved: set[bytes], data: bytes | None = None) -> tuple[_State, bytes]:
+        """The replayed store and the bytes it came from, read now unless given."""
+        self._check_distinct()
+        if data is None:
+            data = _read(self.store_path, "store", raw=True)
+        return _replay(_decode(data, "store"), approved), data
 
-    def _persist(self, state: _State) -> None:
-        _write(self.marker_path, state.marker(), "marker")
-        _write(self.store_path, state.store(), "store")
+    def _load(
+        self, approved: set[bytes], accepted: Inspection | None = None
+    ) -> tuple[_State, tuple[bytes, bytes]]:
+        """The verified state and the bytes it came from; with `accepted`, judged OK, only its bytes."""
+        if accepted is None:
+            state, store = self._read_store(approved)
+            marker = _read(self.marker_path, "marker", raw=True)
+        else:
+            for data, place in zip(accepted.files, ("store", "marker"), strict=True):
+                if data is None:
+                    raise DecisionRefused("DECISION_UNREADABLE", place)
+            store, marker = accepted.files
+            state, _ = self._read_store(approved, store)
+        _check_marker(_decode(marker, "marker"), state)
+        return state, (store, marker)
+
+    def _compare(self, loaded: tuple[bytes, bytes | None]) -> None:
+        """Refuse unless both files still hold `loaded`; a None marker was absent."""
+        paths = (self.store_path, self.marker_path)
+        for path, place, expected in zip(paths, ("store", "marker"), loaded, strict=True):
+            current = _read(path, place, optional=expected is None, raw=True)
+            if current != (_MISSING if expected is None else expected):
+                raise DecisionRefused("DECISION_MISMATCH", "loaded pair")
+
+    def _commit(self, loaded: tuple[bytes, bytes | None], *writes: tuple[Path, dict, str]) -> None:
+        """Write decision records only while both files still hold `loaded`.
+
+        Files offer no compare-and-swap, so a change between this check and the replace goes unseen.
+        """
+        _write(writes, lambda: self._compare(loaded))
+
+    @_locking
+    def inspect(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
+        """Classify the pair without writing; `None` approvals could not be read. Bad content never raises."""
+        files = self._files()
+        raw, value = (None if data is None else _attempt(_decode, data, "pair")[0] for data in files)
+        view = None
+        if isinstance(raw, dict) and isinstance(raw.get("history"), list):
+            view = StoreView(raw.get("export_number"), raw.get("policy_revision"), tuple(raw["history"]))
+        marker = _marker_numbers(value)
+        approved, unapproved = _attempt(_approval_records, () if approvals is None else approvals)
+        reason = None
+        if view is None:
+            reason = "record"
+        elif approvals is None or unapproved:
+            reason = "APPROVAL_REQUIRED"
+        else:
+            state, refused = _attempt(self._check_distinct)
+            if not refused:
+                state, refused = _attempt(_replay, raw, approved)
+            if refused:
+                reason = "APPROVAL_REQUIRED" if refused == "APPROVAL_REQUIRED" else "record"
+        if reason is None and marker is None:
+            reason = "marker"
+        if reason is not None:
+            return Inspection("BLOCKED", reason, view, marker, files)
+        _, differs = _attempt(_check_marker, value, state)
+        return Inspection("DIFFERS" if differs else "OK", None, view, marker, files)
+
+    def _persist(self, state: _State, loaded: tuple[bytes, bytes]) -> None:
+        self._commit(
+            loaded, (self.marker_path, state.marker(), "marker"), (self.store_path, state.store(), "store")
+        )
 
     @staticmethod
     def _evaluate(state: _State, incoming: _Policy, approved: set[bytes]) -> _Policy:
@@ -512,32 +716,41 @@ class DecisionStore:
 
     def evaluate(self, policy: PolicyInput, *, approvals: Sequence[bytes] = ()) -> DecisionResult:
         approved = _approval_records(approvals)
-        state = self._load(approved)
+        state, _ = self._load(approved)
         effective = self._evaluate(state, _policy_input(policy), approved)
         return _result(state, effective, policy.selection)
 
+    @_locking
     def reserve_export(
-        self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = ()
+        self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = (),
+        accepted: Inspection | None = None,
     ) -> DecisionResult:
         approved = _approval_records(approvals)
-        state = self._load(approved)
-        number = _counter(export_number, "requested export number")
-        if number <= state.export_number:
-            raise DecisionRefused("EXPORT_NUMBER_NOT_INCREASING", "requested export number")
-        incoming = _policy_input(policy)
-        effective = self._evaluate(state, incoming, approved)
+        state, loaded = self._load(approved, accepted)
+        refused = None
+        try:
+            number = _counter(export_number, "requested export number")
+            if number <= state.export_number:
+                raise DecisionRefused("EXPORT_NUMBER_NOT_INCREASING", "requested export number")
+            incoming = _policy_input(policy)
+            effective = self._evaluate(state, incoming, approved)
+        except DecisionRefused as error:
+            refused = error
+        if refused:
+            self._compare(loaded)  # a pair changed meanwhile is the answer, not what it made us refuse
+            raise refused
         history = state.history
         if state.policy is None or _policy_changed(state.policy, effective):
             history = (*history, _event(incoming, None, reservation=True))
         reserved = replace(state, export_number=number, history=history, policy=effective)
-        self._persist(reserved)
+        self._persist(reserved, loaded)
         return _result(reserved, effective, policy.selection)
 
     def _update(
         self, policy: PolicyInput, change: tuple[str, _Decision] | None, approvals: Sequence[bytes]
     ) -> None:
         approved = _approval_records(approvals)
-        state = self._load(approved)
+        state, loaded = self._load(approved)
         incoming = _policy_input(policy)
         changed = change[0] if change else None
         prior = _prior_policy(state.policy, incoming, changed)
@@ -556,8 +769,9 @@ class DecisionStore:
         self._persist(replace(
             state, revision=state.revision + 1, history=(*state.history, _event(incoming, change)),
             policy=proposed,
-        ))
+        ), loaded)
 
+    @_locking
     def set_decision(
         self, policy: PolicyInput, ident: str, *, grade: str, withdrawn: bool = False,
         approvals: Sequence[bytes] = (),
@@ -565,19 +779,22 @@ class DecisionStore:
         decision = _Decision(_name(grade, "decision grade"), _flag(withdrawn, "decision withdrawal"))
         self._update(policy, (_name(ident, "decision item"), decision), approvals)
 
+    @_locking
     def record_policy(self, policy: PolicyInput, *, approvals: Sequence[bytes] = ()) -> None:
         self._update(policy, None, approvals)
 
+    @_locking
     def confirm_restore(
         self, policy: PolicyInput, *, export_number: int, policy_revision: int | None = None,
         history_digest: str | None = None, approvals: Sequence[bytes] = (),
     ) -> None:
         """Recreate a lost marker using coordinates and a history digest retained independently."""
         approved = _approval_records(approvals)
-        state = self._read_store(approved)
+        state, store = self._read_store(approved)
         number = _counter(export_number, "confirmed export number")
         revision = _counter(policy_revision, "confirmed policy revision")
-        marker = _read(self.marker_path, "marker", optional=True)
+        marker = _read(self.marker_path, "marker", optional=True, raw=True)
+        loaded = (store, None if marker is _MISSING else marker)
         if revision != state.revision or number < state.export_number:
             raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
         if marker is _MISSING and number != state.export_number:
@@ -586,9 +803,9 @@ class DecisionStore:
             raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery history")
         confirmed = replace(state, export_number=number)
         if marker is not _MISSING:
-            _check_marker(marker, confirmed)
+            _check_marker(_decode(marker, "marker"), confirmed)
         self._evaluate(confirmed, _policy_input(policy), approved)
         if marker is _MISSING:
-            _write(self.marker_path, confirmed.marker(), "marker")
+            self._commit(loaded, (self.marker_path, confirmed.marker(), "marker"))
         elif number != state.export_number:
-            _write(self.store_path, confirmed.store(), "store")
+            self._commit(loaded, (self.store_path, confirmed.store(), "store"))

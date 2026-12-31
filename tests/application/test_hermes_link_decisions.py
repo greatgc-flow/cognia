@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import os
+import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -610,3 +613,131 @@ def test_lost_marker_recovery_requires_unedited_withdrawal_history(tmp_path: Pat
     lane.confirm_restore(policy, **coordinates, history_digest=evidence["history_digest"])
     assert marker.read_bytes() == independent_marker
     assert _ids(lane.reserve_export(policy, 8).items) == ("demo-b",)
+
+
+def test_locked_admits_one_holder_to_every_write(tmp_path: Path) -> None:
+    """The holder re-enters; another holder cannot write, and reading takes no lock."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    holder, other = decisions.DecisionStore(*paths), decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    writes = (
+        (other.reserve_export, (policy, 7), {}),
+        (other.set_decision, (policy, "demo-a"), {"grade": "general", "withdrawn": True}),
+        (other.record_policy, (policy,), {}),
+        (other.confirm_restore, (policy,), {"export_number": 4, "policy_revision": 0}),
+    )
+    before = _files(paths)
+    with holder.locked():
+        for call, args, kwargs in writes:
+            assert _refusal(decisions, call, *args, **kwargs).code == "DECISION_BUSY"
+        assert _files(paths) == before
+        assert other.evaluate(policy).export_number == 4
+        with holder.locked():
+            holder.reserve_export(policy, 5)
+        assert _refusal(decisions, other.reserve_export, policy, 6).code == "DECISION_BUSY"
+    assert other.reserve_export(policy, 6).export_number == 6
+
+
+def test_locked_is_held_by_one_thread_of_an_instance(tmp_path: Path) -> None:
+    """A second thread using the same instance is another holder."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store = decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    before, answers = _files(paths), []
+
+    def second_thread():
+        try:
+            store.reserve_export(policy, 6)
+        except decisions.DecisionRefused as error:
+            answers.append(error.code)
+        else:
+            answers.append("written")
+
+    with store.locked():
+        thread = threading.Thread(target=second_thread)
+        thread.start()
+        thread.join()
+        assert answers == ["DECISION_BUSY"] and _files(paths) == before
+        store.reserve_export(policy, 5)
+    second_thread()
+    assert answers == ["DECISION_BUSY", "written"]
+
+
+@pytest.mark.parametrize("call", ["set_decision", "record_policy", "confirm_restore", "confirm_marker"])
+def test_a_decision_write_keeps_a_store_changed_after_it_was_read(call, tmp_path: Path, monkeypatch) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store, marker = paths
+    lane = decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    lane.set_decision(policy, "demo-a", grade="internal")
+    record = json.loads(store.read_bytes())
+    coordinates = {"export_number": 4, "policy_revision": 1}
+    if call == "confirm_restore":
+        marker.write_bytes(_json({**json.loads(marker.read_bytes()), "export_number": 5}))
+        coordinates["export_number"] = 5
+    elif call == "confirm_marker":
+        coordinates["history_digest"] = decisions.history_digest(record["history"])
+        marker.unlink()
+    write = {
+        "set_decision": lambda: lane.set_decision(policy, "demo-b", grade="internal"),
+        "record_policy": lambda: lane.record_policy(_policy(decisions, rule_revision=2)),
+    }.get(call, lambda: lane.confirm_restore(policy, **coordinates))
+    independent = marker.read_bytes() if marker.exists() else None
+    other = _json({**record, "export_number": 3})
+    parse = decisions._policy_input
+
+    def changed_meanwhile(value):
+        store.write_bytes(other)
+        return parse(value)
+
+    monkeypatch.setattr(decisions, "_policy_input", changed_meanwhile)
+    assert _refusal(decisions, write).code == "DECISION_MISMATCH"
+    assert store.read_bytes() == other
+    assert (marker.read_bytes() if marker.exists() else None) == independent
+    assert sorted(path.parent for path in tmp_path.rglob("tmp*") if path.is_file()) == []
+
+
+@pytest.mark.parametrize("index,place", [(0, "store"), (1, "marker")])
+def test_an_inspection_without_bytes_is_unreadable(index, place, tmp_path: Path) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    lane = decisions.DecisionStore(*paths)
+    inspection = lane.inspect()
+    files = list(inspection.files)
+    files[index] = None
+    before = _files(paths)
+    error = _refusal(
+        decisions, lane.reserve_export, _policy(decisions), 5, accepted=replace(inspection, files=tuple(files))
+    )
+    assert (error.code, error.detail) == ("DECISION_UNREADABLE", place)
+    assert _files(paths) == before
+
+
+def test_a_pair_changed_during_the_last_staging_flush_is_not_replaced(tmp_path: Path, monkeypatch) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store, marker = paths
+    lane = decisions.DecisionStore(*paths)
+    other = _json({**json.loads(store.read_bytes()), "export_number": 3})
+    independent = marker.read_bytes()
+    flush, flushed = os.fsync, []
+
+    def changed_during_the_last_flush(descriptor):
+        flush(descriptor)
+        flushed.append(descriptor)
+        if len(flushed) == 2:
+            store.write_bytes(other)
+
+    monkeypatch.setattr(os, "fsync", changed_during_the_last_flush)
+    error = _refusal(decisions, lane.set_decision, _policy(decisions), "demo-a", grade="internal")
+    assert (error.code, len(flushed)) == ("DECISION_MISMATCH", 2)
+    assert _files(paths) == (other, independent)
+    assert [path for path in tmp_path.rglob("tmp*") if path.is_file()] == []
