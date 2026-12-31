@@ -711,9 +711,9 @@ def _observe_files(monkeypatch, case):
         yield access
 
 
-@pytest.mark.parametrize("name", ["serving", "archive", "journal"])
+@pytest.mark.parametrize("name", ["archive", "journal"])
 @pytest.mark.parametrize("condition", ["complete", "empty", "damaged", "unreadable"])
-def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, monkeypatch, capsys):
+def test_command_refuses_without_the_journal_of_an_earlier_run(name, condition, tmp_path, monkeypatch, capsys):
     """HE7-F1 checks names under the locks before opening any source or rule input."""
     import cognia.application.hermes_link_command as command
 
@@ -721,7 +721,7 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
     expected = _inventory([TARGET])
     case.seed(_row(TARGET, TARGET_TEXT), inventory=expected)
     archive = case.publication_root / ".hermes-retired-serving"
-    names = {"serving": case.public, "archive": archive, "journal": case.journal}
+    names = {"archive": archive, "journal": case.journal}
     artifact = names[name]
     if condition == "complete":
         if name == "journal":
@@ -743,9 +743,6 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
         artifact.mkdir()
     else:
         artifact.write_bytes(b"" if condition == "empty" else PRIVATE.encode())
-
-    if name == "serving" and condition != "complete":
-        case.accept()
 
     def artifact_bytes():
         if artifact.is_dir():
@@ -779,9 +776,7 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
         blocked.setattr(command.DecisionStore, "reserve_export", unexpected)
         blocked.setattr(command, "TemporaryDirectory", unexpected)
         with _observe_files(blocked, case) as access:
-            if name == "serving":
-                code = "EXPORT_IO_REFUSED" if condition == "unreadable" else "PUBLICATION_EXISTS"
-            elif name == "archive":
+            if name == "archive":
                 code = "JOURNAL_MISSING"
             else:
                 code = "JOURNAL_UNREADABLE" if condition == "unreadable" else "JOURNAL_INVALID"
@@ -792,9 +787,6 @@ def test_command_refuses_when_a_publication_exists(name, condition, tmp_path, mo
     assert all(path.name == ".portable.lock" or path in opened for path in access.control_reads)
     assert case.state() == state and artifact_bytes() == original
     assert {path for path in names.values() if path.exists()} - {case.journal} == {artifact} - {case.journal}
-    if code == "PUBLICATION_EXISTS":
-        assert "neither replaces nor withdraws a published folder" in output
-        assert "taking a folder out of service is the operator's step" in output and "HE7R" in output
 
 
 @pytest.mark.parametrize("pair", ["current", "invalid", "rolled-back-store", "half-written"])
@@ -889,7 +881,7 @@ def test_command_failed_build_leaves_no_publication(step, tmp_path, monkeypatch,
     assert not list(case.publication_root.glob(".hermes-stage-*"))
 
 
-def test_command_rechecks_serving_name_before_rename(tmp_path, monkeypatch, capsys):
+def test_command_sets_aside_what_appears_at_the_serving_name(tmp_path, monkeypatch, capsys):
     import cognia.application.hermes_link_command as command
 
     case = _Case(tmp_path, monkeypatch, command)
@@ -900,14 +892,10 @@ def test_command_rechecks_serving_name_before_rename(tmp_path, monkeypatch, caps
         write_handoff(stage, **kwargs)
         case.public.mkdir()
 
-    def unexpected_rename(*args):
-        pytest.fail("Tried to rename into the occupied serving name")
-
     monkeypatch.setattr(command.report, "write_handoff", appear)
-    monkeypatch.setattr(Path, "rename", unexpected_rename)
-    _expect(case, capsys, 1, "PUBLICATION_EXISTS")
-    assert _folder(case.public) == {}
-    assert case.store.evaluate(case.policy()).export_number == 1
+    _expect(case, capsys, 0, "OK")
+    assert _folder(case.public).keys() == FILES
+    assert [_folder(entry) for entry in _retired(case)] == [{}]
     assert not list(case.publication_root.glob(".hermes-stage-*"))
 
 
@@ -1206,9 +1194,8 @@ def test_command_help_answers_before_other_arguments(argv, capsys):
     assert stopped.value.code == 0 and "--source-list" in captured.out and captured.err == ""
     assert "--withdraw" not in captured.out
     help_text = " ".join(captured.out.split())
-    assert "neither replaces nor withdraws a published folder" in help_text
-    assert "taking a folder out of service is the operator's step" in help_text
-    assert "HE7R" in help_text
+    assert "A newer export replaces the published folder" in help_text
+    assert "no command that withdraws" in help_text
 
 
 def test_command_module_reports_missing_option_on_stderr():
@@ -1758,10 +1745,11 @@ def test_floor_follows_a_decision_seen_by_a_later_run(tmp_path, monkeypatch, cap
     _expect(case, capsys, 0, "OK")
     older = case.state()
     case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True)
-    _refuse(case, capsys, "PUBLICATION_EXISTS", number=2)
+    _only_remaining(case)
+    _expect(case, capsys, 0, "OK", number=2)
     assert case.journal_record()["held"] == [REMOVED]
     case.restore(older)
-    output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
+    output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=3)
     assert "detail rollback" in output.splitlines()
 
 
@@ -1922,7 +1910,7 @@ def test_empty_decision_id_never_reaches_the_journal(tmp_path, monkeypatch, caps
     _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=2)
     assert case.journal.read_bytes() == journal
     case.restore(accepted)
-    _refuse(case, capsys, "PUBLICATION_EXISTS", number=2)
+    _expect(case, capsys, 0, "OK", number=2)
 
 
 def test_journal_write_refuses_what_its_parser_would_not_read(tmp_path, monkeypatch):
@@ -2170,3 +2158,69 @@ def test_only_a_busy_lock_is_answered_as_busy(lock, error, expected, tmp_path, m
     with monkeypatch.context() as fault:
         fault.setattr(command.RootLock, "__enter__", failing)
         assert _refuse(case, capsys, expected[0]).splitlines() == expected
+
+
+_RESTART = "A session that observed withdrawal stays closed and must restart. Text already delivered cannot be recalled."
+
+
+def _retired(case):
+    """The folders set aside from the serving name."""
+    place = case.publication_root / ".hermes-retired-serving"
+    return sorted(place.iterdir()) if place.is_dir() else []
+
+
+def test_a_newer_export_replaces_the_published_folder(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    first = _folder(case.public)
+    output = _expect(case, capsys, 0, "OK", number=2)
+    _published(case, expected, number=2)
+    retired, = _retired(case)
+    assert _folder(retired) == first
+    assert len(retired.name) == 32 and set(retired.name) <= set("0123456789abcdef")
+    assert output.splitlines() == ["OK", _line(case), _RESTART]
+
+
+def test_a_replacement_that_cannot_set_the_folder_aside_keeps_it(tmp_path, monkeypatch, capsys):
+    """A retired place that is not a folder refuses the replacement and leaves what is served."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    place = case.publication_root / ".hermes-retired-serving"
+    place.write_bytes(b"invented")
+    output = _refuse(case, capsys, "REPLACE_REFUSED", number=2)
+    assert output.splitlines() == ["REPLACE_REFUSED", (
+        "Close every program that uses the serving folder, or move .hermes-retired-serving aside, "
+        "then run again with a higher export number.")]
+    assert place.read_bytes() == b"invented" and not list(case.publication_root.glob(".hermes-stage-*"))
+    place.unlink()
+    _expect(case, capsys, 0, "OK", number=3)
+    _published(case, expected, number=3)
+
+
+def test_a_failed_install_after_the_folder_was_set_aside_says_so(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    _expect(case, capsys, 0, "OK")
+    rename = Path.rename
+
+    def fail_the_install(source, target):
+        if target == case.public:
+            raise PermissionError(PRIVATE)
+        return rename(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "rename", fail_the_install)
+        output = _expect(case, capsys, 1, "EXPORT_IO_REFUSED", number=2)
+    assert output.splitlines() == [
+        "EXPORT_IO_REFUSED", "Nothing is served now. Run again with a higher export number.", _RESTART]
+    assert not case.public.exists() and len(_retired(case)) == 1
+    _expect(case, capsys, 0, "OK", number=3)
+    _published(case, expected, number=3)
