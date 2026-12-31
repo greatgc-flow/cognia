@@ -3589,6 +3589,12 @@ def _way_out_row(case, capsys, monkeypatch, row, fault):
         else:
             case.journal.unlink()
             case.journal.mkdir()
+    elif row == "approval-not-passed":
+        _withdraw(case)
+        passed = _reinstate(case)
+        case.store.set_decision(case.policy(), REMOVED, grade="general", withdrawn=True,
+                                approvals=[(case.controls / "approval.json").read_bytes()])
+        copies["approvals"] = passed
     elif row == "state-lock":
         lock = case.controls / ".portable.lock"
         lock.unlink(missing_ok=True)
@@ -3643,6 +3649,7 @@ def _way_out_row(case, capsys, monkeypatch, row, fault):
     ("journal-impossible", "JOURNAL_INVALID", False),
     ("journal-directory", "JOURNAL_UNREADABLE", False),
     ("state-lock", "RESTORE_UNCONFIRMED", False),
+    ("approval-not-passed", "APPROVAL_REQUIRED", True),
     ("publish-marker-refused", "DECISION_UNWRITABLE", False),
     ("publish-store-cut", "DECISION_UNWRITABLE", False),
     ("withdraw-marker-refused", "DECISION_UNWRITABLE", False),
@@ -3664,9 +3671,10 @@ def test_every_refusal_names_a_way_out_that_works(row, code, has_copy, tmp_path,
     with monkeypatch.context() as fault:
         copies, command, release = _way_out_row(case, capsys, monkeypatch, row, fault)
         number, confirmation, seen = 3, _confirmed(case) if command == "repair" else None, []
+        approvals = ()
         for _ in range(8):
             if command == "publish":
-                exit_code, output = case.run(capsys, number=number)
+                exit_code, output = case.run(capsys, number=number, extra=approvals)
             elif command == "withdraw":
                 exit_code, output = case.run(capsys, number=None, extra=("--withdraw", REMOVED))
             else:
@@ -3688,6 +3696,8 @@ def test_every_refusal_names_a_way_out_that_works(row, code, has_copy, tmp_path,
             floor = re.search(r"at least ([0-9]+)", said)
             if floor:
                 number = int(floor[1])
+            elif "pass the required approvals" in said and "approvals" in copies:
+                approvals = copies.pop("approvals")
             elif has_copy and copies and ("cop" in said or "Put " in said):
                 for path, data in copies.items():
                     path.write_bytes(data)
