@@ -5,12 +5,12 @@ Product names are imported inside test bodies, so a missing one fails its own te
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-from json import loads
-from pathlib import Path
 import hashlib
 import re
 import shutil
+from contextlib import asynccontextmanager
+from json import loads
+from pathlib import Path
 
 import anyio
 import pytest
@@ -173,8 +173,8 @@ def test_results_have_one_form(tmp_path: Path, run_guarded, monkeypatch: pytest.
     marker = "quillmarker"
 
     async def check():
-        from cognia.mcp.hermes_link import serve  # noqa: F401  (red cause of this clause)
         from cognia.application.hermes_link import Session
+        from cognia.mcp.hermes_link import serve  # noqa: F401  (red cause of this clause)
 
         async with _session(folder) as session:
             error, found = _outcome(await session.call_tool("kb_search", {"query": "spare key"}))
@@ -261,8 +261,8 @@ def test_refused_folder_serves_nothing(tmp_path: Path, run_guarded, monkeypatch:
     async def check():
         from mcp.server.lowlevel import Server
 
-        from cognia.mcp.hermes_link import serve
         from cognia.application.hermes_link import Refused, Session
+        from cognia.mcp.hermes_link import serve
 
         accesses: list[str] = []
         with pytest.raises(Refused) as caught:
@@ -699,7 +699,8 @@ def test_each_call_reads_the_two_files_once(
 
 def test_a_withdrawal_command_closes_the_open_session(tmp_path: Path, run_guarded, monkeypatch, capsys) -> None:
     """A session on the served folder gives nothing after --withdraw, nor after a newer export."""
-    from cognia.application import hermes_link as link, hermes_link_command as command
+    from cognia.application import hermes_link as link
+    from cognia.application import hermes_link_command as command
     from tests.application import test_hermes_link_command as acceptance
 
     case = acceptance._Case(tmp_path / "layout", monkeypatch, command)

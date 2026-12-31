@@ -19,7 +19,7 @@ from typing import NoReturn
 from cognia.application import hermes_link_audit as audit, hermes_link_report as report
 from cognia.application import hermes_link_publication as publication
 from cognia.application.hermes_link_decisions import (
-    DecisionRefused, DecisionStore, Inspection, PolicyInput, StoreView, confirms, history_digest,
+    COUNTER_LIMIT, DecisionRefused, DecisionStore, Inspection, PolicyInput, StoreView, confirms, history_digest,
 )
 from cognia.application.hermes_link_export import Export, write
 from cognia.application.hermes_link_select import (
@@ -186,7 +186,8 @@ def _validate_layout(request: Request) -> Request:
 
 def _validate_build_roles(request: Request) -> None:
     """Check what only a build reads; the pair, the journal and the approvals are judged by the gate."""
-    if any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number)):
+    if (any(type(number) is not int or number < 0 for number in (request.rule_revision, request.export_number))
+            or request.export_number > COUNTER_LIMIT):
         raise CommandRefused("DECISION_INVALID")
     files = [request.source_list, request.forms, request.grade_rules, request.locator_rules, request.inventory]
     if request.evidence is not None:
@@ -619,10 +620,12 @@ def _repair(run: _Run, request: Request, pair: Inspection, journal: publication.
             check=run.compare)
     except (CommandRefused, DecisionRefused, OSError, _Changed) as error:  # step 4 runs whatever stopped it
         run.learn(pair, journal)
-        if isinstance(error, _Changed):
+        code = getattr(error, "code", None)
+        if code == "CATCH_UP_TOO_LARGE":
+            refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.TOO_FAR, "revision")
+            _refuse_gate(run, refusal, pair, run.journal)
+        if isinstance(error, _Changed) or code == "DECISION_UNWRITABLE":  # both are answered by a fresh reading
             raise
-        if getattr(error, "code", None) == "DECISION_UNWRITABLE":  # perhaps cut: judge what is on disk now
-            _refuse_gate(run, publication.Refusal(error.code, publication.UNSTORED), *run.read())
         _retire(run.destination, run.ids, run.notices)
         raise
     run.files = adopted.files
@@ -656,6 +659,8 @@ def _record_pending(run: _Run, request: Request, pair: Inspection) -> Inspection
             pair = run.store.withdraw(
                 ident, partial(_run_rules, request), approvals=run.approvals, accepted=pair, check=run.compare)
         except DecisionRefused as error:
+            if error.code == "DECISION_UNWRITABLE":
+                raise
             notes = (_UNRECORDABLE,) if error.code == "WITHDRAWAL_REFUSED" else ()
             raise CommandRefused(error.code, notes) from None
         run.files = pair.files
@@ -728,6 +733,7 @@ def _install(stage: Path, destination: Path, notices: list[str]) -> None:
 def run_export(request: Request) -> Outcome:
     """Serialize cooperating writers through the installation."""
     installed = False
+    run = None
     notices: list[str] = []  # said on every outcome once the serving folder was set aside
     try:
         request = _validate_layout(request)
@@ -758,7 +764,10 @@ def run_export(request: Request) -> Outcome:
                     written = _marker_line(pair)
                 else:
                     if 0 <= request.export_number <= pair.store.export_number:
-                        raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
+                        number = pair.store.export_number
+                        way_out = (f"Use an export number of at least {number + 1}." if number < COUNTER_LIMIT
+                                   else "No higher export number exists.")
+                        raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING", (way_out,))
                     _validate_build_roles(request)
                     written = _build(request, _source_preflight(request), run, pair, locks)
                     installed = True
@@ -767,11 +776,21 @@ def run_export(request: Request) -> Outcome:
                 detail = "record" if pair.files[0] is None else "marker" if pair.files[1] is None else "differs"
                 refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.CHANGED, detail)
                 _refuse_gate(run, refusal, pair, journal)
+            except DecisionRefused as error:
+                if error.code != "DECISION_UNWRITABLE":  # one way for every refused pair write
+                    raise
+                pair, journal = run.read()
+                way_out = publication.unstored(pair, journal)
+                _refuse_gate(run, publication.Refusal(error.code, way_out), pair, journal)
     except (CommandRefused, DecisionRefused, SelectionRefused, SourceRefused, SnapshotRefused,
             audit.AuditRefused, report.ReportRefused) as error:
-        return Outcome(error.code, 1, notes=(*getattr(error, "notes", ()), *notices))
+        notes = getattr(error, "notes", ())
+        if not notes and run is not None:  # a refusal met after the roles were placed has a way out too
+            notes = (publication.INPUTS,)
+        return Outcome(error.code, 1, notes=(*notes, *notices))
     except (OSError, RuntimeError, ValueError):
         if installed:
             return Outcome("OK", cleanup_failed=True, notes=(written, *notices))
-        return Outcome("EXPORT_IO_REFUSED", 1, notes=tuple(notices))
+        way_out = () if run is None else (publication.INPUTS,)
+        return Outcome("EXPORT_IO_REFUSED", 1, notes=(*way_out, *notices))
     return Outcome("OK", notes=(written, *notices))

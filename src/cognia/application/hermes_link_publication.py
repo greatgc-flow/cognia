@@ -9,7 +9,6 @@ from pathlib import Path
 from cognia.application import hermes_link_decisions as decisions
 from cognia.application.hermes_link_source import strict_json
 
-
 _VERSION = "hj-1"
 READ_LIMIT = 16_777_216  # the largest journal a run reads
 
@@ -66,7 +65,8 @@ def parse(data: bytes) -> Journal | None:
         ids = {name: row[name] for name in ("held", "seen", "pending")}
         counters = (floor.export_number, floor.policy_revision, floor.history_length)
         if (row["journal_version"] != _VERSION
-                or any(type(number) is not int or number < 0 for number in counters)
+                or any(type(number) is not int or not 0 <= number <= decisions.COUNTER_LIMIT for number in counters)
+                or floor.policy_revision > floor.history_length  # each revision is one event
                 or not decisions.is_digest(floor.history_digest)
                 or any(not isinstance(values, list) or not all(map(decisions.is_id, values))
                        or values != sorted(set(values)) for values in ids.values())):
@@ -105,8 +105,8 @@ _BLOCKED = ("Restore access, pass the required approvals, or put the marker and 
             "Never write a marker by hand.")
 _REPAIR = "run --repair E:R:D with the numbers and the digest of the marker line"
 EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision":0,"history":[]} as the store, '
-               f"keep the marker, {_REPAIR} and enter lost decisions again")
-_NO_COPY = f" With no copy of the store, {EMPTY_STORE}."
+               f"keep the marker, run again, then {_REPAIR} that run prints, and enter lost decisions again")
+_NO_COPY = f" With no good copy of the store, set aside what is there, then {EMPTY_STORE}."
 _DIFFERS = f"Put back a store and marker that were written together, or {_REPAIR}."
 _ROLLBACK = ("The store or marker is older than an accepted run, or records less than a refused run saw withdrawn. "
              "Put the newer pair back; decisions written on the set-aside pair are lost, so repeat its "
@@ -116,9 +116,13 @@ CONFIRMATION = f"A confirmed value differs from the marker line. Check the numbe
 NOT_STORED = "The withdrawal request is not stored. Repeat it once this is resolved."
 UNKNOWN = "An ID is in neither the store history nor the journal, so none was stored. Check the IDs and run again."
 NOTHING_TO_REPAIR = "Run the ordinary command; it records what is still pending."
-UNSTORED = ("Restore write access to the store and marker folders and run again; after a cut write, "
-            f"{_REPAIR}.")
-_UNREADABLE = "Restore access to the publication journal and keep it where it is."
+_UNSTORED = "Restore write access to the store and marker folders."
+TOO_FAR = ("The policy revision that a repair would have to reach is too large for a store, so the marker or the "
+           "journal is damaged. Put it back from its copy. A journal without a copy can be kept under another name, "
+           f"then {_REPAIR}.")
+INPUTS = "Correct the argument or file that this run read, or put it back from its copy, then run again."
+_UNREADABLE = ("Restore access to the publication journal and keep it where it is. If access cannot make it "
+               f"readable, keep it under another name and {_REPAIR}.")
 UNWRITABLE = "Restore write access to the publication folder and run again."
 NOT_UPDATED = ("The publication journal could not be updated. "
                "Restore access to it before anything is put back.")
@@ -134,7 +138,7 @@ def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool)
     if pair.state == "BLOCKED":
         if pair.reason == "APPROVAL_REQUIRED":
             return Refusal(pair.reason, _BLOCKED)
-        way_out = _BLOCKED + _NO_COPY if pair.store is None else _BLOCKED
+        way_out = _BLOCKED + _NO_COPY if pair.store is None or pair.unusable else _BLOCKED
         return Refusal("RESTORE_UNCONFIRMED", way_out, pair.reason)
     if journal == "UNREADABLE":
         return Refusal("JOURNAL_UNREADABLE", _UNREADABLE)
@@ -150,6 +154,12 @@ def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool)
             or journal.seen - store.held - _recorded(journal.floor, store)):
         return Refusal("RESTORE_UNCONFIRMED", _ROLLBACK, "rollback")
     return None
+
+
+def unstored(pair: decisions.Inspection, journal: Journal | str) -> str:
+    """The way out of a refused pair write, from what is on disk now: whole, or cut between the two files."""
+    refusal = gate(pair, journal, published=False)
+    return f"{_UNSTORED} {'Then run again.' if refusal is None else refusal.way_out}"
 
 
 def _recorded(floor: Floor, pair: decisions.StoreView) -> set[str]:
