@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from json import loads
 from pathlib import Path
+import hashlib
 import re
 import shutil
 
@@ -692,5 +693,28 @@ def test_each_call_reads_the_two_files_once(
             "later search": (_WITHDRAWN, [], []),
             "later read": (_WITHDRAWN, [], []),
         }
+
+    run_guarded(check)
+
+
+def test_a_withdrawal_command_closes_the_open_session(tmp_path: Path, run_guarded, monkeypatch, capsys) -> None:
+    """A session on the served folder gives nothing after --withdraw, nor after a newer export."""
+    from cognia.application import hermes_link as link, hermes_link_command as command
+    from tests.application import test_hermes_link_command as acceptance
+
+    case = acceptance._Case(tmp_path / "layout", monkeypatch, command)
+    acceptance._seed_pair(case)
+    assert case.run(capsys)[0] == 0
+    pair = tuple(hashlib.sha256((case.public / name).read_bytes()).hexdigest() for name in _NAMES)
+    monkeypatch.setattr(link, "EXPORTS", frozenset({pair}))  # the server admits pinned folders only
+
+    async def check():
+        async with _session(case.public) as session:
+            assert (await _search(session, "observation"))[0] is False
+            assert case.run(capsys, number=None, extra=("--withdraw", acceptance.REMOVED))[0] == 0
+            assert await _search(session, "observation") == _WITHDRAWN
+            acceptance._only_remaining(case)
+            assert case.run(capsys, number=2)[0] == 0
+            assert await _search(session, "observation") == _WITHDRAWN
 
     run_guarded(check)

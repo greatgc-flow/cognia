@@ -109,6 +109,7 @@ class Request:
     approvals: tuple[Path, ...] = ()
     evidence: Path | None = None
     repair: tuple[int, int, str] | None = None  # the confirmed export number, policy revision and store digest
+    withdraw: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -523,9 +524,13 @@ class _Run:
     destination: Path
     locked: bool
     notices: list[str]
+    requested: frozenset[str] = frozenset()  # what this call asks to withdraw
     files: tuple = (None, None)  # the store and marker bytes
     journal: publication.Journal | str = "ABSENT"
     ids: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        self.ids |= self.requested  # they leave the serving folder whatever the gate says
 
     def read(self) -> tuple[Inspection, publication.Journal | str]:
         inspect = self.store.inspect if self.locked else self.store.inspect_unlocked
@@ -566,8 +571,11 @@ def _refuse_gate(
     notes = () if refusal.detail is None else (f"detail {refusal.detail}",)
     if refusal.code != "APPROVAL_REQUIRED":
         notes += (_marker_line(pair),)
+    stored = journal.pending if isinstance(journal, publication.Journal) else frozenset()
     notes += (refusal.way_out, *(() if run.locked else (_STATE_LOCK,)),
-              *((publication.NOT_UPDATED,) if lost else ()))
+              *((publication.NOT_UPDATED,) if lost else ()),
+              *((publication.NOT_STORED,) if run.requested - stored - (pair.store.held if pair.store else set())
+                else ()))
     _retire(run.destination, run.ids, run.notices)
     raise CommandRefused(refusal.code, notes)
 
@@ -624,7 +632,7 @@ def _repair(run: _Run, request: Request, pair: Inspection, journal: publication.
 def _accept(run: _Run, pair: Inspection, journal: publication.Journal | str, *, repair: bool = False) -> Inspection:
     """Move the journal to the pair, then retire; `journal` is the one on disk."""
     before = journal if isinstance(journal, publication.Journal) else None
-    accepted = publication.accept(before, pair.store, repair)
+    accepted = publication.accept(before, pair.store, repair, run.requested)
     try:
         lost = accepted != journal and not run.write_journal(accepted)
     except _Changed:
@@ -634,7 +642,8 @@ def _accept(run: _Run, pair: Inspection, journal: publication.Journal | str, *, 
     run.learn(pair, run.journal)
     _retire(run.destination, run.ids, run.notices)
     if lost:
-        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
+        unstored = (publication.NOT_STORED,) if run.requested - pair.store.held else ()
+        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE, *unstored))
     return pair
 
 
@@ -739,10 +748,13 @@ def run_export(request: Request) -> Outcome:
                 if error.code == "DECISION_BUSY":
                     raise CommandRefused("EXPORT_BUSY") from None
                 locked = False  # the pair is blocked, which does not keep a withdrawn entry served
-            run = _Run(store, _read_approvals(request.approvals), request.publication, locked, notices)
+            run = _Run(store, _read_approvals(request.approvals), request.publication, locked, notices,
+                       frozenset(request.withdraw))
             try:
                 pair = _record_pending(run, request, _gate(run, request))
-                if request.repair is not None:
+                if request.export_number is None:  # a repair or a withdrawal builds nothing
+                    if not run.requested <= pair.store.held:
+                        raise CommandRefused("WITHDRAWAL_UNKNOWN", (publication.UNKNOWN,))
                     written = _marker_line(pair)
                 else:
                     if 0 <= request.export_number <= pair.store.export_number:

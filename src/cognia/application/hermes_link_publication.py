@@ -113,6 +113,8 @@ _ROLLBACK = ("The store or marker is older than an accepted run, or records less
              f"withdrawals. Or {_REPAIR}.")
 _NO_REBUILD = f"Put the journal of this publication back, or {_REPAIR}."
 CONFIRMATION = f"A confirmed value differs from the marker line. Check the numbers, then {_REPAIR}."
+NOT_STORED = "The withdrawal request is not stored. Repeat it once this is resolved."
+UNKNOWN = "An ID is in neither the store history nor the journal, so none was stored. Check the IDs and run again."
 NOTHING_TO_REPAIR = "Run the ordinary command; it records what is still pending."
 UNSTORED = ("Restore write access to the store and marker folders and run again; after a cut write, "
             f"{_REPAIR}.")
@@ -157,10 +159,20 @@ def _recorded(floor: Floor, pair: decisions.StoreView) -> set[str]:
             and (event["decision"]["withdrawn"] or event["decision"]["id"] in held_before)}
 
 
-def accept(journal: Journal | None, pair: decisions.StoreView, repair: bool = False) -> Journal:
+def _named(history: tuple) -> set[str]:
+    """Every ID that a replayed history speaks of."""
+    return {ident for event in history
+            for ident in (*event["inventory"], *([event["decision"]["id"]] if event["decision"] else ()))}
+
+
+def accept(
+    journal: Journal | None, pair: decisions.StoreView, repair: bool = False,
+    requested: frozenset[str] = frozenset(),
+) -> Journal:
     """The journal of a run that passed the gate or adopted the pair: the floor moves to it.
 
     Only a repair carries what a refused run saw, and what an accepted run held if the history left it.
+    A request is stored whole, or not at all when the history and the journal do not know one of its IDs.
     """
     pending: frozenset[str] = frozenset()
     if journal is not None:
@@ -170,6 +182,8 @@ def accept(journal: Journal | None, pair: decisions.StoreView, repair: bool = Fa
             pending -= _recorded(journal.floor, pair)
         if repair:
             pending |= journal.seen | (frozenset() if extends else journal.held)
+    if requested and requested <= _named(pair.history) | (journal.held | journal.pending if journal else set()):
+        pending |= requested
     return Journal(Floor.of(pair), pair.held, pending=pending - pair.held)
 
 

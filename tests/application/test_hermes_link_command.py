@@ -1200,10 +1200,12 @@ def test_command_help_answers_before_other_arguments(argv, capsys):
         main(argv)
     captured = capsys.readouterr()
     assert stopped.value.code == 0 and "--source-list" in captured.out and captured.err == ""
-    assert "--withdraw" not in captured.out
     help_text = " ".join(captured.out.split())
     assert "A newer export replaces the published folder" in help_text
-    assert "no command that withdraws" in help_text
+    assert "--withdraw ID" in captured.out and "--repair E:R:D" in captured.out
+    assert "a folder that serves no entry known to be withdrawn stays during a refusal" in help_text
+    assert "A withdrawal made directly in the store is known only from the next run" in help_text
+    assert "no command" not in help_text
 
 
 def test_command_module_reports_missing_option_on_stderr():
@@ -3250,3 +3252,180 @@ def test_a_refused_pair_write_of_a_repair_says_how_to_go_on(role, tmp_path, monk
     lines = output.splitlines()
     assert lines[1] == _line(case) and lines[2].endswith(f"{_REPAIR}.")
     _repair(case, capsys)
+
+
+def _request(case, capsys, *ids, code=0, diagnostic="OK", extra=(), **kwargs):
+    extra = (*(value for ident in ids for value in ("--withdraw", ident)), *extra)
+    return _expect(case, capsys, code, diagnostic, number=None, extra=extra, **kwargs)
+
+
+_NOT_STORED = "The withdrawal request is not stored. Repeat it once this is resolved."
+
+
+def test_a_withdrawal_retires_then_records_without_a_build(tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    case.paths["source-list"].unlink()
+    with _observe_files(monkeypatch, case) as access:
+        output = _request(case, capsys, REMOVED)
+    assert not access.discovery and not access.source_reads
+    assert output.splitlines() == ["OK", _line(case), _RESTART]
+    _assert_retired(case, output)
+    assert _held(case) == {REMOVED} and _numbers(case, "store") == (1, 1)
+    record = json.loads(case.state()[0])
+    assert record["history"][-1]["reservation"] is False and set(record["history"][-1]["inventory"]) == {REMOVED}
+    assert case.journal.read_bytes() == _journal(1, 1, record["history"], held=[REMOVED])
+
+
+def test_a_repeated_withdrawal_changes_neither_pair_nor_export(tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    _request(case, capsys, REMOVED)
+    _publish_remaining(case, capsys, number=2)
+    served, state = _folder(case.public), case.state()
+    output = _request(case, capsys, REMOVED, REMOVED)
+    assert output.splitlines() == ["OK", _line(case)]
+    assert case.state() == state and _folder(case.public) == served
+
+
+def test_two_withdrawals_in_one_call(tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    _request(case, capsys, REMOVED, CITING)
+    assert _held(case) == {REMOVED, CITING} and _numbers(case, "store")[1] == 2
+    assert case.journal_record()["pending"] == []
+
+
+@pytest.mark.parametrize("ids", [("invented-unknown",), (REMOVED, "invented-unknown"), ("",)])
+def test_an_unknown_id_stores_nothing(ids, tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    state, journal = case.state(), case.journal.read_bytes()
+    output = _request(case, capsys, *ids, code=1, diagnostic="WITHDRAWAL_UNKNOWN")
+    assert output.splitlines()[:2] == ["WITHDRAWAL_UNKNOWN", (
+        "An ID is in neither the store history nor the journal, so none was stored. Check the IDs and run again.")]
+    assert case.state() == state and case.journal.read_bytes() == journal
+    assert case.public.exists() is (REMOVED not in ids)  # what was asked leaves the folder all the same
+
+
+def test_an_unknown_id_does_not_keep_stored_work_waiting(tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    history = json.loads(case.state()[0])["history"]
+    case.journal.write_bytes(_journal(1, 0, history, pending=[REMOVED]))
+    _request(case, capsys, "invented-unknown", code=1, diagnostic="WITHDRAWAL_UNKNOWN")
+    assert _held(case) == {REMOVED} and case.journal_record()["pending"] == []
+
+
+@pytest.mark.parametrize("kind", ["refused", "cut"])
+@pytest.mark.parametrize("step", ["journal", "retirement", "marker", "store", "floor"])
+def test_a_withdrawal_stopped_at_any_step_still_keeps_the_entry_out(step, kind, tmp_path, monkeypatch, capsys):
+    """Steps 3 to 6: once the journal holds the request, no later publication serves the ID."""
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    replace, rename, stopped = os.replace, Path.rename, []
+    wanted = {"journal": (case.journal, 1), "marker": (case.paths["marker"], 1),
+              "store": (case.paths["store"], 1), "floor": (case.journal, 2)}
+    writes = []
+
+    def stop():
+        stopped.append(True)
+        raise PermissionError(PRIVATE) if kind == "refused" else _Cut
+
+    def replacing(source, target):
+        if step != "retirement":
+            path, occurrence = wanted[step]
+            writes.append(Path(target))
+            if Path(target) == path and writes.count(path) == occurrence and not stopped:
+                stop()
+        return replace(source, target)
+
+    def renaming(source, target):
+        if step == "retirement" and source == case.public and not stopped:
+            stop()
+        return rename(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", replacing)
+        fault.setattr(Path, "rename", renaming)
+        try:
+            exit_code, output = case.run(capsys, number=None, extra=("--withdraw", REMOVED))
+        except _Cut:
+            capsys.readouterr()
+        else:
+            assert exit_code == 1, output
+    assert stopped
+    if step == "journal":  # the request is not stored: only repeating it helps
+        _request(case, capsys, REMOVED)
+    _only_remaining(case)
+    exit_code, output = case.run(capsys, number=2)
+    if exit_code:
+        assert not case.public.exists() or REMOVED not in (case.public / "export.jsonl").read_text("utf-8")
+        _repair(case, capsys)
+        _publish_remaining(case, capsys, number=3)
+    else:
+        _published(case, case.paths["inventory"].read_bytes(), number=2, revision=_numbers(case, "store")[1],
+                   withheld=1)
+    assert _held(case) == {REMOVED}
+
+
+def test_a_refused_retirement_leaves_the_pair(tmp_path, monkeypatch, capsys):
+    """The ID is recorded only once the served folder cannot give it."""
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    with monkeypatch.context() as fault:
+        _hold_open(fault, case)
+        output = _request(case, capsys, REMOVED, code=1, diagnostic="WITHDRAWAL_STILL_SERVING")
+    assert output.splitlines() == ["WITHDRAWAL_STILL_SERVING", _STILL]
+    assert case.state() == case.before and case.journal_record()["pending"] == [REMOVED]
+
+
+@pytest.mark.parametrize("fault", ["damaged-journal", "unwritable-journal", "differs"])
+def test_requested_ids_retire_though_the_request_cannot_be_stored(fault, tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    replace = os.replace
+    code = "JOURNAL_UNWRITABLE"
+    if fault == "damaged-journal":
+        case.journal.write_bytes(b"{")
+        code = "JOURNAL_INVALID"
+    elif fault == "differs":
+        case.restore((case.initial[0], case.before[1]))
+        code = "RESTORE_UNCONFIRMED"
+    journal, state = case.journal.read_bytes(), case.state()
+
+    def held_open(source, target):
+        if fault == "unwritable-journal" and Path(target) == case.journal:
+            raise PermissionError(PRIVATE)
+        return replace(source, target)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(os, "replace", held_open)
+        output = _request(case, capsys, REMOVED, code=1, diagnostic=code)
+    assert _NOT_STORED in output.splitlines()
+    assert case.journal.read_bytes() == journal and case.state() == state
+    _assert_retired(case, output)
+
+
+def test_a_withdrawal_before_anything_was_recorded_is_unknown(tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    state = case.state()
+    _request(case, capsys, REMOVED, code=1, diagnostic="WITHDRAWAL_UNKNOWN")
+    assert case.state() == state
+
+
+def test_an_id_that_only_the_journal_knows_gets_the_rules_of_the_run(tmp_path, monkeypatch, capsys):
+    """An empty history: the ID has no grade, so the strictest one of the run's rules."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    case.journal.write_bytes(_journal(0, 0, [], pending=[REMOVED]))
+    _request(case, capsys, REMOVED)
+    event, = json.loads(case.state()[0])["history"]
+    assert event["decision"] == {"id": REMOVED, "grade": "sensitive", "withdrawn": True}
+    assert event["rule_data"] == case.paths["grade-rules"].read_bytes().hex()
+
+
+@pytest.mark.parametrize("other", [("--repair", "1:0:" + "0" * 64), ("--export-number", "2")])
+def test_a_withdrawal_runs_alone(other, tmp_path, monkeypatch, capsys):
+    case = _accepted(tmp_path, monkeypatch, capsys)
+    before = _tree(tmp_path)
+    extra = ("--withdraw", REMOVED, *other)
+    assert case.run(capsys, number=None, extra=extra) == (2, "INVALID_SYNTAX\n")
+    assert _tree(tmp_path) == before

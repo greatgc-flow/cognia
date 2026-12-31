@@ -10,12 +10,13 @@ from typing import NoReturn
 
 
 _PUBLICATION_GUIDANCE = (
-    "Give exactly one of --export-number and --repair. A newer export replaces the published folder. "
+    "Give exactly one of --export-number, --withdraw and --repair. A newer export replaces the published folder. "
+    "--withdraw ID, repeatable, takes the entry out of service and records it in the store, without a build "
+    "or source access. "
     "A run sets aside a published folder that may serve a withdrawn entry, even when it refuses; a folder "
     "that serves no entry known to be withdrawn stays during a refusal. A withdrawal made directly in the "
     "store is known only from the next run. --repair E:R:D, with the values of the line "
-    "'marker E:R store D', adopts the store history after a restore, a cut write or a lost journal. "
-    "This version has no command that withdraws entries."
+    "'marker E:R store D', adopts the store history after a restore, a cut write or a lost journal."
 )
 
 
@@ -52,6 +53,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rule-revision", type=int, required=True)
     command = parser.add_mutually_exclusive_group(required=True)
     command.add_argument("--export-number", type=int)
+    command.add_argument("--withdraw", action="append", metavar="ID", default=[])
     command.add_argument("--repair", type=_confirmation, metavar="E:R:D")
     parser.add_argument("--approval", dest="approvals", action="append", type=Path, default=[])
     parser.add_argument("--evidence", type=Path)
@@ -69,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
 
     fields = vars(args)
     fields["approvals"] = tuple(fields["approvals"])
+    fields["withdraw"] = tuple(fields["withdraw"])
     outcome = run_export(Request(**fields))
     stream = sys.stderr if outcome.exit_code else sys.stdout
     print(outcome.code, file=stream)
