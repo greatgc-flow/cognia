@@ -2607,3 +2607,88 @@ def test_the_restart_notice_is_said_once(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(command.report, "write_handoff", appear)
     output = _expect(case, capsys, 0, "OK", number=2)
     assert len(_retired(case)) == 2 and output.splitlines().count(_RESTART) == 1
+
+
+def _newer_journal(case, state):
+    """A journal that an accepted run could have left for a later number of the pair in `state`."""
+    record = json.loads(state[0])
+    return _journal(record["export_number"] + 7, record["policy_revision"], record["history"], held=[REMOVED])
+
+
+def _changed_lines(case, *after):
+    import cognia.application.hermes_link_command as command
+
+    return ["RESTORE_UNCONFIRMED", "detail differs", _line(case), command.publication.CHANGED, *after]
+
+
+@pytest.mark.parametrize("restored", ["pair-and-journal", "journal"])
+def test_a_journal_restored_during_the_run_keeps_its_floor(restored, tmp_path, monkeypatch, capsys):
+    """The late refusal reads the journal again and lowers no floor it has not read."""
+    import cognia.application.hermes_link_command as command
+
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    newer = case.state()
+    journal = _newer_journal(case, newer)
+    case.restore(case.before_withdrawal)
+    case.paths["inventory"].write_bytes(_inventory([TARGET, CITING, REMOVED], CITATION, CITATION))
+    preflight = command._source_preflight
+
+    def restored_after_the_gate(request):
+        if restored == "pair-and-journal":
+            case.restore(newer)
+        case.journal.write_bytes(journal)
+        return preflight(request)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command, "_source_preflight", restored_after_the_gate)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
+    assert case.journal.read_bytes() == journal
+    assert output.splitlines() == _changed_lines(case, _RESTART)
+    _assert_retired(case, output)
+
+
+def test_the_late_refusal_retires_what_the_gate_journal_named(tmp_path, monkeypatch, capsys):
+    """The journal of the gate still counts when the fresh pair and a missing journal name nothing."""
+    import cognia.application.hermes_link_command as command
+
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    preflight = command._source_preflight
+
+    def all_gone_after_the_gate(request):
+        retired, = _retired(case)
+        retired.rename(case.public)  # the folder that serves the entry is back
+        case.restore(case.before_withdrawal)
+        case.journal.unlink()
+        return preflight(request)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command, "_source_preflight", all_gone_after_the_gate)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
+    assert not case.journal.exists() and not case.public.exists()
+    assert output.splitlines().count(_RESTART) == 1
+
+
+@pytest.mark.parametrize("gate", ["passed", "refused"])
+def test_a_journal_changed_under_the_gate_is_not_written_over(gate, tmp_path, monkeypatch, capsys):
+    import cognia.application.hermes_link_command as command
+
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    journal = _newer_journal(case, case.state())
+    if gate == "refused":
+        case.restore((case.state()[0], case.before_withdrawal[1]))
+    seam = "accept" if gate == "passed" else "observe"
+    judge = getattr(command.publication, seam)
+
+    def changed_meanwhile(*args):
+        case.journal.write_bytes(journal)
+        return judge(*args)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command.publication, seam, changed_meanwhile)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=2)
+    assert case.journal.read_bytes() == journal
+    if gate == "passed":
+        assert output.splitlines() == _changed_lines(case, _RESTART)
+    else:
+        assert command.publication.NOT_UPDATED in output.splitlines()
+    _assert_retired(case, output)

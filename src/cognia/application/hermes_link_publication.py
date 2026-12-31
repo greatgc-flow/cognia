@@ -109,7 +109,7 @@ _UNREADABLE = "Restore access to the publication journal and keep it where it is
 UNWRITABLE = "Restore write access to the publication folder and run again."
 NOT_UPDATED = ("The publication journal could not be updated. "
                "Restore access to it before anything is put back.")
-CHANGED = "The store or marker changed during the run. Check that nothing else writes them, then run again."
+CHANGED = "The store, marker or journal changed during the run. Check that nothing else writes them, then run again."
 
 
 def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool) -> Refusal | None:
