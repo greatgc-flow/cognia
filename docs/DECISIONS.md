@@ -370,7 +370,7 @@ Method decisions, 2026-12-30.
 
 ## Replacing and withdrawing a published export (LEAD DECISION, 2026-12-31)
 
-State design for HE7R: replacement, withdrawal, retirement and recovery of an export that is already published. Design only; not built. It applies the decisions-store answer in [Exporter split and decisions store](#exporter-split-and-decisions-store-owner-decision-2026-12-30) and follows [Checkout-only first publication](#checkout-only-first-publication).
+State design for HE7R: replacement, withdrawal, retirement and recovery of an export that is already published. Built and merged on 2026-12-31 (`f821648`). It applies the decisions-store answer in [Exporter split and decisions store](#exporter-split-and-decisions-store-owner-decision-2026-12-30) and follows [Checkout-only first publication](#checkout-only-first-publication).
 
 Why: the earlier attempt had requirements but no state design and took 14 fix rounds. The states, refusals and recovery steps are now written down first and checked by a small model over invented data.
 
@@ -379,6 +379,7 @@ Why: the earlier attempt had requirements but no state design and took 14 fix ro
 - **Restore rule:** after a store restore nothing is written until a person confirms those two numbers. A confirmation cannot be used a second time, and numbers never go down.
 - **Withdrawal:** an entry is recorded as withdrawn only once the served folder can no longer give it. A retired export never returns to the served name.
 - **Order:** retirement of withdrawn entries runs before the restore refusal. A refused run may therefore move the served folder aside and update its journal, but writes no export, store or marker.
+- **Repair:** one history event states the policy revision that it reaches, always above every number known, so a repair never depends on how far behind the store is. No instruction lets an older marker replace one that can be read. After every repair the output asks for the withdrawals that neither the store nor the journal knows.
 - **Delivery:** slices that merge alone: lock; journal and refusal codes; replacement; retirement; `--repair`; `--withdraw`.
 
 Rejected alternatives:
@@ -406,4 +407,5 @@ Accepted limits:
 - After a cut or refused repair, pending withdrawals are written to the decision store found by the next run that passes the checks.
 - File locks do not stop hand edits. Power loss is not tested.
 - After an entry's grade makes it no longer eligible, a failed build leaves the old export serving it.
-- Publications made before this work are refused as missing a journal until `--repair` exists.
+- Publications made before this work are refused as missing a journal; `--repair` accepts them.
+- A build from before this work reads a repaired store as damaged.

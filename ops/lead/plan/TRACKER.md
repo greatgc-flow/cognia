@@ -4,7 +4,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- NEXT: refresh and verify the tools mirror, then complete Group II tool fixes. Score HE7R’s state design before code. HE8 awaits the knowledge-base inputs; its Windows withdrawal exercise awaits HE7R. The launcher still needs Hermes facts and R7 gates live runs. Step 11 clone proof and the rest of its scope stay open.
+- NEXT: refresh and verify the tools mirror, then complete Group II tool fixes. HE7R is done; plan the remaining HE8 exercises. The launcher still needs Hermes facts and R7 gates live runs. Step 11 clone proof and the rest of its scope stay open.
 - Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link: see NEXT (the earlier 96/100 no longer applies to the assembled plan). Merged lanes are in Git history.
 - Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; last run on `51912f4` (row wave-1245 below).
 - Start a new chain only after written predecessor handover, refreshed plan, independent score >=81 and a Ready line.
@@ -54,5 +54,5 @@ Updated by the lead when a step changes; times are KST. The current session summ
 | HE6B | DONE on `dev` at `aa47d49`. Bound audit report and six-field handoff. | — |
 | HE7 | DONE on `dev` at `aa47d49`. First publication from a source checkout with 11 fault controls. | — |
 | X1 | DONE on `dev` at `aa47d49`. Both HE67 lane seats approved the assembled tip `e3b0af7`; no separate check. | — |
-| HE7R | OPEN. Replacement, withdrawal, retirement and recovery | Score a state design after the tools mirror and Group II fixes, then implement and verify. |
-| HE8 | WAITING. Invented-layout Git checkout and reader exercise on Windows (NOT_RUN) | Prepare from the knowledge-base inputs when available; withdrawal waits for HE7R. |
+| HE7R | DONE on `dev` at `f821648`. Replacement, withdrawal, retirement, repair | — |
+| HE8 | OPEN. First publication passed at `f533b07` (9 of 9) | Replacement, withdrawal, retirement and restore on Windows with invented entries. |

@@ -315,6 +315,7 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `859dbf3` (release archive cleanup, commits `91c9466`, `c08617b`, `125966b`) | 4,469 | 5 | 316.87 s, 4 shards, all exit 0 (28 deselected, 34 warnings) | Merge suite receipt. Review scores 98/81, 100/89, 100/100. `/ops export-ignore` keeps `ops/` in Git and excludes it from the source archive. The README opening drops internal review status and the README explains the archive scope. Eight metadata tests use plain names. The archive test uses committed attributes and checks the exact tracked file set outside `ops/` and the minimum inventory. |
 | `aa47d49` (HE6A, HE6B and HE7 first publication, 2026-12-31) | 4,648 | 5 | 534.26 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-hermes-command.full.log`) |
 | `f533b07` (two invented sample lists pinned, 2026-12-31) | 4,649 | 5 | 366.52 s, 4 shards, all exit 0 (28 deselected, 35 warnings); fourth run, after 1, 3 and 1 timeout failures in 870.03, 1,788.75 and 483.56 s | Merge suite receipt (`merge-he8-pins.full.log`) and the three kept failure logs |
+| `f821648` (HE7R complete: replacement, withdrawal, retirement, repair, 2026-12-31) | 5,064 | 5 | 323.08 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-hermes-repair.full.log`) |
 
 ### Invented first-publication trial (2026-12-31)
 
