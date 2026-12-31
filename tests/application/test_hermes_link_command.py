@@ -1988,6 +1988,38 @@ def test_a_store_replaced_during_evaluation_is_kept(tmp_path, monkeypatch, capsy
     assert not case.public.exists()
 
 
+def test_a_pair_restored_with_older_rules_after_the_gate_is_answered_as_changed(tmp_path, monkeypatch, capsys):
+    """The refusal that the older rules cause does not hide that the pair on disk is another one."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    _fail_build(case, capsys, monkeypatch)
+    older, older_rules = case.state(), case.paths["grade-rules"].read_bytes()
+    rules = json.loads(older_rules)
+    for grade in rules["grades"]:
+        grade["eligible"] = grade["name"] == "general"
+    case.paths["grade-rules"].write_bytes(_json(rules))
+    newer_revision = {"rule-revision": 2}
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "rename", lambda *args: (_ for _ in ()).throw(PermissionError(PRIVATE)))
+        _refuse(case, capsys, "EXPORT_IO_REFUSED", number=2, **newer_revision)
+    journal = case.journal.read_bytes()
+    preflight = command._source_preflight
+
+    def restored_after_the_gate(request):
+        case.restore(older)
+        case.paths["grade-rules"].write_bytes(older_rules)
+        return preflight(request)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(command, "_source_preflight", restored_after_the_gate)
+        output = _refuse(case, capsys, "RESTORE_UNCONFIRMED", number=3, **newer_revision)
+    lines = output.splitlines()
+    assert "detail differs" in lines and lines[-1] == command.publication.CHANGED
+    assert case.state() == older and case.journal.read_bytes() == journal
+
+
 @pytest.mark.parametrize("change", ["older", "missing"])
 def test_reservation_needs_the_pair_the_gate_accepted(change, tmp_path, monkeypatch, capsys):
     """A pair that changed after the gate is not reserved from, and the floor stays."""

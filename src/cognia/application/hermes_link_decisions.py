@@ -645,25 +645,33 @@ class DecisionStore:
     def _load(
         self, approved: set[bytes], accepted: Inspection | None = None
     ) -> tuple[_State, tuple[bytes, bytes]]:
-        """The verified state and the bytes it came from; `accepted`, judged OK, supplies those bytes."""
-        state, store = self._read_store(approved, None if accepted is None else accepted.files[0])
-        marker = _read(self.marker_path, "marker", raw=True) if accepted is None else accepted.files[1]
+        """The verified state and the bytes it came from; with `accepted`, judged OK, only its bytes."""
+        if accepted is None:
+            state, store = self._read_store(approved)
+            marker = _read(self.marker_path, "marker", raw=True)
+        else:
+            for data, place in zip(accepted.files, ("store", "marker"), strict=True):
+                if data is None:
+                    raise DecisionRefused("DECISION_UNREADABLE", place)
+            store, marker = accepted.files
+            state, _ = self._read_store(approved, store)
         _check_marker(_decode(marker, "marker"), state)
         return state, (store, marker)
 
+    def _compare(self, loaded: tuple[bytes, bytes | None]) -> None:
+        """Refuse unless both files still hold `loaded`; a None marker was absent."""
+        paths = (self.store_path, self.marker_path)
+        for path, place, expected in zip(paths, ("store", "marker"), loaded, strict=True):
+            current = _read(path, place, optional=expected is None, raw=True)
+            if current != (_MISSING if expected is None else expected):
+                raise DecisionRefused("DECISION_MISMATCH", "loaded pair")
+
     def _commit(self, loaded: tuple[bytes, bytes | None], *writes: tuple[Path, dict, str]) -> None:
-        """Write decision records only while both files still hold `loaded`; a None marker was absent.
+        """Write decision records only while both files still hold `loaded`.
 
         Files offer no compare-and-swap, so a change between this check and the replace goes unseen.
         """
-        def unchanged() -> None:
-            paths = (self.store_path, self.marker_path)
-            for path, place, expected in zip(paths, ("store", "marker"), loaded, strict=True):
-                current = _read(path, place, optional=expected is None, raw=True)
-                if current != (_MISSING if expected is None else expected):
-                    raise DecisionRefused("DECISION_MISMATCH", "loaded pair")
-
-        _write(writes, unchanged)
+        _write(writes, lambda: self._compare(loaded))
 
     @_locking
     def inspect(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
@@ -719,11 +727,18 @@ class DecisionStore:
     ) -> DecisionResult:
         approved = _approval_records(approvals)
         state, loaded = self._load(approved, accepted)
-        number = _counter(export_number, "requested export number")
-        if number <= state.export_number:
-            raise DecisionRefused("EXPORT_NUMBER_NOT_INCREASING", "requested export number")
-        incoming = _policy_input(policy)
-        effective = self._evaluate(state, incoming, approved)
+        refused = None
+        try:
+            number = _counter(export_number, "requested export number")
+            if number <= state.export_number:
+                raise DecisionRefused("EXPORT_NUMBER_NOT_INCREASING", "requested export number")
+            incoming = _policy_input(policy)
+            effective = self._evaluate(state, incoming, approved)
+        except DecisionRefused as error:
+            refused = error
+        if refused:
+            self._compare(loaded)  # a pair changed meanwhile is the answer, not what it made us refuse
+            raise refused
         history = state.history
         if state.policy is None or _policy_changed(state.policy, effective):
             history = (*history, _event(incoming, None, reservation=True))

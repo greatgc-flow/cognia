@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -699,3 +701,43 @@ def test_a_decision_write_keeps_a_store_changed_after_it_was_read(call, tmp_path
     assert store.read_bytes() == other
     assert (marker.read_bytes() if marker.exists() else None) == independent
     assert sorted(path.parent for path in tmp_path.rglob("tmp*") if path.is_file()) == []
+
+
+@pytest.mark.parametrize("index,place", [(0, "store"), (1, "marker")])
+def test_an_inspection_without_bytes_is_unreadable(index, place, tmp_path: Path) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    lane = decisions.DecisionStore(*paths)
+    inspection = lane.inspect()
+    files = list(inspection.files)
+    files[index] = None
+    before = _files(paths)
+    error = _refusal(
+        decisions, lane.reserve_export, _policy(decisions), 5, accepted=replace(inspection, files=tuple(files))
+    )
+    assert (error.code, error.detail) == ("DECISION_UNREADABLE", place)
+    assert _files(paths) == before
+
+
+def test_a_pair_changed_during_the_last_staging_flush_is_not_replaced(tmp_path: Path, monkeypatch) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store, marker = paths
+    lane = decisions.DecisionStore(*paths)
+    other = _json({**json.loads(store.read_bytes()), "export_number": 3})
+    independent = marker.read_bytes()
+    flush, flushed = os.fsync, []
+
+    def changed_during_the_last_flush(descriptor):
+        flush(descriptor)
+        flushed.append(descriptor)
+        if len(flushed) == 2:
+            store.write_bytes(other)
+
+    monkeypatch.setattr(os, "fsync", changed_during_the_last_flush)
+    error = _refusal(decisions, lane.set_decision, _policy(decisions), "demo-a", grade="internal")
+    assert (error.code, len(flushed)) == ("DECISION_MISMATCH", 2)
+    assert _files(paths) == (other, independent)
+    assert [path for path in tmp_path.rglob("tmp*") if path.is_file()] == []
