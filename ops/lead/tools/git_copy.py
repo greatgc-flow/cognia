@@ -318,7 +318,7 @@ def plain_uris(text):
             shown = "file:" + (f"//{host}" if match[1] else "") + path
         return " ".join(shown.splitlines())
 
-    return FILE_URI.sub(plain, text)
+    return FILE_URI.sub(plain, text) if "file:" in text.casefold() else text  # cheap to rule out
 
 
 def findings(name, content, rules):

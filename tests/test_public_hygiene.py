@@ -616,3 +616,16 @@ def test_an_anchored_style_glob_matches_the_outgoing_path(release, monkeypatch):
     monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(syntax=syntax))
     commit(release.repo, "style", src__web__my_app_dot_css=STYLE + "\n")
     assert release.run()[1]["findings"] == {}
+
+
+@pytest.mark.parametrize("form", ["tar", "tar.gz", "zip"])
+def test_archives_that_git_writes_are_accounted_for_with_long_names(release, form):
+    long = ["f" * 110 + ".py", "d" * 90 + "/" + "e" * 90 + "/g.py", "h" * 80 + "/" + "i" * 180]
+    for name in long:  # through the index: the paths need not fit the file system
+        staged(release.repo, "100644", name, "plain")
+    run_git(release.repo, "commit", "-qm", "long names")
+    data = subprocess.check_output(["git", "-C", str(release.repo), "archive", f"--format={form}",
+                                    "--prefix=tool-1.2.0/", "HEAD"])
+    names = {item.text for item in hygiene.archive_items(data, ["README.md"])
+             if item.surface == "archive_names"}
+    assert {f"tool-1.2.0/{name}" for name in long} <= names
