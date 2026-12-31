@@ -368,3 +368,14 @@ def test_file_uris_are_read_decoded(parts, kind):
 def test_other_uris_stay_as_written(parts):
     rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
     assert list(copy.findings("file", "see " + "".join(parts) + "\nnext", rules)) == []
+
+
+@pytest.mark.parametrize(("parts", "kind"), [
+    (("file:///", "Q:", "/example%20notes/report.txt"), "drive_path"),
+    (("file:///", "Q%3A/example%20notes/report.txt"), "drive_path"),
+    (("file:///", "Q%3A/example%28old%29/report.txt"), "drive_path"),
+    (("file://", "/home/", "%79ou%20Invented"), "home_path"),
+])
+def test_decoding_never_hides_a_path_that_a_placeholder_only_begins(parts, kind):
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    assert list(copy.findings("file", "".join(parts), rules)) == [f"PRIVATE_DATA file:1 {kind}"]

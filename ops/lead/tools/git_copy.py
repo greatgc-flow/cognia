@@ -303,33 +303,42 @@ def masked(name, deny):
 FILE_URI = re.compile(r"""(?i)\bfile:(//([^/\\\s<>"'`]*))?(/[^\s<>"'`]*)""")
 
 
+CUTS = re.compile(r"""[\s<>"'`|?*,;()\[\]{}]""")
+
+
 def plain_uris(text):
     """`text` with file URIs percent-decoded, and one that names a server written as a UNC path.
 
-    Line breaks stay where they are, so line numbers hold.
+    No line break is added, so line numbers hold.
     """
     def plain(match):
-        host, path = (unquote(part or "") for part in match.group(2, 3))
+        # What would end a path here stays written as an escape, so the path is judged whole.
+        host, path = (CUTS.sub(lambda cut: f"%{ord(cut[0]):02X}", unquote(part or ""))
+                      for part in match.group(2, 3))
         if host.casefold() not in ("", "localhost"):
-            shown = f"file: //{host}{path}"
-        elif path.startswith("//"):
-            shown = f"file: {path}"
-        else:
-            shown = "file:" + (f"//{host}" if match[1] else "") + path
-        return " ".join(shown.splitlines())
+            return f"file: //{host}{path}"
+        if path.startswith("//"):
+            return f"file: {path}"
+        return "file:" + (f"//{host}" if match[1] else "") + path
 
     return FILE_URI.sub(plain, text) if "file:" in text.casefold() else text  # cheap to rule out
 
 
 def findings(name, content, rules):
     for line_no, line in enumerate(content.splitlines(), 1):
-        line = plain_uris(line)
+        plain = plain_uris(line)
+        # Both spellings are read, so decoding can only add findings.
+        spellings = [(line, False)] + [(plain, True)] * (plain != line)
         for kind, rx, allowed in rules:
-            for match in rx.finditer(line):
-                matched = match.group()
-                if ".." not in re.split(r"[\\/]+", matched) and any(
-                    rule.fullmatch(matched) for rule in allowed
-                ):
+            for text, decoded in spellings:
+                for match in rx.finditer(text):
+                    matched = match.group()
+                    if (not (decoded and text.startswith("%", match.end()))  # only its beginning matched
+                            and ".." not in re.split(r"[\\/]+", matched)
+                            and any(rule.fullmatch(matched) for rule in allowed)):
+                        continue
+                    break
+                else:
                     continue
                 yield f"PRIVATE_DATA {name}:{line_no} {kind}"
                 break
