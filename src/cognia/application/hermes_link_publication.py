@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -76,7 +77,7 @@ def parse(data: bytes) -> Journal | None:
         return None
 
 
-def write(path: Path, journal: Journal) -> bool:
+def write(path: Path, journal: Journal, check: Callable[[], None] = lambda: None) -> bool:
     """Replace the journal atomically; False when the write was refused.
 
     A record that would not be read back as this journal is refused, so the old one stays.
@@ -85,7 +86,7 @@ def write(path: Path, journal: Journal) -> bool:
     if len(data) > READ_LIMIT or parse(data) != journal:
         return False
     try:
-        decisions.write_record(path, journal.record(), "journal")
+        decisions.write_record(path, journal.record(), "journal", check)
     except decisions.DecisionRefused:
         return False
     return True

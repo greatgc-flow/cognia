@@ -183,8 +183,8 @@ def _write(writes: Sequence[tuple[Path, dict, str]], check: Callable[[], None] =
     raise DecisionRefused("DECISION_UNWRITABLE", place)
 
 
-def write_record(path: Path, record: dict, place: str) -> None:
-    _write(((path, record, place),))
+def write_record(path: Path, record: dict, place: str, check: Callable[[], None] = lambda: None) -> None:
+    _write(((path, record, place),), check)
 
 
 @dataclass(frozen=True, repr=False)
@@ -243,6 +243,7 @@ class DecisionResult:
     refused_ids: frozenset[str] = field(repr=False)
     withheld: tuple[Withheld, ...] = field(repr=False)
     history: tuple = field(default=(), repr=False)
+    files: tuple[bytes, ...] = field(default=(), repr=False)  # the store and marker bytes a reservation wrote
 
     def check_candidate_set(self, candidate_ids: Sequence[str]) -> None:
         if self.refused_ids.intersection(candidate_ids):
@@ -714,10 +715,10 @@ class DecisionStore:
         _, differs = _attempt(_check_marker, value, state)
         return Inspection("DIFFERS" if differs else "OK", None, view, marker, files)
 
-    def _persist(self, state: _State, loaded: tuple[bytes, bytes]) -> None:
-        self._commit(
-            loaded, (self.marker_path, state.marker(), "marker"), (self.store_path, state.store(), "store")
-        )
+    def _persist(self, state: _State, check: Callable[[], None]) -> tuple[bytes, bytes]:
+        store, marker = state.store(), state.marker()
+        _write(((self.marker_path, marker, "marker"), (self.store_path, store, "store")), check)
+        return _json(store), _json(marker)
 
     @staticmethod
     def _evaluate(state: _State, incoming: _Policy, approved: set[bytes]) -> _Policy:
@@ -736,10 +737,11 @@ class DecisionStore:
     @_locking
     def reserve_export(
         self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = (),
-        accepted: Inspection | None = None,
+        accepted: Inspection | None = None, check: Callable[[], None] | None = None,
     ) -> DecisionResult:
         approved = _approval_records(approvals)
         state, loaded = self._load(approved, accepted)
+        check = check or (lambda: self._compare(loaded))
         refused = None
         try:
             number = _counter(export_number, "requested export number")
@@ -750,14 +752,14 @@ class DecisionStore:
         except DecisionRefused as error:
             refused = error
         if refused:
-            self._compare(loaded)  # a pair changed meanwhile is the answer, not what it made us refuse
+            check()  # a pair changed meanwhile is the answer, not what it made us refuse
             raise refused
         history = state.history
         if state.policy is None or _policy_changed(state.policy, effective):
             history = (*history, _event(incoming, None, reservation=True))
         reserved = replace(state, export_number=number, history=history, policy=effective)
-        self._persist(reserved, loaded)
-        return _result(reserved, effective, policy.selection)
+        files = self._persist(reserved, check)
+        return replace(_result(reserved, effective, policy.selection), files=files)
 
     def _update(
         self, policy: PolicyInput, change: tuple[str, _Decision] | None, approvals: Sequence[bytes]
@@ -782,7 +784,7 @@ class DecisionStore:
         self._persist(replace(
             state, revision=state.revision + 1, history=(*state.history, _event(incoming, change)),
             policy=proposed,
-        ), loaded)
+        ), lambda: self._compare(loaded))
 
     @_locking
     def set_decision(

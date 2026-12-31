@@ -2039,12 +2039,12 @@ def test_reservation_needs_the_pair_the_gate_accepted(change, tmp_path, monkeypa
         assert case.state() == older
 
 
-def test_floor_after_reservation_needs_no_further_read(tmp_path, monkeypatch, capsys):
-    """The floor at the reserved number comes from the state the reservation wrote."""
+def test_a_pair_that_cannot_be_read_after_the_reservation_gets_no_floor(tmp_path, monkeypatch, capsys):
+    """The floor is written only while the run can read the pair its reservation wrote."""
     import cognia.application.hermes_link_command as command
 
     case = _Case(tmp_path, monkeypatch, command)
-    expected = _seed_pair(case)
+    _seed_pair(case)
     read = decisions._read
 
     def busy_after_reservation(path, *args, **kwargs):
@@ -2054,11 +2054,11 @@ def test_floor_after_reservation_needs_no_further_read(tmp_path, monkeypatch, ca
 
     with monkeypatch.context() as fault:
         fault.setattr(decisions, "_read", busy_after_reservation)
-        output = _expect(case, capsys, 0, "OK")
-    history = json.loads(case.state()[0])["history"]
-    assert case.journal.read_bytes() == _journal(1, 0, history)
-    assert output.splitlines() == ["OK", _line(case)]
-    _published(case, expected)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED")
+    assert output.splitlines()[1] == "detail record" and command.publication.CHANGED in output.splitlines()
+    assert case.journal_record()["floor"]["export_number"] == 0 and not case.public.exists()
+    _expect(case, capsys, 0, "OK", number=2)
+    assert case.public.exists()
 
 
 @pytest.mark.parametrize("fault", ["missing-folder", "denied"])
@@ -2692,3 +2692,65 @@ def test_a_journal_changed_under_the_gate_is_not_written_over(gate, tmp_path, mo
     else:
         assert command.publication.NOT_UPDATED in output.splitlines()
     _assert_retired(case, output)
+
+
+# Where a restore can land: the function it precedes, and for a write the place and its occurrence.
+_POINTS = {
+    "accept": ("accept", None), "step-3-staging": ("_write", ("journal", 1)),
+    "observe": ("observe", None), "seen-staging": ("_write", ("journal", 1)),
+    "preflight": ("_source_preflight", None), "reservation-staging": ("_write", ("marker", 1)),
+    "step-9-staging": ("_write", ("journal", 2)),
+}
+_REFUSED_GATE = {"observe", "seen-staging"}
+
+
+@pytest.mark.parametrize("files", ["pair-and-journal", "journal"])
+@pytest.mark.parametrize("known_by", ["gate", "restored-journal"])
+@pytest.mark.parametrize("point", _POINTS)
+def test_files_restored_during_the_run_are_not_written_over(point, known_by, files, tmp_path, monkeypatch, capsys):
+    """Every write compares all the run has read, and every ID any reading named leaves the serving name.
+
+    "gate": the served folder holds an ID that only the first reading names. "restored-journal": it holds
+    one that only the journal restored during the run names.
+    """
+    import cognia.application.hermes_link_command as command
+
+    case = _served_then_withdrawn(tmp_path, monkeypatch, capsys)
+    number, named = 2, []
+    if known_by == "restored-journal":
+        served_history = json.loads(case.before_withdrawal[0])["history"]
+        _expect(case, capsys, 0, "OK", number=2)
+        floor = case.journal_record()["floor"]
+        case.journal.write_bytes(_journal(1, floor["policy_revision"] - 1, served_history))
+        number, named = 3, [TARGET]
+    store = json.loads(case.state()[0])
+    journal = _journal(store["export_number"] + 7, store["policy_revision"], store["history"], seen=named)
+    if point in _REFUSED_GATE:
+        case.restore((case.state()[0], case.before_withdrawal[1]))  # the gate refuses: the two differ
+    seam, write = _POINTS[point]
+    owner = {"accept": command.publication, "observe": command.publication,
+             "_source_preflight": command, "_write": decisions}[seam]
+    original, writes, restored = getattr(owner, seam), [], []
+    pair = case.before_withdrawal if files == "pair-and-journal" else case.state()
+
+    def restoring(*args):
+        if write is not None:
+            writes.append(args[0][0][2])
+        if not restored and (write is None or (args[0][0][2], writes.count(write[0])) == write):
+            case.restore(pair)
+            case.journal.write_bytes(journal)
+            restored.append(True)
+        return original(*args)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(owner, seam, restoring)
+        output = _expect(case, capsys, 1, "RESTORE_UNCONFIRMED", number=number)
+    assert restored
+    assert case.journal.read_bytes() == journal
+    assert case.state() == pair
+    assert not case.public.exists() and _RESTART in output.splitlines()
+    lines = output.splitlines()
+    if point in _REFUSED_GATE:
+        assert command.publication._DIFFERS in lines and command.publication.NOT_UPDATED in lines
+    else:
+        assert command.publication.CHANGED in lines

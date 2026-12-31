@@ -509,82 +509,90 @@ def _read_journal(path: Path) -> publication.Journal | str:
     return publication.parse(data) or "DAMAGED"
 
 
-def _write_journal(path: Path, journal: publication.Journal, read: publication.Journal | str) -> str | None:
-    """Replace the journal this run read or wrote last, and no other, so that no floor is lowered unread."""
-    if _read_journal(path) != read:
-        return "CHANGED"
-    return None if publication.write(path, journal) else "UNWRITABLE"
+class _Changed(Exception):
+    """A file is not what the run last read or wrote; `args` is the reading that showed it."""
 
 
-def _unwritable(pair: Inspection) -> CommandRefused:
-    return CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
+@dataclass
+class _Run:
+    """What a run expects on disk, and every withdrawn ID it has learned from anything it read."""
+
+    store: DecisionStore
+    approvals: tuple[bytes, ...] | None
+    destination: Path
+    locked: bool
+    notices: list[str]
+    files: tuple = (None, None)  # the store and marker bytes
+    journal: publication.Journal | str = "ABSENT"
+    ids: frozenset[str] = frozenset()
+
+    def read(self) -> tuple[Inspection, publication.Journal | str]:
+        inspect = self.store.inspect if self.locked else self.store.inspect_unlocked
+        return inspect(self.approvals), _read_journal(_journal_path(self.destination))
+
+    def learn(self, pair: Inspection, journal: publication.Journal | str) -> None:
+        self.ids |= publication.retirement(pair, journal)
+
+    def compare(self) -> None:
+        """The check of every write, after staging and directly before the first replace."""
+        pair, journal = self.read()
+        if (pair.files, journal) != (self.files, self.journal):
+            raise _Changed(pair, journal)
+
+    def write_journal(self, journal: publication.Journal) -> bool:
+        written = publication.write(_journal_path(self.destination), journal, self.compare)
+        if written:
+            self.journal = journal
+        return written
 
 
 def _refuse_gate(
-    refusal: publication.Refusal, pair: Inspection, journal: publication.Journal | str, destination: Path,
-    notices: list[str], *, locked: bool,
+    run: _Run, refusal: publication.Refusal, pair: Inspection, journal: publication.Journal | str
 ) -> NoReturn:
-    """The one way of a refused gate: keep what the pair has withdrawn, retire, then answer.
-
-    `pair` is a fresh reading and `journal` the one the gate judged. The journal on disk is read again,
-    because a restore during the run may have replaced it together with the pair.
-    """
-    path = _journal_path(destination)
-    current = _read_journal(path)
+    """The one way of a refused gate, for the gate's reading or the one that showed a change."""
+    run.files, run.journal = pair.files, journal
+    run.learn(pair, journal)
     lost = False
-    if isinstance(current, publication.Journal) and pair.store is not None:
-        seen = publication.observe(current, pair.store)
-        # The gate's refusal stands when this write is lost; the run then says so.
-        lost = seen != current and _write_journal(path, seen, current) is not None
+    if isinstance(journal, publication.Journal) and pair.store is not None:
+        seen = publication.observe(journal, pair.store)
+        try:
+            # The gate's refusal stands when this write is lost; the run then says so.
+            lost = seen != journal and not run.write_journal(seen)
+        except _Changed as changed:  # nothing is written over, and nothing is tried again
+            run.learn(*changed.args)
+            lost = True
     notes = () if refusal.detail is None else (f"detail {refusal.detail}",)
     if refusal.code != "APPROVAL_REQUIRED":
         notes += (_marker_line(pair),)
-    notes += (refusal.way_out, *(() if locked else (_STATE_LOCK,)), *((publication.NOT_UPDATED,) if lost else ()))
-    ids = publication.retirement(pair, journal) | publication.retirement(pair, current)
-    _retire(destination, ids, notices)
+    notes += (refusal.way_out, *(() if run.locked else (_STATE_LOCK,)),
+              *((publication.NOT_UPDATED,) if lost else ()))
+    _retire(run.destination, run.ids, run.notices)
     raise CommandRefused(refusal.code, notes)
 
 
-def _refuse_changed(
-    detail: str, store: DecisionStore, approvals: tuple[bytes, ...] | None, journal: publication.Journal | str,
-    destination: Path, notices: list[str], *, locked: bool,
-) -> NoReturn:
-    """Refuse a run whose pair or journal is no longer the one its gate accepted."""
-    pair = store.inspect(approvals) if locked else store.inspect_unlocked(approvals)
-    refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.CHANGED, detail)
-    _refuse_gate(refusal, pair, journal, destination, notices, locked=locked)
-
-
-def _gate(
-    store: DecisionStore, approvals: tuple[bytes, ...] | None, destination: Path, notices: list[str],
-    *, locked: bool,
-) -> tuple[Inspection, publication.Journal]:
+def _gate(run: _Run) -> Inspection:
     """Move the journal floor to a confirmed pair and retire what must not be served, or refuse."""
-    journal_path = _journal_path(destination)
-    pair = store.inspect(approvals) if locked else store.inspect_unlocked(approvals)
-    journal = _read_journal(journal_path)
-    known = isinstance(journal, publication.Journal)
-    published = journal == "ABSENT" and (_occupied(destination) or _occupied(_retired_place(destination)))
+    pair, journal = run.read()
+    published = journal == "ABSENT" and (_occupied(run.destination) or _occupied(_retired_place(run.destination)))
     refusal = publication.gate(pair, journal, published=published)
     if refusal is not None:
-        _refuse_gate(refusal, pair, journal, destination, notices, locked=locked)
-    accepted = publication.accept(journal if known else None, pair.store)
-    lost = None if accepted == journal else _write_journal(journal_path, accepted, journal)
-    if lost == "CHANGED":
-        _refuse_changed("differs", store, approvals, journal, destination, notices, locked=locked)
-    if lost is None:
-        journal = accepted
-    # A journal that could not be written stays as it was, and retirement still runs.
-    _retire(destination, publication.retirement(pair, journal), notices)
+        _refuse_gate(run, refusal, pair, journal)
+    run.files, run.journal = pair.files, journal
+    accepted = publication.accept(None if journal == "ABSENT" else journal, pair.store)
+    try:
+        lost = accepted != journal and not run.write_journal(accepted)
+    except _Changed:
+        run.learn(pair, journal)  # nothing was accepted, so all of this reading still counts
+        raise
+    # only an accepted journal releases what the history reinstated
+    run.learn(pair, run.journal)
+    _retire(run.destination, run.ids, run.notices)
     if lost:
-        raise _unwritable(pair)
-    return pair, journal
+        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
+    return pair
 
 
-def _build(
-    request: Request, source: _SourceInput, store: DecisionStore, approvals: tuple[bytes, ...],
-    accepted: Inspection, journal: publication.Journal, locks: ExitStack, notices: list[str],
-) -> str:
+def _build(request: Request, source: _SourceInput, run: _Run, accepted: Inspection, locks: ExitStack) -> str:
     """Install the export and return the marker line of the pair that its reservation wrote."""
     grade_data = _read(request.grade_rules)
     grades = parse_grade_rules(grade_data)
@@ -592,23 +600,15 @@ def _build(
     inventory = source.inventory
     selection = select(inventory, source.forms, grades, _parts(request, inventory))
     policy = PolicyInput(inventory, selection, request.rule_revision, grade_data)
-    try:
-        reserved = store.reserve_export(policy, request.export_number, approvals=approvals, accepted=accepted)
-    except DecisionRefused as error:
-        if error.code not in ("DECISION_MISMATCH", "DECISION_UNREADABLE"):
-            raise
-        detail = "differs" if error.code == "DECISION_MISMATCH" else "record" if error.detail == "store" else "marker"
-        _refuse_changed(detail, store, approvals, journal, request.publication, notices, locked=True)
+    reserved = run.store.reserve_export(
+        policy, request.export_number, approvals=run.approvals, accepted=accepted, check=run.compare)
     pair = Inspection(
         "OK", store=StoreView(reserved.export_number, reserved.policy_revision, reserved.history),
         marker=(reserved.export_number, reserved.policy_revision),
     )
-    raised = replace(journal, floor=publication.Floor.of(pair.store))
-    lost = _write_journal(_journal_path(request.publication), raised, journal)
-    if lost == "CHANGED":
-        _refuse_changed("differs", store, approvals, journal, request.publication, notices, locked=True)
-    if lost:
-        raise _unwritable(pair)
+    run.files = reserved.files
+    if not run.write_journal(replace(run.journal, floor=publication.Floor.of(pair.store))):
+        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
 
     workspace = Path(locks.enter_context(TemporaryDirectory(prefix=".hermes-stage-", dir=request.publication_root)))
     rules_path = workspace / "locator-rules.json"
@@ -631,7 +631,7 @@ def _build(
     (stage / "inventory.json").write_bytes(expected_inventory)
     (stage / "audit-report").write_bytes(receipt)
     report.write_handoff(stage, commit=inventory.commit, decision=reserved)
-    _install(stage, request.publication, notices)
+    _install(stage, request.publication, run.notices)
     return _marker_line(pair)
 
 
@@ -675,17 +675,23 @@ def run_export(request: Request) -> Outcome:
                 if error.code == "DECISION_BUSY":
                     raise CommandRefused("EXPORT_BUSY") from None
                 locked = False  # the pair is blocked, which does not keep a withdrawn entry served
-            approvals = _read_approvals(request.approvals)
-            pair, journal = _gate(store, approvals, request.publication, notices, locked=locked)
-            # An accepted run keeps as pending only what the store does not hold withdrawn. No command records
-            # it yet, so a build would publish it again.
-            if journal.pending:
-                raise CommandRefused("WITHDRAWAL_REFUSED", (_PENDING,))
-            if 0 <= request.export_number <= pair.store.export_number:
-                raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
-            _validate_build_roles(request)
-            written = _build(request, _source_preflight(request), store, approvals, pair, journal, locks, notices)
-            installed = True
+            run = _Run(store, _read_approvals(request.approvals), request.publication, locked, notices)
+            try:
+                pair = _gate(run)
+                # An accepted run keeps as pending only what the store does not hold withdrawn. No command
+                # records it yet, so a build would publish it again.
+                if run.journal.pending:
+                    raise CommandRefused("WITHDRAWAL_REFUSED", (_PENDING,))
+                if 0 <= request.export_number <= pair.store.export_number:
+                    raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
+                _validate_build_roles(request)
+                written = _build(request, _source_preflight(request), run, pair, locks)
+                installed = True
+            except _Changed as changed:
+                pair, journal = changed.args
+                detail = "record" if pair.files[0] is None else "marker" if pair.files[1] is None else "differs"
+                refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.CHANGED, detail)
+                _refuse_gate(run, refusal, pair, journal)
     except (CommandRefused, DecisionRefused, SelectionRefused, SourceRefused, SnapshotRefused,
             audit.AuditRefused, report.ReportRefused) as error:
         return Outcome(error.code, 1, notes=(*getattr(error, "notes", ()), *notices))
