@@ -115,14 +115,23 @@ def test_loaders_keep_their_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 # ---- HR1-2 to HR1-4: admission --------------------------------------------
 
 
-def test_pins_are_the_contract_exports(tmp_path: Path) -> None:
+# The invented tile notes of the Windows trial: the first export, then the one after a withdrawal.
+_TRIAL_PINS = {
+    ("32db670029f618c302b9f880e37157d79a11aad9f72ab4057c5e34cea5f53b42",
+     "29ccfd4062ee138b92be713665e44a46ab0121420040c12970b61e61971c4c1f"),
+    ("4349e442174d6c72b79a326a06fcb31bd0412fd8cb20480d6b54722802df643a",
+     "c78a4ceb63c208b5e6e322bb16312c6f9aeba4cdb4c1565015169a15dcaaa875"),
+}
+
+
+def test_pins_are_the_contract_and_trial_exports(tmp_path: Path) -> None:
     from cognia.application.hermes_link import EXPORTS, admit
 
     a = build_export(tmp_path / "a", "A", True)
     b = build_export(tmp_path / "b", "B", True)
     assert type(EXPORTS) is frozenset
     assert all(type(pair) is tuple for pair in EXPORTS)
-    assert EXPORTS == {_pair(a), _pair(b)}
+    assert EXPORTS == {_pair(a), _pair(b)} | _TRIAL_PINS
     written = {a: _LABELS, b: {"demo-alpha", "demo-beta", "demo-gamma"}}
     for folder, labels in written.items():
         snapshot = admit(folder)

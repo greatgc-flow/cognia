@@ -31,7 +31,7 @@ MAX_EXCERPT_BYTES = 256
 MAX_READ_BYTES = 4_096
 MAX_SEARCHES = 3
 
-# (SHA-256 of export.jsonl, SHA-256 of allowlist.json) of the invented exports A and B.
+# (SHA-256 of export.jsonl, SHA-256 of allowlist.json) of invented exports only: A and B, then the trial.
 EXPORTS = frozenset({
     (
         "077fa4354bf12cf3b34dfbbc3aa6720699be75d700b3d749ec844c6c7a167a3d",
@@ -40,6 +40,15 @@ EXPORTS = frozenset({
     (
         "73f23faa7782a13195e3754f4f86d396e9053f482c85f0bf92254e40df815ef1",
         "e9220e821c1e1091c9021d60acc6a2d9365009103bd301928f13643525309635",
+    ),
+    # The invented tile notes of the Windows trial: the first export, then the one after a withdrawal.
+    (
+        "32db670029f618c302b9f880e37157d79a11aad9f72ab4057c5e34cea5f53b42",
+        "29ccfd4062ee138b92be713665e44a46ab0121420040c12970b61e61971c4c1f",
+    ),
+    (
+        "4349e442174d6c72b79a326a06fcb31bd0412fd8cb20480d6b54722802df643a",
+        "c78a4ceb63c208b5e6e322bb16312c6f9aeba4cdb4c1565015169a15dcaaa875",
     ),
 })
 
