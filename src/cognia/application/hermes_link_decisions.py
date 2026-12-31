@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import wraps
 from pathlib import Path
+from threading import get_ident
 from types import MappingProxyType
 
 from cognia.application.hermes_link_export import Item
@@ -52,8 +53,13 @@ def _counter(value: object, place: str) -> int:
     return value
 
 
+def is_id(value: object) -> bool:
+    """A name or ID, in a record or in the publication journal."""
+    return isinstance(value, str) and value != ""
+
+
 def _name(value: object, place: str) -> str:
-    if not isinstance(value, str) or not value:
+    if not is_id(value):
         raise _invalid(place)
     return value
 
@@ -94,7 +100,7 @@ def held_ids(history: object) -> frozenset[str]:
         decision = event["decision"]
         if decision is None:
             continue
-        if (not isinstance(decision, dict) or not isinstance(decision.get("id"), str)
+        if (not isinstance(decision, dict) or not is_id(decision.get("id"))
                 or not isinstance(decision.get("withdrawn"), bool)):
             return frozenset()
         latest[decision["id"]] = decision["withdrawn"]
@@ -109,7 +115,7 @@ def _decode(data: bytes, place: str) -> object:
     raise _invalid(place)
 
 
-def _read(path: Path, place: str, *, optional: bool = False) -> object:
+def _read(path: Path, place: str, *, optional: bool = False, raw: bool = False) -> object:
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -118,17 +124,17 @@ def _read(path: Path, place: str, *, optional: bool = False) -> object:
     except OSError:
         pass
     else:
-        return _decode(data, place)
+        return data if raw else _decode(data, place)
     raise DecisionRefused("DECISION_UNREADABLE", place)
 
 
 _MISSING = object()
 
 
-def _attempt(read, *args) -> tuple[object, str | None]:
+def _attempt(read, *args, **kwargs) -> tuple[object, str | None]:
     """The value of `read`, or the code of its refusal."""
     try:
-        return read(*args), None
+        return read(*args, **kwargs), None
     except DecisionRefused as error:
         return None, error.code
     except RecursionError:
@@ -179,6 +185,7 @@ class Inspection:
     reason: str | None = None  # of "BLOCKED": "APPROVAL_REQUIRED", "record" or "marker"
     store: StoreView | None = None
     marker: tuple[int, int] | None = None
+    files: tuple[bytes | None, bytes | None] = (None, None)  # the store and marker bytes judged here
 
 
 @dataclass(frozen=True, repr=False)
@@ -212,6 +219,7 @@ class DecisionResult:
     withdrawn_ids: frozenset[str] = field(repr=False)
     refused_ids: frozenset[str] = field(repr=False)
     withheld: tuple[Withheld, ...] = field(repr=False)
+    history: tuple = field(default=(), repr=False)
 
     def check_candidate_set(self, candidate_ids: Sequence[str]) -> None:
         if self.refused_ids.intersection(candidate_ids):
@@ -544,7 +552,7 @@ def _result(state: _State, policy: _Policy, selection: Selection) -> DecisionRes
     grades = {ident: fact["grade"] for ident, fact in facts.items() if fact["grade"] is not None}
     return DecisionResult(
         state.export_number, state.revision, items, _PrivateGrades(MappingProxyType(grades)),
-        withdrawn, frozenset(refused) | withdrawn, selection.withheld,
+        withdrawn, frozenset(refused) | withdrawn, selection.withheld, state.history,
     )
 
 
@@ -571,12 +579,12 @@ class DecisionStore:
 
     store_path: Path = field(repr=False)
     marker_path: Path = field(repr=False)
-    _holding: list[bool] = field(default_factory=list, init=False, repr=False, compare=False)
+    _holding: list[int] = field(default_factory=list, init=False, repr=False, compare=False)
 
     @contextmanager
     def locked(self) -> Iterator[None]:
-        """Hold the locks of both state folders; this instance may re-enter, any other holder is busy."""
-        if self._holding:
+        """Hold the locks of both state folders; the owning thread may re-enter, any other holder is busy."""
+        if get_ident() in self._holding:
             yield
             return
         with ExitStack() as locks:
@@ -590,34 +598,53 @@ class DecisionStore:
                 refused = "DECISION_UNREADABLE"
             if refused:
                 raise DecisionRefused(refused, "state lock")
-            self._holding.append(True)
+            self._holding.append(get_ident())
             try:
                 yield
             finally:
                 self._holding.clear()
 
-    def _read_store(self, approved: set[bytes]) -> _State:
+    def _files(self) -> tuple[bytes | None, bytes | None]:
+        """The store and marker bytes, None for one that cannot be read."""
+        return (_attempt(_read, self.store_path, "store", raw=True)[0],
+                _attempt(_read, self.marker_path, "marker", raw=True)[0])
+
+    def _check_distinct(self) -> None:
         try:
             same = self.store_path.resolve() == self.marker_path.resolve()
         except (OSError, RuntimeError):
             same = True
         if same:
             raise _invalid("store and marker paths")
+
+    def _read_store(self, approved: set[bytes]) -> _State:
+        self._check_distinct()
         return _replay(_read(self.store_path, "store"), approved)
 
-    def _load(self, approved: set[bytes]) -> _State:
-        state = self._read_store(approved)
-        _check_marker(_read(self.marker_path, "marker"), state)
+    def _load(self, approved: set[bytes], accepted: Inspection | None = None) -> _State:
+        """The verified state; with `accepted`, only while both files still hold the bytes it judged."""
+        if accepted is None:
+            state = self._read_store(approved)
+            _check_marker(_read(self.marker_path, "marker"), state)
+            return state
+        files = self._files()
+        for data, place in zip(files, ("store", "marker"), strict=True):
+            if data is None:
+                raise DecisionRefused("DECISION_UNREADABLE", place)
+        if files != accepted.files:
+            raise DecisionRefused("DECISION_MISMATCH", "accepted pair")
+        state = _replay(_decode(files[0], "store"), approved)
+        _check_marker(_decode(files[1], "marker"), state)
         return state
 
     @_locking
     def inspect(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
         """Classify the pair without writing; `None` approvals could not be read. Bad content never raises."""
-        raw, _ = _attempt(_read, self.store_path, "store")
+        files = self._files()
+        raw, value = (None if data is None else _attempt(_decode, data, "pair")[0] for data in files)
         view = None
         if isinstance(raw, dict) and isinstance(raw.get("history"), list):
             view = StoreView(raw.get("export_number"), raw.get("policy_revision"), tuple(raw["history"]))
-        value, _ = _attempt(_read, self.marker_path, "marker")
         marker = _marker_numbers(value)
         approved, unapproved = _attempt(_approval_records, () if approvals is None else approvals)
         reason = None
@@ -626,15 +653,17 @@ class DecisionStore:
         elif approvals is None or unapproved:
             reason = "APPROVAL_REQUIRED"
         else:
-            state, refused = _attempt(self._read_store, approved)
+            state, refused = _attempt(self._check_distinct)
+            if not refused:
+                state, refused = _attempt(_replay, raw, approved)
             if refused:
                 reason = "APPROVAL_REQUIRED" if refused == "APPROVAL_REQUIRED" else "record"
         if reason is None and marker is None:
             reason = "marker"
         if reason is not None:
-            return Inspection("BLOCKED", reason, view, marker)
+            return Inspection("BLOCKED", reason, view, marker, files)
         _, differs = _attempt(_check_marker, value, state)
-        return Inspection("DIFFERS" if differs else "OK", None, view, marker)
+        return Inspection("DIFFERS" if differs else "OK", None, view, marker, files)
 
     def _persist(self, state: _State) -> None:
         _write(self.marker_path, state.marker(), "marker")
@@ -656,10 +685,11 @@ class DecisionStore:
 
     @_locking
     def reserve_export(
-        self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = ()
+        self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = (),
+        accepted: Inspection | None = None,
     ) -> DecisionResult:
         approved = _approval_records(approvals)
-        state = self._load(approved)
+        state = self._load(approved, accepted)
         number = _counter(export_number, "requested export number")
         if number <= state.export_number:
             raise DecisionRefused("EXPORT_NUMBER_NOT_INCREASING", "requested export number")

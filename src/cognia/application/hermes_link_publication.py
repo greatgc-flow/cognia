@@ -10,6 +10,7 @@ from cognia.application.hermes_link_source import strict_json
 
 
 _VERSION = "hj-1"
+READ_LIMIT = 16_777_216  # the largest journal a run reads
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,7 @@ def parse(data: bytes) -> Journal | None:
         if (row["journal_version"] != _VERSION
                 or any(type(number) is not int or number < 0 for number in counters)
                 or not decisions.is_digest(floor.history_digest)
-                or any(not isinstance(values, list) or any(not isinstance(ident, str) or not ident for ident in values)
+                or any(not isinstance(values, list) or not all(map(decisions.is_id, values))
                        or values != sorted(set(values)) for values in ids.values())):
             return None
         journal = Journal(floor, **{name: frozenset(values) for name, values in ids.items()})
@@ -63,7 +64,13 @@ def parse(data: bytes) -> Journal | None:
 
 
 def write(path: Path, journal: Journal) -> bool:
-    """Replace the journal atomically; False when the write was refused."""
+    """Replace the journal atomically; False when the write was refused.
+
+    A record that would not be read back as this journal is refused, so the old one stays.
+    """
+    data = decisions.canonical(journal.record())
+    if len(data) > READ_LIMIT or parse(data) != journal:
+        return False
     try:
         decisions.write_record(path, journal.record(), "journal")
     except decisions.DecisionRefused:
@@ -87,6 +94,9 @@ _ROLLBACK = ("The store or marker is older than an accepted run. Put the newer p
 _NO_REBUILD = "Put the journal of this publication back. This version has no command that rebuilds it."
 _UNREADABLE = "Restore access to the publication journal and keep it where it is."
 UNWRITABLE = "Restore write access to the publication folder and run again."
+NOT_UPDATED = ("The publication journal could not be updated. "
+               "Restore access to it before anything is put back.")
+CHANGED = "The store or marker changed during the run. Check that nothing else writes them, then run again."
 
 
 def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool) -> Refusal | None:

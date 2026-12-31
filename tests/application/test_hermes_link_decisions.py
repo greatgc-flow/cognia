@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -635,3 +636,30 @@ def test_locked_admits_one_holder_to_every_write(tmp_path: Path) -> None:
             holder.reserve_export(policy, 5)
         assert _refusal(decisions, other.reserve_export, policy, 6).code == "DECISION_BUSY"
     assert other.reserve_export(policy, 6).export_number == 6
+
+
+def test_locked_is_held_by_one_thread_of_an_instance(tmp_path: Path) -> None:
+    """A second thread using the same instance is another holder."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store = decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    before, answers = _files(paths), []
+
+    def second_thread():
+        try:
+            store.reserve_export(policy, 6)
+        except decisions.DecisionRefused as error:
+            answers.append(error.code)
+        else:
+            answers.append("written")
+
+    with store.locked():
+        thread = threading.Thread(target=second_thread)
+        thread.start()
+        thread.join()
+        assert answers == ["DECISION_BUSY"] and _files(paths) == before
+        store.reserve_export(policy, 5)
+    second_thread()
+    assert answers == ["DECISION_BUSY", "written"]
