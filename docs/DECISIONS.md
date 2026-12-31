@@ -363,3 +363,43 @@ Method decisions, 2026-12-30.
 - After two rounds with new findings of one class, stop patching and write a state design. A finding outside acceptance blocks only for a realistic single fault.
 - Before coding a slice with durable state, write its state table. When a lane touches a shipped module, include the full suite's repository guards in its first focused run.
 - Record per-stage updates in HANDOFF and DECISIONS only. Record measurements at a release or milestone.
+
+## Replacing and withdrawing a published export (LEAD DECISION, 2026-12-31)
+
+State design for HE7R: replacement, withdrawal, retirement and recovery of an export that is already published. Design only; not built. It applies the decisions-store answer in [Exporter split and decisions store](#exporter-split-and-decisions-store-owner-decision-2026-12-30) and follows [Checkout-only first publication](#checkout-only-first-publication).
+
+Why: the earlier attempt had requirements but no state design and took 14 fix rounds. The states, refusals and recovery steps are now written down first and checked by a small model over invented data.
+
+- **State:** the served folder, the decision history with its marker (written marker first, then store), a journal beside the served folder, and a folder for retired exports. The journal keeps the last accepted history, what that history had withdrawn, what a refused run saw withdrawn, and withdrawals not yet recorded.
+- **Commands:** publish or replace with a higher export number; `--withdraw`; one `--repair` that names the marker's export number and policy revision and the digest of the store history.
+- **Restore rule:** after a store restore nothing is written until a person confirms those two numbers. A confirmation cannot be used a second time, and numbers never go down.
+- **Withdrawal:** an entry is recorded as withdrawn only once the served folder can no longer give it. A retired export never returns to the served name.
+- **Order:** retirement of withdrawn entries runs before the restore refusal. A refused run may therefore move the served folder aside and update its journal, but writes no export, store or marker.
+- **Delivery:** slices that merge alone: lock; journal and refusal codes; replacement; retirement; `--repair`; `--withdraw`.
+
+Rejected alternatives:
+
+- Write the store first and let a marker that is behind catch up: an older store could then pass unnoticed.
+- Retire only after all checks pass: a withdrawn entry would stay served while a restore or journal problem is open.
+- Also check the history checkpoint: not adopted.
+- Combine withdrawal with publishing: withdrawal would then depend on a build and its sources.
+- Several repair commands: one command with one confirmation covers the cases.
+- Treat a missing journal as a new publication whenever it is absent: an older history could be published again.
+- Retire an export for other reasons, such as a stricter grade: only withdrawal retires.
+- Keep the store and marker paths in the journal: not adopted.
+- Give a lost marker with no copy a command way out: it stays refused.
+- Patch the earlier recovery code: the recovery part is rewritten; only small parts are reused.
+
+Accepted limits:
+
+- There is no interlock with readers: a folder stays served until a run retires it, and open sessions or hand copies keep the text.
+- A withdrawal made directly in the decision store takes effect on the export at the next run.
+- If a store restore also replaces the marker, only the journal's memory protects.
+- A marker lost with no copy has no way out by command.
+- A store write that is cut or refused needs a person to run the repair.
+- A withdrawal request is lost if the journal is lost before the decision store records it, or if the journal and the retired folder are both lost before anything was published.
+- A repair loses decisions that the named history lacks. It can apply again a withdrawal whose later reinstatement it cannot see, or carry one that was seen only in a store later discarded. Both only tighten.
+- After a cut or refused repair, pending withdrawals are written to the decision store found by the next run that passes the checks.
+- File locks do not stop hand edits. Power loss is not tested.
+- After an entry's grade makes it no longer eligible, a failed build leaves the old export serving it.
+- Publications made before this work are refused as missing a journal until `--repair` exists.
