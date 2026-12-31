@@ -4,7 +4,7 @@ Shape patterns, allow rules and the deny list format are those of ops/lead/tools
 there is one rule set. The scope is tests/fixtures/public_hygiene_scope.toml.
 
     python -B tests/public_hygiene.py --repo DIR --base SHA --candidate SHA --deny FILE
-        --body FILE --title TEXT --tag NAME --annotation TEXT --archive FILE [--receipt FILE]
+        --body FILE --title TEXT --tag NAME --annotation TEXT --archive FILE --prefix FOLDER/ [--receipt FILE]
     python -B tests/public_hygiene.py --verify-receipt FILE --candidate SHA --tag NAME --title TEXT
     python -B tests/public_hygiene.py --repo DIR --tag NAME --verify-tag RECEIPT  (before the tag push)
 
@@ -116,13 +116,13 @@ def _scan_shard(items, surfaces, shapes, deny, label, allowed):
         rule = surfaces[item.surface]
         hits = set()
         if rule["private"]:
-            spellings = {item.text, shared().plain_uris(item.text)}  # one, unless a URI was decoded
-            likely = [shape for shape in shapes if any(shape[1].search(text) for text in spellings)]
+            paths = (item.text, *shared().uri_values(item.text))
+            likely = [shape for shape in shapes if any(shape[1].search(text) for text in paths)]
             if likely:
                 for finding in shared().findings("-", item.text, likely):
                     location, kind = finding.removeprefix("PRIVATE_DATA ").rsplit(" ", 1)
                     hits.add((kind, int(location.rsplit(":", 1)[1])))
-            texts = {unicodedata.normalize("NFC", text) for text in spellings}
+            texts = {unicodedata.normalize("NFC", text) for text in (item.text, shared().decoded(item.text))}
             for kind, rx in deny:
                 number = re.search(r"deny list line (\d+)", kind)
                 kind = f"deny:line {number[1]}" if number else "deny:unnumbered"
@@ -483,27 +483,27 @@ def tar_headers(data, where):
         yield "\n".join(filter(None, texts))
 
 
-def wrapper_of(names, folders):
-    """The one folder that holds everything and is not a folder of the candidate; else ""."""
-    names = [member_path(name).rstrip("/") for name in names]
-    top = names[0].partition("/")[0] if names else ""
-    inside = [name for name in names if name != top]
-    wraps = inside and top not in folders and all(name.startswith(f"{top}/") for name in inside)
-    return f"{top}/" if wraps else ""
+def require_prefix(names, prefix, where):
+    """Every member lies under the folder that the archive was made with."""
+    if any(not (name == prefix.rstrip("/") or name.startswith(prefix)) for name in map(member_path, names)):
+        raise Refused(f"archive does not match the expected prefix: {where}")
 
 
-def archive_items(data, readmes, where="archive", name="", depth=0, top=True, folders=frozenset()):
-    """Names, metadata and text of an archive and of every archive or gzip stream inside it."""
+def archive_items(data, readmes, where="archive", name="", depth=0, prefix="", top=True):
+    """Names, metadata and text of an archive and of every archive or gzip stream inside it.
+
+    `prefix` is the folder that the outermost archive was made with; it holds the repository root.
+    """
     if depth > DEPTH:
         raise Refused(f"archives nested too deeply: {where}")
 
-    def member(number, member_name, content, wrapper):
+    def member(number, member_name, content):
         inner = f"{where} member #{number}"
         yield Item("archive_names", inner, member_name)
         if content is not None:  # only the outermost archive holds the repository root
             yield from archive_items(content, readmes if top else [], inner,
-                                     member_path(member_name).removeprefix(wrapper),
-                                     depth + 1, False)
+                                     member_path(member_name).removeprefix(prefix if top else ""),
+                                     depth + 1, top=False)
 
     try:
         if data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
@@ -511,13 +511,14 @@ def archive_items(data, readmes, where="archive", name="", depth=0, top=True, fo
                 check_zip(data, archive, where)
                 if archive.comment:
                     yield Item("archive_text", f"{where} comment", decode(archive.comment, where))
-                wrapper = wrapper_of(archive.namelist(), folders) if top else ""
+                if top:
+                    require_prefix(archive.namelist(), prefix, where)
                 for number, info in enumerate(archive.infolist(), 1):
                     if info.comment:
                         yield Item("archive_text", f"{where} member #{number} comment",
                                    decode(info.comment, where))
                     content = archive.read(info)
-                    yield from member(number, info.filename, None if info.is_dir() else content, wrapper)
+                    yield from member(number, info.filename, None if info.is_dir() else content)
             return
         if data.startswith(b"\x1f\x8b"):
             original, comment, content = gunzip(data, where)
@@ -525,13 +526,14 @@ def archive_items(data, readmes, where="archive", name="", depth=0, top=True, fo
                 yield Item("archive_names", f"{where} gzip name", original)
             if comment:
                 yield Item("archive_text", f"{where} gzip comment", comment)
-            yield from archive_items(content, readmes, where, name, depth + 1, top, folders)
+            yield from archive_items(content, readmes, where, name, depth + 1, prefix, top)
             return
         if data[257:262] == b"ustar":
             for number, text in enumerate(tar_headers(data, where), 1):
                 yield Item("archive_names", f"{where} raw header {number}", text)
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-                wrapper = wrapper_of(archive.getnames(), folders) if top else ""
+                if top:
+                    require_prefix(archive.getnames(), prefix, where)
                 for number, info in enumerate(archive, 1):
                     extras = (info.uname, info.gname, info.linkname,
                               *(part for pair in info.pax_headers.items() for part in pair))
@@ -545,7 +547,7 @@ def archive_items(data, readmes, where="archive", name="", depth=0, top=True, fo
                         end = info.offset_data + info.size
                         if any(data[end:end + -info.size % 512]):
                             raise Refused(f"unaccounted archive data: {where}")
-                    yield from member(number, info.name, content, wrapper)
+                    yield from member(number, info.name, content)
                 for index, extra in enumerate(
                         (part for pair in archive.pax_headers.items() for part in pair), 1):
                     yield Item("archive_names", f"{where} global header {index}", extra)
@@ -573,14 +575,13 @@ def release_items(args, scope):
     tree = git(args.repo, "rev-parse", f"{candidate}^{{tree}}").decode().strip()
     items = tree_items(args.repo, candidate, readmes)
     items += commit_items(args.repo, base, candidate)
-    folders = {item.name.partition("/")[0] for item in items
-               if item.surface == "tracked_names" and "/" in item.name}
     bound = {"base": base, "candidate": candidate, "tree": tree, "archives": []}
     for number, path in enumerate(args.archive or [], 1):
         data = path.read_bytes()
         bound["archives"].append(hashlib.sha256(data).hexdigest())
         items.append(Item("archive_names", f"archive {number} file name", path.name))
-        items += archive_items(data, readmes, f"archive {number}", folders=folders)
+        items += archive_items(data, readmes, f"archive {number}",
+                               prefix=args.prefix.rstrip("/") + "/")
     if args.body:
         data = args.body.read_bytes()
         bound["body"] = hashlib.sha256(data).hexdigest()
@@ -671,6 +672,7 @@ def main(argv=None):
     parser.add_argument("--base", help="what the public branch already has")
     parser.add_argument("--candidate")
     parser.add_argument("--deny", type=Path, help="private deny list, git_copy.py format")
+    parser.add_argument("--prefix", help="the folder the source archives were made with")
     parser.add_argument("--verify-receipt", type=Path, help="compare a receipt with this release")
     parser.add_argument("--verify-tag", type=Path, help="compare a receipt with the created tag object")
     parser.add_argument("--body", type=Path)
@@ -681,7 +683,7 @@ def main(argv=None):
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args(argv)
     needed = (("repo", "tag") if args.verify_tag else ("candidate", "tag", "title") if args.verify_receipt
-              else ("repo", "base", "candidate", "deny"))
+              else ("repo", "base", "candidate", "deny", "prefix"))
     if any(getattr(args, name) is None for name in needed):
         parser.error("required: " + ", ".join(f"--{name}" for name in needed))
     if args.verify_tag or args.verify_receipt:

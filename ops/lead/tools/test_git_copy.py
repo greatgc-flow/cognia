@@ -1,6 +1,8 @@
 """Offline tests for copying, privacy validation and portable restore."""
 from pathlib import Path
 
+from urllib.parse import quote
+
 import pytest
 
 import git_copy as copy
@@ -379,3 +381,68 @@ def test_other_uris_stay_as_written(parts):
 def test_decoding_never_hides_a_path_that_a_placeholder_only_begins(parts, kind):
     rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
     assert list(copy.findings("file", "".join(parts), rules)) == [f"PRIVATE_DATA file:1 {kind}"]
+
+
+# Every path example in every spelling. Positives are reported, allowed ones are not.
+DRIVE, BS = "J" + ":/", chr(92)
+POSITIVE_PATHS = [
+    ("drive_path", DRIVE + "invented/place"),
+    ("shell_drive_path", "/j" + "/invented/place"),
+    ("shell_drive_path", "/mnt/" + "j/invented"),
+    ("shell_drive_path", "/cygdrive/" + "j/invented"),
+    ("home_path", "/home" + "/invented"),
+    ("home_path", "/Users" + "/Invented"),
+    ("home_path", "~inv" + "ented/"),
+    ("dashed_path", "projects/J-" + "-invented-place"),
+    ("unc_path", "//inv" + "ented/share"),
+    ("unc_path", BS * 2 + "invented" + BS + "share"),
+    ("unc_path", BS * 4 + "invented" + BS * 2 + "share"),
+    ("drive_path", BS * 2 + "?" + BS + "J" + ":" + BS + "invented" + BS + "notes.txt"),
+]
+ALLOWED_PATHS = [DRIVE + tail for tail in ("example", "Users/you", "Users/YourName/notes", "path/to",
+                                          "src/cognia", "Cognia", "cognia-backup-1")] + [
+    "C" + ":/Program Files/Git", "C" + ":/Windows", "/home/you", "/Users/YourName", "/home/user", "/home/runner", "/j/example",
+    BS * 2 + "?" + BS + "J" + ":" + BS + "example" + BS + "notes.txt",
+]
+
+
+def spellings(path):
+    """{name: text}: the path as written, and as each kind of file URI where it can be one."""
+    # In prose a path ends at a space, so one with a space is written quoted.
+    written = f"`{path}`" if " " in path else path
+    forms = {"plain": written, "punctuated": f"see {written}.", "bracketed": f"({written})",
+             "linked": f"[x]({written})", "quoted": f'"{path}",'}
+    if path.startswith(("/", DRIVE, "C" + ":/", "projects/")):
+        # A share names a server as the authority; every other path follows an empty one or localhost.
+        share = path.startswith("//")
+        root = ("file:" if share else "file:///") + quote(path if share else path.lstrip("/"), safe="/:~")
+        forms |= {"uri": root, "space": root + "/a%20b.txt", "non-ascii": root + "/%C3%A9.txt",
+                  "parenthesis": root + "/%28old%29.txt", "uri linked": f"[x]({root})",
+                  "uri punctuated": f"see {root}.", "uri comma": f"{root}, then",
+                  "uri angle": f"<{root}>"}
+        forms |= ({"four slashes": "file://" + path} if share else
+                  {"localhost": root.replace("file:///", "file://localhost/")})
+    return forms
+
+
+def test_every_path_example_in_every_spelling():
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+
+    def found(text):
+        return [finding.rsplit(" ", 1)[1] for finding in copy.findings("x", text, rules)]
+
+    missed = [(name, text) for kind, path in POSITIVE_PATHS
+              for name, text in spellings(path).items() if kind not in found(text)]
+    reported = [(name, text) for path in ALLOWED_PATHS
+                for name, text in spellings(path).items() if found(text)]
+    assert (missed, reported) == ([], [])
+
+
+@pytest.mark.parametrize("uri", [
+    DRIVE + "example%20notes/report.txt", DRIVE.replace(":", "%3A") + "example%28old%29/report.txt",
+    "home/you%20Invented", "home/you%20Invented/notes", "Users/%79ou%20Invented",
+    "tmp/" + DRIVE + "invented%29",
+])
+def test_an_encoded_character_belongs_to_the_path(uri):
+    rules = copy.privacy_rules(HERE / "git_copy.privacy.toml")
+    assert list(copy.findings("x", "[x](file:///" + uri + ")", rules))

@@ -3,6 +3,7 @@
 Forbidden shapes are assembled at run time so that this file stays clean under its own scan.
 """
 import gzip
+import importlib.util
 import io
 import json
 import re
@@ -76,7 +77,7 @@ class Release:
     def args(self, **changes):
         values = {"repo": self.repo, "base": "base", "candidate": "HEAD", "deny": self.deny,
                   "body": self.body, "archive": self.archive, "receipt": self.receipt,
-                  **self.values, **changes}
+                  "prefix": "tool/", **self.values, **changes}
         return [part for key, value in values.items() if value is not None
                 for part in (f"--{key}", str(value))]
 
@@ -145,10 +146,10 @@ def test_every_scope_row_is_scanned(surface, release, capsys):
         commit(release.repo, "x", src__tool_dot_py=f"# {text}\n")
         commit(release.repo, "y", src__tool_dot_py="VALUE = 4\n")
     elif surface == "archive_names":
-        release.archive.write_bytes(zipped({"a/inner.zip": zipped({NAME + ".txt": "plain\n"}),
-                                            "README.md": "x\n"}))
+        release.archive.write_bytes(zipped({"tool/inner.zip": zipped({NAME + ".txt": "plain\n"}),
+                                            "tool/README.md": "x\n"}))
     elif surface == "archive_text":
-        release.archive.write_bytes(zipped({"a/inner.zip": zipped({"a.txt": text}), "README.md": "x\n"}))
+        release.archive.write_bytes(zipped({"tool/inner.zip": zipped({"a.txt": text}), "tool/README.md": "x\n"}))
     elif surface == "release_body":
         release.body.write_text(text, encoding="utf-8")
     elif surface == "readme":
@@ -398,7 +399,7 @@ def test_bytes_an_archive_does_not_account_for_refuse(data, nested):
 
 @pytest.mark.parametrize("name", ["./top/README.md", "top\\README.md"])
 def test_member_spellings_still_name_the_readme(name):
-    items = hygiene.archive_items(packed((name, b"x", {})), ["README.md"])
+    items = hygiene.archive_items(packed((name, b"x", {})), ["README.md"], prefix="top/")
     assert [item.name for item in items if item.surface == "readme"] == ["README.md"]
 
 
@@ -481,7 +482,7 @@ def test_unsupported_decoding_refuses(where, release, capsys):
     if where == "tracked":
         commit(release.repo, "x", blob_dot_txt=binary)
     elif where == "archive":
-        release.archive.write_bytes(zipped({"blob.txt": binary}))
+        release.archive.write_bytes(zipped({"tool/blob.txt": binary}))
     else:
         release.body.write_bytes(binary)
     assert release.run()[0] == 2
@@ -565,17 +566,18 @@ def test_a_percent_encoded_home_path_is_found_by_the_scan():
     assert categories([hygiene.Item("tracked_text", "#1", text, "a.md")]) == {"home_path"}
 
 
-@pytest.mark.parametrize(("names", "found"), [
-    (["README.md", "src/a"], True), (["top/README.md", "top/src/a"], True),
-    (["docs/README.md", "src/a"], False), (["top/docs/README.md", "top/src/a"], False),
+@pytest.mark.parametrize(("names", "prefix", "found"), [
+    (["README.md", "src/a"], "", True), (["top/README.md", "top/src/a"], "top/", True),
+    (["docs/README.md", "src/a"], "", False), (["top/docs/README.md", "top/src/a"], "top/", False),
 ])
-def test_only_the_root_readme_of_an_archive_is_the_readme(names, found):
+def test_only_the_root_readme_of_an_archive_is_the_readme(names, prefix, found):
     data = zipped({name: "x" for name in names})
     for archive in (data, gzip.compress(packed(*((name, b"x", {}) for name in names)))):
-        items = hygiene.archive_items(archive, ["README.md"])
+        items = hygiene.archive_items(archive, ["README.md"], prefix=prefix)
         assert any(item.surface == "readme" for item in items) is found
     nested = zipped({"top/inner.zip": zipped({"README.md": "x"}), "top/a": "x"})
-    assert not any(item.surface == "readme" for item in hygiene.archive_items(nested, ["README.md"]))
+    items = hygiene.archive_items(nested, ["README.md"], prefix="top/")
+    assert not any(item.surface == "readme" for item in items)
 
 
 @pytest.mark.parametrize("ending", ["\r", "\u2028tail", ""])
@@ -600,19 +602,55 @@ def test_archives_that_git_writes_are_accounted_for_with_long_names(release, for
     assert {f"tool-1.2.0/{name}" for name in long} <= names
 
 
-@pytest.mark.parametrize("pack", [zipped, lambda members: gzip.compress(
-    packed(*((name, text.encode(), {}) for name, text in members.items())))], ids=["zip", "tar.gz"])
-def test_a_folder_of_the_candidate_is_not_an_archive_wrapper(pack):
-    data = pack({"docs/README.md": "x", "docs/guide.md": "x"})
-    items = hygiene.archive_items(data, ["README.md"], folders={"docs", "src"})
-    assert not any(item.surface == "readme" for item in items)
-    data = pack({"tool-1/README.md": "x", "tool-1/docs/guide.md": "x"})
-    items = hygiene.archive_items(data, ["README.md"], folders={"docs", "src"})
-    assert any(item.surface == "readme" for item in items)
-
-
 def test_padding_after_an_extension_record_is_zero():
     data = bytearray(packed(("a", b"x", {"comment": "c"})))
     data[1000:1006] = b"hidden"
     with pytest.raises(hygiene.Refused):
         list(hygiene.archive_items(bytes(data), []))
+
+
+def tool_table():
+    path = hygiene.TOOLS / "test_git_copy.py"
+    spec = importlib.util.spec_from_file_location("git_copy_table", path)
+    module = importlib.util.module_from_spec(spec)
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+        sys.dont_write_bytecode = previous
+    return module
+
+
+def test_the_release_scan_agrees_with_the_table_and_finds_a_denied_name_in_every_spelling():
+    table = tool_table()
+    deny = [("deny:x (deny list line 1)", re.compile(r"Zed[\s._-]*Placeholder"))]
+
+    def found(text):
+        return categories([hygiene.Item("tracked_text", "#1", text, "a.md")], deny)
+
+    missed = [(name, text) for kind, path in table.POSITIVE_PATHS
+              for name, text in table.spellings(path).items() if kind not in found(text)]
+    reported = [(name, text) for path in table.ALLOWED_PATHS
+                for name, text in table.spellings(path).items() if found(text)]
+    named = ["/tmp/Zed Placeholder/n.txt", table.DRIVE + "example/Zed Placeholder",
+             "/home/you/Zed Placeholder", "//inv" + "ented/Zed Placeholder"]
+    unnamed = [(name, text) for path in named for name, text in table.spellings(path).items()
+               if name not in ("plain", "punctuated", "bracketed", "linked", "quoted") or " " in text
+               if "deny:line 1" not in found(text)]
+    assert (missed, reported, unnamed) == ([], [], [])
+
+
+@pytest.mark.parametrize("pack", [zipped, lambda members: gzip.compress(
+    packed(*((name, text.encode(), {}) for name, text in members.items())))], ids=["zip", "tar.gz"])
+def test_the_archive_prefix_is_given_and_never_guessed(pack):
+    def readmes(members, prefix):
+        items = hygiene.archive_items(pack(members), ["README.md"], prefix=prefix)
+        return [item.where for item in items if item.surface == "readme"]
+
+    assert readmes({"src/README.md": "x", "src/src/a": "x"}, "src/")  # a folder of the candidate too
+    assert not readmes({"tool-1/docs/README.md": "x", "tool-1/docs/guide.md": "x"}, "tool-1/")
+    for members in ({"docs/README.md": "x", "docs/guide.md": "x"}, {"tool-1/a": "x", "b": "x"}):
+        with pytest.raises(hygiene.Refused, match="prefix"):
+            readmes(members, "tool-1/")
