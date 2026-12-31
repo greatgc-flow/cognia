@@ -164,13 +164,21 @@ def scan(items, *, scope=None, deny=(), expect=()):
             jobs = [pool.submit(_scan_shard, shard, *args) for shard in shards]
             found = [finding for job in jobs for finding in job.result()]
     accepted = {(entry["commit"], entry["category"]): number for number, entry in enumerate(history, 1)}
-    kept, used_history = [], set()
+    text_of = {(item.surface, item.where): item.text.split("\n") for item in items
+               if item.surface in ("commit_added", "commit_removed")}
+    kept, used_history, reviewed_lines = [], set(), set()
     for finding in found:
         number = accepted.get((finding.name, finding.category))
         if number and finding.surface == "commit_added":
             used_history.add(number)
+            lines = text_of[finding.surface, finding.where]
+            reviewed_lines.add((finding.category, lines[finding.line - 1]))
         else:
             kept.append(finding)
+    # Taking an accepted line out again, byte for byte, shows nothing that was not reviewed.
+    kept = [finding for finding in kept if finding.surface != "commit_removed"
+            or (finding.category, text_of[finding.surface, finding.where][finding.line - 1])
+            not in reviewed_lines]
     for kind, entries, used in (("reviewed", reviewed, used_reviewed), ("history", history, used_history)):
         if kind in expect:
             kept.extend(Finding("stale_scope_entry", "scope", f"{kind} #{number}", 0, "")

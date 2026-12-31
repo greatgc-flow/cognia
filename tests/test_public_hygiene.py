@@ -194,10 +194,20 @@ def test_a_history_entry_accepts_only_its_commit_and_category(release, monkeypat
         monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(history=history))
         return release.run()[1]["findings"]
 
-    # The later removal is its own line of history: only the named commit's addition is accepted.
-    assert run([entry]) == {"drive_path": 1}
+    # The named commit's line is accepted when it is added and when the same line is taken out again.
+    assert run([entry]) == {}
     assert run([{**entry, "category": "unc_path"}]) == {"drive_path": 2, "stale_scope_entry": 1}
     assert run([{**entry, "commit": "0" * 40}]) == {"drive_path": 2, "stale_scope_entry": 1}
+
+
+def test_a_history_entry_does_not_cover_another_line_with_the_same_category(release, monkeypatch):
+    commit(release.repo, "add", src__old_dot_py=f"# {HOST_PATH}\n")
+    added = subprocess.check_output(["git", "-C", str(release.repo), "rev-parse", "HEAD"], text=True).strip()
+    commit(release.repo, "change", src__old_dot_py=f"# changed {HOST_PATH}\n")
+    commit(release.repo, "clean", src__old_dot_py="# plain\n")
+    monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(
+        history=[{"commit": added, "category": "drive_path", "reason": "invented"}]))
+    assert release.run()[1]["findings"] == {"drive_path": 2}  # the changed line, added and removed
 
 
 def test_a_reviewed_value_is_accepted_on_its_file_line_and_digest_only(release, monkeypatch):
