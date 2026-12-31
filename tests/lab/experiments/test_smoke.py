@@ -16,11 +16,11 @@ from cognia.lab.datasets.sample import build_sample
 from cognia.lab.engines.transformers_engine import TransformersEngine
 from cognia.lab.experiments.runner import ExperimentRunner
 from cognia.lab.experiments.score import _fts_ranking, score
+from cognia.lab.experiments.smoke import lab_data_root
 from cognia.runtime.jobs import SQLiteJobStore
 
 
 SYNTHETIC = Path(__file__).resolve().parents[2] / "fixtures" / "synthetic_cks"
-DATA_ROOT = Path("D:/Engram2/workspace/cognia-data")
 REVISION = "1" * 40
 CASE_FAILURE = "The fixture could not be evaluated."
 
@@ -178,6 +178,20 @@ def test_ui10_smoke_reads_dataset_from_supplied_root(run, lexical_profile, lexic
     assert manifest["cases"] == list(sample.row_ids)
 
 
+def test_ui10_smoke_default_root_is_the_service_folder(
+    run, lexical_profile, lexical, sources, smoke_workspace, monkeypatch,
+):
+    sample, _, data, _ = sources
+    (smoke_workspace / "dataset.jsonl").write_bytes(data)
+    pins = {"dataset_path": "dataset.jsonl", "dataset_license": "CC0-1.0",
+            "dataset_revision": sample.repo.commit}
+    monkeypatch.setenv("COGNIA_HOME", str(smoke_workspace))
+
+    _, manifest, _, _ = run("default-root", "retrieval", [lexical_profile], lexical, asset_pins=pins)
+
+    assert manifest["cases"] == list(sample.row_ids)
+
+
 def test_ui21_repeat(run, lexical_profile, lexical, sources):
     first, first_manifest, first_rows, _ = run("first", "retrieval", [lexical_profile], lexical)
     second, second_manifest, second_rows, _ = run("second", "retrieval", [lexical_profile], lexical)
@@ -225,12 +239,12 @@ def approved_profiles():
     if not config:
         pytest.skip("X-ASSETS owner-approved local profile pins are required.")
     config_path = Path(config).resolve(strict=True)
-    if not config_path.is_relative_to(DATA_ROOT.resolve()):
+    dataset_root = lab_data_root().resolve()
+    if not config_path.is_relative_to(dataset_root):
         pytest.fail("The approved pin file must be inside the registered lab data root.")
     document = json.loads(config_path.read_text(encoding="utf-8"))
     dataset_pin = document["dataset"]
     dataset_repo = PinnedRepo.model_validate(dataset_pin["repo"])
-    dataset_root = DATA_ROOT.resolve()
     dataset_path = dataset_root / dataset_pin["path"]
     if dataset_path.resolve(strict=True) != dataset_path or not dataset_path.is_relative_to(dataset_root):
         pytest.fail("The dataset must be inside the registered lab data root.")
@@ -240,7 +254,7 @@ def approved_profiles():
     pins = {"dataset_path": dataset_pin["path"], "dataset_revision": dataset_repo.commit,
             "dataset_license": dataset_pin["license"]}
     cards = {}
-    engine = TransformersEngine(DATA_ROOT, card_for=lambda artifact: cards[artifact.artifact_id])
+    engine = TransformersEngine(dataset_root, card_for=lambda artifact: cards[artifact.artifact_id])
     for entry in document["profiles"]:
         profile = ModelProfile.model_validate(entry["profile"])
         artifact = InstalledArtifact.model_validate(entry["artifact"])
