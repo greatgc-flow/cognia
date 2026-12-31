@@ -27,7 +27,7 @@ LABEL = "ZZ7"
 
 def scope_with(**changes):
     """The real scope without the entries that name this repository's files and commits."""
-    return {**SCOPE, "reviewed": [], "history": [], "syntax": [], **changes}
+    return {**SCOPE, "reviewed": [], "history": [], **changes}
 
 
 def run_git(repo, *args):
@@ -234,27 +234,12 @@ def test_a_reviewed_value_is_accepted_on_its_file_line_and_digest_only(release, 
         assert run(**change) == {"drive_path": 2, "stale_scope_entry": 1}
 
 
-POSITION = "left:" + "50%"
-STYLE = f".toast{{bottom:1rem;{POSITION};color:red}}"
+def test_no_syntax_excuses_a_figure():
+    def found(text):
+        return categories([hygiene.Item("tracked_text", "#1", text, "a/app.css")])
 
-
-def test_style_position_is_excused_in_style_sheets_for_that_figure_only():
-    def found(text, name, deny=()):
-        return categories([hygiene.Item("tracked_text", "#1", text, name)], deny)
-
-    deny = [("deny:x (deny list line 3)", re.compile("toast"))]
-    assert found(STYLE, "a/app.css") == set()
-    assert found(STYLE, "a/app.css", deny) == {"deny:line 3"}
-    assert found(STYLE + " " + HOST_PATH, "a/app.css") == {"drive_path"}
-    assert found(STYLE, "notes.md") == {"quota_figure"}
-    assert found(f"quota {POSITION} today", "app.css") == {"quota_figure"}
-
-
-def test_syntax_entry_applies_to_outgoing_style_lines_and_goes_stale(release, monkeypatch):
-    monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(syntax=SCOPE["syntax"]))
-    assert release.run()[1]["findings"] == {"stale_scope_entry": 1}
-    commit(release.repo, "style", src__app_dot_css=STYLE + "\n")
-    assert release.run()[1]["findings"] == {}
+    assert found(".toast{bottom:1rem;" + "left:" + "50%;}") == {"quota_figure"}
+    assert found(".toast{left:calc(50%);}") == set()  # how a style sheet says it
 
 
 def test_a_reviewed_value_leaves_every_other_rule_in_place(release):
@@ -526,7 +511,7 @@ def test_tracked_tree_is_clean():
     if not (repo / ".git").exists():
         pytest.skip("not a git checkout")
     readmes = [entry["path"] for entry in SCOPE["labels"]["readme"]]
-    findings = hygiene.scan(hygiene.working_tree_items(repo, readmes), expect=("reviewed", "syntax"))
+    findings = hygiene.scan(hygiene.working_tree_items(repo, readmes), expect=("reviewed",))
     failed = [f"{f.category} {f.surface} {f.where}:{f.line}" for f in findings]
     assert not failed, failed[:hygiene.SHOWN]
 
@@ -580,15 +565,6 @@ def test_a_percent_encoded_home_path_is_found_by_the_scan():
     assert categories([hygiene.Item("tracked_text", "#1", text, "a.md")]) == {"home_path"}
 
 
-@pytest.mark.parametrize("text", [
-    f"/* ;{POSITION}; */", f"a{{content:\";{POSITION};\"}}", f"a{{content:';{POSITION};'}}",
-    f"/* note\n.a{{{POSITION}}}\n*/", f"end of a note\n;{POSITION};\n*/ b{{}}",
-])
-def test_comments_and_strings_are_not_declarations(text):
-    item = hygiene.Item("tracked_text", "#1", STYLE + "\n" + text, "app.css")
-    assert categories([item]) == {"quota_figure"}
-
-
 @pytest.mark.parametrize(("names", "found"), [
     (["README.md", "src/a"], True), (["top/README.md", "top/src/a"], True),
     (["docs/README.md", "src/a"], False), (["top/docs/README.md", "top/src/a"], False),
@@ -611,13 +587,6 @@ def test_only_the_very_line_that_was_accepted_may_be_removed(ending):
     assert [f.surface for f in found] == (["commit_removed"] if ending else [])
 
 
-def test_an_anchored_style_glob_matches_the_outgoing_path(release, monkeypatch):
-    syntax = [{**SCOPE["syntax"][0], "files": "src/web/*.css"}]
-    monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(syntax=syntax))
-    commit(release.repo, "style", src__web__my_app_dot_css=STYLE + "\n")
-    assert release.run()[1]["findings"] == {}
-
-
 @pytest.mark.parametrize("form", ["tar", "tar.gz", "zip"])
 def test_archives_that_git_writes_are_accounted_for_with_long_names(release, form):
     long = ["f" * 110 + ".py", "d" * 90 + "/" + "e" * 90 + "/g.py", "h" * 80 + "/" + "i" * 180]
@@ -629,3 +598,21 @@ def test_archives_that_git_writes_are_accounted_for_with_long_names(release, for
     names = {item.text for item in hygiene.archive_items(data, ["README.md"])
              if item.surface == "archive_names"}
     assert {f"tool-1.2.0/{name}" for name in long} <= names
+
+
+@pytest.mark.parametrize("pack", [zipped, lambda members: gzip.compress(
+    packed(*((name, text.encode(), {}) for name, text in members.items())))], ids=["zip", "tar.gz"])
+def test_a_folder_of_the_candidate_is_not_an_archive_wrapper(pack):
+    data = pack({"docs/README.md": "x", "docs/guide.md": "x"})
+    items = hygiene.archive_items(data, ["README.md"], folders={"docs", "src"})
+    assert not any(item.surface == "readme" for item in items)
+    data = pack({"tool-1/README.md": "x", "tool-1/docs/guide.md": "x"})
+    items = hygiene.archive_items(data, ["README.md"], folders={"docs", "src"})
+    assert any(item.surface == "readme" for item in items)
+
+
+def test_padding_after_an_extension_record_is_zero():
+    data = bytearray(packed(("a", b"x", {"comment": "c"})))
+    data[1000:1006] = b"hidden"
+    with pytest.raises(hygiene.Refused):
+        list(hygiene.archive_items(bytes(data), []))

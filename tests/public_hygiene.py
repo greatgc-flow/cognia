@@ -14,12 +14,11 @@ Whatever the scan cannot account for, it refuses.
 
 Known limit: outgoing lines are read hunk by hunk, without the unchanged lines around them. A denied
 term split between a changed and an unchanged line and taken out again within the same range is not
-seen, nor is a comment that opens outside a style-sheet hunk; the privacy reader reads the patch.
+seen; the privacy reader reads the patch.
 """
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from fnmatch import fnmatchcase
 import functools
 import hashlib
 import importlib.util
@@ -52,7 +51,7 @@ DIFF_FLAGS = ("--root", "--diff-merges=separate", "--no-renames", "--no-color", 
               "--no-textconv", "--no-relative", "--inter-hunk-context=0", "--src-prefix=a/",
               "--dst-prefix=b/", "--diff-algorithm=myers", "--no-indent-heuristic", "--submodule=short",
               "--ignore-submodules=none", "-O/dev/null")
-PATCH_HEADERS = (b"index ", b"new file mode ", b"deleted file mode ",
+PATCH_HEADERS = (b"diff --git ", b"index ", b"--- ", b"+++ ", b"new file mode ", b"deleted file mode ",
                  b"old mode ", b"new mode ", b"\\ No newline")
 ZIP_EXTRAS = {0x0001, 0x000A, 0x5455, 0x7875}  # sizes, times and numeric owners only
 TAR_TEXT = ((345, 500), (0, 100), (157, 257), (265, 297), (297, 329))  # prefix, name, link, owners
@@ -67,7 +66,6 @@ class Item(NamedTuple):
     where: str      # a position that identifies no matched text
     text: str
     name: str = ""  # tracked path, archive member path or full commit id
-    file: str = ""  # the path of outgoing lines
 
 
 class Finding(NamedTuple):
@@ -118,13 +116,13 @@ def _scan_shard(items, surfaces, shapes, deny, label, allowed):
         rule = surfaces[item.surface]
         hits = set()
         if rule["private"]:
-            plain = shared().plain_uris(item.text)
-            likely = [shape for shape in shapes if shape[1].search(plain)]
+            spellings = {item.text, shared().plain_uris(item.text)}  # one, unless a URI was decoded
+            likely = [shape for shape in shapes if any(shape[1].search(text) for text in spellings)]
             if likely:
                 for finding in shared().findings("-", item.text, likely):
                     location, kind = finding.removeprefix("PRIVATE_DATA ").rsplit(" ", 1)
                     hits.add((kind, int(location.rsplit(":", 1)[1])))
-            texts = {unicodedata.normalize("NFC", text) for text in (item.text, plain)}
+            texts = {unicodedata.normalize("NFC", text) for text in spellings}
             for kind, rx in deny:
                 number = re.search(r"deny list line (\d+)", kind)
                 kind = f"deny:line {number[1]}" if number else "deny:unnumbered"
@@ -145,19 +143,10 @@ def is_member(path, item):
     return item.surface in ("tracked_text", "readme", "archive_text") and item.name == path
 
 
-def excuses(item, number, category, reviewed, syntax):
-    """Line `number` without what a scope entry excuses for this category, and the entries that did."""
+def excuses(item, number, category, reviewed):
+    """Line `number` without what a reviewed entry excuses for this category, and those entries."""
     used = []
-    text = item.text
-    for index, entry in enumerate(syntax, 1):
-        if entry["category"] == category and fnmatchcase(member_path(item.file or item.name), entry["files"]):
-            def cut(match, key=("syntax", index)):
-                if match.group("skip") is not None:  # a comment or a string is not the syntax
-                    return match.group()
-                used.append(key)
-                return ""
-            text = entry["rx"].sub(cut, text)  # patterns stay within a line, so numbers hold
-    line = text.splitlines()[number - 1]
+    line = item.text.splitlines()[number - 1]
     for index, entry in enumerate(reviewed, 1):
         if entry["category"] == category and entry["line"] == number and is_member(entry["file"], item):
             def drop(match, wanted=entry["sha256"], key=("reviewed", index)):
@@ -178,7 +167,7 @@ def git_line(text, number):
 def scan(items, *, scope=None, deny=(), expect=()):
     """[Finding] of the items under the surface table; deny is git_copy.deny_rules output.
 
-    `expect` names the scope lists ("reviewed", "history", "syntax") whose every entry must still
+    `expect` names the scope lists ("reviewed", "history") whose every entry must still
     apply to the tracked file or commit it names.
     """
     scope = scope or load_scope()
@@ -186,8 +175,6 @@ def scan(items, *, scope=None, deny=(), expect=()):
     by_kind = {shape[0]: shape for shape in shapes}
     history = scope.get("history", [])
     reviewed = [{**entry, "rx": by_kind[entry["category"]][1]} for entry in scope.get("reviewed", [])]
-    syntax = [{**entry, "rx": re.compile(f"(?P<skip>{entry.get('skip', '(?!)')})|(?:{entry['pattern']})")}
-              for entry in scope.get("syntax", [])]
     args = (scope["surfaces"], shapes, list(deny), re.compile(scope["labels"]["pattern"]),
             frozenset(scope["labels"]["allow"]))
     workers = min(8, os.cpu_count() or 1)
@@ -209,7 +196,7 @@ def scan(items, *, scope=None, deny=(), expect=()):
     for finding in found:
         if finding.category in by_kind:
             item = by_position[finding.surface, finding.where]
-            rest, applied = excuses(item, finding.line, finding.category, reviewed, syntax)
+            rest, applied = excuses(item, finding.line, finding.category, reviewed)
             if applied and not any(shared().findings("-", rest, [by_kind[finding.category]])):
                 if item.surface in ("tracked_text", "commit_added", "commit_removed"):
                     used.update(applied)  # an archive copy alone does not keep an entry current
@@ -230,7 +217,7 @@ def scan(items, *, scope=None, deny=(), expect=()):
     # Taking an accepted line out again, byte for byte, shows nothing that was not reviewed.
     kept = [finding for finding in remaining
             if finding.surface != "commit_removed" or outgoing_line(finding) not in reviewed_lines]
-    for kind, entries in (("reviewed", reviewed), ("history", history), ("syntax", syntax)):
+    for kind, entries in (("reviewed", reviewed), ("history", history)):
         if kind in expect:
             kept.extend(Finding("stale_scope_entry", "scope", f"{kind} #{number}", 0, "")
                         for number in range(1, len(entries) + 1) if (kind, number) not in used)
@@ -353,16 +340,16 @@ def commit_objects(repo, span):
 
 
 def patch_lines(patch, known):
-    """{(commit, surface, path, hunk): [line]} of a -U0 patch; a line not accounted for refuses."""
+    """{(commit, surface, hunk): [line]} of a -U0 patch; a line not accounted for refuses."""
     sides = {}
-    sha, path, hunk, old, new = "", "", 0, 0, 0
+    sha, hunk, old, new = "", 0, 0, 0
     for line in patch.split(b"\n"):
         if old or new:
             if old and line.startswith(b"-"):
-                sides.setdefault((sha, "commit_removed", path, hunk), []).append(line[1:])
+                sides.setdefault((sha, "commit_removed", hunk), []).append(line[1:])
                 old -= 1
             elif new and line.startswith(b"+"):
-                sides.setdefault((sha, "commit_added", path, hunk), []).append(line[1:])
+                sides.setdefault((sha, "commit_added", hunk), []).append(line[1:])
                 new -= 1
             elif not line.startswith(b"\\ "):
                 raise Refused("unexpected line in an outgoing diff")
@@ -376,11 +363,6 @@ def patch_lines(patch, known):
                 raise Refused("unexpected hunk in an outgoing diff")
             old, new = (int(count) if count is not None else 1 for count in match.groups())
             hunk += 1
-        elif line.startswith(b"diff --git "):
-            path = ""
-        elif line.startswith((b"--- ", b"+++ ")):  # the destination wins; a deletion keeps the source
-            named = line[4:].rstrip(b"\t").strip(b'"').decode("utf-8", "replace")
-            path = path if named == "/dev/null" else named[2:]
         elif line and not line.startswith(PATCH_HEADERS):
             raise Refused("unexpected line in an outgoing diff")
     if old or new:
@@ -402,12 +384,12 @@ def commit_items(repo, base, candidate):
                  for number, name in enumerate(dict.fromkeys(p.lstrip("\n") for p in paths), 1))
     patch = git(repo, "log", *DIFF_FLAGS, "-p", "-U0", "--text", "--format=%x01%H", span)
     public = {line for _, data in blobs(repo, base) for line in data.split(b"\n")}
-    for number, ((sha, surface, file, _), lines) in enumerate(patch_lines(patch, set(shas)).items(), 1):
+    for number, ((sha, surface, _), lines) in enumerate(patch_lines(patch, set(shas)).items(), 1):
         where = f"commit {sha[:12]} {surface.removeprefix('commit_')} lines (part {number})"
         if surface == "commit_removed":
             lines = [line for line in lines if line not in public]
         if lines:
-            items.append(Item(surface, where, decode(b"\n".join(lines), where), sha, file))
+            items.append(Item(surface, where, decode(b"\n".join(lines), where), sha))
     return items
 
 
@@ -495,19 +477,22 @@ def tar_headers(data, where):
                              tarfile.BLKTYPE, tarfile.FIFOTYPE):
             if not info.isreg():  # an extension record
                 texts.append(decode(data[position:position + info.size].rstrip(b"\0"), where))
+                if any(data[position + info.size:position + info.size + -info.size % 512]):
+                    raise Refused(f"unaccounted archive data: {where}")
             position += (info.size + 511) // 512 * 512
         yield "\n".join(filter(None, texts))
 
 
-def wrapper_of(names):
-    """The one folder that holds everything, as in a source archive made with a prefix; else ""."""
+def wrapper_of(names, folders):
+    """The one folder that holds everything and is not a folder of the candidate; else ""."""
     names = [member_path(name).rstrip("/") for name in names]
     top = names[0].partition("/")[0] if names else ""
     inside = [name for name in names if name != top]
-    return f"{top}/" if inside and all(name.startswith(f"{top}/") for name in inside) else ""
+    wraps = inside and top not in folders and all(name.startswith(f"{top}/") for name in inside)
+    return f"{top}/" if wraps else ""
 
 
-def archive_items(data, readmes, where="archive", name="", depth=0, top=True):
+def archive_items(data, readmes, where="archive", name="", depth=0, top=True, folders=frozenset()):
     """Names, metadata and text of an archive and of every archive or gzip stream inside it."""
     if depth > DEPTH:
         raise Refused(f"archives nested too deeply: {where}")
@@ -526,7 +511,7 @@ def archive_items(data, readmes, where="archive", name="", depth=0, top=True):
                 check_zip(data, archive, where)
                 if archive.comment:
                     yield Item("archive_text", f"{where} comment", decode(archive.comment, where))
-                wrapper = wrapper_of(archive.namelist()) if top else ""
+                wrapper = wrapper_of(archive.namelist(), folders) if top else ""
                 for number, info in enumerate(archive.infolist(), 1):
                     if info.comment:
                         yield Item("archive_text", f"{where} member #{number} comment",
@@ -540,13 +525,13 @@ def archive_items(data, readmes, where="archive", name="", depth=0, top=True):
                 yield Item("archive_names", f"{where} gzip name", original)
             if comment:
                 yield Item("archive_text", f"{where} gzip comment", comment)
-            yield from archive_items(content, readmes, where, name, depth + 1, top)
+            yield from archive_items(content, readmes, where, name, depth + 1, top, folders)
             return
         if data[257:262] == b"ustar":
             for number, text in enumerate(tar_headers(data, where), 1):
                 yield Item("archive_names", f"{where} raw header {number}", text)
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-                wrapper = wrapper_of(archive.getnames()) if top else ""
+                wrapper = wrapper_of(archive.getnames(), folders) if top else ""
                 for number, info in enumerate(archive, 1):
                     extras = (info.uname, info.gname, info.linkname,
                               *(part for pair in info.pax_headers.items() for part in pair))
@@ -588,12 +573,14 @@ def release_items(args, scope):
     tree = git(args.repo, "rev-parse", f"{candidate}^{{tree}}").decode().strip()
     items = tree_items(args.repo, candidate, readmes)
     items += commit_items(args.repo, base, candidate)
+    folders = {item.name.partition("/")[0] for item in items
+               if item.surface == "tracked_names" and "/" in item.name}
     bound = {"base": base, "candidate": candidate, "tree": tree, "archives": []}
     for number, path in enumerate(args.archive or [], 1):
         data = path.read_bytes()
         bound["archives"].append(hashlib.sha256(data).hexdigest())
         items.append(Item("archive_names", f"archive {number} file name", path.name))
-        items += archive_items(data, readmes, f"archive {number}")
+        items += archive_items(data, readmes, f"archive {number}", folders=folders)
     if args.body:
         data = args.body.read_bytes()
         bound["body"] = hashlib.sha256(data).hexdigest()
@@ -707,7 +694,7 @@ def main(argv=None):
         except (OSError, ValueError, re.error):
             raise Refused("deny list is missing, empty, still the example or malformed") from None
         items, bound = release_items(args, scope)
-        findings = scan(items, scope=scope, deny=deny, expect=("reviewed", "history", "syntax"))
+        findings = scan(items, scope=scope, deny=deny, expect=("reviewed", "history"))
         receipt = {"verdict": "FINDINGS" if findings else "PASS", **bound,
                    "scanned": dict(Counter(item.surface for item in items)),
                    "findings": report(findings),
