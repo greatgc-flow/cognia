@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -40,6 +41,15 @@ _REPAIR_HINT = ("The runtime may be missing or damaged: run the install command 
                 "which repairs it.")
 _MAX_LOGS = 20
 _UNCLAIMED = (JobState.PLANNED, JobState.QUEUED)
+_END_RETRY_SECONDS = 0.1
+_TRANSIENT_SQLITE = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _unexpected_end(cause: Exception) -> ErrorInfo:
+    transient = (isinstance(cause, sqlite3.OperationalError)
+                 and getattr(cause, "sqlite_errorcode", 0) & 0xFF in _TRANSIENT_SQLITE)
+    return ErrorInfo(code="INTERNAL", stage="install", retryable=transient, message="Unexpected internal error.",
+                     action="Preview and confirm the install again.")
 
 
 def _err(code: str, stage: str, message: str, action: str | None = None, retryable: bool = False) -> LabError:
@@ -256,7 +266,7 @@ class LabService:
         with self._lock:
             replay = self._install_replay(plan_digest, consent_digest, idempotency_key)
             if replay is not None:
-                if replay.state in _UNCLAIMED and replay.job_id not in self._threads:
+                if replay.state in _UNCLAIMED and not self._has_worker(replay.job_id):
                     saved_plan = DownloadPlan.model_validate(self.store.request(replay.job_id)["plan"])
                     self._start_install_worker(replay, saved_plan)
                 return replay
@@ -272,7 +282,7 @@ class LabService:
                 idempotency_key, {"plan_digest": plan.plan_digest, "plan": plan.model_dump(mode="json")},
                 disk_bytes=plan.new_bytes, disk_budget=self.disk_free_bytes() - DISK_RESERVE,
             )
-            if receipt.state in _UNCLAIMED and receipt.job_id not in self._threads:
+            if receipt.state in _UNCLAIMED and not self._has_worker(receipt.job_id):
                 self._start_install_worker(receipt, plan)
             return receipt
 
@@ -282,23 +292,44 @@ class LabService:
         thread.start()
         self._threads[receipt.job_id] = thread
 
-    def _install_worker(self, job_id: str, plan: DownloadPlan) -> None:
-        """Run the install and never leave its job without an end state."""
-        try:
-            self._run_install(job_id, plan)
-        except Exception as exc:  # a job write itself failed; nobody else would end this job
-            log.error("install job %s stopped: %s", job_id, type(exc).__name__)
-            receipt = self.store.get(job_id)
-            if receipt.state in _UNCLAIMED:
-                receipt = self.store.claim(job_id)
-            self._finish(job_id, receipt.fence, JobState.FAILED, ErrorInfo(
-                code="INTERNAL", stage="install", retryable=True, message="Unexpected internal error."))
+    def _has_worker(self, job_id: str) -> bool:
+        thread = self._threads.get(job_id)
+        return thread is not None and thread.is_alive()
 
-    def _run_install(self, job_id: str, plan: DownloadPlan) -> None:
+    def _install_worker(self, job_id: str, plan: DownloadPlan) -> None:
+        """Run the install; end its job only with a fence claimed here."""
+        fence = None
         try:
-            fence = self.store.claim(job_id).fence
-        except LabError:
-            return  # cancelled before start or already owned elsewhere
+            try:
+                fence = self.store.claim(job_id).fence
+            except LabError:
+                return  # cancelled or rejected before start, or owned elsewhere
+            self._run_install(job_id, plan, fence)
+        except Exception as exc:  # a job write raised; nothing else would end this job
+            log.error("install job %s stopped: %s", job_id, type(exc).__name__)
+            self._end_after_failure(job_id, fence, exc)
+
+    def _end_after_failure(self, job_id: str, fence: int | None, cause: Exception) -> None:
+        """Try once more to end the job; failing that, free what it holds and leave it to a replay or restart."""
+        # The end that could not be written, when the failure was in writing it.
+        state, error = getattr(cause, "job_end", None) or (JobState.FAILED, _unexpected_end(cause))
+        try:
+            time.sleep(_END_RETRY_SECONDS)
+            if fence is None:
+                try:
+                    fence = self.store.claim(job_id).fence
+                except LabError:
+                    return
+            self._finish(job_id, fence, state, error)
+        except Exception as exc:
+            log.error("install job %s could not be ended: %s", job_id, type(exc).__name__)
+            if fence is not None:
+                self._release_job(job_id)
+
+    def _release_job(self, job_id: str) -> None:
+        """Free what the store holds for a job that this service can no longer end."""
+
+    def _run_install(self, job_id: str, plan: DownloadPlan, fence: int) -> None:
         cancel = _StoreCancel(self.store, job_id, fence)
 
         def progress(stage: str, done: int, total: int | None) -> None:
@@ -345,18 +376,22 @@ class LabService:
                 code="INTERNAL", stage="install", retryable=False, message="Unexpected internal error."))
 
     def _finish(self, job_id: str, fence: int, state: JobState, error: ErrorInfo | None = None) -> JobReceipt:
-        current = self.store.get(job_id)
-        while current.fence == fence and current.state in (JobState.RUNNING, JobState.CANCEL_REQUESTED):
-            cancelling = current.state is JobState.CANCEL_REQUESTED
-            try:
-                return self.store.transition(job_id, fence, JobState.CANCELLED if cancelling else state,
-                                             error=None if cancelling else error)
-            except LabError:
-                latest = self.store.get(job_id)
-                if latest.fence == current.fence and latest.state is current.state:
-                    raise
-                current = latest
-        return current
+        try:
+            current = self.store.get(job_id)
+            while current.fence == fence and current.state in (JobState.RUNNING, JobState.CANCEL_REQUESTED):
+                cancelling = current.state is JobState.CANCEL_REQUESTED
+                try:
+                    return self.store.transition(job_id, fence, JobState.CANCELLED if cancelling else state,
+                                                 error=None if cancelling else error)
+                except LabError:
+                    latest = self.store.get(job_id)
+                    if latest.fence == current.fence and latest.state is current.state:
+                        raise
+                    current = latest
+            return current
+        except Exception as exc:
+            exc.job_end = (state, error)
+            raise
 
     # ---- jobs ----------------------------------------------------------------------
     def jobs(self, *, active_only: bool = False) -> list[JobReceipt]:

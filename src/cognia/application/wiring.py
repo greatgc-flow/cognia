@@ -334,7 +334,7 @@ class _Jobs(SQLiteJobStore):
                     continue
                 try:
                     receipt = super().claim(job_id)
-                except BaseException:  # no claim, no lease: a leaked one would queue later jobs for good
+                except Exception:  # nothing was committed: a lease left behind would queue later jobs for good
                     self._admission.release(job_id)
                     self._gate.notify_all()
                     raise
@@ -344,6 +344,11 @@ class _Jobs(SQLiteJobStore):
                     raise LabError(decision.error)
                 return receipt
             return super().claim(job_id)
+
+    def release(self, job_id: str) -> None:
+        with self._gate:
+            self._admission.release(job_id)
+            self._gate.notify_all()
 
     def request_cancel(self, job_id: str) -> JobReceipt:
         with self._gate:
@@ -498,12 +503,11 @@ class _WiredLabService(LabService):
             raise _err("UNSUPPORTED", "load", "This model is reserved for embedding.")
         return super().default_profile(artifact_id)
 
-    def _run_install(self, job_id: str, plan: DownloadPlan) -> None:
+    def _release_job(self, job_id: str) -> None:
+        self.store.release(job_id)
+
+    def _run_install(self, job_id: str, plan: DownloadPlan, fence: int) -> None:
         # B1 owns verified publication. The base worker is for stage-only installers.
-        try:
-            fence = self.store.claim(job_id).fence
-        except LabError:
-            return
         cancel = _StoreCancel(self.store, job_id, fence)
 
         def progress(stage: str, done: int, total: int | None) -> None:
