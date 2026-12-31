@@ -72,6 +72,35 @@ def _json(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
+def is_digest(value: object) -> bool:
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+canonical = _json
+
+
+def history_digest(history: Sequence[object]) -> str:
+    return _digest(_json(history))
+
+
+def held_ids(history: object) -> frozenset[str]:
+    """IDs whose latest decision in a raw history is withdrawn; empty for any other shape."""
+    latest = {}
+    if not isinstance(history, (list, tuple)):
+        return frozenset()
+    for event in history:
+        if not isinstance(event, dict) or "decision" not in event:
+            return frozenset()
+        decision = event["decision"]
+        if decision is None:
+            continue
+        if (not isinstance(decision, dict) or not isinstance(decision.get("id"), str)
+                or not isinstance(decision.get("withdrawn"), bool)):
+            return frozenset()
+        latest[decision["id"]] = decision["withdrawn"]
+    return frozenset(ident for ident, withdrawn in latest.items() if withdrawn)
+
+
 def _decode(data: bytes, place: str) -> object:
     try:
         return strict_json(data)
@@ -96,6 +125,16 @@ def _read(path: Path, place: str, *, optional: bool = False) -> object:
 _MISSING = object()
 
 
+def _attempt(read, *args) -> tuple[object, str | None]:
+    """The value of `read`, or the code of its refusal."""
+    try:
+        return read(*args), None
+    except DecisionRefused as error:
+        return None, error.code
+    except RecursionError:
+        return None, "DECISION_INVALID"
+
+
 def _write(path: Path, record: dict, place: str) -> None:
     staged = None
     try:
@@ -114,6 +153,32 @@ def _write(path: Path, record: dict, place: str) -> None:
         except OSError:
             place = f"{place} staging cleanup"
     raise DecisionRefused("DECISION_UNWRITABLE", place)
+
+
+write_record = _write
+
+
+@dataclass(frozen=True, repr=False)
+class StoreView:
+    """A store record as read; its numbers are verified only when the pair replays."""
+
+    export_number: object
+    policy_revision: object
+    history: tuple
+
+    @property
+    def held(self) -> frozenset[str]:
+        return held_ids(self.history)
+
+
+@dataclass(frozen=True, repr=False)
+class Inspection:
+    """The pair as the command's gate sees it."""
+
+    state: str  # "OK", "DIFFERS" or "BLOCKED"
+    reason: str | None = None  # of "BLOCKED": "APPROVAL_REQUIRED", "record" or "marker"
+    store: StoreView | None = None
+    marker: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -448,6 +513,17 @@ def _replay(raw: object, approved: set[bytes]) -> _State:
     return _State(number, revision, tuple(history), previous)
 
 
+def _marker_numbers(value: object) -> tuple[int, int] | None:
+    """Export number and policy revision of a well-formed marker, whatever store it belongs to."""
+    fields = {"marker_version", "export_number", "policy_revision"}
+    if not isinstance(value, dict) or value.keys() - {"history_digest"} != fields or value["marker_version"] != "hw-1":
+        return None
+    numbers = (value["export_number"], value["policy_revision"])
+    if any(type(number) is not int or number < 0 for number in numbers):
+        return None
+    return numbers if "history_digest" not in value or is_digest(value["history_digest"]) else None
+
+
 def _check_marker(value: object, state: _State) -> None:
     fields = "marker_version export_number policy_revision"
     if state.history:
@@ -533,6 +609,32 @@ class DecisionStore:
         state = self._read_store(approved)
         _check_marker(_read(self.marker_path, "marker"), state)
         return state
+
+    @_locking
+    def inspect(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
+        """Classify the pair without writing; `None` approvals could not be read. Bad content never raises."""
+        raw, _ = _attempt(_read, self.store_path, "store")
+        view = None
+        if isinstance(raw, dict) and isinstance(raw.get("history"), list):
+            view = StoreView(raw.get("export_number"), raw.get("policy_revision"), tuple(raw["history"]))
+        value, _ = _attempt(_read, self.marker_path, "marker")
+        marker = _marker_numbers(value)
+        approved, unapproved = _attempt(_approval_records, () if approvals is None else approvals)
+        reason = None
+        if view is None:
+            reason = "record"
+        elif approvals is None or unapproved:
+            reason = "APPROVAL_REQUIRED"
+        else:
+            state, refused = _attempt(self._read_store, approved)
+            if refused:
+                reason = "APPROVAL_REQUIRED" if refused == "APPROVAL_REQUIRED" else "record"
+        if reason is None and marker is None:
+            reason = "marker"
+        if reason is not None:
+            return Inspection("BLOCKED", reason, view, marker)
+        _, differs = _attempt(_check_marker, value, state)
+        return Inspection("DIFFERS" if differs else "OK", None, view, marker)
 
     def _persist(self, state: _State) -> None:
         _write(self.marker_path, state.marker(), "marker")

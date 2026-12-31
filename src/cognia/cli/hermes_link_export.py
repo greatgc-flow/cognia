@@ -29,6 +29,8 @@ def make_parser() -> argparse.ArgumentParser:
         description="Publish from the registered layout under ~/.cognia/hermes-export.",
         epilog="Use checkout/notes for sources, controls for the list, rules, approvals, store and inventory, "
                "independent/marker.json for the marker, and publication/serving for the export. "
+               "Each --approval file is controls/approval.json or lies directly in controls/approvals. "
+               "Keep the journal that the run writes beside the export. "
                + _PUBLICATION_GUIDANCE,
         allow_abbrev=False,
     )
@@ -56,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     outcome = run_export(Request(**fields))
     stream = sys.stderr if outcome.exit_code else sys.stdout
     print(outcome.code, file=stream)
+    for note in outcome.notes:
+        print(note, file=stream)
     if outcome.code == "PUBLICATION_EXISTS":
         print(_PUBLICATION_GUIDANCE, file=stream)
     if outcome.cleanup_failed:
