@@ -18,6 +18,7 @@ _PUBLICATION_GUIDANCE = (
     "store is known only from the next run. --repair E:R:D, with the values of the line "
     "'marker E:R store D', adopts the store history after a restore, a cut write or a lost journal."
 )
+_SYNTAX_GUIDANCE = "Use exactly one of --export-number N, --withdraw ID (repeatable), or --repair E:R:D. See --help."
 
 
 class _InvalidSyntax(Exception):
@@ -64,15 +65,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = make_parser().parse_args(argv)
     except _InvalidSyntax:
-        print("INVALID_SYNTAX", file=sys.stderr)
-        return 2
+        from cognia.application.hermes_link_command import Outcome
 
-    from cognia.application.hermes_link_command import Request, run_export
+        outcome = Outcome("INVALID_SYNTAX", 2, notes=(_SYNTAX_GUIDANCE,))
+    else:
+        from cognia.application.hermes_link_command import Request, run_export
 
-    fields = vars(args)
-    fields["approvals"] = tuple(fields["approvals"])
-    fields["withdraw"] = tuple(fields["withdraw"])
-    outcome = run_export(Request(**fields))
+        fields = vars(args)
+        fields["approvals"] = tuple(fields["approvals"])
+        fields["withdraw"] = tuple(fields["withdraw"])
+        outcome = run_export(Request(**fields))
     stream = sys.stderr if outcome.exit_code else sys.stdout
     print(outcome.code, file=stream)
     for note in outcome.notes:

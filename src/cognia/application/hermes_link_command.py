@@ -72,6 +72,7 @@ _INVENTED_ROLES = MappingProxyType({
 _INVENTED_APPROVALS = ("controls/approval.json",)
 _INVENTED_APPROVAL_FOLDER = "controls/approvals"
 _INVENTED_EVIDENCE = "controls/evidence.json"
+_WAIT_FOR_EXPORT = "Wait for the other run to end, then repeat the command."
 _PUBLICATION_LOCK = "Make the lock file of the publication folder a plain file again."
 _PUBLICATION_ACCESS = "Restore access to a plain lock file in the publication folder and run again."
 _STATE_LOCK = "Restore access to the store and marker folders and run again."
@@ -749,7 +750,7 @@ def run_export(request: Request) -> Outcome:
                 locks.enter_context(RootLock(request.publication_root))
             except ValueError as error:
                 if str(error) == "ROOT_BUSY":
-                    raise CommandRefused("EXPORT_BUSY") from None
+                    raise CommandRefused("EXPORT_BUSY", (_WAIT_FOR_EXPORT,)) from None
                 raise CommandRefused("PATH_REFUSED", (_PUBLICATION_LOCK,)) from None
             except OSError:
                 raise CommandRefused("EXPORT_IO_REFUSED", (_PUBLICATION_ACCESS,)) from None
@@ -759,7 +760,7 @@ def run_export(request: Request) -> Outcome:
                 locks.enter_context(store.locked())
             except DecisionRefused as error:
                 if error.code == "DECISION_BUSY":
-                    raise CommandRefused("EXPORT_BUSY") from None
+                    raise CommandRefused("EXPORT_BUSY", (_WAIT_FOR_EXPORT,)) from None
                 locked = False  # the pair is blocked, which does not keep a withdrawn entry served
             run = _Run(store, _read_approvals(request.approvals), request.publication, locked, notices,
                        frozenset(request.withdraw))

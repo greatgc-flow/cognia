@@ -125,24 +125,18 @@ def _decode(data: bytes, place: str) -> object:
     raise _invalid(place)
 
 
-def _read(path: Path, place: str, *, optional: bool = False, raw: bool = False) -> object:
-    """A state file read from a plain file on a path without links; absent only when it has no entry."""
+def _read(path: Path, place: str) -> bytes:
+    """Read a required state file from a plain file on a path without links."""
     try:
         _check_entry(path)
         entry = path.lstat()
         data = path.read_bytes() if stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1 else None
-    except FileNotFoundError:
-        if optional:
-            return _MISSING
     except (OSError, ValueError):
         pass
     else:
         if data is not None:
-            return data if raw else _decode(data, place)
+            return data
     raise DecisionRefused("DECISION_UNREADABLE", place)
-
-
-_MISSING = object()
 
 
 def _attempt(read, *args, **kwargs) -> tuple[object, str | None]:
@@ -666,8 +660,8 @@ class DecisionStore:
 
     def _files(self) -> tuple[bytes | None, bytes | None]:
         """The store and marker bytes, None for one that cannot be read."""
-        return (_attempt(_read, self.store_path, "store", raw=True)[0],
-                _attempt(_read, self.marker_path, "marker", raw=True)[0])
+        return (_attempt(_read, self.store_path, "store")[0],
+                _attempt(_read, self.marker_path, "marker")[0])
 
     def _distinct(self) -> bool:
         return _attempt(self._check_distinct)[1] is None
@@ -684,7 +678,7 @@ class DecisionStore:
         """The replayed store and the bytes it came from, read now unless given."""
         self._check_distinct()
         if data is None:
-            data = _read(self.store_path, "store", raw=True)
+            data = _read(self.store_path, "store")
         return _replay(_decode(data, "store"), approved), data
 
     def _load(
@@ -693,7 +687,7 @@ class DecisionStore:
         """The verified state and the bytes it came from; with `accepted`, judged OK, only its bytes."""
         if accepted is None:
             state, store = self._read_store(approved)
-            marker = _read(self.marker_path, "marker", raw=True)
+            marker = _read(self.marker_path, "marker")
         else:
             for data, place in zip(accepted.files, ("store", "marker"), strict=True):
                 if data is None:
@@ -703,21 +697,16 @@ class DecisionStore:
         _check_marker(_decode(marker, "marker"), state)
         return state, (store, marker)
 
-    def _compare(self, loaded: tuple[bytes, bytes | None], done: Mapping[str, bytes]) -> None:
-        """Refuse unless both files hold `loaded` with `done` replaced; a None marker was absent."""
-        paths = (self.store_path, self.marker_path)
-        for path, place, expected in zip(paths, ("store", "marker"), loaded, strict=True):
-            expected = done.get(place, expected)
-            current = _read(path, place, optional=expected is None, raw=True)
-            if current != (_MISSING if expected is None else expected):
-                raise DecisionRefused("DECISION_MISMATCH", "loaded pair")
-
-    def _commit(self, loaded: tuple[bytes, bytes | None], *writes: tuple[Path, dict, str]) -> None:
-        """Write decision records only while both files still hold `loaded`.
+    def _compare(self, loaded: tuple[bytes, bytes], done: Mapping[str, bytes]) -> None:
+        """Refuse unless both files hold `loaded` with `done` replaced.
 
         Files offer no compare-and-swap, so a change between this check and the replace goes unseen.
         """
-        _write(writes, partial(self._compare, loaded))
+        paths = (self.store_path, self.marker_path)
+        for path, place, expected in zip(paths, ("store", "marker"), loaded, strict=True):
+            expected = done.get(place, expected)
+            if _read(path, place) != expected:
+                raise DecisionRefused("DECISION_MISMATCH", "loaded pair")
 
     @_locking
     def inspect(self, approvals: Sequence[bytes] | None = ()) -> Inspection:
@@ -900,38 +889,14 @@ class DecisionStore:
         pair = accepted or self.inspect(approvals)
         if not confirms(pair, export_number, policy_revision, digest):
             raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
-        state, store = self._read_store(approved, pair.files[0])
+        store_data, marker = pair.files
+        if marker is None:
+            raise DecisionRefused("DECISION_UNREADABLE", "marker")
+        state, store = self._read_store(approved, store_data)
         number = max(export_number, state.export_number, floor[0])
         revision = max(policy_revision, state.revision, floor[1]) + 1
         rules = state.policy.rules if state.policy else _rules(*fallback_rules())
         if revision > COUNTER_LIMIT:
             raise DecisionRefused("REVISION_EXHAUSTED", "policy revision")
         event = {**_event(_Policy(rules, {}, {}), None), "revision": revision}
-        return self._append(state, number, event, approved, check or partial(self._compare, (store, pair.files[1])))
-
-    @_locking
-    def confirm_restore(
-        self, policy: PolicyInput, *, export_number: int, policy_revision: int | None = None,
-        history_digest: str | None = None, approvals: Sequence[bytes] = (),
-    ) -> None:
-        """Recreate a lost marker using coordinates and a history digest retained independently."""
-        approved = _approval_records(approvals)
-        state, store = self._read_store(approved)
-        number = _number(export_number, "confirmed export number")
-        revision = _number(policy_revision, "confirmed policy revision")
-        marker = _read(self.marker_path, "marker", optional=True, raw=True)
-        loaded = (store, None if marker is _MISSING else marker)
-        if revision != state.revision or number < state.export_number:
-            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
-        if marker is _MISSING and number != state.export_number:
-            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
-        if (marker is _MISSING or history_digest is not None) and history_digest != state.history_digest():
-            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery history")
-        confirmed = replace(state, export_number=number)
-        if marker is not _MISSING:
-            _check_marker(_decode(marker, "marker"), confirmed)
-        self._evaluate(confirmed, _policy_input(policy), approved)
-        if marker is _MISSING:
-            self._commit(loaded, (self.marker_path, confirmed.marker(), "marker"))
-        elif number != state.export_number:
-            self._commit(loaded, (self.store_path, confirmed.store(), "store"))
+        return self._append(state, number, event, approved, check or partial(self._compare, (store, marker)))

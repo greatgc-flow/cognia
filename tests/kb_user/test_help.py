@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from time import perf_counter
 
 import pytest
 
@@ -228,8 +229,35 @@ def test_each_helped_command_has_a_working_sample(publication_root, monkeypatch,
     help_text = _bare_help(capsys)
     samples = help_samples(help_text)
     _check_sample_keys(_listed_commands(help_text), samples)
-    for sample in samples.values():
-        sample()
+    _run_samples(samples)
+
+
+def _run_samples(samples):
+    elapsed = []
+    for name, sample in samples.items():
+        start = perf_counter()
+        try:
+            sample()
+        except Exception as error:
+            previous = ", ".join(elapsed) or "none"
+            error.add_note(f"Sample {name} failed after {perf_counter() - start:.3f} s. Previous samples: {previous}.")
+            raise
+        elapsed.append(f"{name} {perf_counter() - start:.3f} s")
+
+
+def test_help_sample_failure_names_the_sample_and_elapsed_times(monkeypatch, capsys):
+    ticks = iter((0.0, 0.25, 1.0, 16.0))
+    monkeypatch.setitem(globals(), "perf_counter", lambda: next(ticks))
+
+    def slow():
+        raise subprocess.TimeoutExpired("invented child", 15)
+
+    with pytest.raises(subprocess.TimeoutExpired) as failure:
+        _run_samples({"first": lambda: None, "slow": slow})
+    assert failure.value.__notes__ == [
+        "Sample slow failed after 15.000 s. Previous samples: first 0.250 s."
+    ]
+    assert capsys.readouterr() == ("", "")
 
 
 def test_help_rejects_a_newly_advertised_command_without_a_sample(tmp_path, monkeypatch, capsys):

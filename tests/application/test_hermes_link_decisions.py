@@ -491,7 +491,7 @@ def test_export_number_and_policy_revision_are_monotone(
     paths[1].write_bytes(current_marker)
 
 
-def test_restore_requires_independent_high_water_and_confirmation(tmp_path: Path) -> None:
+def test_reservation_requires_a_matching_store_and_marker(tmp_path: Path) -> None:
     """HE3-6."""
     import cognia.application.hermes_link_decisions as decisions
 
@@ -502,8 +502,7 @@ def test_restore_requires_independent_high_water_and_confirmation(tmp_path: Path
     old = store.read_bytes()
     lane.set_decision(policy, "demo-a", grade="internal")
     lane.reserve_export(policy, 7)
-    current, current_marker = _files(paths)
-    digest = json.loads(current_marker)["history_digest"]
+    current = store.read_bytes()
 
     store.write_bytes(old)
     _refusal(decisions, lane.reserve_export, policy, 8)
@@ -512,26 +511,10 @@ def test_restore_requires_independent_high_water_and_confirmation(tmp_path: Path
     _refusal(decisions, lane.reserve_export, policy, 8)
     store.unlink()
     _refusal(decisions, lane.reserve_export, policy, 8)
-    _refusal(decisions, lane.confirm_restore, policy, export_number=7, policy_revision=1)
     assert not store.exists() and not marker.exists()
 
-    store.write_bytes(current)
-    for number, revision in ((6, 1), (8, 1), (7, 0), (7, 2), (7, True)):
-        _refusal(
-            decisions, lane.confirm_restore, policy, export_number=number, policy_revision=revision,
-            history_digest=digest,
-        )
-        _refusal(decisions, lane.reserve_export, policy, 8)
-        assert not marker.exists()
-    lane.confirm_restore(policy, export_number=7, policy_revision=1, history_digest=digest)
-    assert marker.is_file()
-    reopened = decisions.DecisionStore(*paths)
-    _refusal(decisions, reopened.reserve_export, policy, 7)
-    fresh = reopened.reserve_export(policy, 8)
-    assert (fresh.export_number, fresh.policy_revision) == (8, 1)
 
-
-def test_restore_replays_missing_withdrawal_before_confirmation(tmp_path: Path) -> None:
+def test_reservation_refuses_a_store_older_than_the_marker(tmp_path: Path) -> None:
     """HE3-7."""
     import cognia.application.hermes_link_decisions as decisions
 
@@ -542,7 +525,7 @@ def test_restore_replays_missing_withdrawal_before_confirmation(tmp_path: Path) 
     reserved = lane.reserve_export(policy, 7)
     stale_store = store.read_bytes()
     lane.set_decision(policy, "demo-a", grade="general", withdrawn=True)
-    current_store, current_marker = _files(paths)
+    current_marker = marker.read_bytes()
     withdrawn = lane.evaluate(policy)
     assert withdrawn.export_number == reserved.export_number == 7
     assert withdrawn.policy_revision == reserved.policy_revision + 1
@@ -551,68 +534,7 @@ def test_restore_replays_missing_withdrawal_before_confirmation(tmp_path: Path) 
     store.write_bytes(stale_store)
     # The surviving marker agrees on export number and disagrees on policy revision.
     _refusal(decisions, lane.reserve_export, policy, 8)
-    _refusal(decisions, lane.confirm_restore, policy, export_number=7)
-    _refusal(
-        decisions, lane.confirm_restore, policy, export_number=7, policy_revision=reserved.policy_revision
-    )
-    _refusal(
-        decisions, lane.confirm_restore, policy, export_number=7, policy_revision=withdrawn.policy_revision
-    )
     assert _files(paths) == (stale_store, current_marker)
-
-    # Restore the missing history from the newer backup, then confirm against independent evidence.
-    digest = json.loads(current_marker)["history_digest"]
-    marker.unlink()
-    _refusal(
-        decisions, lane.confirm_restore, policy, export_number=7, policy_revision=withdrawn.policy_revision,
-        history_digest=digest,
-    )
-    assert not marker.exists()
-    store.write_bytes(current_store)
-    _refusal(decisions, lane.reserve_export, policy, 8)
-    lane.confirm_restore(
-        policy, export_number=7, policy_revision=withdrawn.policy_revision, history_digest=digest,
-    )
-    resumed = decisions.DecisionStore(*paths)
-    _refusal(decisions, resumed.reserve_export, policy, 7)
-    result = resumed.reserve_export(policy, 8)
-    assert (result.export_number, result.policy_revision) == (8, withdrawn.policy_revision)
-    assert result.withdrawn_ids == frozenset({"demo-a"})
-    _refusal(decisions, result.check_candidate_set, _ids(policy.selection.items))
-    assert _ids(result.items) == ("demo-b",)
-
-
-def test_lost_marker_recovery_requires_unedited_withdrawal_history(tmp_path: Path) -> None:
-    """HE3-7."""
-    import cognia.application.hermes_link_decisions as decisions
-
-    paths = _pair(tmp_path)
-    store, marker = paths
-    lane = decisions.DecisionStore(*paths)
-    policy = _policy(decisions)
-    lane.reserve_export(policy, 7)
-    lane.set_decision(policy, "demo-a", grade="general", withdrawn=True)
-    current_store, independent_marker = _files(paths)
-    evidence = json.loads(independent_marker)
-    coordinates = {key: evidence[key] for key in ("export_number", "policy_revision")}
-    marker.unlink()
-
-    for altered_decision in (None, {"id": "demo-b", "grade": "general", "withdrawn": True}):
-        edited = json.loads(current_store)
-        edited["history"][-1]["decision"] = altered_decision
-        store.write_bytes(_json(edited))
-        _refusal(decisions, lane.confirm_restore, policy, **coordinates)
-        error = _refusal(
-            decisions, lane.confirm_restore, policy, **coordinates, history_digest=evidence["history_digest"],
-        )
-        assert error.code == "CONFIRMATION_MISMATCH"
-        assert not marker.exists()
-        _refusal(decisions, lane.reserve_export, policy, 8)
-
-    store.write_bytes(current_store)
-    lane.confirm_restore(policy, **coordinates, history_digest=evidence["history_digest"])
-    assert marker.read_bytes() == independent_marker
-    assert _ids(lane.reserve_export(policy, 8).items) == ("demo-b",)
 
 
 def test_locked_admits_one_holder_to_every_write(tmp_path: Path) -> None:
@@ -626,7 +548,6 @@ def test_locked_admits_one_holder_to_every_write(tmp_path: Path) -> None:
         (other.reserve_export, (policy, 7), {}),
         (other.set_decision, (policy, "demo-a"), {"grade": "general", "withdrawn": True}),
         (other.record_policy, (policy,), {}),
-        (other.confirm_restore, (policy,), {"export_number": 4, "policy_revision": 0}),
     )
     before = _files(paths)
     with holder.locked():
@@ -667,7 +588,7 @@ def test_locked_is_held_by_one_thread_of_an_instance(tmp_path: Path) -> None:
     assert answers == ["DECISION_BUSY", "written"]
 
 
-@pytest.mark.parametrize("call", ["set_decision", "record_policy", "confirm_restore", "confirm_marker"])
+@pytest.mark.parametrize("call", ["set_decision", "record_policy"])
 def test_a_decision_write_keeps_a_store_changed_after_it_was_read(call, tmp_path: Path, monkeypatch) -> None:
     import cognia.application.hermes_link_decisions as decisions
 
@@ -677,18 +598,11 @@ def test_a_decision_write_keeps_a_store_changed_after_it_was_read(call, tmp_path
     policy = _policy(decisions)
     lane.set_decision(policy, "demo-a", grade="internal")
     record = json.loads(store.read_bytes())
-    coordinates = {"export_number": 4, "policy_revision": 1}
-    if call == "confirm_restore":
-        marker.write_bytes(_json({**json.loads(marker.read_bytes()), "export_number": 5}))
-        coordinates["export_number"] = 5
-    elif call == "confirm_marker":
-        coordinates["history_digest"] = decisions.history_digest(record["history"])
-        marker.unlink()
     write = {
         "set_decision": lambda: lane.set_decision(policy, "demo-b", grade="internal"),
         "record_policy": lambda: lane.record_policy(_policy(decisions, rule_revision=2)),
-    }.get(call, lambda: lane.confirm_restore(policy, **coordinates))
-    independent = marker.read_bytes() if marker.exists() else None
+    }[call]
+    independent = marker.read_bytes()
     other = _json({**record, "export_number": 3})
     parse = decisions._policy_input
 
@@ -699,7 +613,7 @@ def test_a_decision_write_keeps_a_store_changed_after_it_was_read(call, tmp_path
     monkeypatch.setattr(decisions, "_policy_input", changed_meanwhile)
     assert _refusal(decisions, write).code == "DECISION_MISMATCH"
     assert store.read_bytes() == other
-    assert (marker.read_bytes() if marker.exists() else None) == independent
+    assert marker.read_bytes() == independent
     assert sorted(path.parent for path in tmp_path.rglob("tmp*") if path.is_file()) == []
 
 
@@ -747,20 +661,16 @@ def test_a_dangling_marker_link_is_not_an_absent_marker(tmp_path: Path) -> None:
     import cognia.application.hermes_link_decisions as decisions
 
     paths = _pair(tmp_path)
-    store, marker = paths
+    _, marker = paths
     lane = decisions.DecisionStore(*paths)
     policy = _policy(decisions)
     lane.set_decision(policy, "demo-a", grade="internal")
-    history = json.loads(store.read_bytes())["history"]
     marker.unlink()
     try:
         marker.symlink_to(tmp_path / "invented-nowhere")
     except OSError:
         pytest.skip("symbolic links unavailable on this platform")
-    error = _refusal(
-        decisions, lane.confirm_restore, policy, export_number=4, policy_revision=1,
-        history_digest=decisions.history_digest(history),
-    )
+    error = _refusal(decisions, lane.reserve_export, policy, 5)
     assert error.code == "DECISION_UNREADABLE"
     assert marker.is_symlink() and not (tmp_path / "invented-nowhere").exists()
 
