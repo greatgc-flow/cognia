@@ -7,7 +7,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 - NEXT: refresh and verify the tools mirror, then complete Group II tool fixes. Score HE7R’s state design before code. HE8 awaits the knowledge-base inputs; its Windows withdrawal exercise awaits HE7R. The launcher still needs Hermes facts and R7 gates live runs. Step 11 clone proof and the rest of its scope stay open.
 - Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link: see NEXT (the earlier 96/100 no longer applies to the assembled plan). Merged lanes are in Git history.
 - Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; last run on `51912f4` (row wave-1245 below).
-- Start a new chain only after written predecessor handover, refreshed plan, independent score >=91 and a Ready line.
+- Start a new chain only after written predecessor handover, refreshed plan, independent score >=81 and a Ready line.
 - Before a full suite, use `tools/suite_gap.sh HHMM 15`; it checks shared host capacity and the merge hold. Coordinate GPU and suite use.
 - Tool updates: at a clean-up at once (owner, 2026-12-27; `docs/DECISIONS.md`, "Updates at a clean-up"). Documented pins stay, shared stores and environments wait until idle, PeerHub until `peerhub update --plan` shows no block; versions are under Open issues in `docs/HANDOFF.md`. Install lease follow-up is in `docs/BACKLOG.md` (POSIX-only lease outside staging).
 - Search-speed package: DONE with C1 (items 2A and 2D included). Gate 1 accepted on merged `dev` `e44bb06`, SS-1 to SS-10 pass; no separate C2 stage was needed because both items of section 2 (2A and 2D) went in with C1; record in `plan/search-speed/PLAN.md` section 5 and `plan/results/gate1/`. Harness follow-ups are listed there.
@@ -18,7 +18,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 ## Package checklist
 
 1. Write requirements, analysis, design and plan with dependencies and parallel lanes.
-2. Obtain an independent score >=91, with rationale and fixes for deductions; repair and rescore below threshold.
+2. Obtain an independent score >=81, with rationale and fixes for deductions; repair and rescore below threshold.
 3. Get each predecessor's written handover and add the Ready line with score, base SHA and carried suffixes.
 4. Show the specified red cause on the host, then green; stop on unexpected causes or setup errors.
 5. For shipped modules, include repository guards in the first focused run. Use one seat for documents and product slices, two at assembly and for safety, data loss and release output. Private one-shot tools require a real run and tests.

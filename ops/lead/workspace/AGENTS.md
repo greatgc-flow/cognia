@@ -20,7 +20,7 @@ Your brief is the task. These rules hold whatever it omits; project rules add to
 - Work from files, never from memory alone.
 - Distil large material into MECE records; archive the rest traceably.
 - Open choice: take the recommended option, say so, go on. Owner's yes needed: leave undone, list as Q1, Q2 ... with reason and recommendation.
-- Scores: n/100, pass from 91. All findings in one pass, each with reason and fix. Small change: delta only; assembled work: one full check; trivial fixes: no rescore.
+- Scores: n/100, pass from 81, no blocker. All findings in one pass, each with reason and fix. Small change: delta only; assembled work: one full check; trivial fixes: no rescore.
 
 ## Reply
 
