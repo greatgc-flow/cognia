@@ -763,3 +763,83 @@ def test_a_dangling_marker_link_is_not_an_absent_marker(tmp_path: Path) -> None:
     )
     assert error.code == "DECISION_UNREADABLE"
     assert marker.is_symlink() and not (tmp_path / "invented-nowhere").exists()
+
+
+def _no_fallback():
+    raise AssertionError("the history has rules")
+
+
+def test_withdraw_gives_the_strictest_grade_where_no_ranked_one_is_stored(tmp_path: Path) -> None:
+    """A later rule set drops the grade name, and an ID unknown to the pair has no grade at all."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store = decisions.DecisionStore(*paths)
+    fallback = (7, _rules())
+
+    store.withdraw("demo-unknown", lambda: fallback)
+    history = json.loads(paths[0].read_bytes())["history"]
+    assert history[0]["decision"] == {"id": "demo-unknown", "grade": "sensitive", "withdrawn": True}
+    assert history[0]["inventory"] == {"demo-unknown": {"grade": "sensitive", "candidate": False}}
+    assert (history[0]["rule_revision"], history[0]["reservation"]) == (7, False)
+
+
+
+def test_withdraw_regrades_a_stored_fact_that_the_latest_rules_do_not_rank(tmp_path: Path) -> None:
+    """A later rule set dropped the grade name; the event still replays, with the strictest grade."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    history = [
+        {"event_version": "he-1", "reservation": False, "rule_revision": revision, "rule_data": rules.hex(),
+         "inventory": inventory, "decision": None}
+        for revision, rules, inventory in (
+            (1, _rules(), {"demo-old": {"grade": "internal", "candidate": False}}),
+            (2, _rules(("general", "sensitive")), {}),
+        )
+    ]
+    paths[0].write_bytes(_json({"store_version": "hd-1", "export_number": 4, "policy_revision": 2,
+                                "history": history}))
+    paths[1].write_bytes(_json({"marker_version": "hw-1", "export_number": 4, "policy_revision": 2,
+                                "history_digest": decisions.history_digest(history)}))
+    store = decisions.DecisionStore(*paths)
+
+    store.withdraw("demo-old", _no_fallback)
+    event = json.loads(paths[0].read_bytes())["history"][-1]
+    assert event["decision"] == {"id": "demo-old", "grade": "sensitive", "withdrawn": True}
+    assert store.inspect().state == "OK" and store.inspect().store.held == {"demo-old"}
+
+
+def test_a_withdrawal_the_history_refuses_is_not_written(tmp_path: Path, monkeypatch) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    before = _files(paths)
+
+    def refused(*args):
+        raise decisions.DecisionRefused("DECISION_INVALID", "history event 1")
+
+    store = decisions.DecisionStore(*paths)
+    monkeypatch.setattr(decisions, "_parse_event", refused)
+    _refusal(decisions, store.withdraw, "demo-a", lambda: (1, _rules()))
+    assert _files(paths) == before
+
+
+def test_adopt_needs_the_marker_numbers_and_the_store_digest(tmp_path: Path) -> None:
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    store = decisions.DecisionStore(*paths)
+    store.reserve_export(_policy(decisions), 6)
+    before = _files(paths)
+    digest = decisions.history_digest(json.loads(before[0])["history"])
+    for numbers in ((5, 0, digest), (6, 1, digest), (6, 0, "0" * 64)):
+        _refusal(decisions, store.adopt, *numbers, (0, 0), _no_fallback)
+        assert _files(paths) == before
+
+    adopted = store.adopt(6, 0, digest, (8, 2), _no_fallback)
+    record = json.loads(paths[0].read_bytes())
+    assert (record["export_number"], record["policy_revision"]) == (8, 3) == adopted.marker
+    assert [(event["reservation"], event["decision"], event["inventory"]) for event in record["history"][1:]] == [
+        (False, None, {})] * 3
+    assert adopted.files == _files(paths) and store.inspect().state == "OK"

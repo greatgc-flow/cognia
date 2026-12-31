@@ -351,9 +351,13 @@ Repeated reading stood in for execution against written criteria. Evidence tied 
 ## Checkout-only first publication
 
 Owner-approved split, 2026-12-31. From a source checkout run `python -m cognia.cli.hermes_link_export`. The shipped `cognia` CLI leaves the command out because the wheel excludes all `hermes_link*` modules.
-- HE7 publishes invented data to a new folder. An existing published folder, archive or journal triggered `PUBLICATION_EXISTS`; since replacement was added, a newer export takes the place of the published folder.
+- HE7 published invented data to a new folder only. Since HE7R a newer export takes the place of the published folder.
 - HE7R takes replacement, withdrawal, retirement and recovery. The earlier attempt took 14 fix rounds with requirements but no state design. Start HE7R with a scored state design.
 - A run over real entries requires HE7R, its own design and direct owner approval.
+
+## What a refused run saw (LEAD DECISION, 2026-12-31)
+
+What a refused run saw withdrawn is kept until the store records it or a repair carries it. While the store history neither withdraws such an entry nor reinstates it, the store and marker are refused as `RESTORE_UNCONFIRMED` and `--repair` is the way out.
 
 ## Review and evidence by change class
 

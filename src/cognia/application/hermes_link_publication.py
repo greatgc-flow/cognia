@@ -103,11 +103,19 @@ class Refusal:
 
 _BLOCKED = ("Restore access, pass the required approvals, or put the marker and store back from their copies. "
             "Never write a marker by hand.")
-_DIFFERS = ("Put back a store and marker that were written together. "
-            "This version has no command that repairs a cut write.")
-_ROLLBACK = ("The store or marker is older than an accepted run. Put the newer pair back; decisions written on "
-             "the set-aside pair are lost, so repeat its withdrawals.")
-_NO_REBUILD = "Put the journal of this publication back. This version has no command that rebuilds it."
+_REPAIR = "run --repair E:R:D with the numbers and the digest of the marker line"
+EMPTY_STORE = ('write {"store_version":"hd-1","export_number":0,"policy_revision":0,"history":[]} as the store, '
+               f"keep the marker, {_REPAIR} and enter lost decisions again")
+_NO_COPY = f" With no copy of the store, {EMPTY_STORE}."
+_DIFFERS = f"Put back a store and marker that were written together, or {_REPAIR}."
+_ROLLBACK = ("The store or marker is older than an accepted run, or records less than a refused run saw withdrawn. "
+             "Put the newer pair back; decisions written on the set-aside pair are lost, so repeat its "
+             f"withdrawals. Or {_REPAIR}.")
+_NO_REBUILD = f"Put the journal of this publication back, or {_REPAIR}."
+CONFIRMATION = f"A confirmed value differs from the marker line. Check the numbers, then {_REPAIR}."
+NOTHING_TO_REPAIR = "Run the ordinary command; it records what is still pending."
+UNSTORED = ("Restore write access to the store and marker folders and run again; after a cut write, "
+            f"{_REPAIR}.")
 _UNREADABLE = "Restore access to the publication journal and keep it where it is."
 UNWRITABLE = "Restore write access to the publication folder and run again."
 NOT_UPDATED = ("The publication journal could not be updated. "
@@ -124,7 +132,8 @@ def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool)
     if pair.state == "BLOCKED":
         if pair.reason == "APPROVAL_REQUIRED":
             return Refusal(pair.reason, _BLOCKED)
-        return Refusal("RESTORE_UNCONFIRMED", _BLOCKED, pair.reason)
+        way_out = _BLOCKED + _NO_COPY if pair.store is None else _BLOCKED
+        return Refusal("RESTORE_UNCONFIRMED", way_out, pair.reason)
     if journal == "UNREADABLE":
         return Refusal("JOURNAL_UNREADABLE", _UNREADABLE)
     if pair.state == "DIFFERS":
@@ -135,22 +144,38 @@ def gate(pair: decisions.Inspection, journal: Journal | str, *, published: bool)
     if journal == "ABSENT":
         virgin = store.export_number == 0 and not any(event["reservation"] for event in store.history)
         return None if virgin and not published else Refusal("JOURNAL_MISSING", _NO_REBUILD)
-    if store.export_number < journal.floor.export_number or not journal.floor.extended_by(store.history):
+    if (store.export_number < journal.floor.export_number or not journal.floor.extended_by(store.history)
+            or journal.seen - store.held - _recorded(journal.floor, store)):
         return Refusal("RESTORE_UNCONFIRMED", _ROLLBACK, "rollback")
     return None
 
 
-def accept(journal: Journal | None, pair: decisions.StoreView) -> Journal:
-    """The journal of a run that passed the gate: the floor moves to the pair."""
+def _recorded(floor: Floor, pair: decisions.StoreView) -> set[str]:
+    """IDs that a history extending `floor` has withdrawn or reinstated after it."""
+    held_before = decisions.held_ids(pair.history[:floor.history_length])
+    return {event["decision"]["id"] for event in pair.history[floor.history_length:] if event["decision"]
+            and (event["decision"]["withdrawn"] or event["decision"]["id"] in held_before)}
+
+
+def accept(journal: Journal | None, pair: decisions.StoreView, repair: bool = False) -> Journal:
+    """The journal of a run that passed the gate or adopted the pair: the floor moves to it.
+
+    Only a repair carries what a refused run saw, and what an accepted run held if the history left it.
+    """
     pending: frozenset[str] = frozenset()
     if journal is not None:
         pending = journal.pending
-        if journal.floor.extended_by(pair.history):
-            length = journal.floor.history_length
-            held_before = decisions.held_ids(pair.history[:length])
-            pending -= {event["decision"]["id"] for event in pair.history[length:] if event["decision"]
-                        and (event["decision"]["withdrawn"] or event["decision"]["id"] in held_before)}
+        extends = journal.floor.extended_by(pair.history)
+        if extends:
+            pending -= _recorded(journal.floor, pair)
+        if repair:
+            pending |= journal.seen | (frozenset() if extends else journal.held)
     return Journal(Floor.of(pair), pair.held, pending=pending - pair.held)
+
+
+def carry(journal: Journal, pair: decisions.StoreView) -> Journal:
+    """What a repair writes before the pair: what a refused run saw becomes pending, so no cut loses it."""
+    return replace(journal, pending=journal.pending | (journal.seen - pair.held))
 
 
 def observe(journal: Journal, pair: decisions.StoreView) -> Journal:

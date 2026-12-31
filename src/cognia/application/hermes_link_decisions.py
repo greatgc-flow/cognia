@@ -530,6 +530,12 @@ def _parse_event(raw: object, index: int) -> tuple[_Policy, tuple[str, _Decision
     return _Policy(rules, facts, {}), change, reservation
 
 
+def confirms(pair: Inspection, export_number: int, policy_revision: int, digest: str) -> bool:
+    """Whether a person named the marker's numbers and the digest of the store history that a repair adopts."""
+    return (pair.state != "BLOCKED" and pair.marker == (export_number, policy_revision)
+            and history_digest(pair.store.history) == digest)
+
+
 def _replay(raw: object, approved: set[bytes]) -> _State:
     place = "store"
     row = _record(raw, "store_version export_number policy_revision history", place)
@@ -807,6 +813,74 @@ class DecisionStore:
     @_locking
     def record_policy(self, policy: PolicyInput, *, approvals: Sequence[bytes] = ()) -> None:
         self._update(policy, None, approvals)
+
+    def _append(
+        self, state: _State, number: int, events: Sequence[dict], approved: set[bytes],
+        check: Callable[[Mapping[str, bytes]], None],
+    ) -> Inspection:
+        """Replay the whole new history, then persist it; returns the pair as written."""
+        raw = {
+            "store_version": "hd-1", "export_number": number,
+            "policy_revision": state.revision + len(events), "history": [*state.history, *events],
+        }
+        written, refused = _attempt(_replay, raw, approved)
+        if refused:
+            raise DecisionRefused(refused, "new history")
+        files = self._persist(written, check)
+        return Inspection(
+            "OK", store=StoreView(number, written.revision, written.history),
+            marker=(number, written.revision), files=files,
+        )
+
+    @_locking
+    def withdraw(
+        self, ident: str, fallback_rules: Callable[[], tuple[int, bytes]], *, approvals: Sequence[bytes] = (),
+        accepted: Inspection | None = None, check: Callable[[Mapping[str, bytes]], None] | None = None,
+    ) -> Inspection:
+        """Record a withdrawal from the stored facts alone: no inventory and no reservation.
+
+        The rules are the latest in the history, else `fallback_rules`. An ID without a ranked grade
+        gets the strictest.
+        """
+        approved = _approval_records(approvals)
+        state, loaded = self._load(approved, accepted)
+        rules = state.policy.rules if state.policy else _rules(*fallback_rules())
+        ranks = rules.grades.rank
+        grade = state.policy.fact(ident, stored=True)["grade"] if state.policy else None
+        if grade not in ranks:
+            grade = max(ranks, key=ranks.__getitem__)
+        incoming = _Policy(rules, {_name(ident, "decision item"): _Fact(grade, False)}, {})
+        event = _event(incoming, (ident, _Decision(grade, True)))
+        try:
+            return self._append(
+                state, state.export_number, (event,), approved, check or partial(self._compare, loaded))
+        except DecisionRefused as error:
+            if error.detail != "new history":
+                raise
+        raise DecisionRefused("WITHDRAWAL_REFUSED", "new history")
+
+    @_locking
+    def adopt(
+        self, export_number: int, policy_revision: int, digest: str, floor: tuple[int, int],
+        fallback_rules: Callable[[], tuple[int, bytes]], *, approvals: Sequence[bytes] = (),
+        accepted: Inspection | None = None, check: Callable[[Mapping[str, bytes]], None] | None = None,
+    ) -> Inspection:
+        """Make the confirmed store history the pair again, under numbers never used before.
+
+        `export_number` and `policy_revision` must be the marker's and `digest` the store history's.
+        `floor` holds the export number and policy revision of the last accepted run.
+        """
+        approved = _approval_records(approvals)
+        pair = accepted or self.inspect(approvals)
+        if not confirms(pair, export_number, policy_revision, digest):
+            raise DecisionRefused("CONFIRMATION_MISMATCH", "recovery coordinates")
+        state, store = self._read_store(approved, pair.files[0])
+        number = max(export_number, state.export_number, floor[0])
+        revision = max(policy_revision, state.revision, floor[1]) + 1
+        rules = state.policy.rules if state.policy else _rules(*fallback_rules())
+        events = (_event(_Policy(rules, {}, {}), None),) * (revision - state.revision)
+        return self._append(
+            state, number, events, approved, check or partial(self._compare, (store, pair.files[1])))
 
     @_locking
     def confirm_restore(

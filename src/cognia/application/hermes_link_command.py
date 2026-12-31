@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
@@ -18,7 +19,7 @@ from typing import NoReturn
 from cognia.application import hermes_link_audit as audit, hermes_link_report as report
 from cognia.application import hermes_link_publication as publication
 from cognia.application.hermes_link_decisions import (
-    DecisionRefused, DecisionStore, Inspection, PolicyInput, StoreView, history_digest,
+    DecisionRefused, DecisionStore, Inspection, PolicyInput, StoreView, confirms, history_digest,
 )
 from cognia.application.hermes_link_export import Export, write
 from cognia.application.hermes_link_select import (
@@ -76,8 +77,7 @@ _PUBLICATION_ACCESS = "Restore access to a plain lock file in the publication fo
 _STATE_LOCK = "Restore access to the store and marker folders and run again."
 _RESTART = "A session that observed withdrawal stays closed and must restart. Text already delivered cannot be recalled."
 _NOTHING_SERVED = "Nothing is served now. Run again with a higher export number."
-_PENDING = ("The publication journal holds a withdrawal that the store does not record, and this version has no "
-            "command that records it. Put back the store and marker that record it, and keep the journal.")
+_UNRECORDABLE = f"The store cannot record a withdrawal. Keep a copy of the store, then {publication.EMPTY_STORE}."
 
 
 def _registered_roots() -> tuple[Path, ...]:
@@ -105,9 +105,10 @@ class Request:
     publication: Path
     inventory: Path
     rule_revision: int
-    export_number: int
+    export_number: int | None = None
     approvals: tuple[Path, ...] = ()
     evidence: Path | None = None
+    repair: tuple[int, int, str] | None = None  # the confirmed export number, policy revision and store digest
 
 
 @dataclass(frozen=True)
@@ -571,15 +572,59 @@ def _refuse_gate(
     raise CommandRefused(refusal.code, notes)
 
 
-def _gate(run: _Run) -> Inspection:
+def _run_rules(request: Request) -> tuple[int, bytes]:
+    """The grade rules of this run, read only for a history that has none."""
+    _check_path(request.grade_rules)
+    return request.rule_revision, _read(request.grade_rules)
+
+
+def _gate(run: _Run, request: Request) -> Inspection:
     """Move the journal floor to a confirmed pair and retire what must not be served, or refuse."""
     pair, journal = run.read()
     published = journal == "ABSENT" and (_occupied(run.destination) or _occupied(_retired_place(run.destination)))
     refusal = publication.gate(pair, journal, published=published)
+    if request.repair is not None and pair.state != "BLOCKED" and journal != "UNREADABLE":
+        if refusal is None:
+            refusal = publication.Refusal("NOTHING_TO_REPAIR", publication.NOTHING_TO_REPAIR)
+        elif not confirms(pair, *request.repair):
+            refusal = publication.Refusal("RESTORE_UNCONFIRMED", publication.CONFIRMATION, "confirmation")
+        else:
+            return _repair(run, request, pair, journal)
     if refusal is not None:
         _refuse_gate(run, refusal, pair, journal)
     run.files, run.journal = pair.files, journal
-    accepted = publication.accept(None if journal == "ABSENT" else journal, pair.store)
+    return _accept(run, pair, journal)
+
+
+def _repair(run: _Run, request: Request, pair: Inspection, journal: publication.Journal | str) -> Inspection:
+    """Keep in the journal what a refused run saw, then adopt the confirmed history."""
+    run.files, run.journal = pair.files, journal
+    floor = (0, 0)
+    try:
+        if isinstance(journal, publication.Journal):
+            floor = (journal.floor.export_number, journal.floor.policy_revision)
+            carried = publication.carry(journal, pair.store)
+            if carried != journal and not run.write_journal(carried):
+                raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
+        adopted = run.store.adopt(
+            *request.repair, floor, partial(_run_rules, request), approvals=run.approvals, accepted=pair,
+            check=run.compare)
+    except (CommandRefused, DecisionRefused, OSError, _Changed) as error:  # step 4 runs whatever stopped it
+        run.learn(pair, journal)
+        if isinstance(error, _Changed):
+            raise
+        if getattr(error, "code", None) == "DECISION_UNWRITABLE":  # perhaps cut: judge what is on disk now
+            _refuse_gate(run, publication.Refusal(error.code, publication.UNSTORED), *run.read())
+        _retire(run.destination, run.ids, run.notices)
+        raise
+    run.files = adopted.files
+    return _accept(run, adopted, run.journal, repair=True)
+
+
+def _accept(run: _Run, pair: Inspection, journal: publication.Journal | str, *, repair: bool = False) -> Inspection:
+    """Move the journal to the pair, then retire; `journal` is the one on disk."""
+    before = journal if isinstance(journal, publication.Journal) else None
+    accepted = publication.accept(before, pair.store, repair)
     try:
         lost = accepted != journal and not run.write_journal(accepted)
     except _Changed:
@@ -589,6 +634,23 @@ def _gate(run: _Run) -> Inspection:
     run.learn(pair, run.journal)
     _retire(run.destination, run.ids, run.notices)
     if lost:
+        raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
+    return pair
+
+
+def _record_pending(run: _Run, request: Request, pair: Inspection) -> Inspection:
+    """Record each pending withdrawal in the pair, then let the journal drop them."""
+    if not run.journal.pending:
+        return pair
+    for ident in sorted(run.journal.pending - pair.store.held):
+        try:
+            pair = run.store.withdraw(
+                ident, partial(_run_rules, request), approvals=run.approvals, accepted=pair, check=run.compare)
+        except DecisionRefused as error:
+            notes = (_UNRECORDABLE,) if error.code == "WITHDRAWAL_REFUSED" else ()
+            raise CommandRefused(error.code, notes) from None
+        run.files = pair.files
+    if not run.write_journal(publication.accept(None, pair.store)):
         raise CommandRefused("JOURNAL_UNWRITABLE", (_marker_line(pair), publication.UNWRITABLE))
     return pair
 
@@ -679,16 +741,15 @@ def run_export(request: Request) -> Outcome:
                 locked = False  # the pair is blocked, which does not keep a withdrawn entry served
             run = _Run(store, _read_approvals(request.approvals), request.publication, locked, notices)
             try:
-                pair = _gate(run)
-                # An accepted run keeps as pending only what the store does not hold withdrawn. No command
-                # records it yet, so a build would publish it again.
-                if run.journal.pending:
-                    raise CommandRefused("WITHDRAWAL_REFUSED", (_PENDING,))
-                if 0 <= request.export_number <= pair.store.export_number:
-                    raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
-                _validate_build_roles(request)
-                written = _build(request, _source_preflight(request), run, pair, locks)
-                installed = True
+                pair = _record_pending(run, request, _gate(run, request))
+                if request.repair is not None:
+                    written = _marker_line(pair)
+                else:
+                    if 0 <= request.export_number <= pair.store.export_number:
+                        raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
+                    _validate_build_roles(request)
+                    written = _build(request, _source_preflight(request), run, pair, locks)
+                    installed = True
             except _Changed as changed:
                 pair, journal = changed.args
                 detail = "record" if pair.files[0] is None else "marker" if pair.files[1] is None else "differs"
