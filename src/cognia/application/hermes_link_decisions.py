@@ -8,7 +8,9 @@ import os
 import re
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence, Set
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
+from functools import wraps
 from pathlib import Path
 from types import MappingProxyType
 
@@ -22,6 +24,7 @@ from cognia.application.hermes_link_select import (
     parse_grade_rules,
 )
 from cognia.application.hermes_link_source import strict_json
+from cognia.application.portable import RootLock
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -477,12 +480,45 @@ def _policy_changed(previous: _Policy, proposed: _Policy) -> bool:
     )
 
 
+def _locking(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.locked():
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 @dataclass(frozen=True)
 class DecisionStore:
     """A single-writer store and its independently retained high-water marker."""
 
     store_path: Path = field(repr=False)
     marker_path: Path = field(repr=False)
+    _holding: list[bool] = field(default_factory=list, init=False, repr=False, compare=False)
+
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Hold the locks of both state folders; this instance may re-enter, any other holder is busy."""
+        if self._holding:
+            yield
+            return
+        with ExitStack() as locks:
+            refused = None
+            try:
+                for root in sorted({self.store_path.parent, self.marker_path.parent}):
+                    locks.enter_context(RootLock(root))
+            except ValueError as error:
+                refused = "DECISION_BUSY" if str(error) == "ROOT_BUSY" else "DECISION_UNREADABLE"
+            except OSError:
+                refused = "DECISION_UNREADABLE"
+            if refused:
+                raise DecisionRefused(refused, "state lock")
+            self._holding.append(True)
+            try:
+                yield
+            finally:
+                self._holding.clear()
 
     def _read_store(self, approved: set[bytes]) -> _State:
         try:
@@ -516,6 +552,7 @@ class DecisionStore:
         effective = self._evaluate(state, _policy_input(policy), approved)
         return _result(state, effective, policy.selection)
 
+    @_locking
     def reserve_export(
         self, policy: PolicyInput, export_number: int, *, approvals: Sequence[bytes] = ()
     ) -> DecisionResult:
@@ -558,6 +595,7 @@ class DecisionStore:
             policy=proposed,
         ))
 
+    @_locking
     def set_decision(
         self, policy: PolicyInput, ident: str, *, grade: str, withdrawn: bool = False,
         approvals: Sequence[bytes] = (),
@@ -565,9 +603,11 @@ class DecisionStore:
         decision = _Decision(_name(grade, "decision grade"), _flag(withdrawn, "decision withdrawal"))
         self._update(policy, (_name(ident, "decision item"), decision), approvals)
 
+    @_locking
     def record_policy(self, policy: PolicyInput, *, approvals: Sequence[bytes] = ()) -> None:
         self._update(policy, None, approvals)
 
+    @_locking
     def confirm_restore(
         self, policy: PolicyInput, *, export_number: int, policy_revision: int | None = None,
         history_digest: str | None = None, approvals: Sequence[bytes] = (),

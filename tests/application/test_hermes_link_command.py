@@ -1545,3 +1545,68 @@ def test_command_keeps_private_values_out_of_every_output(tmp_path, monkeypatch,
     for private in (hidden_id, hidden_alias, original_name, original_hash, REMOVED, PRIVATE,
                     str(case.root), "invented-hidden-part.txt"):
         assert private.encode() not in public
+
+
+def test_run_keeps_a_second_writer_out(tmp_path, monkeypatch, capsys):
+    """During a run another writer gets DECISION_BUSY."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    policy = case.policy()
+    other = decisions.DecisionStore(case.paths["store"], case.paths["marker"])
+    audit_export = command.audit.audit_export
+    answers = []
+
+    def second_writer(*args, **kwargs):
+        before = case.state()
+        try:
+            other.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+        except decisions.DecisionRefused as error:
+            answers.append(error.code)
+        else:
+            answers.append("written")
+        assert case.state() == before
+        return audit_export(*args, **kwargs)
+
+    with monkeypatch.context() as during:
+        during.setattr(command.audit, "audit_export", second_writer)
+        _expect(case, capsys, 0, "OK")
+    assert answers == ["DECISION_BUSY"]
+    _published(case, expected)
+    other.set_decision(policy, REMOVED, grade="general", withdrawn=True)
+
+
+def test_command_answers_busy_while_the_state_is_locked(tmp_path, monkeypatch, capsys):
+    """While another holds locked(), the command answers EXPORT_BUSY."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    expected = _seed_pair(case)
+    state = case.state()
+    with case.store.locked():
+        _refuse(case, capsys, "EXPORT_BUSY")
+        assert case.state() == state
+    _expect(case, capsys, 0, "OK")
+    _published(case, expected)
+
+
+def test_reservation_cut_after_the_marker_refuses_the_next_run(tmp_path, monkeypatch, capsys):
+    """The marker is written first, so a cut reservation is never taken for a whole one."""
+    import cognia.application.hermes_link_command as command
+
+    case = _Case(tmp_path, monkeypatch, command)
+    _seed_pair(case)
+    replace = os.replace
+
+    def cut_store_write(source, target):
+        if target == case.paths["store"]:
+            raise PermissionError
+        return replace(source, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", cut_store_write)
+        _refuse(case, capsys, "DECISION_UNWRITABLE")
+    cut = case.state()
+    _refuse(case, capsys, "DECISION_INVALID", number=2)
+    assert case.state() == cut

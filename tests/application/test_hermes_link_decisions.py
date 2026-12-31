@@ -610,3 +610,28 @@ def test_lost_marker_recovery_requires_unedited_withdrawal_history(tmp_path: Pat
     lane.confirm_restore(policy, **coordinates, history_digest=evidence["history_digest"])
     assert marker.read_bytes() == independent_marker
     assert _ids(lane.reserve_export(policy, 8).items) == ("demo-b",)
+
+
+def test_locked_admits_one_holder_to_every_write(tmp_path: Path) -> None:
+    """The holder re-enters; another holder cannot write, and reading takes no lock."""
+    import cognia.application.hermes_link_decisions as decisions
+
+    paths = _pair(tmp_path)
+    holder, other = decisions.DecisionStore(*paths), decisions.DecisionStore(*paths)
+    policy = _policy(decisions)
+    writes = (
+        (other.reserve_export, (policy, 7), {}),
+        (other.set_decision, (policy, "demo-a"), {"grade": "general", "withdrawn": True}),
+        (other.record_policy, (policy,), {}),
+        (other.confirm_restore, (policy,), {"export_number": 4, "policy_revision": 0}),
+    )
+    before = _files(paths)
+    with holder.locked():
+        for call, args, kwargs in writes:
+            assert _refusal(decisions, call, *args, **kwargs).code == "DECISION_BUSY"
+        assert _files(paths) == before
+        assert other.evaluate(policy).export_number == 4
+        with holder.locked():
+            holder.reserve_export(policy, 5)
+        assert _refusal(decisions, other.reserve_export, policy, 6).code == "DECISION_BUSY"
+    assert other.reserve_export(policy, 6).export_number == 6

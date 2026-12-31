@@ -407,7 +407,7 @@ def _require_absent(*paths: Path) -> None:
         raise CommandRefused("PUBLICATION_EXISTS")
 
 
-def _build(request: Request, source: _SourceInput, locks: ExitStack) -> None:
+def _build(request: Request, source: _SourceInput, store: DecisionStore, locks: ExitStack) -> None:
     approvals = tuple(_read(path) for path in request.approvals)
     grade_data = _read(request.grade_rules)
     grades = parse_grade_rules(grade_data)
@@ -415,7 +415,6 @@ def _build(request: Request, source: _SourceInput, locks: ExitStack) -> None:
     inventory = source.inventory
     selection = select(inventory, source.forms, grades, _parts(request, inventory))
     policy = PolicyInput(inventory, selection, request.rule_revision, grade_data)
-    store = DecisionStore(request.store, request.marker)
     evaluated = store.evaluate(policy, approvals=approvals)
     if request.export_number <= evaluated.export_number:
         raise CommandRefused("EXPORT_NUMBER_NOT_INCREASING")
@@ -452,15 +451,21 @@ def run_export(request: Request) -> Outcome:
     try:
         request = _validate_roles(request)
         with ExitStack() as locks:
-            for root in sorted({request.publication_root, request.store.parent, request.marker.parent}):
-                try:
-                    locks.enter_context(RootLock(root))
-                except ValueError:
-                    raise CommandRefused("EXPORT_BUSY") from None
+            try:
+                locks.enter_context(RootLock(request.publication_root))
+            except ValueError:
+                raise CommandRefused("EXPORT_BUSY") from None
+            store = DecisionStore(request.store, request.marker)
+            try:
+                locks.enter_context(store.locked())
+            except DecisionRefused as error:
+                if error.code != "DECISION_BUSY":
+                    raise
+                raise CommandRefused("EXPORT_BUSY") from None
             destination = request.publication
             _require_absent(destination, destination.with_name(f".hermes-retired-{destination.name}"),
                             destination.with_name(f".hermes-journal-{destination.name}.json"))
-            _build(request, _source_preflight(request), locks)
+            _build(request, _source_preflight(request), store, locks)
             installed = True
     except (CommandRefused, DecisionRefused, SelectionRefused, SourceRefused, SnapshotRefused,
             audit.AuditRefused, report.ReportRefused) as error:
