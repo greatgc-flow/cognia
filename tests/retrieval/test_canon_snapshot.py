@@ -819,7 +819,7 @@ def test_s10_id_equals_path(tmp_path: Path) -> None:
     _check(resolve(snap, "Notes/a.md:1"), [P("Notes/a.md:1", 1, 1, 0, 3)])
 
 
-@pytest.mark.parametrize("bad", ["C:/x", "/x"], ids=["drive", "slash"])
+@pytest.mark.parametrize("bad", ["C:/example/x", "/x"], ids=["drive", "slash"])
 def test_s10_no_absolute_path(tmp_path: Path, bad: str) -> None:
     ents = [entry("demo-p", "one", path=bad)]
     assert refused(lambda: load(tmp_path, ents)).code == "RECORD_INVALID"

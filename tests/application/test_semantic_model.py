@@ -249,7 +249,7 @@ def test_engine_failure_gives_only_a_code_and_next_call_reloads(step, call):
     from cognia.application.semantic_model import SemanticUnavailable
 
     engine = _StatefulEngine()
-    engine.fail[step] = RuntimeError("C:\\models\\x")
+    engine.fail[step] = RuntimeError("C:\\example\\models\\x")
     embedder = _embedder(engine)
 
     def run():
@@ -280,7 +280,7 @@ def test_open_embedder_broken_store_maps_to_integrity(broken, tmp_path, monkeypa
 
         def get(self, artifact_id):
             if broken == "registry_error":
-                raise sqlite3.OperationalError("unable to open C:\\data\\registry.db")
+                raise sqlite3.OperationalError("unable to open C:\\example\\data\\registry.db")
             return None if broken == "no_artifact" else SimpleNamespace(artifact_id="a1", pinned=True)
 
     monkeypatch.setattr(wiring, "read_arm_pins", lambda root, profile_id: dict(record))

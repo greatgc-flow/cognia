@@ -421,7 +421,7 @@ def test_ui04_runtime_install_rejects_invalid_input_without_publication(tmp_path
     link = zipfile.ZipInfo("linked")
     link.create_system = 3
     link.external_attr = (stat.S_IFLNK | 0o777) << 16
-    invalid = {"traversal": "../escape", "absolute": "/escape", "symlink": link, "windows": "C:\\escape"}
+    invalid = {"traversal": "../escape", "absolute": "/escape", "symlink": link, "windows": "C:\\example\\escape"}
     entries = [("llama-server.exe", b"binary")]
     if fault in invalid:
         entries.append((invalid[fault], b"bad"))

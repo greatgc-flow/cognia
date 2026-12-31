@@ -486,7 +486,7 @@ def test_restore_refuses_damaged_or_unsafe_inventory_before_writes(fresh, kb, mo
         "file-parent": "roots/documents/note.txt/nested.txt",
         "traversal": "roots/documents/../../escape.txt",
         "absolute": "/roots/documents/absolute.txt",
-        "drive": "C:/roots/documents/drive.txt",
+        "drive": "C:/example/roots/documents/drive.txt",
         "reserved": "roots/documents/NUL.txt",
         "ads": "roots/documents/note.txt:hidden",
         "service-escape": "service/jobs.sqlite3",

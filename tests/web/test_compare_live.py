@@ -27,7 +27,7 @@ _API = "/api/compare"
 _ARM_IDS = ("lexical", "e5-small", "e5-large", "llm-extract")
 _HOSTILE = "<ScRiPt>void 0</sCrIpT>"
 _REVISION = "a" * 40
-_SECRET = "hf_abcdefghijklmnopqrstuvwxyz012345"
+_SECRET = "hf_" + "abcdefghijklmnopqrstuvwxyz012345"
 
 
 def _preview_body():

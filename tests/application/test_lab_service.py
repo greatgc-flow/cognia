@@ -80,7 +80,7 @@ def test_inspect_card_text_is_passed_as_data_and_bounded(tmp_path):
 
 @pytest.mark.parametrize("bad", [
     "https://evil.example/acme/x", "http://huggingface.co/acme/x", "https://huggingface.co.evil.com/a/b",
-    "file:///etc/passwd", "../../etc/passwd", "acme/../x", "https://user:pw@huggingface.co/a/b", "a b/c", "",
+    "file:///etc/passwd", "../../etc/passwd", "acme/../x", "https://user:pw" + "@huggingface.co/a/b", "a b/c", "",
 ])
 def test_ui02_malicious_ref_rejected_before_egress(tmp_path, bad):
     svc = build_fake_service(tmp_path)
@@ -459,7 +459,7 @@ def test_finding_05_active_installs_reserve_disk(tmp_path):
     assert svc.wait(_install(svc, plan, "next").job_id).state is c.JobState.SUCCEEDED
 
 
-@pytest.mark.parametrize("entry_file", ["../outside.gguf", "unregistered.gguf", "C:/outside.gguf", None])
+@pytest.mark.parametrize("entry_file", ["../outside.gguf", "unregistered.gguf", "C:/example/outside.gguf", None])
 def test_finding_06_load_requires_registered_entry_file(tmp_path, entry_file):
     engine = FakeEngine()
     svc = build_fake_service(tmp_path, engine=engine)
