@@ -16,6 +16,7 @@ archive_text = { private = true, labels = false }
 release_body = { private = true, labels = true }
 readme = { private = false, labels = true }         # the files listed below; private text is scanned above
 tag_name = { private = true, labels = true }
+tag_tagger = { private = true, labels = false }   # who `git tag -a` records
 tag_annotation = { private = true, labels = true }
 tag_title = { private = true, labels = true }
 
@@ -29,8 +30,11 @@ allow = ["MP3", "MP4", "S3"]  # product and format names of the same shape
 path = "README.md"
 reason = "the front page of the repository and of the source archive"
 
-# Text that has a private shape only by the syntax around it. Removed before the shape patterns.
+# Text that has a private shape only by the syntax around it: excused for one category in the
+# named files, and reported when no tracked file needs it any more.
 [[syntax]]
+files = "*.css"
+category = "quota_figure"
 pattern = '''(?<=[{;])[ \t]*left[ \t]*:[ \t]*\d+(?:\.\d+)?%(?=[ \t]*[;}!])'''
 reason = "a style-sheet position declaration, not a usage figure"
 

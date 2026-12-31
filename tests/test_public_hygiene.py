@@ -3,9 +3,9 @@
 Forbidden shapes are assembled at run time so that this file stays clean under its own scan.
 """
 import gzip
-import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +27,7 @@ LABEL = "ZZ7"
 
 def scope_with(**changes):
     """The real scope without the entries that name this repository's files and commits."""
-    return {**SCOPE, "reviewed": [], "history": [], **changes}
+    return {**SCOPE, "reviewed": [], "history": [], "syntax": [], **changes}
 
 
 def run_git(repo, *args):
@@ -89,6 +89,8 @@ class Release:
 def template(tmp_path_factory):
     repo = tmp_path_factory.mktemp("hygiene_template")
     run_git(repo, "init", "-q")
+    for key, value in (("name", "Invented Writer"), ("email", "writer@example.invalid")):
+        run_git(repo, "config", f"user.{key}", value)  # the tagger the scan reads
     commit(repo, "base", README_dot_md="Invented tool.\n", src__tool_dot_py="VALUE = 1\n")
     run_git(repo, "tag", "base")
     commit(repo, "add a comment", src__tool_dot_py="VALUE = 2  # plain\n")
@@ -97,6 +99,8 @@ def template(tmp_path_factory):
 
 @pytest.fixture
 def release(tmp_path, template, monkeypatch):
+    for name in ("GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(hygiene, "load_scope", scope_with)
     return Release(tmp_path, template)
 
@@ -149,6 +153,8 @@ def test_every_scope_row_is_scanned(surface, release, capsys):
         release.body.write_text(text, encoding="utf-8")
     elif surface == "readme":
         commit(release.repo, "x", README_dot_md=text + "\n")
+    elif surface == "tag_tagger":
+        run_git(release.repo, "config", "user.name", text)
     else:
         release.values[{"tag_name": "tag", "tag_annotation": "annotation", "tag_title": "title"}[surface]] = text
     status, _ = release.run()
@@ -217,7 +223,7 @@ def test_a_reviewed_value_is_accepted_on_its_file_line_and_digest_only(release, 
     release.archive.write_bytes(zipped({"tool/data/vector.json": f'["{HOST_PATH}"]\n',
                                         "tool/README.md": "Invented tool.\n"}))
     entry = {"file": "data/vector.json", "line": 1, "category": "drive_path",
-             "sha256": hashlib.sha256(HOST_PATH.encode()).hexdigest(), "reason": "invented"}
+             "sha256": hygiene.text_digest(HOST_PATH), "reason": "invented"}
 
     def run(**changes):
         monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(reviewed=[{**entry, **changes}]))
@@ -228,13 +234,212 @@ def test_a_reviewed_value_is_accepted_on_its_file_line_and_digest_only(release, 
         assert run(**change) == {"drive_path": 2, "stale_scope_entry": 1}
 
 
-def test_style_position_is_not_a_usage_figure():
-    def found(text):
-        return categories([hygiene.Item("tracked_text", "#1", text)])
+POSITION = "left:" + "50%"
+STYLE = f".toast{{bottom:1rem;{POSITION};color:red}}"
 
-    position = "left:" + "50%"
-    assert found(f".toast{{bottom:1rem;{position};color:red}}") == set()
-    assert found(f"quota {position} today") == {"quota_figure"}
+
+def test_style_position_is_excused_in_style_sheets_for_that_figure_only():
+    def found(text, name, deny=()):
+        return categories([hygiene.Item("tracked_text", "#1", text, name)], deny)
+
+    deny = [("deny:x (deny list line 3)", re.compile("toast"))]
+    assert found(STYLE, "a/app.css") == set()
+    assert found(STYLE, "a/app.css", deny) == {"deny:line 3"}
+    assert found(STYLE + " " + HOST_PATH, "a/app.css") == {"drive_path"}
+    assert found(STYLE, "notes.md") == {"quota_figure"}
+    assert found(f"quota {POSITION} today", "app.css") == {"quota_figure"}
+
+
+def test_syntax_entry_applies_to_outgoing_style_lines_and_goes_stale(release, monkeypatch):
+    monkeypatch.setattr(hygiene, "load_scope", lambda: scope_with(syntax=SCOPE["syntax"]))
+    assert release.run()[1]["findings"] == {"stale_scope_entry": 1}
+    commit(release.repo, "style", src__app_dot_css=STYLE + "\n")
+    assert release.run()[1]["findings"] == {}
+
+
+def test_a_reviewed_value_leaves_every_other_rule_in_place(release):
+    line = f"{HOST_PATH} {NAME} " + "Q:" + "/invented-host/other.txt"
+    entry = {"file": "a.json", "line": 2, "category": "drive_path",
+             "sha256": hygiene.text_digest(HOST_PATH), "reason": "invented"}
+    deny = [("deny:person (deny list line 1)", re.compile(NAME))]
+
+    def found(text):
+        items = [hygiene.Item("tracked_text", "#1", "[\u2028\n" + text, "a.json")]
+        return {f.category for f in hygiene.scan(items, scope=scope_with(reviewed=[entry]), deny=deny)}
+
+    assert found(f"{HOST_PATH} {NAME}") == {"drive_path", "deny:line 1"}  # U+2028 counts as a line break
+    entry["line"] = 3
+    assert found(f"{HOST_PATH} {NAME}") == {"deny:line 1"}
+    assert found(line) == {"drive_path", "deny:line 1"}
+
+
+def test_an_archive_copy_does_not_keep_a_reviewed_entry_current():
+    entry = {"file": "a.json", "line": 1, "category": "drive_path",
+             "sha256": hygiene.text_digest(HOST_PATH), "reason": "invented"}
+    items = [hygiene.Item("archive_text", "archive 1 member #1", HOST_PATH, "top/a.json")]
+    found = hygiene.scan(items, scope=scope_with(reviewed=[entry]), expect=("reviewed",))
+    assert [f.category for f in found] == ["stale_scope_entry"]
+
+
+def test_diff_settings_of_the_repository_do_not_change_what_is_read(release):
+    lines = [f"line {number}\n" for number in range(12)]
+    commit(release.repo, "long", src__long_dot_py="".join(lines))
+    run_git(release.repo, "tag", "-f", "base")
+    changed = list(lines)
+    changed[0] = changed[6] = f"# {HOST_PATH}\n"
+    commit(release.repo, "add", src__long_dot_py="".join(changed), src__tail_dot_py=f"# {HOST_PATH}\n")
+    commit(release.repo, "clean", src__long_dot_py="".join(lines), src__tail_dot_py="# plain\n")
+    expected = release.run()[1]
+    for key, value in (("diff.interHunkContext", "20"), ("diff.noprefix", "true"),
+                       ("diff.external", "false"), ("diff.renames", "copies"), ("color.ui", "always")):
+        run_git(release.repo, "config", key, value)
+    assert release.run()[1] == expected
+    assert expected["findings"] == {"drive_path": 6}
+
+
+@pytest.mark.parametrize("patch", [b"@@ -1 +1 @@\n-a\n x\n+b", b"@@ -1,2 +1 @@\n-a\n+b", b"surprise",
+                                   b"@@ -a +b @@"])
+def test_a_diff_that_is_not_fully_accounted_for_refuses(patch):
+    with pytest.raises(hygiene.Refused):
+        hygiene.patch_lines(b"\x01abc\n" + patch, {b"abc"}, [])
+
+
+def test_a_commit_with_an_unscanned_header_refuses(release, capsys):
+    raw = subprocess.check_output(["git", "-C", str(release.repo), "cat-file", "commit", "HEAD"])
+    head, _, message = raw.partition(b"\n\n")
+    made = subprocess.run(["git", "-C", str(release.repo), "hash-object", "-w", "-t", "commit", "--stdin"],
+                          input=head + b"\nmergetag object 0\n " + NAME.encode() + b"\n\n" + message,
+                          check=True, capture_output=True).stdout.decode().strip()
+    run_git(release.repo, "update-ref", "HEAD", made)
+    assert release.run()[0] == 2
+    assert "unscanned header" in capsys.readouterr().out
+
+
+def test_the_created_tag_must_be_what_was_scanned(release, capsys):
+    status, receipt = release.run()
+    assert status == 0
+    title = release.values["title"]
+
+    def check(*tag_args):
+        subprocess.run(["git", "-C", str(release.repo), "-c", "tag.gpgSign=false", "tag", "-f", *tag_args],
+                       check=True, capture_output=True)  # the repository's own tagger, as in a release
+        return hygiene.main(["--repo", str(release.repo), "--tag", "v1.2.0",
+                             "--verify-tag", str(release.receipt)])
+
+    assert check("-a", "v1.2.0", "-m", title) == 0
+    assert check("-a", "v1.2.0", "-m", title + "\n\nmore") == 1
+    assert "tag_annotation" in capsys.readouterr().out
+    run_git(release.repo, "config", "user.name", "Someone Else")
+    assert check("-a", "v1.2.0", "-m", title) == 1
+    assert "tagger" in capsys.readouterr().out
+    assert check("v1.2.0") == 2  # lightweight
+
+
+def test_the_receipt_is_checked_by_digest(release):
+    _, receipt = release.run()
+    args = ["--verify-receipt", str(release.receipt), "--candidate", receipt["candidate"],
+            "--tag", "v1.2.0", "--title"]
+    assert hygiene.main([*args, release.values["title"]]) == 0
+    assert hygiene.main([*args, "another"]) == 1
+
+
+def test_no_matched_value_reaches_the_receipt_or_the_output(release, capsys, monkeypatch):
+    release.values = {"title": f"{NAME} {HOST_PATH}", "tag": NAME.replace(" ", "-"),
+                      "annotation": HOST_PATH}
+    run_git(release.repo, "config", "user.name", NAME)
+    status, receipt = release.run()
+    shown = capsys.readouterr().out + json.dumps(receipt)
+    assert status == 1
+    assert "tag_tagger" in shown
+    for secret in ("invented-host", "Placeholder", "person"):
+        assert secret not in shown
+
+
+def packed(*members, pax=None):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT, pax_headers=pax) as archive:
+        for name, content, headers in members:
+            info = tarfile.TarInfo(name)
+            info.size, info.pax_headers = len(content), headers
+            archive.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+def gzipped(content, **field):
+    name, comment = field.get("name"), field.get("comment")
+    head = bytearray(gzip.compress(content, mtime=0))
+    head[3] = (8 if name else 0) | (16 if comment else 0)
+    extra = b"".join(value.encode() + b"\0" for value in (name, comment) if value)
+    return bytes(head[:10]) + extra + bytes(head[10:])
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("data", [
+    gzipped(packed(("a", b"x", {})), name=HOST_PATH),
+    gzipped(packed(("a", b"x", {})), comment=HOST_PATH),
+    packed(("a", b"x", {"comment": HOST_PATH})),
+    packed(("a", b"x", {}), pax={"comment": HOST_PATH}),
+    zipped({HOST_PATH + "/": ""}),
+], ids=["gzip-name", "gzip-comment", "pax", "global-pax", "zip-directory"])
+def test_archive_metadata_is_read(data, nested):
+    if nested:
+        data = zipped({"inner.bin": data})
+    assert HOST_PATH in "".join(item.text for item in hygiene.archive_items(data, []))
+
+
+def shifted(data):
+    """A zip whose first member is preceded by bytes that nothing refers to."""
+    return data[:4] + b"hidden" + data
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("data", [
+    zipped({"a": "x"}) + b"hidden",
+    shifted(zipped({"a": "x"})),
+    zipped({"a/": "hidden"}),
+    gzipped(packed(("a", b"x", {}))) + b"hidden",
+    gzip.compress(b"x") + gzip.compress(b"y"),
+    packed(("a", b"x", {})) + b"hidden",
+    packed(("a", b"x", {}))[:513] + b"hidden" + packed(("a", b"x", {}))[519:],
+    packed(("a", b"x", {}))[:1024],
+], ids=["zip-tail", "zip-gap", "zip-directory-data", "gzip-tail", "gzip-members", "tar-tail",
+        "tar-padding", "tar-cut"])
+def test_bytes_an_archive_does_not_account_for_refuse(data, nested):
+    if nested:
+        data = zipped({"inner.bin": data})
+    with pytest.raises(hygiene.Refused):
+        list(hygiene.archive_items(data, []))
+
+
+@pytest.mark.parametrize("name", ["./top/README.md", "top\\README.md"])
+def test_member_spellings_still_name_the_readme(name):
+    items = hygiene.archive_items(packed((name, b"x", {})), ["README.md"])
+    assert [item.name for item in items if item.surface == "readme"] == ["README.md"]
+
+
+def staged(repo, mode, name, content):
+    sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=content.encode(),
+                         check=True, capture_output=True).stdout.decode().strip()
+    run_git(repo, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{name}")
+
+
+def test_tracked_links_are_read_as_text_and_never_followed(release):
+    staged(release.repo, "120000", "link", HOST_PATH)
+    items = hygiene.working_tree_items(release.repo, ["README.md"])
+    assert [i.text for i in items if i.name == "link" and i.surface == "tracked_text"] == [HOST_PATH]
+
+
+@pytest.mark.parametrize("fault", ["gitlink", "missing", "readme"])
+def test_a_tracked_entry_the_suite_cannot_read_refuses(fault, release):
+    readmes = ["README.md"]
+    if fault == "gitlink":
+        run_git(release.repo, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",sub")
+    elif fault == "missing":
+        (release.repo / "src/tool.py").unlink()
+    else:
+        readmes.append("docs/README.md")
+    with pytest.raises(hygiene.Refused):
+        hygiene.working_tree_items(release.repo, readmes)
 
 
 @pytest.mark.parametrize("setting", [False, True])
@@ -251,7 +456,7 @@ def test_deny_list_reports_its_label_and_line_only(release, capsys):
     release.body.write_text(f"Thanks to {NAME.lower()}.\n", encoding="utf-8")
     status, receipt = release.run()
     assert status == 1
-    assert receipt["findings"] == {"deny:person (deny list line 1)": 1}
+    assert receipt["findings"] == {"deny:line 1": 1}
     assert "placeholder" not in capsys.readouterr().out.lower()
 
 
@@ -308,6 +513,6 @@ def test_tracked_tree_is_clean():
     if not (repo / ".git").exists():
         pytest.skip("not a git checkout")
     readmes = [entry["path"] for entry in SCOPE["labels"]["readme"]]
-    findings = hygiene.scan(hygiene.working_tree_items(repo, readmes), expect=("reviewed",))
-    failed = [f"{f.category} {f.name if f.surface == 'tracked_text' else f.where}:{f.line}" for f in findings]
+    findings = hygiene.scan(hygiene.working_tree_items(repo, readmes), expect=("reviewed", "syntax"))
+    failed = [f"{f.category} {f.surface} {f.where}:{f.line}" for f in findings]
     assert not failed, failed[:hygiene.SHOWN]
