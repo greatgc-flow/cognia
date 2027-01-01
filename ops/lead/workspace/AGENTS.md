@@ -1,6 +1,6 @@
-# Base rules for every subagent and every cx / ag peer
+# Workspace rules
 
-Your brief is the task. These rules hold whatever it omits; project rules add to them.
+Follow the brief and project rules. If the launcher did not include PEER_BASE, first read `PEER_BASE.md` beside this file.
 
 ## Hard limits
 

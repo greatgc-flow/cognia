@@ -4,7 +4,7 @@ Updated by the lead when a step changes; times are KST. The current session summ
 
 ## Next work and waiting items
 
-- NEXT: nothing is ready without an outside input. Group II is complete (2027-01-01: runbook 187 tests, start rehearsals, mirror; fix 4 dropped). Backlog 134, 136 and 137 closed at `d725261` and in the tools; 130 and 135 wait for a next occurrence. HE7R and HE8 are done. The launcher still needs Hermes facts and R7 gates live runs. Step 11 clone proof and the rest of its scope stay open.
+- NEXT: start with Next steps in the repository `docs/HANDOFF.md`. The tracker records lane status and delivery checkpoints below.
 - Hermes trial: DONE (2026-12-27 and 28). All hypotheses pass or are measured; H2 failed at first and passed in the repeat with a limit of three searches (`e608130`). Results: `plan/hermes-trial/PLAN.md`. The plan for the real link: see NEXT (the earlier 96/100 no longer applies to the assembled plan). Merged lanes are in Git history.
 - Open steps, their order and what waits for the owner: `docs/requests.md`. Release checks: guide `plan/user-path/RELEASE-RUN.md`, plan `plan/release-checks/PLAN.md`; last run on `51912f4` (row wave-1245 below).
 - Start a new chain only after written predecessor handover, refreshed plan, independent score >=81 and a Ready line.

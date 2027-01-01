@@ -7,13 +7,13 @@ The [copy list](tools/git_copy.list) maps package entries to the workspace's `_p
 
 ## Restore and continue
 
-First read State and Next steps in [Handoff](../../docs/HANDOFF.md): a pause there also covers suites and trials.
+Read State and Next steps in [Handoff](../../docs/HANDOFF.md) and follow its [pause rule](../../docs/HANDOFF.md#decisions). Clone with `git clone -b dev https://github.com/greatgc-flow/cognia`.
 
 1. Use Windows 11, Git 2.36+, Bash 4.4+ (Git Bash on Windows), GitHub CLI 2.0+, Python 3.12+ and uv 0.7+. Clone into the workspace as `cognia`, check out `dev` and compare `git log` with Handoff. From the clone root, `uv sync --locked --extra torch` installs the locked environment and test tools. Without the torch extra, model tests are skipped.
-2. From the clone root, run `python -B ops/lead/tools/git_copy.py --restore ../_pkg`. Restore keeps existing files and puts three base guides in the workspace root. It bootstraps a local roots file using [the roots template](tools/git_copy.roots.example). Set the roots for your workspace.
+2. From the clone root, run `python -B ops/lead/tools/git_copy.py --restore ../_pkg`. Restore keeps existing files and puts the provider entry files and `PEER_BASE.md` in the workspace root. It bootstraps a local roots file using [the roots template](tools/git_copy.roots.example). Set the roots for your workspace.
 3. First check, from the clone root: `.venv/Scripts/python.exe -B -m pytest -q -m "not live" --rootdir .` (about 10 minutes; on a PC shared with other sessions only after step 4, the pre-suite check in the [tracker](plan/TRACKER.md) and in an agreed idle window). From the restored package folder, run `python -B tools/env_check.py --prereq`. From the clone, `python -B ops/lead/tools/clone_proof.py . dev` checks a fresh clone. See the [recorded non-live suite counts](../../docs/MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints).
-4. Install PeerHub (`greatgc-flow/peerhub`) and log in to each peer (Claude, Codex, Antigravity). Set up authorized profiles, run read-only preflight for the executables, and configure local pacing and the shared suite lock before dispatch. Obtain owner approval for changes to hooks, settings or permissions. See [lane.conf](tools/lane.conf) for public defaults. To omit commit attribution, set `COMMIT_TRAILER=""` in the local private override. Any trailer used appears in public commits.
-5. Read State and Next steps in [Handoff](../../docs/HANDOFF.md). Use the restored resume brief and [tracker](plan/TRACKER.md) for supporting details. Check `git log dev` against Handoff before starting a lane. For unmerged work see the next section.
+4. Install PeerHub (`greatgc-flow/peerhub`) and log in to the authorized peers used by your seats. Set up authorized profiles, run read-only preflight for the executables, and configure local pacing and the shared suite lock before dispatch. Obtain owner approval for changes to hooks, settings or permissions. See [lane.conf](tools/lane.conf) for public defaults. To omit commit attribution, set `COMMIT_TRAILER=""` in the local private override. Any trailer used appears in public commits.
+5. Check `git log dev` against Handoff before starting a lane. The [resume brief](briefs/resume.txt) points to current work. The [tracker](plan/TRACKER.md) has delivery checkpoints. For unmerged work see the next section.
 
 ### An unmerged lane
 
@@ -27,6 +27,8 @@ First read State and Next steps in [Handoff](../../docs/HANDOFF.md): a pause the
 |---|---|
 | Pinned models and datasets | Fetch only when authorized. Use the revisions and hashes in [Decisions](../../docs/DECISIONS.md) and the tests. |
 | Synthetic meaning-search practice set and sweep runner | Ask the owner for the open set and compatible runner. See the [reproduction instructions](../../docs/MEASUREMENTS.md#7-how-to-repeat). |
-| Local model server and Hermes install | Only on the lead PC. Ask the owner and follow the trial gate in [Handoff](../../docs/HANDOFF.md); the trial scripts are in `plan/hermes-trial/runner/`. |
+| Local model server and Hermes install | Ask the owner. On the lead PC, use the [trial plan and its trial approval](plan/hermes-trial/PLAN.md) and check the [Q10 approval](../../docs/DECISIONS.md#exporter-split-and-decisions-store-owner-decision-2026-12-30) and [R7 for the separate live run](../../docs/requests.md#collected-for-the-next-start). |
+| Release runbook | Ask the owner for the `release-1/runbook/` package. Follow the [release guide](plan/user-path/RELEASE-RUN.md) and use Python 3.13 or later for the runbook tests. |
+| Step 13 routing package | Ask the owner for the `cc-pace-gate` package listed in [Requests](../../docs/requests.md#to-do-in-this-order). |
 | Private records and archives | Ask the owner for any named input required by the task. |
 | Sealed evaluation | Freeze settings and request the owner-supplied scorer for the single authorized run. |

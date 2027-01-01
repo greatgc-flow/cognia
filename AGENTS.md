@@ -1,18 +1,20 @@
 # Cognia session start
 
-The workspace base rules apply (`AGENTS.md` one folder up, or the [copy](ops/lead/workspace/AGENTS.md)). Use [Working Instructions](docs/WORKING-INSTRUCTIONS.md), COMMON and the relevant cases (usually A, plus C for data, sync or external operations).
+The workspace base rules apply (`AGENTS.md` one folder up, or the [copy](ops/lead/workspace/AGENTS.md)). Use [Working Instructions](docs/WORKING-INSTRUCTIONS.md), COMMON and the relevant cases.
 
-- **Lead.** Start with State and Next steps in [Handoff](docs/HANDOFF.md). See the [lead guide](ops/lead/README.md) for restore and Working Instructions for dispatch and close.
+- **Lead.** Read State and Next steps in [Handoff](docs/HANDOFF.md). Use the [lead guide](ops/lead/README.md) to restore and Working Instructions to dispatch and close.
 - **Implementer.** Follow the brief, ownership and red/green rules below.
-- **Reviewer.** Use the assigned revision and evidence. See Reply.
-- **Subagent, cx or ag.** Follow the assigned role. The brief or launch prompt names goal, acceptance, owned paths or exact commit, checks and output; report what is missing.
+- **Reviewer.** Check the assigned revision and evidence. See Reply.
+- **Read-only asker.** Read the assigned scope and write only the named report, if any.
+
+Every provider follows the assigned role. The brief names goal, scope, checks and output. Report gaps.
 
 Peers read only what the brief names, including named decision sections. Handoff is lead-only unless assigned. The immutable design package is normative. Use English for code, comments, docs and commits.
 
 ## Hard rules
 
 - Only the owner-supplied scorer reads the sealed comparison set. Keep Keys, sealed material, real knowledge-base content and private files closed. Use invented data. In this public repo the lead may push, merge to `main` and release once the checks have passed; any other transfer outside this PC needs the owner's own approval, not relayed. Keep lead-only material, private identifiers and figures, and host paths out of public output.
-- Never force-push or use bare `git stash`. Inspect deletion targets and delete by absolute path only. Stop only processes you started, by ID. Require explicit authority for other pushes, posts, peer or provider calls, spawning, changes to settings or hooks, and extra write roots.
+- Never force-push or use bare `git stash`. Inspect deletion targets and delete by absolute path only. Stop only processes you started, by id. Require explicit authority for other pushes, posts, peer or provider calls, spawning, changes to settings or hooks, and extra write roots.
 - Run a review after read-only preflight passes for its executable. A seat that must be able to write gets an export of its own, never the lane.
 
 - Follow the phase in the brief. Before implementation, the assigned runner observes the specified red cause. Stop on unexpected causes or setup errors. Implement minimally, run green, refactor and rerun. Explain test corrections and show red again for new behavior.
@@ -39,7 +41,7 @@ Peers read only what the brief names, including named decision sections. Handoff
 
 - Use `<CLONE>/.venv/Scripts/python.exe` (absolute path); no leading `cd`, no `cmd /c`.
 - Tests in a worktree: set `PYTHONPATH=<worktree>/src`, then `python -m pytest -q <worktree>/tests/<path> --rootdir <worktree>`. Default marker filter `-m "not live"`.
-- Use a writable implementation ask for tests. Run focused tests by default. Run full or live checks only as assigned and authorized.
+- Use a writable implementation ask for tests. In a Windows cx ask, omit `--basetemp`. Run focused tests by default. Run full or live checks only as assigned and authorized.
 
 ## Reply
 

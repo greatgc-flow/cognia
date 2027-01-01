@@ -105,7 +105,12 @@ def read_root(value, source):
     return root
 
 
-defaults = [workspace / name for name in ("cognia", "_pkg/briefs", "_pkg/tools", "_pkg/plan")]
+repository = (workspace / "cognia").resolve()
+targets_repository = output == repository and workspace in repository.parents and repository.is_dir()
+defaults = [workspace / name for name in ("_pkg/briefs", "_pkg/tools", "_pkg/plan")]
+# The writable repository target already grants access to itself.
+if not targets_repository:
+    defaults.insert(0, workspace / "cognia")
 requested = [(path_text(path), "default read root") for path in defaults]
 requested.append((path_text(briefs), "ASK_BRIEFS"))
 requested.extend((value, "ASK_DIRS") for value in os.environ.get("ASK_DIRS", "").split())
@@ -153,14 +158,15 @@ except (OSError, ValueError) as exc:
 if outside:
     print(f"WARNING ask_doc.sh: the prompt names {len(outside)} absolute path(s) outside the workspace and --add-dir roots", file=sys.stderr)
 sys.stdout.reconfigure(newline="\n")
+print("yes" if os.name == "nt" and targets_repository else "no")
 for path in (workspace, briefs, output, *roots):
     print(path_text(path))
 PY
 }
 manifest=$(resolve_manifest) || exit 2
 mapfile -t paths <<< "$manifest"
-W=${paths[0]}; B=${paths[1]}; O=${paths[2]}
-roots=("${paths[@]:3}"); dirs=()
+windows_cognia=${paths[0]}; W=${paths[1]}; B=${paths[2]}; O=${paths[3]}
+roots=("${paths[@]:4}"); dirs=()
 for d in "${roots[@]}"; do dirs+=(--add-dir "$d"); done
 [[ -n $P ]] || P=$(route_select document) || exit 2
 mkdir -p "$O" || exit 2
@@ -169,7 +175,7 @@ if [[ -n $pid ]] && kill -0 "$pid" 2> /dev/null; then echo "ASK_BUSY $N: shell $
 echo $$ > "$own" || exit 2
 Q="$B/$N.sent.md"; attempt=
 write_query() {
-    local scratch=$attempt
+    local peer=$1 scratch=$attempt
     scratch=${scratch//\\/\\\\}; scratch=${scratch//\"/\\\"}; scratch=${scratch//\$/\\\$}; scratch=${scratch//\`/\\\`}
     {
         if [[ ${ASK_REVIEW_PASS:-} ]]; then
@@ -180,8 +186,13 @@ write_query() {
         printf '\nOutput folder for every file you write: `%s` (this exact path, not a temp folder).\n' "$O"
         printf '\nEffective read directories:\n\n```text\n'
         printf '%s\n' "${roots[@]}"
-        printf '```\n\nUse `%s` for temporary files created by your test commands. In Bash, append the requested pytest node to the following command.\n\n```sh\n' "$attempt"
-        printf 'python -B -m pytest -p no:cacheprovider --basetemp "%s/pytest"\n```\n' "$scratch"
+        printf '```\n\nUse `%s` for temporary files your test commands let you place explicitly.\n' "$attempt"
+        if [[ $peer == cx && $windows_cognia == yes ]]; then
+            printf '%s\n' 'Cognia’s `tests/conftest.py` first tries the default pytest temp directory. On `PermissionError` its `tmp_path_factory` fixture uses a unique directory under `.pytest_cache/` at the pytest root and attempts to remove it at exit.'
+            printf '\nIn Bash, append the requested pytest node to the following command.\n\n```sh\npython -B -m pytest -p no:cacheprovider\n```\n'
+        else
+            printf '\nIn Bash, append the requested pytest node to the following command.\n\n```sh\npython -B -m pytest -p no:cacheprovider --basetemp "%s/pytest"\n```\n' "$scratch"
+        fi
     } > "$Q"
 }
 clean_attempt() {
@@ -232,7 +243,7 @@ ask() {
         printf 'ERROR ask_doc.sh: cannot create and remove scratch inside %s\n' "$attempt" >&2
         return 2
     fi
-    write_query || return 2
+    write_query "$peer" || return 2
     : > "$log" || return 2
     stream_id=$(python -B -c 'from uuid import uuid4; print(uuid4().hex)') || return 2
     # The manifest preflight already emits this advisory using the actual workspace

@@ -163,6 +163,8 @@ Candidate `859dbf3a217ebf97c324ca1ad6ee9fced2b2a310` was released on 2026-12-30.
 | Published source archive, 2026-12-30 15:29 KST | PASS under the shared lock. Downloaded inventory of 526 files, zero missing, extra or denied. Python 3.13.17 install and quickstart smoke passed with Cognia 0.1.0, eight commands at exit 0. | Lock, inventory and smoke receipts. Two earlier attempts failed in the checker. Its invented profile lacked verifiably private permissions and its search assertion read the path from `source` instead of `origin`. The invented fixture now checks the product's anchor fields. |
 | Reduced cloud-synced virtual-drive check | Omitted. The tool trial reportedly failed while verifying its own cleanup. | The published notes say “not done.” The trial receipt was unavailable for verification. [Repair follow-up](BACKLOG.md#i-first-release-follow-ups-2026-12-30). |
 
+For the published candidate's startup, install and upgrade logs, see `release-logs` in the lead package archive `_pkg/archive/maint-20270101.zip`. The published source archive's lock, inventory and smoke receipts are under `r11` in the same archive.
+
 ### 2.5 Ingest cost by line count (pilot for the 50 MB rebuild item)
 
 The lead ran `kb_scale.py prepare` once per shape on clean `dev` at `e44bb06` on 2026-12-26, 10:10:47–10:14:38. Times are wall time for the whole process. The host was busy with other work, with 77% CPU load and 15.0 GiB free RAM at the start. See [pilot.log](../ops/lead/plan/results/rebuild-50mb/pilot.log).
@@ -318,6 +320,11 @@ Verdicts and limits: [trial plan, Result](../ops/lead/plan/hermes-trial/PLAN.md#
 | `f821648` (HE7R complete: replacement, withdrawal, retirement, repair, 2026-12-31) | 5,064 | 5 | 323.08 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-hermes-repair.full.log`) |
 | `62c7953` (two invented trial exports pinned for the reader, 2026-12-31) | 5,064 | 5 | 316.70 s, 4 shards, all exit 0 (28 deselected, 36 warnings) | Merge suite receipt (`merge-he8-exports.full.log`) |
 
+- HE7R refusal-memory follow-up: the final model walk reached 786,815 states and reported 959,503 runs. The walk and three sweeps of 21,648 starting states each finished in 78.8 s across three processes, exit 0, after refused runs were made to remember the withdrawals they saw. Source: HE7R refusal-memory result.
+- Backlog 130 install-worker follow-up: 19 service test files under the shared lock gave 575 passed, 1 deselected and 5 warnings in 183 s. The cause of the original job with no end state after 10 s remains unproven. Source: backlog 130 investigation result.
+
+HE7R `pyright` ran on the changed files. Its findings were outside the gate and were only partly read. Live tests, Linux, power loss and a real full disk were NOT_RUN.
+
 ### Invented first-publication trial (2026-12-31)
 
 The knowledge-base side ran the exporter of `f533b07` on an invented repository of 78 files and 74 listed entries. It reported counts and codes. The expectation came from a separate author who did not run the exporter. The lead checked only that published and withheld add up to 74.
@@ -359,8 +366,13 @@ Merged on 2026-12-28: `be70ba5` (backlog 92), `49c24c3` (path race; elsewhere: b
 - `peer_route_test.sh`: 63 passed, 0 failed. `test_env_check.py` + `test_git_copy.py`: 84 passed. `bash -n`: 36 scripts, no error.
 - `git_copy.py --check` passes for the lead copy under `ops/lead/` refreshed at the lane tip.
 - Re-review scores, two reviewers: 85 and 87 first, 97 and 94 after round 1d.
+- Shared peer base began on 2026-12-30 (`823898f`). The owner accepted it after a gate of checks. A file comparison stood in for pre-change probes, and existing sessions retained their old rules until restart. Three guard fixes at `3b4e82c` scored 88 then 95 with cx.
 - Run on 2026-12-25 with the fixed tools (lead): two hand-lane merges in one suite gap; `clone_proof.py . dev` in a fresh clone of `cadac54`: pass=8 fail=0; `retention.py --apply`: 148 lanes, 3,416 files, 29.7 MB archived, errors=0. NOT_RUN: the real suite-stop path.
 - Session guard hook, time per call (30 serial calls, 2,000-line invented transcript, 128 state files, system Python `-I`), median / p95 / max: author 77.84 / 90.51 / 124.28 ms, reviewer 88 / 127 / 173 ms. Targets: median under 80 ms (the reviewer's median is above it), p95 under 150 ms. Through the virtualenv launcher: 88.03 ms median (author).
+
+### Group II release runbook
+
+- Final release-runbook tests: 187 of 187 passed on Python 3.15.3 across three parallel parts with separate scratch directories. The parts ran 63, 62 and 62 tests in 378, 442 and 489 s respectively. Source: runbook fix round 5 result in the lead package archive `_pkg/archive/maint-20270101.zip`, under `g2-runbook5/RESULT.md`.
 
 ## 5. Delivery (scores, review rounds, quota)
 
@@ -431,6 +443,8 @@ Run from the repository root or a worktree with `PYTHONPATH=<WT>/src`. `<PY>` is
 | Host repro checks | `pytest -q -p no:cacheprovider <audit>/repro` | Private folder `AUDIT_PRIVATE_ROOT` under `%LOCALAPPDATA%\cognia-tests` where needed. |
 
 ## 8. Not measured yet
+
+The search-speed Gate 1 merge at `e44bb06` has no `pyright` run (tool unavailable then) or live test run. See the [Gate 1 record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952).
 
 - **Full 50 MB rebuild of invented text (NOT_RUN)**. The lead closed the measurement item because the added evidence did not justify about three hours of shared host time. The marginal estimate in [§2.5](#25-ingest-cost-by-line-count-pilot-for-the-50-mb-rebuild-item) covers the two tested layouts, each with two files.
 - **Standalone command-line ingest of one large file against the 120 s capture deadline (NOT_RUN)**. The pilot used the same capture-request path through the in-process `kb ingest` CLI entry point. Both captures of 8,000 body lines each succeeded. Individual capture times were not measured.

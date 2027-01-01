@@ -266,7 +266,7 @@ The owner allowed the lead to push, merge to `main` and release in `greatgc-flow
 
 ## Working defaults on the lead PC (OWNER DECISION, 2026-12-26)
 
-- Claude Code subagents run on Sonnet unless a call names another model, to spread quota use.
+- Claude Code subagents run on Sonnet unless a call names another model, to spread quota use. Effective selection was still NOT_RUN as of 2027-01-01.
 - Without an answer from the owner, the lead takes the recommended option and goes on, except where a rule requires the owner's yes.
 
 ## Updates at a clean-up (OWNER DECISION, 2026-12-27)
@@ -352,6 +352,7 @@ Repeated reading stood in for execution against written criteria. Evidence tied 
 
 Owner-approved split, 2026-12-31. From a source checkout run `python -m cognia.cli.hermes_link_export`. The shipped `cognia` CLI leaves the command out because the wheel excludes all `hermes_link*` modules.
 - HE7 published invented data to a new folder only. Since HE7R a newer export takes the place of the published folder.
+- `--withdraw` takes an entry out of service and records it. `--repair` reconciles the store, marker and journal. The exporter sets aside a folder that may serve a withdrawn entry even when the run refuses.
 - HE7R takes replacement, withdrawal, retirement and recovery. The earlier attempt took 14 fix rounds with requirements but no state design. Start HE7R with a scored state design.
 - A run over real entries requires HE7R, its own design and direct owner approval.
 
@@ -370,7 +371,7 @@ Method decisions, 2026-12-30.
 
 ## Replacing and withdrawing a published export (LEAD DECISION, 2026-12-31)
 
-State design for HE7R: replacement, withdrawal, retirement and recovery of an export that is already published. Built and merged on 2026-12-31 (`f821648`). It applies the decisions-store answer in [Exporter split and decisions store](#exporter-split-and-decisions-store-owner-decision-2026-12-30) and follows [Checkout-only first publication](#checkout-only-first-publication).
+State design for HE7R: replacement, withdrawal, retirement and recovery of an export that is already published. Built and merged on 2026-12-31 (`f821648`). On 2026-12-30, HE4 name audit (`10875a3`), HE5 citation audit (`ca07a62`) and HE3 decisions store (`1adc208`) merged. On 2026-12-31, HE6A repeated audits and withholding to stability, HE6B bound the audit report and handoff, and HE7 ran all 11 first-publication fault controls. Those three landed together. Both reviewers approved the assembled tip, completing X1. It applies the decisions-store answer in [Exporter split and decisions store](#exporter-split-and-decisions-store-owner-decision-2026-12-30) and follows [Checkout-only first publication](#checkout-only-first-publication).
 
 Why: the earlier attempt had requirements but no state design and took 14 fix rounds. The states, refusals and recovery steps are now written down first and checked by a small model over invented data.
 

@@ -70,11 +70,11 @@ plan ok 95 33; rs "$AFTER" "" implement fix review
 ok "normal: implement, fix are cx.effort" 'has "^rc=0" && has "ENV i=cx\.effort peer=cx f=cx\.effort "'
 ok "normal: cc at 95% state ok is chosen for review (audit M1)" 'has " r=cc\.standard cx\.standard fb=cx\.effort"'
 plan fast 95 33; rs "$AFTER" "" review
-ok "normal: cc state fast -> cc-rest reviewers" 'has "^QUOTA_REROUTE review .*cc state fast, need ok" && has " r=cx\.effort ag\.deepthink "'
+ok "normal: cc state fast -> cc-rest reviewers" 'has "^QUOTA_REROUTE review .*cc state fast, need ok" && has " r=cx\.effort cx\.standard "'
 plan ok 14 33; rs "$AFTER" "" review
-ok "normal: cc 14% -> cc-rest reviewers" 'has "cc 14% < 15%" && has " r=cx\.effort ag\.deepthink "'
-plan ok 95 33; rs "$AFTER" 'export REV_PROFILES="cx.deepthink ag.deepthink" FIX_PROFILE=cx.deepthink REV_FALLBACK=cx.standard' fix review
-ok "caller env wins" 'has "^rc=0" && has " f=cx\.deepthink r=cx\.deepthink ag\.deepthink fb=cx\.standard"'
+ok "normal: cc 14% -> cc-rest reviewers" 'has "cc 14% < 15%" && has " r=cx\.effort cx\.standard "'
+plan ok 95 33; rs "$AFTER" 'export REV_PROFILES="cx.deepthink ag.sonnet" FIX_PROFILE=cx.deepthink REV_FALLBACK=cx.standard' fix review
+ok "caller env wins" 'has "^rc=0" && has " f=cx\.deepthink r=cx\.deepthink ag\.sonnet fb=cx\.standard"'
 
 echo "== 3 quota stops"
 plan ok 95 9; rs "$AFTER" "" implement review
@@ -84,7 +84,8 @@ plan ok 95 9; rs "$IN" "export WAVE_PROFILE=cx.effort" implement
 ok "window: caller cx.effort at cx 9% rerouted to cc" 'has "^QUOTA_REROUTE implement cx\.effort -> cc\.effort \(cx 9% < 10%\)" && has "i=cc\.effort peer=cc"'
 plan ok 95 33; rs "$IN" "export WAVE_PROFILE=cx.effort" implement
 ok "window: caller cx.effort above its stop is kept and flagged" 'has "i=cx\.effort peer=cx" && has "WARN non-cc seat set by the caller: implement=cx\.effort"'
-plan fast 95 33 -1.45 4; rs "$AFTER" "" review
+printf '. "%s/lane.conf"\nSEAT_REVIEW="cc.standard cx.standard|cx.effort ag.standard"\n' "$ST" > "$SB/ag.conf"
+plan fast 95 33 -1.45 4; rs "$AFTER" "export ROUTE_CONF=$SB/ag.conf" review
 ok "normal: ag 4% and cc resting -> stop names both" 'has "^QUOTA_STOP cc state fast, need ok; ag 4% < 5% \(review, normal mode\)" && has "^rc=3"'
 plan ok 54 33; rs "2026-12-26 00:00" "" implement
 ok "cc pace line: 54% at line 60 -> stop" 'has "^QUOTA_STOP cc 54% < 55% \(pace line 60% - 5\)" && has "^rc=3"'
@@ -176,6 +177,8 @@ echo "== 7 lane.conf data and syntax"
 CONF=$T/lane.conf; [[ -z $SUF || ! -f $CONF$SUF ]] || CONF=$CONF$SUF
 ok "lane.conf itself holds no window and no pace line: they are account data" '[[ $(grep -cE "^(CC_ONLY_UNTIL|PACE_LINE_[a-z]+)=\"\"$" "$CONF") == 2 ]] && ! grep -qE "^(CC_ONLY_UNTIL|PACE_LINE_[a-z]+)=\"?[0-9]" "$CONF"'
 rm "$ST/lane.local.conf"; plan ok 95 33; rs "$IN" "" implement; ok "without lane.local.conf (a restored clone): normal mode" 'has "^ROUTE normal:" && has "^rc=0" && has "i=cx\.effort"'
+out=$( . "$RT"; route_value PEER_BASE_FILE )
+ok "without lane.local.conf (a restored clone): shared peer base is readable" '[[ -s $out && $out -ef "$SB/ws/PEER_BASE.md" ]]'
 ok "lane.conf COMMIT_TRAILER names a Claude model" 'grep -qE "^COMMIT_TRAILER=.*Claude [A-Z][a-z]+ [0-9.]+ <" "$T/lane.conf"'
 for f in $OWNED peer_route_test.sh; do s=$T/$f; [[ -z $SUF || ! -f $T/$f$SUF ]] || s=$T/$f$SUF; out=$(bash -n "$s" 2>&1); ok "bash -n $f${SUF:+ ($(basename "$s"))}" '[[ -z $out ]]'; done
 echo "RESULT pass=$pass fail=$fail"

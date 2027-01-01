@@ -47,7 +47,9 @@ Set `REV_PROFILES` for the wave. Keep replies and logs outside the reviewed snap
 
 The scope section carries the plan's acceptance criteria, each with its oracle (command or named line). The reviewer judges against them by the **Cognia delivery gate** and COMMON 7 of `WORKING-INSTRUCTIONS.md`: a missing in-scope oracle fails its criterion, a high-severity finding outside the criteria blocks, a lower one goes to the backlog and leaves readiness unchanged.
 
-Seats by class: a private one-shot tool or script is proven by its real run and its tests, with no score round; rule text, documents and a one-file test delta take one independent seat; product code, release text and the final assembly keep two independent seats.
+Use the seat counts in the Cognia repository’s `docs/WORKING-INSTRUCTIONS.md`, Efficient delivery, including the two-seat gates for safety and data loss.
+
+Put this instruction in the reviewer brief. On line 1 of your reply, write exactly `VERDICT: approve` or `VERDICT: changes`. On line 2, write exactly `SCORE: n/100`, replacing `n` with an integer from 0 to 100. If the query supplies a `REVIEW` binding, copy it verbatim to line 1 and put the verdict and score on lines 2 and 3. Keep each header on its own line without extra text. Give the full review in the reply below the headers.
 
 ## Mechanical peer ask
 

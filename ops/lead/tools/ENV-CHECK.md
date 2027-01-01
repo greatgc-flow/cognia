@@ -9,7 +9,7 @@ python -B ops/lead/tools/git_copy.py --restore ../_pkg
 ```
 
 The manifest restores the lead set under `_pkg` and `AGENTS.md`, `CLAUDE.md` and
-`GEMINI.md` at the workspace root. Existing files are reported and kept. The command creates
+`GEMINI.md` plus `PEER_BASE.md` at the workspace root. Existing files are reported and kept. The command creates
 `_pkg/private/git_copy.roots` on first restore. The workspace, package and repository
 roots refer to the target workspace, restored package and current clone. Optional
 installations get isolated paths under the target workspace. The tracked

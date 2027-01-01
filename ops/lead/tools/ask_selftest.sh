@@ -5,7 +5,7 @@
 # reads.txt (the absolute paths to reviewed and to reviewed/input with space, on separate lines),
 # and note.txt with an invented token inside input with space. Put the test_sandbox.py below in reviewed, omitting
 # the FAIL_TEST assertion. Ask the peer to read note.txt, run the named pytest node from reviewed
-# with the generated --basetemp and -B -p no:cacheprovider, and report the token and pytest result.
+# with the generated command for that external target and report the token and pytest result.
 # Compare reviewed before/after and verify the exact attempt child is gone after launcher exit.
 T=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 scratch=$(cd -P -- "${ASK_SELFTEST_SCRATCH:-${TMPDIR:-/tmp}}" && pwd -P) || exit 2
@@ -234,7 +234,9 @@ import os
 from pathlib import Path
 
 def test_tmp_path(tmp_path, request):
-    basetemp = Path(request.config.getoption("basetemp"))
+    configured = request.config.getoption("basetemp")
+    assert configured is not None
+    basetemp = Path(configured)
     expected = Path(os.environ.get("EXPECTED_BASETEMP", str(basetemp)))
     assert basetemp.is_absolute()
     assert basetemp.resolve() == expected.resolve() == tmp_path.parent
@@ -257,6 +259,20 @@ first=$(head -n 1 "$X/temp.cx.a"); second=$(head -n 1 "$X/temp.cx.b")
 is "$?" 0 'failure and fallback attempts have distinct children and both are gone'
 is "$(find "$reviewed" -mindepth 1 -maxdepth 1 -printf '%f\n')" test_sandbox.py 'no path is left in the reviewed folder'
 rm -f -- "$X/probe" "$X/probe-pytest" "$X/probe-read" "$X/fail-test.cx.a"
+
+# The repository target is already writable and uses pytest's default only for Windows cx.
+o=$(O="$X/ws/cognia" doc cx.a)
+is "$o" 'j BY cx.a' 'cx can target the repository'
+pytest_command=$(grep -m 1 '^python -B -m pytest ' "$X/last.query")
+if python -B -c 'import os; raise SystemExit(os.name != "nt")'; then
+  is "$pytest_command" 'python -B -m pytest -p no:cacheprovider' 'Windows cx Cognia command uses the default basetemp'
+  has "$(cat "$X/last.query")" 'PermissionError.*[.]pytest_cache/' 'the repository command describes the fixture fallback'
+else
+  has "$pytest_command" '^python -B -m pytest -p no:cacheprovider --basetemp ".*/pytest"$' 'non-Windows cx uses explicit scratch'
+fi
+o=$(O="$X/ws/cognia" doc cc.a)
+is "$o" 'j BY cc.a' 'cc can target the repository'
+has "$(grep -m 1 '^python -B -m pytest ' "$X/last.query")" '^python -B -m pytest -p no:cacheprovider --basetemp ".*/pytest"$' 'cc uses explicit scratch in the repository'
 
 # lane_review.sh with stubs for the lane state and the Git read operations.
 W=$X/lane; mkdir -p "$W/ops" || exit 2; echo a > "$W/ops/a.txt"

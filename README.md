@@ -6,7 +6,7 @@ Cognia 0.1.0 is a Windows knowledge-base pre-release.
 
 ## Release scope
 
-- **Supported on Windows with CPython 3.12–3.14.** Install from source with pip. The knowledge base supports folder and single-file ingest of plain UTF-8 files up to 1 MiB each, word search, tracing hits to their sources, removal from search, backup, restore, move and upgrade with a verified backup first. The web interface listens on loopback (`127.0.0.1`), and MCP access is read-only. Web and MCP checks use CPython 3.13 only.
+- **Supported on 64-bit Windows with CPython 3.12–3.14.** Install from source with pip. The knowledge base supports folder and single-file ingest of plain UTF-8 files up to 1 MiB each, word search, tracing hits to their sources, removal from search, backup, restore, move and upgrade with a verified backup first. The web interface listens on loopback (`127.0.0.1`), and MCP access is read-only. Web and MCP checks use CPython 3.13 only.
 - **Experimental.** Meaning search, the local lab and model download.
 - **Unsupported.** Linux and macOS, PDF and Office files, UTF-16 and CP949 input, LAN or public access, the Hermes link and reading a real external knowledge base.
 
@@ -160,9 +160,10 @@ Use a new `--idempotency-key` for each new add. Reuse a key only to retry the sa
 |---|---|
 | `docs/design/package/` | Immutable pre-TDD package (Rev.5 design, design review, execution plan Rev.3, audit scripts). Verify with `sha256sum -c SHA256SUMS`. |
 | `docs/DECISIONS.md` | Gate and owner-decision register |
-| `docs/HANDOFF.md` | Current state, lanes, resume line |
+| [Session start](AGENTS.md) | Role instructions |
+| [Handoff](docs/HANDOFF.md) | Current state and next steps |
+| [Lead guide](ops/lead/README.md#restore-and-continue) | Restore the workspace from a clone |
 | `docs/design/reuse_inventory.md` | Reuse survey of Engram, LocalAI, ContentFlow, PeerHub |
-| `AGENTS.md` | Rules for implementers and reviewers |
 
 ## License
 
