@@ -410,3 +410,7 @@ Accepted limits:
 - After an entry's grade makes it no longer eligible, a failed build leaves the old export serving it.
 - Publications made before this work are refused as missing a journal; `--repair` accepts them.
 - A build from before this work reads a repaired store as damaged.
+
+## Backlog 133, closed without a change (2027-01-01)
+
+Owner decision. The public-text scan also reports an allowed file URI that holds an encoded path separator. This refuses too much and lets nothing through. A tried fix added about 50 lines to the privacy scan and loosened it. If the refusal ever blocks real text, judge the allowance on the decoded address and keep the written form for the report.

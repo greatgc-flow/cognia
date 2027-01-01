@@ -4,7 +4,7 @@
 
 - **Latest, 2027-01-01.** Product checkpoint `d725261`. Check the current `dev` tip with `git log -1 dev`. `main` is still v0.1.0. Full suite on `d725261`: 5,063 passed, 5 skipped, 28 deselected.
   - **Group II tool fixes: complete.** Public-text scan merged, release runbook dry runs and start rehearsals complete ([runbook test results](MEASUREMENTS.md#group-ii-release-runbook)), receipt reuse dropped by the owner.
-  - **Backlog 134, 136, 137: closed.** A dependency merge now syncs the environment back to the main checkout. The unused `confirm_restore` is gone. `EXPORT_BUSY` and `INVALID_SYNTAX` say what to do next. The lane was approved with 96.
+  - **Backlog 133, 134, 136, 137: closed.** 133 by the owner without a change ([decision](DECISIONS.md#backlog-133-closed-without-a-change-2027-01-01)). A dependency merge now syncs the environment back to the main checkout. The unused `confirm_restore` is gone. `EXPORT_BUSY` and `INVALID_SYNTAX` say what to do next. The lane was approved with 96.
   - **[Backlog 135](BACKLOG.md#backlog-135): prepared.** Waiting for the next occurrence.
   - **Maintenance.** Completed clean-up is recorded in an archive outside this repository (`_pkg/archive/maint-20270101.zip` on the lead PC; ask the owner if its evidence is needed). Onboarding trimmed. The automatic overnight merge of 11 package updates (`uv.lock` only, two approvals, `deps/deps-0101` tip `854609c`) waits for its full suite. In a clone, check `dev`’s `uv.lock` for `numpy` 2.6.0. If it is absent, redo the lock update with `uv lock --upgrade`, review it and run the full suite.
 
@@ -33,12 +33,11 @@ No main step can start without an outside input. In this order:
 
 | # | Step | Waits for |
 |---|---|---|
-| 1 | [Backlog 133](BACKLOG.md): close it, or keep it open | The owner. Recommended: close without a change. A tried fix added about 50 lines to the privacy scan and loosened it, for a rare refusal that lets nothing through; it was left out of the lane |
-| 2 | Reviewer seats: keep ag out, or bring it back | The owner. Recommended: keep it out. Its plan changed on 2027-01-01 and `ag.deepthink` was reported as no longer offered. The local and shared defaults leave ag out. See [lane.conf](../ops/lead/tools/lane.conf) for how to opt in after approval |
-| 3 | Launcher for the Hermes link, then the live run (step 9) | Hermes facts; R7 gates the live run |
-| 4 | Rest of the tool update (step 10), then the pace rule (step 13) | [R1](requests.md#collected-for-the-next-start) stays on hold pending the maintainer score and repeat copy check. Step 13 also needs the owner-supplied package in [Requests](requests.md#to-do-in-this-order) |
-| 5 | Step 11 clone proof and [remaining clean-up](requests.md#scope-of-step-11-clean-up-and-self-improvement) | A quiet PC for the clone proof |
-| 6 | [Backlog 130](BACKLOG.md) and [135](BACKLOG.md#backlog-135) | A next occurrence. The cause of 130 is not proven; read the captured thread stacks and the job state before any fix |
+| 1 | Reviewer seats: keep ag out, or bring it back | The owner. Recommended: keep it out. Its plan changed on 2027-01-01 and `ag.deepthink` was reported as no longer offered. The local and shared defaults leave ag out. See [lane.conf](../ops/lead/tools/lane.conf) for how to opt in after approval |
+| 2 | Launcher for the Hermes link, then the live run (step 9) | Hermes facts; R7 gates the live run |
+| 3 | Rest of the tool update (step 10), then the pace rule (step 13) | [R1](requests.md#collected-for-the-next-start) stays on hold pending the maintainer score and repeat copy check. Step 13 also needs the owner-supplied package in [Requests](requests.md#to-do-in-this-order) |
+| 4 | Step 11 clone proof and [remaining clean-up](requests.md#scope-of-step-11-clean-up-and-self-improvement) | A quiet PC for the clone proof |
+| 5 | [Backlog 130](BACKLOG.md) and [135](BACKLOG.md#backlog-135) | A next occurrence. The cause of 130 is not proven; read the captured thread stacks and the job state before any fix |
 
 Details and the done criteria: [ordered requests](requests.md#to-do-in-this-order).
 
