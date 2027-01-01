@@ -1,1 +1,1 @@
-Product head d725261. Main is v0.1.0 (859dbf3). No work is running. Read State and Next steps in the Cognia repository at docs/HANDOFF.md. Use cx where possible. The lead also has a private close list.
+Documents head 6ce88c8, product head d725261. Main is v0.1.0 (859dbf3). No work is running. First: the package merge and the speed plan (Next steps 1 and 2). Read State and Next steps in the Cognia repository at docs/HANDOFF.md. Use cx where possible. The lead also has a private close list.
