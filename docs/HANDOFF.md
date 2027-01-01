@@ -2,8 +2,12 @@
 
 ## State
 
+- **Latest, 2027-01-01.** Last product change on `dev`: `d725261`. No lane, job or unpushed work is open; every local branch is merged. `main` is still v0.1.0. Full suite on `d725261`: 5,063 passed, 5 skipped, 28 deselected.
+  - **Group II tool fixes: complete.** Public-text scan merged, release runbook with dry runs and start rehearsals done (its 187 tests passed again), receipt reuse dropped by the owner.
+  - **Backlog 134, 136, 137: closed.** A dependency merge now syncs the environment back to the main checkout. The unused `confirm_restore` is gone. `EXPORT_BUSY` and `INVALID_SYNTAX` say what to do next. The lane was approved with 96.
+  - **Backlog 135: prepared.** A failing help sample now names itself and its time.
 - **Release, 2026-12-30.** [Cognia v0.1.0](https://github.com/greatgc-flow/cognia/releases/tag/v0.1.0) is a GitHub pre-release from `859dbf3`. Candidate startup, install and upgrade checks and the published source archive check passed. The reduced cloud-synced drive check was omitted after its tool failed to verify cleanup. [Release checks](MEASUREMENTS.md#24-whole-user-path-on-windows-cmd-one-run) · [Closing decisions](DECISIONS.md#first-release-closing-decisions).
-- **Exporter, 2026-12-31, `dev` at `f821648`.** HE7R is complete: a newer export replaces a published one, withdrawal and retirement work, and a restored or cut record is repaired ([decision](DECISIONS.md#replacing-and-withdrawing-a-published-export-lead-decision-2026-12-31)). Reader slices A–C and HE1–HE2B were already merged (HE2B `bd1c4ad`). HE4 name audit (`10875a3`), HE5 citation audit (`ca07a62`) and HE3 decisions store (`1adc208`) merged on 2026-12-30. HE6A repeats the audits and withholding until stable; HE6B binds the audit report and handoff; HE7 runs all 11 fault controls for a first publication. The three landed together on 2026-12-31. Both reviewers approved the assembled tip in the lane, completing X1. [Suite receipt](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints).
+- **Exporter, 2026-12-31, complete at `f821648`.** HE7R is complete: a newer export replaces a published one, withdrawal and retirement work, and a restored or cut record is repaired ([decision](DECISIONS.md#replacing-and-withdrawing-a-published-export-lead-decision-2026-12-31)). Reader slices A–C and HE1–HE2B were already merged (HE2B `bd1c4ad`). HE4 name audit (`10875a3`), HE5 citation audit (`ca07a62`) and HE3 decisions store (`1adc208`) merged on 2026-12-30. HE6A repeats the audits and withholding until stable; HE6B binds the audit report and handoff; HE7 runs all 11 fault controls for a first publication. The three landed together on 2026-12-31. Both reviewers approved the assembled tip in the lane, completing X1. [Suite receipt](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints).
 - From a source checkout use `python -m cognia.cli.hermes_link_export`. The installed wheel excludes the Hermes link modules, and the shipped `cognia` CLI has no exporter entry. A newer export replaces the published folder, and a run sets aside a folder that may serve a withdrawn entry, even when it refuses. `--withdraw` takes an entry out of service and records it, and `--repair` brings the store, marker and journal together again. [Decision](DECISIONS.md#checkout-only-first-publication).
 - The exporter has used invented entries only. A real export requires its own design and direct owner approval. `pyright` was run on the HE7R files; its findings are no gate and were not all read. **NOT_RUN:** live tests, Linux, power loss and a real full disk.
 - Search-speed package: merged as `e44bb06` on 2026-12-26 ([Gate 1 record](../ops/lead/plan/search-speed/PLAN.md#review-round-h5-the-merge-and-the-gate-1-acceptance-on-dev-lead-2026-12-26-0952); suite counts: [Measurements, section 4.2](MEASUREMENTS.md#42-full-non-live-suite-count-progression-selected-checkpoints)). `pyright` (not installed) and live tests are NOT_RUN.
@@ -47,6 +51,25 @@
 
 ## Next steps
 
-The Group II tool fixes are complete (checked 2027-01-01; the receipt reuse was dropped by the owner). The install wait in [backlog 130](BACKLOG.md) has not come back; its cause can be found only from the stacks of a next occurrence. The launcher still needs Hermes facts, and R7 gates the separate live run. [Ordered requests](requests.md#to-do-in-this-order).
+No main step can start without an outside input. In this order:
+
+| # | Step | Waits for |
+|---|---|---|
+| 1 | [Backlog 133](BACKLOG.md): close it, or keep it open | The owner. Recommended: close without a change. A tried fix added about 50 lines to the privacy scan and loosened it, for a rare refusal that lets nothing through; it was left out of the lane |
+| 2 | Reviewer seats: keep ag out, or bring it back | The owner. Recommended: keep it out. Its plan changed on 2027-01-01 and `ag.deepthink` was reported as no longer offered. The lead PC's local routing names no ag seat; the shared defaults in `ops/lead/tools/lane.conf` still do, so set local seats on another PC before the first review |
+| 3 | Launcher for the Hermes link, then the live run (step 9) | Hermes facts; R7 gates the live run |
+| 4 | Rest of the tool update (step 10), then the pace rule (step 13) | The owner's answer to R1 |
+| 5 | Clone proof and the rest of the clean-up (step 11) | A quiet PC |
+| 6 | [Backlog 130 and 135](BACKLOG.md) | A next occurrence. The cause of 130 is not proven; read the captured thread stacks and the job state before any fix. For 135 read the sample times |
+
+Details and the done criteria: [ordered requests](requests.md#to-do-in-this-order).
+
+**Working notes from 2027-01-01**
+
+- The owner asked to spare cc as far as possible: give work to cx. A reviewer may be of the same family as the writer, but must be a separate agent that did not write the text.
+- The cx sandbox on Windows cannot run tests that use `tmp_path`. Run the touched test files yourself before the review; this found a real defect in the change for 136.
+- In a worktree set `PYTHONPATH=<worktree>/src`. Otherwise tests that start a child process read the main checkout.
+- The release runbook tests need Python 3.13 or later; the project environment has 3.12.
+- On the lead PC another project was running long tests. Start no full suite before it reports that the load has dropped, or after checking the load yourself.
 
 Record each stage in HANDOFF and DECISIONS, and add measurements at a release or milestone. Refresh the delivery tracker and resume at handoff.
