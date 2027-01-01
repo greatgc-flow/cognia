@@ -414,3 +414,10 @@ Accepted limits:
 ## Backlog 133, closed without a change (2027-01-01)
 
 Owner decision. The public-text scan also reports an allowed file URI that holds an encoded path separator. This refuses too much and lets nothing through. A tried fix added about 50 lines to the privacy scan and loosened it. If the refusal ever blocks real text, judge the allowance on the decoded address and keep the written form for the report.
+
+## Lead harness, owner decisions of 2027-01-01
+
+- The environment check and the temp sweep run at session start and after a clear, not after a compaction or a resume: they repeated the same work in a running session.
+- Package installs (`npm ci`), closing issues and removing worktrees are no longer allowed user-wide without a check. Pushes and peer asks stay allowed, every lead needs them.
+- The local model test bed beside the repository stays complete.
+- Reports to the owner are one line. Peer, model and effort follow the live quota; no fixed one.

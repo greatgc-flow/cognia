@@ -1,0 +1,16 @@
+# Less repetition, fewer tokens: audit, staged fixes, schedule
+
+Owner's order of 2027-01-01: improve inefficient rules and procedures; automate repeated work; question old requirements and rules by asking why five times and keep the purpose; each turn should cost fewer tokens and less time even as data grows; depend on no single model, choose peer, model and effort by live quota; then a plan with a detailed schedule.
+
+Write only in the output folder (`staged/` holds edited copies at their workspace-relative path). No Git writes, no change to live files, settings or hooks. Never open `Keys`, closed folders, `_pkg/private`.
+
+Read: `{{WORKSPACE}}/AGENTS.md`, `PEER_BASE.md`, `cognia/AGENTS.md`, `cognia/docs/{WORKING-INSTRUCTIONS,HANDOFF,requests,LESSONS}.md`, `_pkg/plan/TRACKER.md`, `_pkg/tools/` (`*.sh`, `env_check*`, `retention*`, `git_copy.py`, `lane.conf`, `lane.local.conf`, `BRIEF_TEMPLATES.md`), and the sizes and times of `_pkg/briefs/*.log`.
+
+Evidence from the last session, to explain and remove: (a) the lead wrote by hand the same chain again and again: stage a copy, run self-tests in the copy, install, mirror, mirror check, hygiene test, commit, push; (b) the same facts are edited by hand in handoff, resume line, tracker and private handoff; `resume-stale` fires after each commit; (c) every small document edit runs `test_public_hygiene.py` (25 s) and a size check separately; (d) a review came back with 12 findings because the brief left the limits unchecked; (e) start pages grow over their byte limits after each edit; (f) `_pkg/briefs` had grown to 3,560 files, 1,921 old ones were archived by hand on 2027-01-01: give `retention.py` a rule by age; (g) a copied output folder or an outside read folder is refused by `ask_doc.sh` only after launch.
+
+Deliver:
+1. `AUDIT.md`, at most 60 lines: table of the worst repeats and stale rules: what, why (five whys in one line), cost per use, fix, saving; drop what does not pay back within a few uses.
+2. `staged/`: the fixes that pay back, smallest first. Expected: one general tool `_pkg/tools/land_docs.sh` (or an extension of an existing tool, preferred) that does chain (a) for a staged folder, stops at the first failure, prints at most 10 lines; derived facts such as the head commit generated, not typed; `marketplace-paths` of `env_check.py` accepts a list of known outside folders in the local file. With tests in the style of the existing ones. Run them: in this sandbox leave out `--basetemp`. Rules shortened or removed only when no safety rule is lost.
+3. `PLAN.md`, at most 40 lines: every open item of `requests.md`, `HANDOFF.md`, `TRACKER.md` and of this audit that can start without the owner or an outside input, as table: id, work, predecessor, parallel group, who (peer and effort, chosen by quota, with a second choice), estimated duration for an agent working around the clock, start and end in KST from the time of your start. State the basis of each estimate (logs, else `no basis`). Fixed points: the merge of `deps/deps-0101` starts at 05:00 on 2027-01-02 or earlier on a signal and its full suite is the only heavy run; no commit on `dev` while it runs. Then a second table: what waits, and for whom.
+
+Reply in at most 3 lines: `RESULT`, `ERROR`, `NEXT`.

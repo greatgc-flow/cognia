@@ -6,6 +6,9 @@ What went wrong or cost time while building Cognia, and what to do instead. Rule
 
 | What happened | Do this |
 |---|---|
+| The owner was asked to approve the removal of a local model folder "if no run is planned"; the question did not say that a kept program and a trial runner use it. A look before the removal stopped it (2027-01-01) | Before asking for a removal, search who uses the target and put that into the question. |
+| A dependency review blocked on a platform the lock had never supported; one look at the old lock settled it (2027-01-01) | Before repairing a compatibility finding, check whether the base version already has the fault. |
+| The same hand-written chain (test a copy, install, mirror, check, commit) ran about six times in one evening (2027-01-01) | From the third repeat on, make it an option of an existing tool. The brief is `ops/lead/briefs/speed-plan.md`. |
 | Read-only asks failed before they started (`time_limit`, 30 s snapshot limit) while a full suite used all CPU cores (3 cases, 2026-12-22) | Do not start a review while a full suite runs. If Git has many loose objects, run `git repack -d` |
 | With PeerHub 0.47.13 any file change in the target folder, also `__pycache__`, made a finished review come back as `FAILED`; a commit in the main checkout did the same to every running review | Review a Git-free export (`lane_review.sh` does this). Run tests with `-B` and `-p no:cacheprovider`. Commit only while no review or lane check runs. Read the reason before calling a review failed |
 | Resending on the same stream after a failed start ran the old prompt again (peerhub #1308) | Use a new stream name after a failed start |

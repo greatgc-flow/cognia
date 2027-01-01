@@ -106,6 +106,7 @@ plan/user-path/release_checks.py
 plan/user-path/test_release_runner.py
 plan/user-path/RELEASE-RUN.md
 briefs/resume.txt
+briefs/speed-plan.md
 briefs/queue.txt
 # Open plans and reproducibility records
 plan/wave-1237/*.md
